@@ -17,7 +17,7 @@ import shared.KillSwitch;
  * {@link DDLIndex}: within a value the IDs are stored in ascending record order, exactly
  * as the matrix builder fills them, and ranking reads only the per-clade counts.
  *
- * @author Brian Bushnell, Noire
+ * @author Brian Bushnell, Noire, Yoimiya
  * @date August 3, 2026
  */
 public class CSRIndex2 extends DDLIndexBase {
@@ -55,34 +55,52 @@ public class CSRIndex2 extends DDLIndexBase {
 
 	@Override
 	protected void buildBucketRange(ArrayList<DDLRecord> records, int bStart, int bEnd){
+		// Ceil-divided ranges in DDLIndexBase can include empty trailing workers.
+		if(bStart>=bEnd){return;}
 		final int numRecords=records.size();
 		final int[] counts=new int[values];//per-value counter, reused each bucket
 		final int[] off=new int[values+1];//cumulative offsets, reused each bucket
+		final char[][] rows=new char[numRecords][];
+		for(int i=0; i<numRecords; i++){
+			rows[i]=records.get(i).ddl.maxArray();
+			assert(rows[i]!=null && rows[i].length>=bEnd) :
+				"DDLIndexBase bucket ranges must fit every source sketch; record="+i+", end="+bEnd;
+		}
+		final int tileBuckets=Math.min(32, bEnd-bStart);
+		final char[][] columns=new char[tileBuckets][numRecords];
 
-		for(int b=bStart; b<bEnd; b++){
-			Arrays.fill(counts, 0);
-			int total=0;
-
-			//Pass 1: count each value's occurrences in this bucket (value 0 = empty, skipped).
+		// Read adjacent values from each sketch together. Both build passes then
+		// scan a contiguous column instead of repeatedly touching distant arrays.
+		for(int first=bStart; first<bEnd; first+=tileBuckets){
+			final int width=Math.min(tileBuckets, bEnd-first);
 			for(int i=0; i<numRecords; i++){
-				final int v=records.get(i).ddl.maxArray()[b];
-				if(v!=0){counts[v]++; total++;}
+				final char[] row=rows[i];
+				for(int j=0; j<width; j++){columns[j][i]=row[first+j];}
 			}
+			for(int j=0; j<width; j++){
+				final char[] column=columns[j];
+				Arrays.fill(counts, 0);
+				int total=0;
 
-			//Prefix-sum into off: off[0]=0, off[v+1]=off[v]+counts[v].
-			off[0]=0;
-			for(int v=0; v<values; v++){off[v+1]=off[v]+counts[v];}
+				//Pass 1: count occurrences; value 0 remains absent from postings.
+				for(int i=0; i<numRecords; i++){
+					final int v=column[i];
+					if(v!=0){counts[v]++; total++;}
+				}
 
-			//Pack the offsets and allocate the (empty) packed ID array for this bucket.
-			final CSRLine line=new CSRLine(off, total, values);
+				//The existing offsets and packed representation are unchanged.
+				off[0]=0;
+				for(int v=0; v<values; v++){off[v+1]=off[v]+counts[v];}
+				final CSRLine line=new CSRLine(off, total, values);
 
-			//Pass 2: write each record's ID into its value's slice (reuse counts as cursor).
-			Arrays.fill(counts, 0);
-			for(int i=0; i<numRecords; i++){
-				final int v=records.get(i).ddl.maxArray()[b];
-				if(v!=0){line.setID(off[v]+counts[v]++, i);}
+				//Pass 2 retains ascending record IDs within each value's slice.
+				Arrays.fill(counts, 0);
+				for(int i=0; i<numRecords; i++){
+					final int v=column[i];
+					if(v!=0){line.setID(off[v]+counts[v]++, i);}
+				}
+				lines[first+j]=line;
 			}
-			lines[b]=line;
 		}
 	}
 
