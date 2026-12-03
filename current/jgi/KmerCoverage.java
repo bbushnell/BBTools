@@ -31,9 +31,13 @@ import tracker.ReadStats;
 
 
 /**
+ * Estimates read coverage from a k-mer count table.
+ *
+ * <p>Builds a k-mer count table, optionally writes a depth histogram, and can
+ * annotate FASTA/FASTQ output with per-read coverage statistics.</p>
+ *
  * @author Brian Bushnell
  * @date Oct 11, 2012
- *
  */
 public class KmerCoverage {
 
@@ -103,7 +107,7 @@ public class KmerCoverage {
 			String b=split.length>1 ? split[1] : null;
 			
 			if(Parser.parseCommonStatic(arg, a, b)){
-				//do nothing
+				if(a.equals("threads") || a.equals("t")){threads=Shared.threads();}
 			}else if(Parser.parseZip(arg, a, b)){
 				//do nothing
 			}else if(Parser.parseQuality(arg, a, b)){
@@ -1016,6 +1020,7 @@ public class KmerCoverage {
 				}
 			}
 		}
+		//TODO JGI-269: Respect FIX_SPIKES here, matching the k<=31 path.
 		fixSpikes(out);
 		
 		analyzeSpikes(out, 1);
@@ -1069,12 +1074,11 @@ public class KmerCoverage {
 								r.obj=(ros.ff1.fastq() ? toFastqString(r) : toFastaString(r));
 								toss1=r.discarded();
 							}else{
-								 int[] cov=getCoverageAndIncrementHistogram(r);
-								 if(cov==null){toss1=true;}
-								 else{
-									 Arrays.sort(cov);
-									 toss1=(cov[cov.length/2]<MIN_MEDIAN && Tools.averageInt(cov)<MIN_AVERAGE);
-								 }
+								int[] cov=getCoverageAndIncrementHistogram(r);
+								if(cov==null){toss1=true;}else{
+									Arrays.sort(cov);
+									toss1=(cov[cov.length/2]<MIN_MEDIAN || Tools.averageInt(cov)<MIN_AVERAGE);
+								}
 							}
 						}
 						if(r2!=null){
@@ -1084,12 +1088,11 @@ public class KmerCoverage {
 								r2.obj=(ros.ff1.fastq() ? toFastqString(r2) : toFastaString(r2));
 								toss2=r2.discarded();
 							}else{
-								 int[] cov=getCoverageAndIncrementHistogram(r2);
-								 if(cov==null){toss2=true;}
-								 else{
-									 Arrays.sort(cov);
-									 toss2=(cov[cov.length/2]<MIN_MEDIAN && Tools.averageInt(cov)<MIN_AVERAGE);
-								 }
+								int[] cov=getCoverageAndIncrementHistogram(r2);
+								if(cov==null){toss2=true;}else{
+									Arrays.sort(cov);
+									toss2=(cov[cov.length/2]<MIN_MEDIAN || Tools.averageInt(cov)<MIN_AVERAGE);
+								}
 							}
 						}
 						if(toss1 && (toss2 || r2==null)){reads.set(rnum, null);}
@@ -1320,13 +1323,13 @@ public class KmerCoverage {
 	public static int kmersamplerate=1;
 	/** Sampling rate for read analysis (1 = analyze all reads) */
 	public static int readsamplerate=1;
-	/** Whether to disable sampling for output generation */
+	/** Whether to process all reads and use dense coverage arrays for output */
 	public static boolean DONT_SAMPLE_OUTPUT=false;
 	/** Whether to use canonical k-mer representation (forward/reverse) */
 	public static boolean CANONICAL=true;
 	/** Whether to keep zero-coverage k-mers in bin 0 of histogram */
 	public static boolean ZERO_BIN=false;
-	/** Whether to apply spike detection and correction to coverage profiles */
+	/** Whether to apply {@code k<=31} kmer-aware spike correction to coverage profiles */
 	public static boolean FIX_SPIKES=true;
 	/** Whether to maintain input order in output files */
 	public static boolean ordered=true;

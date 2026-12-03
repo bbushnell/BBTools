@@ -37,13 +37,23 @@ public class KmerHashDump {
 	/*----------------        Initialization        ----------------*/
 	/*--------------------------------------------------------------*/
 
-	public static void main(String[] args) {
+	/**
+	 * Runs the configured dump and closes its diagnostic stream on normal return.
+	 * @param args Command-line arguments
+	 */
+	public static void main(String[] args){
 		Timer t=new Timer();
 		KmerHashDump x=new KmerHashDump(args);
 		x.process(t);
 		Shared.closeStream(x.outstream);
 	}
 
+	/**
+	 * Applies shared preprocessing and local options, configures shared quality and
+	 * compression settings, checks file paths, and prepares formats and window constants.
+	 * The supported k range, 1 through 31, is checked by assertion.
+	 * @param args Arguments before shared preprocessing
+	 */
 	public KmerHashDump(String[] args){
 
 		{//Preparse block for help, config files, and outstream
@@ -98,7 +108,8 @@ public class KmerHashDump {
 		for(int i=0; i<args.length; i++){
 			String arg=args[i];
 
-			String[] split=arg.split("=");
+			//Split on the first equals sign so values may contain literal '='.
+			String[] split=Parse.splitOnFirst(arg, '=');
 			String a=split[0].toLowerCase();
 			String b=split.length>1 ? split[1] : null;
 			if(b!=null && b.equalsIgnoreCase("null")){b=null;}
@@ -126,7 +137,15 @@ public class KmerHashDump {
 	/*----------------       Primary Methods        ----------------*/
 	/*--------------------------------------------------------------*/
 
-	private void process(Timer t) {
+	/**
+	 * Consumes returned batches, appending each read's hashes before its mate's.
+	 * Normal completion closes the input and writer, stops the timer, and prints
+	 * visited-read, scanned-base and appended-hash totals to {@code System.err}.
+	 * Retained reader or writer errors are thrown after those summaries.
+	 * @param t Timer to stop before reporting
+	 * @throws RuntimeException if the retained reader or writer error flag is set
+	 */
+	private void process(Timer t){
 		Streamer st=StreamerFactory.makeStreamer(ffin1, ffin2, true, maxReads,
 			false, false, 1);
 		ByteStreamWriter bsw=new ByteStreamWriter(ffout1);
@@ -134,9 +153,10 @@ public class KmerHashDump {
 
 		ByteBuilder bb=new ByteBuilder();
 		st.start();
-		for(ListNum<Read> ln=st.nextList(); ln!=null; ln=st.nextList()) {
-			for(Read r : ln) {
+		for(ListNum<Read> ln=st.nextList(); ln!=null; ln=st.nextList()){
+			for(Read r : ln){
 				dumpKmerHashes(r, bb);
+				//Observed paired output order is read then mate.
 				if(r.mate!=null){dumpKmerHashes(r.mate, bb);}
 				if(bb.length()>=BUFFER_LIMIT){
 					bsw.print(bb);
@@ -144,15 +164,18 @@ public class KmerHashDump {
 				}
 			}
 		}
+		//Close the input streamer before checking its retained error state.
 		st.close();
 		errorState|=st.errorState();
 		if(bb.length()>0){bsw.print(bb);}
+		//Flush and close the writer before adding its retained error state.
 		errorState|=bsw.poisonAndWait();
 
 		t.stop();
 		System.err.println(Tools.timeReadsBasesProcessed(t, readsIn, basesIn, 8));
 		System.err.println("Kmers written:  \t"+kmersOut);
 
+		//Surface retained reader/writer errors after the normal run summaries.
 		if(errorState){
 			throw new RuntimeException(getClass().getName()+" terminated in an error state; the output may be corrupt.");
 		}
@@ -165,7 +188,7 @@ public class KmerHashDump {
 	 * @param r Read to scan
 	 * @param bb Output buffer
 	 */
-	private void dumpKmerHashes(Read r, ByteBuilder bb) {
+	private void dumpKmerHashes(Read r, ByteBuilder bb){
 		readsIn++;
 		final byte[] bases=r.bases;
 		if(bases==null){return;}
@@ -177,6 +200,7 @@ public class KmerHashDump {
 			final byte b=bases[i];
 			final long x=AminoAcid.baseToNumber[b];
 			if(x<0){
+				//Invalid bases break the window until k consecutive valid bases arrive.
 				len=0;
 				kmer=0;
 				continue;
@@ -215,12 +239,16 @@ public class KmerHashDump {
 	/** Flush the output buffer once it reaches this many bytes. */
 	private static final int BUFFER_LIMIT=1<<20;
 
+	/** Reads visited, including reads with null bases. */
 	private long readsIn=0;
+	/** Non-null bases scanned. */
 	private long basesIn=0;
+	/** Hash records appended to the output buffer. */
 	private long kmersOut=0;
 
 	private boolean overwrite=false;
 	private boolean append=false;
+	/** Retained reader/writer error flag checked after closure and normal summaries. */
 	private boolean errorState=false;
 
 	private PrintStream outstream=System.err;

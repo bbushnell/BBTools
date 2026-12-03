@@ -868,6 +868,7 @@ public class CheckStrand {
 //				System.err.println(r.length()+", "+orfs.size()+", "+orfs);
 			}
 			//Fetch a new list
+			cris.returnList(ln);
 			ln=cris.nextList();
 		}
 

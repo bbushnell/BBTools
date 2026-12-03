@@ -33,7 +33,8 @@ in2=<file>          Input for 2nd read of pairs in a different file.
 ref=<file,file>     Comma-delimited list of reference files or directories.
                     Filenames may also be used without ref=, e.g. *.fa.
                     In addition to filenames, you may also use the keywords:
-                    adapters, artifacts, phix, lambda, pjet, mtst, kapa.
+                    adapters, artifacts, phix, lambda, pjet, mtst, kapa,
+                    polya, polyt, truseq, nextera, crisprs.
 literal=<seq,seq>   Comma-delimited list of literal reference sequences.
 touppercase=f       (tuc) Change all bases upper-case.
 interleaved=auto    (int) t/f overrides interleaved autodetection.

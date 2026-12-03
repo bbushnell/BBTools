@@ -6,20 +6,22 @@ Written by Brian Bushnell
 Last modified September 4, 2019
 
 Description:  Makes a representative set of taxa from all-to-all identity
-comparison.  Input should be in 3+ column TSV format (first 3 are required):
+comparison.  Input should be in 3+ column TSV format:
 (query, ref, ANI, qsize, rsize, qbases, rbases)
-...as produced by CompareSketch with format=3 and usetaxidname.
+The first 3 columns are required; size and base columns are optional.
+These columns are produced by CompareSketch with format=3 and usetaxidname.
 Additional columns are allowed and will be ignored.
 
-Usage:  representative.sh in=<input file> out=<output file>
+Usage:  representative.sh in=<input file> out=<representative output> [invalid=<non-representative output>]
 
 Parameters:
 overwrite=f     (ow) Set to false to force the program to abort rather than
                 overwrite an existing file.
-threshold=0     Ignore edges under threshold value.  This also affects the
-                choice of centroids; a high threshold gives more weight to 
-                higher-value edges.
-minratio=0      Ignores edges with a ratio below this value.
+invalid=        Optional output for non-representative nodes.
+lines=          Data-row limit; nonpositive values mean unlimited.
+threshold=0     Ignore edges under this ANI value, and subtract this
+                value when weighting retained edges for representative selection.
+minratio=0      Ignore edges with a size ratio below this value.
 invertratio=f   Invert the ratio when greater than 1.
 printheader=t   Print a header line in the output.
 printsize=t     Print the size of retained nodes.
@@ -44,8 +46,8 @@ tree=<file>     Specify a TaxTree file like tree.taxtree.gz.
 
 Java Parameters:
 -Xmx            This will set Java's memory usage, overriding autodetection.
-                -Xmx20g will
-                specify 20 gigs of RAM, and -Xmx200m will specify 200 megs.
+                -Xmx20g will specify 20 gigs of RAM, and -Xmx200m will
+                specify 200 megs.
                 The max is typically around 85% of physical memory.
 -eoom           This flag will cause the process to exit if an out-of-memory
                 exception occurs.  Requires Java 8u92+.

@@ -16,11 +16,11 @@ import template.BBTool_ST;
  * @date Mar 16, 2015
  */
 public class RemoveBadBarcodes extends BBTool_ST{
-	
+
 	/*--------------------------------------------------------------*/
 	/*----------------        Initialization        ----------------*/
 	/*--------------------------------------------------------------*/
-	
+
 	/** Program entry point.
 	 * @param args Command line arguments */
 	public static void main(String[] args){
@@ -31,14 +31,12 @@ public class RemoveBadBarcodes extends BBTool_ST{
 
 	/** Constructs a RemoveBadBarcodes instance with command line arguments.
 	 * @param args Command line arguments for configuration */
-	public RemoveBadBarcodes(String[] args){
-		super(args);
-	}
-	
+	public RemoveBadBarcodes(String[] args){super(args);}
+
 	/** Sets default parameter values. */
 	@Override
 	protected void setDefaults(){}
-	
+
 	/**
 	 * Parses tool-specific command line arguments.
 	 * This tool has no custom arguments beyond BBTool_ST's common parser.
@@ -49,10 +47,8 @@ public class RemoveBadBarcodes extends BBTool_ST{
 	 * @return always false
 	 */
 	@Override
-	public boolean parseArgument(String arg, String a, String b){
-		return false;
-	}
-	
+	public boolean parseArgument(String arg, String a, String b){return false;}
+
 	/**
 	 * Tests the final colon-delimited suffix of r1.id.
 	 * The suffix must be nonempty and all characters must be ASCII table
@@ -82,20 +78,20 @@ public class RemoveBadBarcodes extends BBTool_ST{
 		good++;
 		return true;
 	}
-	
+
 	/** Performs startup initialization. */
 	@Override
 	protected void startupSubclass(){}
-	
+
 	/** Performs cleanup during shutdown. */
 	@Override
 	protected void shutdownSubclass(){}
-	
+
 	/** Determines if shared headers should be used for output files.
 	 * @return true */
 	@Override
 	protected final boolean useSharedHeader(){return true;}
-	
+
 	/**
 	 * Displays filtering statistics after processing.
 	 * Good, Bad, and No Barcode count fragments: single reads, or pairs once.
@@ -106,18 +102,16 @@ public class RemoveBadBarcodes extends BBTool_ST{
 	 */
 	@Override
 	protected void showStatsSubclass(Timer t, long readsIn, long basesIn){
-		
 		outstream.println();
 		outstream.println("Good:               "+good);
 		outstream.println("Bad:                "+bad);
 		outstream.println("No Barcode:         "+noBarcode);
 	}
-	
+
 	/** Fragments whose R1 barcode suffix passed. */
 	long good=0;
 	/** Fragments with a nonempty R1 suffix containing an invalid character. */
 	long bad=0;
 	/** Fragments with no final colon-delimited R1 suffix. */
 	long noBarcode=0;
-	
 }

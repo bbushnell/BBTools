@@ -5,9 +5,23 @@ echo "
 Written by Brian Bushnell
 Last modified January 21, 2015
 
-Description:  Splits sam reads into 4 output files depending on mapping.
+Description:  Splits SAM records into plus-strand, minus-strand, chimeric,
+              and unmapped output files by flag and reference/strand relationships.
 
 Usage:  splitsam4way.sh <input> <outplus> <outminus> <outchimeric> <outunmapped>
+
+Use the case-insensitive literal path null to suppress only that output file.
+SAM headers are copied to every enabled output as they are encountered.
+
+Routes:
+  unmapped:  unmapped, mate-unmapped, unpaired, or secondary records
+  chimeric:  mapped paired non-secondary records on different references,
+             or with the same observed strands
+  plus/minus: remaining records by first-fragment strand, or mate strand for
+              non-first fragments
+
+Read and bucket counts include records whose selected writer is suppressed.
+Missing SEQ contributes zero stored bases without CIGAR inference.
 
 Please contact Brian Bushnell at bbushnell@lbl.gov if you encounter any problems.
 For documentation and the latest version, visit: https://bbmap.org

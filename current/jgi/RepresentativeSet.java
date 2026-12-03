@@ -26,15 +26,20 @@ import structures.ByteBuilder;
 import tax.TaxFilter;
 
 /**
- * From a 3+ column text file of {node 1, node 2, dist, optionally sizeRatio and others},
- * builds a minimal representative set by retaining nodes such that every original
- * node is within the minimum distance threshold of at least one representative.
- * Singleton nodes are only included if they are represented by a self-edge.
+ * Builds a representative-node set from retained edges in a tab-delimited graph.
+ * Input rows contain required first-node, second-node and score columns, followed
+ * by optional size and base-count pairs for both endpoints; extra columns are
+ * ignored.
+ *
  * @author Brian Bushnell
  * @date October 26, 2017
  */
-public class RepresentativeSet {
+public class RepresentativeSet{
 	
+	/**
+	 * Runs RepresentativeSet from the command line and asks Shared to close the
+	 * status stream after normal completion if preparsing redirected it.
+	 */
 	public static void main(String[] args){
 		Timer t=new Timer();
 		RepresentativeSet x=new RepresentativeSet(args);
@@ -45,6 +50,12 @@ public class RepresentativeSet {
 		Shared.closeStream(x.outstream);
 	}
 	
+	/**
+	 * Parses RepresentativeSet, shared Parser and TaxFilter arguments, then binds
+	 * input and output formats.  RepresentativeSet filename arguments split on only
+	 * the first equals sign; TaxFilter receives the original argument array after a
+	 * taxonomy option is detected.
+	 */
 	public RepresentativeSet(String[] args){
 		
 		{//Preparse block for help, config files, and outstream
@@ -60,7 +71,7 @@ public class RepresentativeSet {
 		Parser parser=new Parser();
 		for(int i=0; i<args.length; i++){
 			String arg=args[i];
-			String[] split=arg.split("=");
+			String[] split=Parse.splitOnFirst(arg, '=');
 			String a=split[0].toLowerCase();
 			String b=split.length>1 ? split[1] : null;
 
@@ -73,20 +84,15 @@ public class RepresentativeSet {
 				threshold=Float.parseFloat(b);
 			}else if(a.equals("ratio") || a.equals("minratio") || a.equals("sizeratio") || a.equals("sr")){
 				minRatio=Float.parseFloat(b);
-			}
-			
-			else if(a.equals("maxsize")){
+			}else if(a.equals("maxsize")){
 				maxSize=Parse.parseKMG(b);
 			}else if(a.equals("minsize")){
 				minSize=Parse.parseKMG(b);
-			}
-			else if(a.equals("maxbases") || a.equals("maxbp")){
+			}else if(a.equals("maxbases") || a.equals("maxbp")){
 				maxBases=Parse.parseKMG(b);
 			}else if(a.equals("minbases") || a.equals("minbp")){
 				minBases=Parse.parseKMG(b);
-			}
-			
-			else if(a.equals("invertratio") || a.equals("ir")){
+			}else if(a.equals("invertratio") || a.equals("ir")){
 				invertRatio=Parse.parseBoolean(b);
 			}else if(a.equals("printsize")){
 				printSize=Parse.parseBoolean(b);
@@ -94,13 +100,7 @@ public class RepresentativeSet {
 				printClusters=Parse.parseBoolean(b);
 			}else if(a.equals("printheader") || a.equals("header")){
 				printHeader=Parse.parseBoolean(b);
-			}
-			
-//			else if(a.equals("taxfilter")){
-//				foo=Parse.parseBoolean(b);
-//			}
-			
-			else if(a.equals("verbose")){
+			}else if(a.equals("verbose")){
 				verbose=Parse.parseBoolean(b);
 				ByteFile1.verbose=verbose;
 				ByteFile2.verbose=verbose;
@@ -115,7 +115,6 @@ public class RepresentativeSet {
 			}else{
 				outstream.println("Unknown parameter "+args[i]);
 				assert(false) : "Unknown parameter "+args[i];
-				//				throw new RuntimeException("Unknown parameter "+args[i]);
 			}
 		}
 		
@@ -154,6 +153,14 @@ public class RepresentativeSet {
 		}
 	}
 	
+	/**
+	 * Loads nodes from retained first endpoints, marks edge-free singleton nodes as
+	 * representatives before sorting, orders remaining nodes by score and size
+	 * weighting, then greedily selects nonsingletons whose outgoing targets are
+	 * absent from the ids selected earlier in that nonsingleton pass.  Selected
+	 * nodes are written to the primary output and rejected nonsingletons to the
+	 * invalid output when those streams are configured.
+	 */
 	void process(Timer t){
 		
 		HashMap<Long, Node> map=load();
@@ -278,6 +285,13 @@ public class RepresentativeSet {
 		if(bswInvalid!=null){errorState|=bswInvalid.poisonAndWait();}
 	}
 	
+	/**
+	 * Reads graph data rows, applies explicit size/base gates to the first endpoint,
+	 * applies optional TaxFilter checks to both endpoint ids, then retains edges
+	 * meeting score and ratio thresholds.  Each source node stores size/base
+	 * metadata from its first retained row; ignored totals count the first explicit
+	 * size/base-gate rejection for each distinct source id.
+	 */
 	private HashMap<Long, Node> load(){
 		ByteFile bf=ByteFile.makeByteFile(ffin1);
 		
@@ -327,6 +341,11 @@ public class RepresentativeSet {
 		return map;
 	}
 	
+	/**
+	 * Prints elapsed time and aggregate counters, deriving invalid node, size and
+	 * base totals from retained-node totals minus selected-node totals while
+	 * reporting ignored source ids separately.
+	 */
 	private void printResults(Timer t){
 		t.stop();
 
@@ -368,11 +387,10 @@ public class RepresentativeSet {
 	
 	/*--------------------------------------------------------------*/
 	
-	/*--------------------------------------------------------------*/
-	
-	
-	private class Node implements Comparable<Node> {
+	/** State for a first-column graph node used by greedy representative ordering and selection. */
+	private class Node implements Comparable<Node>{
 		
+		/** Records first-retained metadata, clamping size for weighting/reporting and bases for reporting. */
 		Node(long id_, long size_, long bases_){
 			id=id_;
 			size=Tools.max(2, size_);
@@ -380,14 +398,16 @@ public class RepresentativeSet {
 //			assert(bases>2) : bases+", "+size;
 		}
 		
+		/** Adds a retained outgoing edge and its threshold-adjusted score contribution. */
 		void add(Edge e){
 			if(edges==null){edges=new ArrayList<Edge>();}
 			edges.add(e);
 			sum+=e.dist-threshold+0.000001;
 		}
 		
+		/** Sorts by accumulated score with a multiplicative size weighting. */
 		@Override
-		public int compareTo(Node b) {
+		public int compareTo(Node b){
 			double ca=sum+0.25*sum*Math.log(size);
 			double cb=b.sum+0.25*b.sum*Math.log(b.size);
 			if(ca>cb){return 1;}
@@ -398,6 +418,7 @@ public class RepresentativeSet {
 //			return -1;
 		}
 		
+		/** Returns a diagnostic representation of this node and its outgoing edges. */
 		@Override
 		public String toString(){
 			StringBuilder sb=new StringBuilder();
@@ -407,32 +428,43 @@ public class RepresentativeSet {
 			sb.append(", edges: {");
 			char c=0;
 			for(Edge e : edges){
-				if(c>0){sb.append(c);sb.append(' ');}
-				else{c=',';}
+				if(c>0){sb.append(c);sb.append(' ');}else{c=',';}
 				sb.append(e);
 			}
 			sb.append('}').append('\n');
 			return sb.toString();
 		}
 		
+		/** Node id from the first input column. */
 		final long id;
+		/** Clamped unique-kmer size from the first retained row, used for ordering and reporting. */
 		final long size;
+		/** Clamped total-base count from the first retained row, used for reporting. */
 		final long bases;
+		/** Outgoing retained edges from this node. */
 		ArrayList<Edge> edges;
+		/** True once this node has been selected as a representative. */
 		boolean used=false;
+		/** Sum of threshold-adjusted outgoing edge contributions. */
 		double sum;
 		
 	}
 	
-	private class Edge {
+	/** Parsed TSV row for one directed relationship from node {@code a} to node {@code b}. */
+	private class Edge{
 		
+		/**
+		 * Parses required endpoint and score columns, then optional size columns 4-5
+		 * and base columns 6-7.  Each optional pair defaults to 1 and stops at the
+		 * first malformed value, preserving a successful A parse if B fails.
+		 */
 		Edge(byte[] line){
 			String[] split=new String(line).split("\t+");
-			try {
+			try{
 				a=Long.parseLong(split[0]);
 				b=Long.parseLong(split[1]);
 				dist=Float.parseFloat(split[2]);
-			} catch (NumberFormatException e) {
+			}catch(NumberFormatException e){
 				System.err.println(new String(line)+"\n"+Arrays.toString(split));
 				e.printStackTrace();
 				KillSwitch.kill();
@@ -440,25 +472,26 @@ public class RepresentativeSet {
 			}
 			long sizeA_=1, sizeB_=1;
 			if(split.length>4){
-				try {
+				try{
 					sizeA_=Long.parseLong(split[3]);
 					sizeB_=Long.parseLong(split[4]);
-				} catch (NumberFormatException e) {}
+				}catch(NumberFormatException e){}
 			}
 			sizeA=sizeA_;
 			sizeB=sizeB_;
 			long basesA_=1, basesB_=1;
 			if(split.length>6){
-				try {
+				try{
 					basesA_=Long.parseLong(split[5]);
 					basesB_=Long.parseLong(split[6]);
-				} catch (NumberFormatException e) {}
+				}catch(NumberFormatException e){}
 			}
 			basesA=basesA_;
 			basesB=basesB_;
 //			assert(basesA>2) : new String(line);
 		}
 		
+		/** Direct constructor for callers that already have parsed edge fields. */
 		Edge(long a_, long b_, double dist_, long sizeA_, long sizeB_, long basesA_, long basesB_){
 			a=a_;
 			b=b_;
@@ -469,11 +502,13 @@ public class RepresentativeSet {
 			basesB=basesB_;
 		}
 		
+		/** Returns the size ratio after flooring each operand to 1, optionally inverted when above 1. */
 		double ratio(){
 			double ratio=Tools.max(1, sizeA)/(float)Tools.max(1, sizeB);
 			return (invertRatio && ratio>1 ? 1/ratio : ratio);
 		}
 		
+		/** Returns a diagnostic representation of this edge's endpoints and score. */
 		@Override
 		public String toString(){
 			ByteBuilder sb=new ByteBuilder();
@@ -481,68 +516,107 @@ public class RepresentativeSet {
 			return sb.toString();
 		}
 		
+		/** First-column node id. */
 		final long a;
+		/** Second-column node id. */
 		final long b;
+		/** Edge score compared with the threshold and accumulated into {@link Node#sum}. */
 		final double dist;
+		/** Optional unique-kmer size for {@link #a}, used by raw size gates and floored ratio filtering. */
 		final long sizeA;
+		/** Optional unique-kmer size for {@link #b}, used by floored ratio filtering. */
 		final long sizeB;
+		/** Optional total-base count for {@link #a}, used by base gates before retention. */
 		final long basesA;
+		/** Optional total-base count for {@link #b}. */
 		final long basesB;
 		
 	}
 	
 	/*--------------------------------------------------------------*/
 	
+	/** Input and output file names supplied by the command line. */
 	private String in1=null;
 	private String out1=null;
 	private String outInvalid=null;
 	
 	/*--------------------------------------------------------------*/
 
+	/** Distinct first-column ids that created nodes from retained rows. */
 	private long nodesProcessed=0;
+	/** Selected representatives, including edge-free singletons. */
 	private long nodesValid=0;
+	/** Sum of stored sizes for selected representatives. */
 	private long sizeValid=0;
+	/** Sum of stored base counts for selected representatives. */
 	private long basesValid=0;
 	
+	/** Data rows counted after an optional header. */
 	private long linesProcessed=0;
+	/** Bytes in counted data rows, excluding line terminators. */
 	private long bytesProcessed=0;
+	/** Sum of stored sizes for nodes that passed load() and were visited by process(). */
 	private long sizeProcessed=0;
+	/** Sum of stored base counts for nodes that passed load() and were visited by process(). */
 	private long basesProcessed=0;
 	
+	/** Distinct first-column ids whose first explicit size/base rejection was counted. */
 	private long nodesIgnored=0;
+	/** Sum of rejected first-endpoint sizes from counted ignored source ids. */
 	private long sizeIgnored=0;
+	/** Sum of rejected first-endpoint base counts from counted ignored source ids. */
 	private long basesIgnored=0;
 	
+	/** Positive data-row limit; nonpositive values leave loading unlimited. */
 	private long maxLines=Long.MAX_VALUE;
 	
+	/** Minimum edge score to retain an edge and baseline for representative weighting. */
 	private double threshold=0;
+	/** Minimum floored-operand size ratio required to retain an edge. */
 	private double minRatio=0;
 	
+	/** Maximum raw first-endpoint size; nonpositive means unlimited. */
 	private long maxSize=-1;
+	/** Minimum raw first-endpoint size. */
 	private long minSize=0;
 
+	/** Maximum raw first-endpoint base count; nonpositive means unlimited. */
 	private long maxBases=-1;
+	/** Minimum raw first-endpoint base count. */
 	private long minBases=0;
 	
+	/** Invert floored-operand size ratios above 1 during ratio filtering. */
 	boolean invertRatio=false;
+	/** Print the size column on both representative and non-representative outputs. */
 	boolean printSize=true;
+	/** Print output header lines. */
 	boolean printHeader=true;
+	/** Print outgoing retained-edge counts and endpoints. */
 	boolean printClusters=true;
 	
+	/** Optional taxonomy filter checked against both endpoint ids before edge retention. */
 	private TaxFilter filter;
 	
 	/*--------------------------------------------------------------*/
 	
+	/** Bound input format. */
 	private final FileFormat ffin1;
+	/** Bound representative output format, or null when primary output is disabled. */
 	private final FileFormat ffout1;
+	/** Bound non-representative output format, or null when disabled. */
 	private final FileFormat ffoutInvalid;
 	
 	/*--------------------------------------------------------------*/
 	
+	/** Status stream, redirected by PreParser when requested. */
 	private PrintStream outstream=System.err;
+	/** Global verbose flag shared with supporting readers and writers. */
 	public static boolean verbose=false;
+	/** True after any input or output stream reports an accumulated error. */
 	public boolean errorState=false;
+	/** Allow overwriting output files. */
 	private boolean overwrite=true;
+	/** Append to output files instead of replacing them. */
 	private boolean append=false;
 	
 }

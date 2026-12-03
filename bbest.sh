@@ -5,21 +5,30 @@ echo "
 Written by Brian Bushnell
 Last modified November 13, 2025
 
-Description:  Calculates EST (expressed sequence tags) capture by an assembly from a sam file.
-Designed to use BBMap output generated with these flags:
+Description:  Summarizes how completely ESTs (expressed sequence tags) align to reference scaffolds.
+Existing SAM/BAM input is consumed directly.  FASTA/FASTQ input is first mapped
+to a temporary SAM file with BBMap and these flags:
 k=13 maxindel=100000 customtag ordered nodisk
 
-Usage:          bbest.sh in=<sam file> out=<stats file>
+Usage:          bbest.sh in=<input file> out=<stats file>
 
 Parameters:
-in=<file>       Specify a sam file (or stdin) containing mapped ests.
-                If a fastq file is specified it will be mapped to a temporary
-                sam file using BBMap, then deleted.
+in=<file>       Specify a SAM/BAM file or stdin containing EST alignments.
+                FASTA/FASTQ input is mapped with BBMap, then temporary output
+                deletion is attempted after processing.
 out=<file>      Specify the output stats file (default is stdout).
-ref=<file>      Specify the reference file (optional).
-est=<file>      Specify the est fasta file (optional).
-fraction=0.98   Min fraction of bases mapped to ref to be 
-                considered 'all mapped'.
+ref=<file>      Reference file for FASTA/FASTQ mapping; report metadata for
+                SAM/BAM input.
+est=<file>      Report metadata only.
+fraction=0.98   Minimum matching-base fraction of the group query length
+                for the 'all' bucket.
+ow=t            Set overwrite mode.
+append=f        Parsed (alias app), but not applied to the main report writer.
+
+Output counts contiguous groups of non-secondary SAM records.  Names ending
+with '_part_' followed by 1-5 digits and a nonempty prefix are grouped
+under that prefix.
+Leading @SQ header lines provide n_ref_scaffolds and n_ref_bases.
 
 Please contact Brian Bushnell at bbushnell@lbl.gov if you encounter any problems.
 For documentation and the latest version, visit: https://bbmap.org

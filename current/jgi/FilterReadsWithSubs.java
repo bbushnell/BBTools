@@ -32,34 +32,33 @@ public class FilterReadsWithSubs{
 	 * @param args Command-line arguments for input/output and filter settings */
 	public static void main(String[] args){
 		Timer t=new Timer();
-		
+
 		FilterReadsWithSubs x=new FilterReadsWithSubs(args);
-		
+
 		x.process(t);
-		
+
 		Shared.closeStream(x.outstream);
 	}
-	
+
 	/**
 	 * Parses command-line arguments, configures substitution/quality/clipping thresholds,
 	 * and initializes SAM input/output file formats for filtering.
 	 * @param args Command-line arguments for filter configuration and I/O
 	 */
 	public FilterReadsWithSubs(String[] args){
-		
 		{//Preparse block for help, config files, and outstream
 			PreParser pp=new PreParser(args, getClass(), false);
 			args=pp.args;
 			outstream=pp.outstream;
 		}
-		
+
 		SamLine.SET_FROM_OK=true;
 		minq=0;
 		maxq=99;
 		minSubs=1;
 		countIndels=true;
 		keepPerfect=false;
-		
+
 		Parser parser=new Parser();
 		for(int i=0; i<args.length; i++){
 			String arg=args[i];
@@ -92,19 +91,19 @@ public class FilterReadsWithSubs{
 				assert(false) : "Unknown parameter "+args[i];
 			}
 		}
-		
+
 		{//Process parser fields
 			Parser.processQuality();
-			
+
 			maxReads=parser.maxReads;
 			in1=parser.in1;
 			out1=parser.out1;
 		}
-		
+
 		ffout1=FileFormat.testOutput(out1, FileFormat.SAM, null, true, true, false, false);
 		ffin1=FileFormat.testInput(in1, FileFormat.SAM, null, true, true);
 	}
-	
+
 	/**
 	 * Streams root reads, applies filtering to each list root, writes retained
 	 * roots, and reports throughput statistics counted with pairCount() and
@@ -113,7 +112,6 @@ public class FilterReadsWithSubs{
 	 * @param t Timer for tracking execution
 	 */
 	void process(Timer t){
-		
 		final ConcurrentReadInputStream cris;
 		{
 			cris=ConcurrentReadInputStream.getReadInputStream(maxReads, true, ffin1, null);
@@ -124,42 +122,39 @@ public class FilterReadsWithSubs{
 		final ConcurrentReadOutputStream ros;
 		if(out1!=null){
 			final int buff=4;
-			
-			if(cris.paired() && (in1==null || !in1.contains(".sam"))){
-				outstream.println("Writing interleaved.");
-			}
+
+			if(cris.paired() && (in1==null || !in1.contains(".sam"))){outstream.println("Writing interleaved.");}
 
 			assert(!out1.equalsIgnoreCase(in1) && !out1.equalsIgnoreCase(in1)) : "Input file and output file have same name.";
-			
+
 			ros=ConcurrentReadOutputStream.getStream(ffout1, null, buff, null, ffout1.samOrBam());
 			ros.start();
 		}else{ros=null;}
-		
+
 		{
-			
 			ListNum<Read> ln=cris.nextList();
 			ArrayList<Read> reads=(ln!=null ? ln.list : null);
-			
+
 			if(reads!=null && !reads.isEmpty()){
 				Read r=reads.get(0);
 				assert((ffin1==null || ffin1.samOrBam()) || (r.mate!=null)==cris.paired());
 			}
-			
+
 			while(ln!=null && reads!=null && reads.size()>0){//ln!=null prevents a compiler potential null access warning
 				if(verbose){outstream.println("Fetched "+reads.size()+" reads.");}
-				
+
 				for(int idx=0; idx<reads.size(); idx++){
 					final Read r1=reads.get(idx);
 					readsProcessed+=r1.pairCount();
 					basesProcessed+=r1.pairLength();
-					
+
 					boolean keep=processRead(r1);
 					if(keep){
 						readsOut+=r1.pairCount();
 						basesOut+=r1.pairLength();
 					}else{reads.set(idx, null);}
 				}
-				
+
 				if(ros!=null){ros.add(reads, ln.id);}
 
 				cris.returnList(ln);
@@ -167,22 +162,18 @@ public class FilterReadsWithSubs{
 				ln=cris.nextList();
 				reads=(ln!=null ? ln.list : null);
 			}
-			if(ln!=null){
-				cris.returnList(ln.id, ln.list==null || ln.list.isEmpty());
-			}
+			if(ln!=null){cris.returnList(ln.id, ln.list==null || ln.list.isEmpty());}
 		}
 		boolean errorState=ReadWrite.closeStreams(cris, ros);
-		if(errorState){
-			throw new RuntimeException(getClass().getName()+" terminated in an error state; the output may be corrupt.");
-		}
+		if(errorState){throw new RuntimeException(getClass().getName()+" terminated in an error state; the output may be corrupt.");}
 		if(verbose){outstream.println("Finished.");}
-		
+
 		//Report timing and results
 		t.stop();
 		outstream.println(Tools.timeReadsBasesProcessed(t, readsProcessed, basesProcessed, 8));
 		outstream.println(Tools.readsBasesOut(readsProcessed, basesProcessed, readsOut, basesOut, 8, false));
 	}
-	
+
 	/**
 	 * Evaluates a root read against clipping and three alternate retention paths:
 	 * total substitutions at least minSubs with at least one substitution in the
@@ -197,12 +188,11 @@ public class FilterReadsWithSubs{
 		final byte[] quals=r1.quality, bases=r1.bases;
 		final byte[] match=(r1.match==null ? null : !r1.shortmatch() ? r1.match : Read.toLongMatchString(r1.match));
 		if(match==null || quals==null || bases==null){return false;}
-		
+
 		int subs=0, passingSubs=0;
 		int indels=0;
 		int clips=0;
 		for(int qpos=0, mpos=0; mpos<match.length; mpos++){
-			
 			final byte m=match[mpos];
 			final byte mprev=match[Tools.max(mpos-1, 0)];
 			final byte mnext=match[Tools.min(mpos+1, match.length-1)];
@@ -210,19 +200,17 @@ public class FilterReadsWithSubs{
 				// Terminal deletions consume no query base after the read is exhausted.
 				continue;
 			}
-			
+
 			final byte q=quals[qpos];
 			final byte b=bases[qpos];
-			
+
 			if(m=='S'){
 				subs++;
 				if(q>=minq && q<=maxq){passingSubs++;}
 			}else if(m=='I'){
 				indels++;
 			}else if(m=='m'){
-				if(mprev=='D' || mnext=='D'){
-					indels++;
-				}
+				if(mprev=='D' || mnext=='D'){indels++;}
 			}else if(m=='D'){
 				//do nothing
 			}else if(m=='N'){
@@ -233,7 +221,7 @@ public class FilterReadsWithSubs{
 				throw new RuntimeException("Bad symbol m='"+((char)m)+"'\n"+new String(match)+"\n"+new String(bases)+"\n");
 			}
 			if(clips>maxClips){return false;}
-			
+
 			if(m!='D'){qpos++;}
 		}
 		if(clips>maxClips || clips<minClips){return false;}
@@ -244,17 +232,17 @@ public class FilterReadsWithSubs{
 		if(countIndels && indels>0){return true;}
 		return keepPerfect && subs==0 && indels==0;
 	}
-	
+
 	/*--------------------------------------------------------------*/
 	/*----------------           I/O Fields         ----------------*/
 	/*--------------------------------------------------------------*/
-	
+
 	private String in1=null;
 	private String out1=null;
-	
+
 	private final FileFormat ffin1;
 	private final FileFormat ffout1;
-	
+
 	/*--------------------------------------------------------------*/
 	/*----------------       Tracking Fields        ----------------*/
 	/*--------------------------------------------------------------*/
@@ -278,12 +266,11 @@ public class FilterReadsWithSubs{
 	public boolean countIndels;
 	/** Whether reads with no substitutions or counted indels can be retained */
 	public boolean keepPerfect;
-	
+
 	/*--------------------------------------------------------------*/
 	/*----------------       Output Fields          ----------------*/
 	/*--------------------------------------------------------------*/
-	
+
 	private java.io.PrintStream outstream=System.err;
 	public static boolean verbose=false;
-	
 }

@@ -133,8 +133,8 @@ public class MakeLengthHistogram{
 	 * MULT and nonnegative, representable allocation/rounding arithmetic. This method
 	 * does not perform main's bases-to-bin conversion and does not reset static counters.
 	 * <p>Returns spent batches, requests input closure and joins the output writer. Throws
-	 * when writer finalization reports an error. The retained input-close result is still
-	 * ignored, and no cleanup-on-exception or complete-output guarantee is made.
+	 * when input closure or writer finalization reports an error. No
+	 * cleanup-on-exception or complete-output guarantee is made.
 	 * <p>Rows contain label, read count/percent/upper-tail count/percent, then actual
 	 * base count/percent/upper-tail bases/percent. Upper tails include the current bin.
 	 * Percentages have three decimal places; average and population deviation have one.
@@ -214,8 +214,9 @@ public class MakeLengthHistogram{
 			if(verbose){outstream.println("Finished reading");}
 			cris.returnList(ln);
 			if(verbose){outstream.println("Returned list");}
-			//TODO: Probable bug - Ignoring the native close error can publish a histogram after a failed input read.
-			ReadWrite.closeStream(cris);
+			if(ReadWrite.closeStream(cris)){
+				throw new RuntimeException("MakeLengthHistogram terminated in an error state; the input may be corrupt.");
+			}
 			if(verbose){outstream.println("Closed stream");}
 			outstream.println("Processed "+readsProcessed+" reads.");
 		}

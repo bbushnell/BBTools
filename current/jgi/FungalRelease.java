@@ -25,15 +25,19 @@ import structures.ListNum;
 import tracker.ReadStats;
 
 /**
- * Reformats a fungal assembly for release and creates contig and AGP files.
- * Processes scaffolds by breaking them at gaps, filtering by length, and optionally
- * renaming sequences with standardized identifiers. Generates AGP files for genome
- * assembly metadata and legend files for sequence name mapping.
+ * Reformats a FASTA assembly for fungal release.
+ * <p>
+ * Input bases are uppercased by default, uppercase-N runs of at least
+ * {@code mingapin} are extended to at least {@code mingapout}, and scaffolds
+ * shorter than {@code minlen} after gap extension are discarded.  Retained
+ * scaffolds can be sorted, renamed, and written as scaffold FASTA, split on
+ * uppercase Ns into {@code mincontig}-filtered contigs, and used to generate
+ * optional AGP rows and scaffold-rename legend rows.
  *
  * @author Brian Bushnell
  * @date December 9, 2015
  */
-public class FungalRelease {
+public class FungalRelease{
 
 	/*--------------------------------------------------------------*/
 	/*----------------        Initialization        ----------------*/
@@ -41,9 +45,9 @@ public class FungalRelease {
 
 	/** Program entry point. Creates FungalRelease instance and executes processing.
 	 * @param args Command-line arguments for configuration */
-	public static void main(String[] args) {
-		Timer t = new Timer();
-		FungalRelease x = new FungalRelease(args);
+	public static void main(String[] args){
+		Timer t=new Timer();
+		FungalRelease x=new FungalRelease(args);
 		x.process(t);
 
 		// Close the print stream if it was redirected
@@ -51,82 +55,65 @@ public class FungalRelease {
 	}
 
 	/**
-	 * Constructor that parses command-line arguments and initializes file formats.
-	 * Sets up input/output streams, validates file paths, and configures processing
-	 * parameters including gap thresholds, length filters, and naming options.
+	 * Constructor that parses command-line arguments, validates file paths, and
+	 * prepares file format descriptors. Configures processing parameters including
+	 * gap thresholds, length filters, and naming options.
 	 * @param args Command-line arguments containing file paths and parameters
 	 * @throws RuntimeException If required input files are missing or inaccessible
 	 */
-	public FungalRelease(String[] args) {
-
+	public FungalRelease(String[] args){
 		{// Preparse block for help, config files, and outstream
-			PreParser pp = new PreParser(args, getClass(), false);
-			args = pp.args;
-			outstream = pp.outstream;
+			PreParser pp=new PreParser(args, getClass(), false);
+			args=pp.args;
+			outstream=pp.outstream;
 		}
 
-		FASTQ.FORCE_INTERLEAVED = FASTQ.TEST_INTERLEAVED = false;
-		Shared.FASTA_WRAP = 60;
+		FASTQ.FORCE_INTERLEAVED=FASTQ.TEST_INTERLEAVED=false;
+		Shared.FASTA_WRAP=60;
 
 		// Set shared static variables
 		Shared.capBuffers(4);
-		ReadWrite.USE_PIGZ = ReadWrite.USE_UNPIGZ = true;
+		ReadWrite.USE_PIGZ=ReadWrite.USE_UNPIGZ=true;
 		ReadWrite.setZipThreads(Shared.threads());
 
-		Read.TO_UPPER_CASE = true;
+		Read.TO_UPPER_CASE=true;
 
 		// Create a parser object
-		Parser parser = new Parser();
+		Parser parser=new Parser();
 
 		// Parse each argument
-		for (int i = 0; i < args.length; i++) {
-			String arg = args[i];
+		for(int i=0; i<args.length; i++){
+			String arg=args[i];
 
-			// Break arguments into their constituent parts, in the form of
-			// "a=b"
-			String[] split = arg.split("=");
-			String a = split[0].toLowerCase();
-			String b = split.length > 1 ? split[1] : null;
+			// Split on the first '=' so values such as output paths
+			// may contain '='.
+			String[] split=Parse.splitOnFirst(arg, '=');
+			String a=split[0].toLowerCase();
+			String b=split.length>1 ? split[1] : null;
 
-			if (parser.parse(arg, a, b)) {// Parse standard flags in the parser
-				// do nothing
-			} else if (a.equals("verbose")) {
-				verbose = Parse.parseBoolean(b);
-			} else if (a.equals("mingapin")) {
-				minGapIn = (int) Parse.parseKMG(b);
-			} else if (a.equals("mingap") || a.equals("mingapout")) {
-				minGapOut = (int) Parse.parseKMG(b);
-			} else if (a.equals("minlen") || a.equals("minlength") || a.equals("minscaf")) {
-				minScaf = (int) Parse.parseKMG(b);
-			} else if (a.equals("mincontig")) {
-				minContig = (int) Parse.parseKMG(b);
-			} else if (a.equals("outc") || a.equals("contigs")) {
-				outC = b;
-			} else if (a.equals("qfoutc")) {
-				qfoutC = b;
-			} else if (a.equals("sortcontigs")) {
-				sortContigs = Parse.parseBoolean(b);
-			} else if (a.equals("sortcscaffolds")) {
-				sortScaffolds = Parse.parseBoolean(b);
-			} else if (a.equals("baniupac")) {
-				banIupac = Parse.parseBoolean(b);
-			} else if (a.equals("agp")) {
-				agpFile = b;
-			} else if (a.equals("legend")) {
-				legendFile = b;
-			} else if (a.equals("scafnum")) {
-				scafNum = Parse.parseKMG(b);
-			} else if (a.equals("renamescaffolds") || a.equals("rename")) {
-				renameScaffolds = Parse.parseBoolean(b);
-			} else if (a.equals("contignum")) {
-				contigNum = Parse.parseKMG(b);
-			} else if (a.equals("renamecontigs")) {
-				renameContigs = Parse.parseBoolean(b);
-			} else if (a.equals("parse_flag_goes_here")) {
+			if(parser.parse(arg, a, b)){
+				// Standard parser flag.
+			}else if(a.equals("verbose")){verbose=Parse.parseBoolean(b);
+			}else if(a.equals("mingapin")){minGapIn=(int)Parse.parseKMG(b);
+			}else if(a.equals("mingap") || a.equals("mingapout")){minGapOut=(int)Parse.parseKMG(b);
+			}else if(a.equals("minlen") || a.equals("minlength") || a.equals("minscaf")){minScaf=(int)Parse.parseKMG(b);
+			}else if(a.equals("mincontig")){minContig=(int)Parse.parseKMG(b);
+			}else if(a.equals("outc") || a.equals("contigs")){outC=b;
+			}else if(a.equals("qfoutc")){qfoutC=b;
+			}else if(a.equals("sortcontigs")){sortContigs=Parse.parseBoolean(b);
+			}else if(a.equals("sortcscaffolds")){sortScaffolds=Parse.parseBoolean(b);
+			}else if(a.equals("baniupac")){banIupac=Parse.parseBoolean(b);
+			}else if(a.equals("agp")){agpFile=b;
+			}else if(a.equals("legend")){legendFile=b;
+			}else if(a.equals("scafnum")){scafNum=Parse.parseKMG(b);
+			}else if(a.equals("renamescaffolds") || a.equals("rename")){renameScaffolds=Parse.parseBoolean(b);
+			}else if(a.equals("contignum")){contigNum=Parse.parseKMG(b);
+			}else if(a.equals("renamecontigs")){renameContigs=Parse.parseBoolean(b);
+			}else if(a.equals("parse_flag_goes_here")){
 				// Set a variable here
-			} else {
-				outstream.println("Unknown parameter " + args[i]);
-				assert (false) : "Unknown parameter " + args[i];
+			}else{
+				outstream.println("Unknown parameter "+args[i]);
+				assert(false) : "Unknown parameter "+args[i];
 				// throw new RuntimeException("Unknown parameter "+args[i]);
 			}
 		}
@@ -134,57 +121,49 @@ public class FungalRelease {
 		{// Process parser fields
 			Parser.processQuality();
 
-			maxReads = parser.maxReads;
+			maxReads=parser.maxReads;
 
-			overwrite = ReadStats.overwrite = parser.overwrite;
-			append = ReadStats.append = parser.append;
+			overwrite=ReadStats.overwrite=parser.overwrite;
+			append=ReadStats.append=parser.append;
 
-			in1 = parser.in1;
-			qfin1 = parser.qfin1;
+			in1=parser.in1;
+			qfin1=parser.qfin1;
 
-			out1 = parser.out1;
-			qfout1 = parser.qfout1;
+			out1=parser.out1;
+			qfout1=parser.qfout1;
 
-			extin = parser.extin;
-			extout = parser.extout;
+			extin=parser.extin;
+			extout=parser.extout;
 		}
 
-		assert (FastaReadInputStream.settingsOK());
+		assert(FastaReadInputStream.settingsOK());
 
 		// Ensure there is an input file
-		if (in1 == null) {
-			throw new RuntimeException("Error - at least one input file is required.");
-		}
+		if(in1==null){throw new RuntimeException("Error - at least one input file is required.");}
 
 		// Adjust the number of threads for input file reading
-		if (!ByteFile.FORCE_MODE_BF1 && !ByteFile.FORCE_MODE_BF2 && Shared.threads() > 2) {
-			ByteFile.FORCE_MODE_BF2 = true;
-		}
+		if(!ByteFile.FORCE_MODE_BF1 && !ByteFile.FORCE_MODE_BF2 && Shared.threads()>2){ByteFile.FORCE_MODE_BF2=true;}
 
 		// Ensure output files can be written
-		if (!Tools.testOutputFiles(overwrite, append, false, out1, outC)) {
-			outstream.println((out1 == null) + ", " + out1);
-			throw new RuntimeException("\n\noverwrite=" + overwrite + "; Can't write to output files " + out1 + "\n");
+		if(!Tools.testOutputFiles(overwrite, append, false, out1, outC)){
+			outstream.println((out1==null)+", "+out1);
+			throw new RuntimeException("\n\noverwrite="+overwrite+"; Can't write to output files "+out1+"\n");
 		}
 
 		// Ensure input files can be read
-		if (!Tools.testInputFiles(false, true, in1)) {
-			throw new RuntimeException("\nCan't read some input files.\n");  
-		}
+		if(!Tools.testInputFiles(false, true, in1)){throw new RuntimeException("\nCan't read some input files.\n");}
 
 		// Ensure that no file was specified multiple times
-		if (!Tools.testForDuplicateFiles(true, in1, out1, outC)) {
-			throw new RuntimeException("\nSome file names were specified multiple times.\n");
-		}
+		if(!Tools.testForDuplicateFiles(true, in1, out1, outC)){throw new RuntimeException("\nSome file names were specified multiple times.\n");}
 
-		// Create output FileFormat objects
-		ffout1 = FileFormat.testOutput(out1, FileFormat.FASTA, extout, true, overwrite, append, false);
+		// Create scaffold output FileFormat object
+		ffout1=FileFormat.testOutput(out1, FileFormat.FASTA, extout, true, overwrite, append, false);
 
-		// Create output FileFormat objects
-		ffoutC = FileFormat.testOutput(outC, FileFormat.FASTA, extout, true, overwrite, append, false);
+		// Create contig output FileFormat object
+		ffoutC=FileFormat.testOutput(outC, FileFormat.FASTA, extout, true, overwrite, append, false);
 
-		// Create input FileFormat objects
-		ffin1 = FileFormat.testInput(in1, FileFormat.FASTA, extin, true, true);
+		// Create input FileFormat object
+		ffin1=FileFormat.testInput(in1, FileFormat.FASTA, extin, true, true);
 	}
 
 	/*--------------------------------------------------------------*/
@@ -198,189 +177,160 @@ public class FungalRelease {
 	 * @param t Timer for tracking execution performance
 	 * @throws RuntimeException If processing encounters errors or output is corrupted
 	 */
-	void process(Timer t) {
-
+	void process(Timer t){
 		// Create a read input stream
 		final ConcurrentReadInputStream cris;
 		{
-			cris = ConcurrentReadInputStream.getReadInputStream(maxReads, true, ffin1, null, qfin1, null);
+			cris=ConcurrentReadInputStream.getReadInputStream(maxReads, true, ffin1, null, qfin1, null);
 			cris.start(); // Start the stream
-			if (verbose) {
-				outstream.println("Started cris");
-			}
+			if(verbose){outstream.println("Started cris");}
 		}
 
 		// Optionally create a read output stream
 		final ConcurrentReadOutputStream ros, rosc;
-		final int buff = 4;
-		if (ffout1 != null) {
-			ros = ConcurrentReadOutputStream.getStream(ffout1, null, qfout1, null, buff, null, false);
+		final int buff=4;
+		if(ffout1!=null){
+			ros=ConcurrentReadOutputStream.getStream(ffout1, null, qfout1, null, buff, null, false);
 			ros.start(); // Start the stream
-		} else {
-			ros = null;
-		}
-		if (ffoutC != null) {
-			rosc = ConcurrentReadOutputStream.getStream(ffoutC, null, qfoutC, null, 4, null, false);
+		}else{ros=null;}
+		if(ffoutC!=null){
+			rosc=ConcurrentReadOutputStream.getStream(ffoutC, null, qfoutC, null, 4, null, false);
 			rosc.start(); // Start the stream
-		} else {
-			rosc = null;
-		}
+		}else{rosc=null;}
 
 		// Reset counters
-		readsProcessed = 0;
-		basesProcessed = 0;
-		readsOut = 0;
-		basesOut = 0;
+		readsProcessed=0;
+		basesProcessed=0;
+		readsOut=0;
+		basesOut=0;
 
 		// Process the read stream
 		processInner(cris, ros, rosc);
 
-		if (verbose) {
-			outstream.println("Finished; closing streams.");
-		}
+		if(verbose){outstream.println("Finished; closing streams.");}
 
 		// Write anything that was accumulated by ReadStats
-		errorState |= ReadStats.writeAll();
+		errorState|=ReadStats.writeAll();
 		// Close the read streams
-		errorState |= ReadWrite.closeStreams(cris, ros, rosc);
+		errorState|=ReadWrite.closeStreams(cris, ros, rosc);
 
 		// Report timing and results
 		t.stop();
 		outstream.println(Tools.timeReadsBasesProcessed(t, readsProcessed, basesProcessed, 8));
 		MetadataWriter.write(null, readsProcessed, basesProcessed, readsOut, basesOut, false);
-		
-		// Throw an exception of there was an error in a thread
-		if (errorState) {
-			throw new RuntimeException(
-					getClass().getName() + " terminated in an error state; the output may be corrupt.");
-		}
+
+		// Throw an exception if there was an error in a thread
+		if(errorState){throw new RuntimeException(getClass().getName()+" terminated in an error state; the output may be corrupt.");}
 	}
 
 	/**
-	 * Core processing logic that handles scaffolds and generates contigs.
-	 * Reads all scaffolds, optionally sorts and renames them, creates legend mapping,
-	 * breaks scaffolds at gaps to generate contigs, and writes AGP metadata.
+	 * Loads retained scaffolds, optionally queues scaffold output, and optionally
+	 * derives contig and AGP side products from those scaffold objects.
+	 * <p>
+	 * When scaffold output is active, {@code sortScaffolds} is applied before
+	 * {@code renameScaffolds}; requested legend rows are emitted only inside those scaffold
+	 * renames, and {@code ros.add} queues the final scaffold list.  Contig and AGP
+	 * generation then iterate the same list.  {@link Read#breakAtGaps(boolean, int)}
+	 * records AGP rows before optional contig sorting or renaming, including rows
+	 * for pieces excluded from emitted contig FASTA by {@code minContig}.
 	 * @param cris Input stream for reading scaffold sequences
 	 * @param ros Output stream for processed scaffolds (may be null)
 	 * @param rosc Output stream for generated contigs (may be null)
 	 */
 	void processInner(final ConcurrentReadInputStream cris, final ConcurrentReadOutputStream ros,
-			final ConcurrentReadOutputStream rosc) {
+			final ConcurrentReadOutputStream rosc){
+		ArrayList<Read> scaffolds=getReads(cris);
 
-		ArrayList<Read> scaffolds = getReads(cris);
+		final boolean makeLegend=(legendFile!=null);
+		ByteStreamWriter bswLegend=(makeLegend ? new ByteStreamWriter(legendFile, overwrite, append, false) : null);
+		if(bswLegend!=null){bswLegend.start();}
 
-		final boolean makeLegend = (legendFile != null);
-		ByteStreamWriter bswLegend = (makeLegend ? new ByteStreamWriter(legendFile, overwrite, append, false) : null);
-		if (bswLegend != null) {
-			bswLegend.start();
-		}
-		
-		if (ros != null) {
-			if (sortScaffolds) {
-				Shared.sort(scaffolds, ReadLengthComparator.comparator);
-			}
-			if (renameScaffolds) {
-				for (Read r : scaffolds) {
-					String old = r.id;
-					r.id = "scaffold_" + scafNum;
-					if (bswLegend != null) {
-						bswLegend.println(old + "\t" + r.id);
-					}
+		if(ros!=null){
+			if(sortScaffolds){Shared.sort(scaffolds, ReadLengthComparator.comparator);}
+			if(renameScaffolds){
+				for(Read r : scaffolds){
+					String old=r.id;
+					r.id="scaffold_"+scafNum;
+					if(bswLegend!=null){bswLegend.println(old+"\t"+r.id);}
 					scafNum++;
 				}
 			}
 			ros.add(scaffolds, 0);
 		}
-		if (bswLegend != null) {
-			bswLegend.poisonAndWait();
-		}
+		if(bswLegend!=null){bswLegend.poisonAndWait();}
 
-		final boolean makeAgp = (agpFile != null);
-		ByteStreamWriter bswAgp = (makeAgp ? new ByteStreamWriter(agpFile, overwrite, append, false) : null);
-		if (bswAgp != null) {
-			bswAgp.start();
-		}
+		final boolean makeAgp=(agpFile!=null);
+		ByteStreamWriter bswAgp=(makeAgp ? new ByteStreamWriter(agpFile, overwrite, append, false) : null);
+		if(bswAgp!=null){bswAgp.start();}
 
-		if (rosc != null || makeAgp) {// Process contigs
-			ArrayList<Read> contigs = new ArrayList<Read>();
-			for (Read r : scaffolds) {
-				ArrayList<Read> temp = r.breakAtGaps(makeAgp, minContig);
-				if (bswAgp != null) {
-					bswAgp.print((byte[]) r.obj);
+		if(rosc!=null || makeAgp){// Process contigs
+			ArrayList<Read> contigs=new ArrayList<Read>();
+			for(Read r : scaffolds){
+				ArrayList<Read> temp=r.breakAtGaps(makeAgp, minContig);
+				if(bswAgp!=null){
+					bswAgp.print((byte[])r.obj);
 					r.obj=null;
 				}
 				contigs.addAll(temp);
 			}
-			if (sortContigs) {
-				Shared.sort(contigs, ReadLengthComparator.comparator);
-			}
-			if (renameContigs) {
-				for (Read r : contigs) {
-					r.id = "contig_" + contigNum;
+			if(sortContigs){Shared.sort(contigs, ReadLengthComparator.comparator);}
+			if(renameContigs){
+				for(Read r : contigs){
+					r.id="contig_"+contigNum;
 					contigNum++;
 				}
 			}
-			if (rosc != null) {
-				rosc.add(contigs, 0);
-			}
+			if(rosc!=null){rosc.add(contigs, 0);}
 		}
 
-		if (bswAgp != null) {
-			bswAgp.poisonAndWait();
-		}
-
+		if(bswAgp!=null){bswAgp.poisonAndWait();}
 	}
 
 	/**
-	 * Reads and processes all input sequences from the stream.
-	 * Filters scaffolds by length and processes each one through gap inflation
-	 * and validation. Accumulates all passing sequences into a single list.
+	 * Reads the full input stream into memory as retained scaffold objects.
+	 * <p>
+	 * Counters first record each input scaffold's original length; then
+	 * {@link #processRead(Read)} mutates the read and the returned list keeps only
+	 * records whose post-extension length is at least {@code minScaf}.
+	 * {@code basesOut} counts the original lengths of those retained records.
 	 * @param cris Input stream containing scaffold sequences
-	 * @return List of all processed scaffolds that pass length filters
+	 * @return List of processed scaffolds that pass post-extension length filters
 	 */
-	private ArrayList<Read> getReads(final ConcurrentReadInputStream cris) {
-
-		ArrayList<Read> all = new ArrayList<Read>(10000);
+	private ArrayList<Read> getReads(final ConcurrentReadInputStream cris){
+		ArrayList<Read> all=new ArrayList<Read>(10000);
 
 		{
 			// Grab the first ListNum of reads
-			ListNum<Read> ln = cris.nextList();
+			ListNum<Read> ln=cris.nextList();
 			// Grab the actual read list from the ListNum
-			ArrayList<Read> reads = (ln != null ? ln.list : null);
+			ArrayList<Read> reads=(ln!=null ? ln.list : null);
 
 			// Check to ensure pairing is as expected
-			if (reads != null && !reads.isEmpty()) {
-				Read r = reads.get(0);
-				assert ((ffin1 == null || ffin1.samOrBam()) || (r.mate != null) == cris.paired());
+			if(reads!=null && !reads.isEmpty()){
+				Read r=reads.get(0);
+				assert((ffin1==null || ffin1.samOrBam()) || (r.mate!=null)==cris.paired());
 			}
 
 			// As long as there is a nonempty read list...
-			while (ln != null && reads != null && reads.size() > 0) {// ln!=null
-																		// prevents
-																		// a
-																		// compiler
-																		// potential
-																		// null
-																		// access
-																		// warning
-				if (verbose) {
-					outstream.println("Fetched " + reads.size() + " reads.");
-				}
+			/* Keep the ln!=null guard to avoid a potential
+			 * compiler null-access warning. */
+			while(ln!=null && reads!=null && reads.size()>0){
+				if(verbose){outstream.println("Fetched "+reads.size()+" reads.");}
 
 				// Loop through each read in the list
-				for (int idx = 0; idx < reads.size(); idx++) {
-					final Read r1 = reads.get(idx);
-					assert (r1.mate == null);
+				for(int idx=0; idx<reads.size(); idx++){
+					final Read r1=reads.get(idx);
+					assert(r1.mate==null);
 
 					// Track the initial length for statistics
-					final int initialLength1 = r1.length();
+					final int initialLength1=r1.length();
 
 					// Increment counters
 					readsProcessed+=1;
 					basesProcessed+=initialLength1;
 
-					boolean keep = processRead(r1);
-					if (keep) {
+					boolean keep=processRead(r1);
+					if(keep){
 						all.add(r1);
 						readsOut+=1;
 						basesOut+=initialLength1;
@@ -389,19 +339,15 @@ public class FungalRelease {
 
 				// Notify the input stream that the list was used
 				cris.returnList(ln);
-				if (verbose) {
-					outstream.println("Returned a list.");
-				}
+				if(verbose){outstream.println("Returned a list.");}
 
 				// Fetch a new list
-				ln = cris.nextList();
-				reads = (ln != null ? ln.list : null);
+				ln=cris.nextList();
+				reads=(ln!=null ? ln.list : null);
 			}
 
 			// Notify the input stream that the final list was used
-			if (ln != null) {
-				cris.returnList(ln.id, ln.list == null || ln.list.isEmpty());
-			}
+			if(ln!=null){cris.returnList(ln.id, ln.list==null || ln.list.isEmpty());}
 		}
 
 		return all;
@@ -412,70 +358,71 @@ public class FungalRelease {
 	/*--------------------------------------------------------------*/
 
 	/**
-	 * Processes a single scaffold sequence through validation and gap handling.
-	 * Checks for non-ACGTN bases if IUPAC codes are banned, inflates gaps to
-	 * minimum thresholds, and applies length filtering.
+	 * Validates one scaffold and extends qualifying uppercase-N runs in place.
+	 * <p>
+	 * When {@code banIupac} is true, any non-ACGTN base is fatal through
+	 * {@link KillSwitch#exceptionKill(Throwable)}.  The remaining path extends
+	 * uppercase-N runs of at least {@code minGapIn} to at least {@code minGapOut},
+	 * including terminal runs, then applies the post-extension {@code minScaf}
+	 * filter.
 	 * @param r1 Scaffold sequence to process
-	 * @return true if scaffold passes all filters and should be retained
-	 * @throws RuntimeException If non-ACGTN bases found when banIupac is true
+	 * @return true if the scaffold should be retained
 	 */
-	boolean processRead(final Read r1) {
+	boolean processRead(final Read r1){
 		//assert (!banIupac || !r1.containsNonACGTN()) : "Non-ACGTN base found in scaffold " + r1.id;
 		if(banIupac){
-			if(r1.containsNonACGTN()){
-				KillSwitch.exceptionKill(new RuntimeException("Non-ACGTN base found in scaffold " + r1.id));
-			}
+			if(r1.containsNonACGTN()){KillSwitch.exceptionKill(new RuntimeException("Non-ACGTN base found in scaffold "+r1.id));}
 		}
 		r1.inflateGaps(minGapIn, minGapOut);
-		return r1.length() >= minScaf;
+		return r1.length()>=minScaf;
 	}
 
 	/*--------------------------------------------------------------*/
 	/*----------------            Fields            ----------------*/
 	/*--------------------------------------------------------------*/
 
-	private int minGapIn = 1;
-	private int minGapOut = 10;
-	private int minScaf = 1;
-	private int minContig = 1;
-	private long scafNum = 1;
-	private long contigNum = 1;
+	private int minGapIn=1;
+	private int minGapOut=10;
+	private int minScaf=1;
+	private int minContig=1;
+	private long scafNum=1;
+	private long contigNum=1;
 
-	private boolean sortScaffolds = true;
-	private boolean sortContigs = false;
-	private boolean banIupac = true;
-	private boolean renameScaffolds = true;
-	private boolean renameContigs = false;
+	private boolean sortScaffolds=true;
+	private boolean sortContigs=false;
+	private boolean banIupac=true;
+	private boolean renameScaffolds=true;
+	private boolean renameContigs=false;
 
 	/*--------------------------------------------------------------*/
 	/*----------------          I/O Fields          ----------------*/
 	/*--------------------------------------------------------------*/
 
-	private String in1 = null;
+	private String in1=null;
 
-	private String qfin1 = null;
+	private String qfin1=null;
 
-	private String out1 = null;
-	private String outC = null;
+	private String out1=null;
+	private String outC=null;
 
-	private String qfout1 = null;
-	private String qfoutC = null;
+	private String qfout1=null;
+	private String qfoutC=null;
 
-	private String agpFile = null;
-	private String legendFile = null;
+	private String agpFile=null;
+	private String legendFile=null;
 
-	private String extin = null;
-	private String extout = null;
+	private String extin=null;
+	private String extout=null;
 
 	/*--------------------------------------------------------------*/
 
-	protected long readsProcessed = 0;
-	protected long basesProcessed = 0;
+	protected long readsProcessed=0;
+	protected long basesProcessed=0;
 
-	protected long readsOut = 0;
-	protected long basesOut = 0;
+	protected long readsOut=0;
+	protected long basesOut=0;
 
-	private long maxReads = -1;
+	private long maxReads=-1;
 
 	/*--------------------------------------------------------------*/
 	/*----------------         Final Fields         ----------------*/
@@ -491,12 +438,11 @@ public class FungalRelease {
 	/*--------------------------------------------------------------*/
 
 	/** Output stream for status and error messages */
-	private PrintStream outstream = System.err;
-	public static boolean verbose = false;
+	private PrintStream outstream=System.err;
+	public static boolean verbose=false;
 	/** Flag indicating whether processing encountered errors */
-	public boolean errorState = false;
-	private boolean overwrite = false;
-	private boolean append = false;
-	private final boolean ordered = false;
-
+	public boolean errorState=false;
+	private boolean overwrite=false;
+	private boolean append=false;
+	private final boolean ordered=false;
 }

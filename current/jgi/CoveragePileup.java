@@ -1994,7 +1994,8 @@ public class CoveragePileup {
 						}
 						sum+=x;
 					}else if(prev>=minDepthToBeCovered){//close range
-						float len=i-start+1;
+						// Average over the emitted start..i-1 span.
+						float len=i-start;
 						tsw.print(start).print('-').print(i-1).tab().println(sum/len, 2);
 						sum=0;
 					}

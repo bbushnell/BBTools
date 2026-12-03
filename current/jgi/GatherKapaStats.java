@@ -1,4 +1,4 @@
-    package jgi;
+package jgi;
 
 import java.io.PrintStream;
 import java.util.ArrayList;
@@ -23,19 +23,29 @@ import shared.Tools;
 import structures.ByteBuilder;
 
 /**
+ * Gathers Kapa spike-in statistics for a list of plate identifiers.
+ * Each non-empty, non-comment input line supplies a plate name in its first
+ * tab-delimited field and an optional lot in its second field. Plate data is
+ * requested from the plate UI service and aggregated by expected and measured
+ * Kapa tags. Output is a summary table by default, or detailed observations
+ * with {@code raw=t} or {@code printraw=t}.
+ * Lines beginning with {@code '#'} count toward input totals but create no
+ * plates or service requests. Zero-length lines are ignored.
+ *
  * @author Brian Bushnell
  * @date May 9, 2016
- *
  */
-public class GatherKapaStats {
+public class GatherKapaStats{
 	
 	/*--------------------------------------------------------------*/
 	/*----------------        Initialization        ----------------*/
 	/*--------------------------------------------------------------*/
 	
 	/**
-	 * Code entrance from the command line.
-	 * @param args Command line arguments
+	 * Creates and runs the plate-statistics pipeline from command-line arguments.
+	 * Closes a redirected diagnostic stream only after {@link #process(Timer)}
+	 * returns normally; standard output and standard error remain open.
+	 * @param args Command-line arguments, including shared preprocessing options
 	 */
 	public static void main(String[] args){
 		//Start a timer immediately upon code entrance.
@@ -52,8 +62,10 @@ public class GatherKapaStats {
 	}
 	
 	/**
-	 * Constructor.
-	 * @param args Command line arguments
+	 * Parses arguments, configures file handling, and prepares a later
+	 * {@link #process(Timer)} call. Checks input and output paths without reading
+	 * plate data or contacting the plate UI service.
+	 * @param args Command-line arguments, including shared preprocessing options
 	 */
 	public GatherKapaStats(String[] args){
 		
@@ -89,13 +101,20 @@ public class GatherKapaStats {
 	/*----------------    Initialization Helpers    ----------------*/
 	/*--------------------------------------------------------------*/
 	
-	/** Parse arguments from the command line */
+	/**
+	 * Parses {@code lines}, {@code verbose}, {@code raw}, and {@code printraw},
+	 * delegating shared options such as {@code in}, {@code out}, {@code ow}, and
+	 * {@code append} to {@link Parser}. A negative {@code lines} value restores
+	 * the default limit. Argument values retain equals signs after the first one.
+	 * @param args Arguments after shared preprocessing
+	 * @return Parser holding the shared input, output, and file-writing options
+	 */
 	private Parser parse(String[] args){
 		
 		Parser parser=new Parser();
 		for(int i=0; i<args.length; i++){
 			String arg=args[i];
-			String[] split=arg.split("=");
+			String[] split=Parse.splitOnFirst(arg, '=');
 			String a=split[0].toLowerCase();
 			String b=split.length>1 ? split[1] : null;
 			if(b!=null && b.equalsIgnoreCase("null")){b=null;}
@@ -160,10 +179,15 @@ public class GatherKapaStats {
 	/*--------------------------------------------------------------*/
 	
 	/**
-	 * Main processing pipeline for Kapa contamination analysis.
-	 * Loads plate data from input, analyzes contamination patterns,
-	 * and writes results to output file with timing information.
-	 * @param t Timer for tracking execution time
+	 * Loads plate identifiers, fetches their service data, and aggregates Kapa statistics.
+	 * Writes a summary or detailed observations when output is configured; disabling
+	 * output still performs loading and analysis.
+	 * Closes input after loading and shuts down the writer after output; exceptions
+	 * can bypass subsequent cleanup. Returned input-close and writer errors are retained.
+	 * Stops the supplied timer and prints timing, input counts, and the reported output
+	 * count to the diagnostic stream before checking the retained error state.
+	 * @param t Running timer to stop after processing and output cleanup
+	 * @throws RuntimeException if {@link #errorState} is set at the final check
 	 */
 	void process(Timer t){
 		
@@ -202,12 +226,15 @@ public class GatherKapaStats {
 	/*--------------------------------------------------------------*/
 	
 	/**
-	 * Loads plate information from input file and fetches detailed data from web API.
-	 * Parses tab-separated input with plate names and lot numbers,
-	 * then fetches full Kapa data from JGI web service.
+	 * Reads plate identifiers and fetches their Kapa data.
+	 * Zero-length lines are skipped. Each counted non-empty line increments
+	 * {@link #linesProcessed} and adds its length plus one to {@link #bytesProcessed}.
+	 * A leading {@code '#'} marks a comment, which creates no {@link Plate} or
+	 * service request. Other lines use the first tab-delimited field as the plate
+	 * name and the optional second field as the lot; later fields are ignored.
 	 *
-	 * @param bf ByteFile containing plate names and lot numbers
-	 * @return ArrayList of populated Plate objects with well data
+	 * @param bf Source of plate-name lines
+	 * @return Plates populated from the counted non-comment input lines
 	 */
 	private ArrayList<Plate> loadPlates(ByteFile bf){
 		
@@ -267,10 +294,14 @@ public class GatherKapaStats {
 	}
 	
 	/**
-	 * Prints statistical summary of contamination results.
-	 * Outputs quartile statistics, averages, and standard deviations
-	 * for each tag-to-tag contamination relationship.
-	 * @param bsw ByteStreamWriter for output
+	 * Writes the summary header and one row per stored expected/measured tag pair.
+	 * Statistics use sorted PPM values, with missing observations padded by zero.
+	 * Quartile indices are rounded positions in that array. {@code Observed}
+	 * counts strictly positive values; {@code Total} is {@link TagData#timesSeen},
+	 * and {@code Fraction} is their ratio. An empty aggregation still writes the
+	 * header, whose columns are #Tag, Other, Min, 25%, 50%, 75%, Max, Avg, Stdev,
+	 * Observed, Total, and Fraction.
+	 * @param bsw Output writer
 	 */
 	private void printResults(ByteStreamWriter bsw){
 		ArrayList<TagData> list=new ArrayList<TagData>();
@@ -375,10 +406,11 @@ public class GatherKapaStats {
 	}
 	
 	/**
-	 * Prints detailed raw results with full well information.
-	 * Includes plate names, well identifiers, read counts, and calculated
-	 * contamination metrics in tabular format for detailed analysis.
-	 * @param bsw ByteStreamWriter for output
+	 * Writes detailed observations with plate and well labels, Kapa read counts,
+	 * and inferred genomic read and PPM estimates. PPM and plate-name arrays stay
+	 * unsorted together so their entries remain paired. Entries with null plate
+	 * names are padding and are skipped; zero PPM alone does not suppress a row.
+	 * @param bsw Output writer
 	 */
 	private void printRawResults(ByteStreamWriter bsw){
 		ArrayList<TagData> list=new ArrayList<TagData>();
@@ -462,16 +494,16 @@ public class GatherKapaStats {
 	/*--------------------------------------------------------------*/
 	
 	/**
-	 * Represents a sequencing plate with associated wells and Kapa spike-in data.
-	 * Fetches detailed well information from JGI web API and maintains
-	 * mappings between Kapa tags and wells for contamination analysis.
+	 * A requested plate and its parsed wells. Maps each well's expected Kapa tag
+	 * to a well for raw-output lookup. The input lot is retained but is not used
+	 * to construct the service request.
 	 */
 	class Plate{
 		
 		/**
-		 * Constructs a Plate with name and lot number.
-		 * @param name_ Plate identifier
-		 * @param lot_ Lot number for the plate
+		 * Stores input identifiers without fetching plate data.
+		 * @param name_ Plate identifier from the first input field
+		 * @param lot_ Optional lot string, or null if the second field is absent
 		 */
 		public Plate(String name_, String lot_){
 			name=name_;
@@ -538,9 +570,9 @@ public class GatherKapaStats {
 	}
 	
 	/**
-	 * Represents a single well on a sequencing plate with library and Kapa data.
-	 * Contains sequencing metadata, read counts, and Kapa contamination information
-	 * including cross-contamination measurements from other wells.
+	 * A well's sequencing metadata and Kapa observations from a plate response.
+	 * The sentinel named {@code X}, compared without case, returns before Kapa
+	 * parsing and supplies the raw-output fallback for an absent source well.
 	 */
 	class Well{
 		
@@ -560,12 +592,13 @@ public class GatherKapaStats {
 //        "run_configuration":"2x101",
 		
 		/**
-		 * Constructs a Well from JSON data retrieved from JGI API.
-		 * Parses library metadata, sequencing information, and Kapa contamination data.
+		 * Copies well metadata and loads Kapa statistics for a nonsentinel well.
+		 * Missing {@code raw_reads} is represented by zero. Missing Kapa data is
+		 * reported when a diagnostic stream is available.
 		 *
-		 * @param name_ Well position identifier (e.g., "A1", "B2")
-		 * @param jo JsonObject containing well data from API
-		 * @param plate Plate name for error reporting
+		 * @param name_ Well-position key from the enclosing plate response
+		 * @param jo JSON object for one well
+		 * @param plate Plate name used in the missing-Kapa warning
 		 */
 		public Well(String name_, JsonObject jo, String plate){
 			name=name_;
@@ -693,9 +726,8 @@ public class GatherKapaStats {
 	}
 	
 	/**
-	 * Represents contamination data for a specific Kapa tag in a well.
-	 * Contains the source well name, number of contaminating reads,
-	 * and the tag identifier for cross-contamination analysis.
+	 * Read count and source-well label for one measured Kapa tag. Entries include
+	 * the well's correct tag as well as tags listed in the offwell observations.
 	 */
 	class KapaEntry{
 		
@@ -708,9 +740,8 @@ public class GatherKapaStats {
 //                    ],
 
 		/**
-		 * Constructs KapaEntry from JSON array data.
-		 * Parses well name, read count, and tag name from API response format.
-		 * @param array Object array containing [wellName, ?, readCount, tagName]
+		 * Reads one four-element {@code offwells} entry. Element 1 is not used.
+		 * @param array Source well at index 0, Long read count at 2, and tag name at 3
 		 */
 		KapaEntry(Object[] array){
 			assert(array.length==4) : Arrays.toString(array);
@@ -720,9 +751,9 @@ public class GatherKapaStats {
 		}
 		
 		/**
-		 * Constructs KapaEntry with explicit parameters.
-		 * @param wellName_ Source well name for contamination
-		 * @param reads_ Number of contaminating reads
+		 * Stores explicit tag data; used for the well's own correct tag.
+		 * @param wellName_ Source well name
+		 * @param reads_ Reads assigned to this tag
 		 * @param tagName_ Kapa tag identifier
 		 */
 		KapaEntry(String wellName_, long reads_, String tagName_){
@@ -736,9 +767,9 @@ public class GatherKapaStats {
 			return wellName+"\t"+tagName+"\t"+reads;
 		}
 		
-		/** Source well name where contamination originated */
+		/** Source well label for this tag */
 		String wellName;
-		/** Number of contaminating reads with this tag */
+		/** Reads assigned to this tag, including correct-tag entries */
 		long reads;
 		/** Kapa tag identifier */
 		String tagName;
@@ -747,11 +778,12 @@ public class GatherKapaStats {
 	
 	//Ugly because it was retrofitted to support unsorted arrays and plate names
 	/**
-	 * Aggregates contamination statistics for a specific Kapa tag across multiple observations.
-	 * Collects parts-per-million measurements from different plates and provides
-	 * statistical analysis methods for contamination reporting.
+	 * Aggregates observations for one expected Kapa tag. {@link #timesSeen}
+	 * counts participating wells with that expected tag and positive total Kapa
+	 * reads. Each measured tag has paired PPM and plate-name lists; conversion
+	 * pads missing observations to {@code timesSeen} with zero and null.
 	 */
-	class TagData implements Comparable<TagData> {
+	class TagData implements Comparable<TagData>{
 		
 		/**
 		 * Constructs TagData for a specific tag and well combination.
@@ -764,13 +796,11 @@ public class GatherKapaStats {
 		}
 		
 		/**
-		 * Adds a contamination measurement for a specific tag and plate.
-		 * Records both the parts-per-million value and associated plate name
-		 * for later statistical analysis.
+		 * Appends a measured tag's PPM and plate name to paired observation lists.
 		 *
-		 * @param tag Target tag that was contaminated
-		 * @param ppmk Parts per million of contamination
-		 * @param plate Plate name where measurement was taken
+		 * @param tag Measured Kapa tag in the sink well
+		 * @param ppmk This tag's reads as PPM of the sink's total Kapa reads
+		 * @param plate Plate name used for raw-output reconstruction
 		 */
 		void add(String tag, double ppmk, String plate){
 			ArrayList<Double> list=ppmMap.get(tag);
@@ -811,12 +841,12 @@ public class GatherKapaStats {
 		}
 		
 		/**
-		 * Converts ArrayList of PPM values to fixed-size array.
-		 * Pads with zeros to match expected observation count.
+		 * Copies observations into a {@link #timesSeen}-length array, padding
+		 * missing observations with zero and optionally sorting for summaries.
 		 *
-		 * @param list ArrayList of PPM values
+		 * @param list Observed PPM values for one measured tag
 		 * @param sort Whether to sort values in ascending order
-		 * @return Fixed-size array of PPM values
+		 * @return Padded array, or null when the observation list is absent
 		 */
 		double[] toPpmArray(ArrayList<Double> list, boolean sort){
 			if(list==null){return null;}
@@ -830,12 +860,13 @@ public class GatherKapaStats {
 		}
 		
 		/**
-		 * Converts ArrayList of plate names to fixed-size array.
-		 * Pads with nulls to match expected observation count.
+		 * Copies plate names into a {@link #timesSeen}-length array, padding with
+		 * null. Raw output leaves both this array and its PPM array unsorted to
+		 * preserve pairing. Natural-order sorting expects non-null elements.
 		 *
-		 * @param list ArrayList of plate names
+		 * @param list Observed plate names for one measured tag
 		 * @param sort Whether to sort names alphabetically
-		 * @return Fixed-size array of plate names
+		 * @return Padded array, or null when the observation list is absent
 		 */
 		String[] toPlateArray(ArrayList<String> list, boolean sort){
 			if(list==null){return null;}
@@ -849,7 +880,7 @@ public class GatherKapaStats {
 		}
 
 		@Override
-		public int compareTo(TagData other) {
+		public int compareTo(TagData other){
 			return name.compareTo(other.name);
 		}
 		
@@ -857,7 +888,7 @@ public class GatherKapaStats {
 		final String name;
 		/** Associated well name for this tag */
 		final String wellName;
-		/** Number of times this tag has been observed across plates */
+		/** Participating wells with this expected tag and positive total Kapa reads */
 		int timesSeen=0;
 
 		/** Maps tag names to lists of PPM contamination values */

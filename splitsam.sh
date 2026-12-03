@@ -5,14 +5,21 @@ echo "
 Written by Brian Bushnell
 Last modified February 9, 2015
 
-Description:  Splits a sam file into three files:
-Plus-mapped reads, Minus-mapped reads, and Unmapped.
-If 'header' is the 5th argument, header lines will be included.
+Description:  Splits a SAM file into plus-mapped, minus-mapped,
+and unmapped records.  Mapped records with flag 0x10 clear route to
+plus; mapped records with flag 0x10 set route to minus; unmapped
+records have flag 0x4 set.  Headers and empty lines are not counted.
 
-Usage:  splitsam <input> <plus output> <minus output> <unmapped output>
+Usage:  splitsam.sh <input> [plus output] [minus output] [unmapped output]
+        splitsam.sh <input> <plus output> <minus output> <unmapped output> header
 
-Input may be stdin or a sam file, raw or gzipped.
-Outputs must be sam files, and may be gzipped.
+Records for omitted trailing outputs are discarded but still counted.
+With all three output positions supplied, a fifth header token
+(case-insensitive) copies each encountered SAM header to every
+present writer.  Later arguments are ignored.
+
+Input may be stdin or a SAM file, raw or gzipped.
+Outputs must be SAM files, and may be gzipped.
 "
 }
 

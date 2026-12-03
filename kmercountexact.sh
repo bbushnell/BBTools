@@ -75,7 +75,7 @@ maxPeak=BIG         (maxp) Ignore peaks with an X-value above this.
 maxPeakCount=12     (maxpc) Print up to this many peaks (prioritizing height).
 ploidy=-1           Specify ploidy; otherwise it will be autodetected.
 
-Sketch parameters (for making a MinHashSketch):
+Sketch parameters (for making a MinHashSketch; requires k<=31):
 sketch=<file>       Write a minhash sketch to this file.
 sketchlen=10000     Output the top 10000 kmers.  Only kmers with at least mincount are included.
 sketchname=         Name of output sketch.

@@ -13,9 +13,10 @@ import structures.IntList;
 
 
 /**
- * Manages reference information and statistics tracking for Seal operations.
- * Handles reference file processing, scaffold management, and output generation.
- * Maintains counts of reads, fragments, and bases mapped to each reference scaffold.
+ * Holds reference names, scaffold names, and reference-statistics counters.
+ * Reference files are normalized during construction; scaffold names, scaffold
+ * data, lengths, kmer counts, and counters are populated externally.
+ * Slot 0 in the scaffold and reference arrays is fake so real records can start at 1.
  * @author Brian Bushnell
  */
 public class SealRefInfo {
@@ -26,10 +27,13 @@ public class SealRefInfo {
 	
 	/**
 	 * Constructs SealRefInfo with reference files and literal sequences.
-	 * Processes reference file paths, resolves built-in references, and initializes
-	 * scaffold tracking structures. Adds fake first entries to maintain 1-based indexing.
+	 * The reference list must be non-null, is borrowed directly, and is rewritten
+	 * in place after resolving built-in names and expanding file lists. Literal
+	 * references are retained as provided; any non-null literal array adds a
+	 * reference entry, even when it is empty. Fake slot-0 scaffold/reference
+	 * records are added to maintain 1-based indexing for real entries.
 	 *
-	 * @param refs_ List of reference file paths or built-in reference names
+	 * @param refs_ Mutable list of reference file paths or built-in reference names
 	 * @param literals_ Array of literal sequences to use as references
 	 * @param outstream Output stream for error messages, typically stderr
 	 * @throws RuntimeException If reference files cannot be read
@@ -114,14 +118,27 @@ public class SealRefInfo {
 	/*----------------            Methods           ----------------*/
 	/*--------------------------------------------------------------*/
 	
+	/**
+	 * Returns true when the current borrowed reference list is empty and the
+	 * literal array is null or has no elements. Loaded scaffold state does not
+	 * affect this predicate.
+	 */
 	boolean isEmpty(){
 		return refs.isEmpty() && (literals==null || literals.length<1);
 	}
 	
+	/**
+	 * Returns the number of real scaffold slots, excluding the fake slot 0.
+	 */
 	int numScaffolds(){
 		return Tools.max(0, scaffoldNames.size()-1);
 	}
 	
+	/**
+	 * Discards loaded scaffold names, lengths, kmer counts, bases, and counters.
+	 * Reference inputs, reference names, and per-reference scaffold counts remain.
+	 * After this call, methods that read scaffold arrays require a fresh load.
+	 */
 	public void unloadScaffolds(){
 		if(scaffoldNames!=null && !scaffoldNames.isEmpty()){
 			scaffoldNames.clear();
@@ -139,6 +156,16 @@ public class SealRefInfo {
 	/*----------------           Printing           ----------------*/
 	/*--------------------------------------------------------------*/
 	
+	/**
+	 * Writes per-reference statistics, or returns without side effects when fname is null.
+	 * Callers must have populated the scaffold counters in reference order: contiguous
+	 * scaffold ranges when useRefNames is false, or one coalesced counter entry per
+	 * reference when useRefNames is true. The Scaffolds column still reports
+	 * {@code refScafCounts} metadata. Coverage is {@code bases/max(1, length)};
+	 * mapped is the sum of all scaffoldReadCounts slots, including slot 0; RPKM and
+	 * FPKM both use the {@code 1e9/max(1, mapped)/max(1, length)} abundance
+	 * multiplier, so readsIn only supplies the header count.
+	 */
 	void writeRefStats(String fname, boolean ow, boolean useRefNames, boolean printNonZeroOnly,
 			String in1, String in2, long readsIn){
 		if(fname==null){return;}
@@ -170,9 +197,9 @@ public class SealRefInfo {
 		
 		/* Print header */
 		tsw.print("#File\t"+in1+(in2==null ? "" : "\t"+in2)+"\n");
-		tsw.print(Tools.format("#Reads\t%d\n",readsIn));
-		tsw.print(Tools.format("#Mapped\t%d\n",mapped));
-		tsw.print(Tools.format("#References\t%d\n",refNames.size()-1));
+		tsw.print(Tools.format("#Reads\t%d\n", readsIn));
+		tsw.print(Tools.format("#Mapped\t%d\n", mapped));
+		tsw.print(Tools.format("#References\t%d\n", refNames.size()-1));
 		tsw.print("#Name\tLength\tScaffolds\tBases\tCoverage\tReads\tRPKM\tFrags\tFPKM\n");
 		
 		final float mult=1000000000f/Tools.max(1, mapped);
@@ -188,16 +215,19 @@ public class SealRefInfo {
 			final double invlen=1.0/Tools.max(1, len);
 			final double mult2=mult*invlen;
 			if(reads>0 || !printNonZeroOnly){
-				tsw.print(Tools.format("%s\t%d\t%d\t%d\t%.4f\t%d\t%.4f\t%d\t%.4f\n",name,len,scafs,bases,bases*invlen,reads,reads*mult2,frags,frags*mult2));
+				tsw.print(Tools.format("%s\t%d\t%d\t%d\t%.4f\t%d\t%.4f\t%d\t%.4f\n", name, len, scafs, bases, bases*invlen, reads, reads*mult2, frags, frags*mult2));
 			}
 		}
+		// TODO JGI277: Propagate or assert writer completion status instead of discarding it.
 		tsw.poisonAndWait();
 	}
 	
 	/**
 	 * Writes reference statistics in BBSplit output format.
-	 * Produces output compatible with BBSplit's reference statistics format,
-	 * including percentage and megabase calculations.
+	 * Returns without side effects when fname is null. Uses the same contiguous or
+	 * coalesced per-reference scaffold layout as writeRefStats. Unambiguous read
+	 * percentages are {@code reads*100/max(1, totalReads)}, unambiguous megabases
+	 * are {@code bases*1e-6}, and ambiguous read/base columns are zero placeholders.
 	 *
 	 * @param fname Output filename
 	 * @param ow Whether to overwrite existing file
@@ -244,9 +274,10 @@ public class SealRefInfo {
 			final double unambigReadP=rmult*reads;
 			final double ambigReadP=rmult*ambigReads;
 			if(reads>0 || !printNonZeroOnly){
-				tsw.print(Tools.format("%s\t%.5f\t%.5f\t%.5f\t%.5f\t%d\t%d\n",name,unambigReadP,unambigMB,ambigReadP,ambigMB,reads,ambigReads));
+				tsw.print(Tools.format("%s\t%.5f\t%.5f\t%.5f\t%.5f\t%d\t%d\n", name, unambigReadP, unambigMB, ambigReadP, ambigMB, reads, ambigReads));
 			}
 		}
+		// TODO JGI277: Propagate or assert writer completion status instead of discarding it.
 		tsw.poisonAndWait();
 	}
 	
@@ -261,10 +292,12 @@ public class SealRefInfo {
 	
 	/** Scaffold names indexed by scaffold ID (ID 0 is reserved/fake) */
 	final ArrayList<String> scaffoldNames=new ArrayList<String>();
-	/** Reference file names (index 0 is valid) */
+	/** Reference names; index 0 is a fake null slot */
 	final ArrayList<String> refNames=new ArrayList<String>();
+	/** Number of scaffold entries assigned to each reference name */
 	final int[] refScafCounts;
 	
+	/** Number of reads with k-mer matches to each scaffold */
 	AtomicLongArray scaffoldReadCounts;
 	/** Number of fragments (reads or pairs) with k-mer matches to each scaffold */
 	AtomicLongArray scaffoldFragCounts;

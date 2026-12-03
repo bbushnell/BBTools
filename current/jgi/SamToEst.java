@@ -27,17 +27,34 @@ import structures.LongList;
 import tracker.ReadStats;
 
 /**
- * Processes SAM files of mapped ESTs (Expressed Sequence Tags).
- * Reassembles ESTs that may have been broken into smaller pieces for mapping and produces comprehensive mapping statistics files.
+ * Reports how completely EST reads align to reference scaffolds.
+ * <p>
+ * Existing SAM/BAM input is read directly through the BBTools file layer.  FASTA/FASTQ
+ * input is first aligned with BBMap, then processed as SAM text.  Records belonging
+ * to the same normalized EST name must be contiguous; query names ending in "_part_"
+ * plus 1-5 digits and a nonempty prefix are grouped with that prefix.
+ * </p>
+ * <p>
+ * Only non-secondary records are accepted unless {@link #USE_SECONDARY} is true.
+ * Reference scaffold counts come from leading {@code @SQ} header lines, with
+ * duplicate rows counted separately; later {@code @SQ} lines are parsed without
+ * changing the reference totals.  The output counts accepted EST groups, whole EST
+ * lengths assigned by matching-base thresholds to all/most/some/zero buckets,
+ * groups that overlap multiple references in addition to their main bucket, and
+ * D/N CIGAR runs at least {@link #minIntron} bases long.
+ * </p>
  * @author Brian Bushnell
  * @date Sep 27, 2013
  */
-public class SamToEst {
+public class SamToEst{
 	
+	/**
+	 * Parses arguments, defaults the output report to stdout, and processes one input.
+	 */
 	public static void main(String[] args){
 		
 		{//Preparse block for help, config files, and outstream
-			PreParser pp=new PreParser(args, new Object() { }.getClass().getEnclosingClass(), false);
+			PreParser pp=new PreParser(args, new Object(){}.getClass().getEnclosingClass(), false);
 			args=pp.args;
 			outstream=pp.outstream;
 		}
@@ -53,7 +70,7 @@ public class SamToEst {
 		
 		for(int i=0; i<args.length; i++){
 			String arg=args[i];
-			String[] split=arg.split("=");
+			String[] split=Parse.splitOnFirst(arg, '=');
 			String a=split[0].toLowerCase();
 			String b=split.length>1 ? split[1] : null;
 			
@@ -100,6 +117,10 @@ public class SamToEst {
 		Shared.closeStream(outstream);
 	}
 	
+	/**
+	 * Creates a converter for an already selected input, report path, metadata paths,
+	 * and all-bases matching threshold.  A null report path suppresses report writing.
+	 */
 	public SamToEst(String in_, String stats_, String ref_, String est_, float fractionForAll_){
 		in=in_;
 		stats=stats_;
@@ -108,17 +129,25 @@ public class SamToEst {
 		fractionForAll=fractionForAll_;
 	}
 	
-	private void align() {
+	/**
+	 * Aligns FASTA/FASTQ EST input with BBMap when {@link #in} is not already SAM/BAM.
+	 */
+	private void align(){
 		FileFormat ff=FileFormat.testInput(in, FileFormat.SAM, null, false, false);
-		if(ff==null || ff.samOrBam() || (!ff.fastq() && !ff.fasta())) {return;}
+		if(ff==null || ff.samOrBam() || (!ff.fastq() && !ff.fasta())){return;}
 		String sam=in+".mapped.sam.gz";
-		String[] args=new String[] {"in="+in, "ref="+ref, "out="+sam, 
+		String[] args=new String[]{"in="+in, "ref="+ref, "out="+sam, 
 			"k=13", "maxindel=100000", "customtag", "ordered", "nodisk"};
 		BBMap.main(args);
 		in=sam;
 		ranBBMap=true;
 	}
 	
+	/**
+	 * Reads headers and accepted alignment records into this instance's existing
+	 * counters, accumulates contiguous normalized-name EST groups, and writes the
+	 * final summary report when {@link #stats} is non-null.
+	 */
 	public void process(){
 		align();
 		HashMap<String, EST> table=new HashMap<String, EST>(initialSize);
@@ -134,7 +163,8 @@ public class SamToEst {
 		
 		for(line=tf.nextLine(); line!=null && line[0]=='@'; line=tf.nextLine()){
 			lp.set(line);
-			final String a=lp.parseString(1);
+			//Header type is field 0; Scaffold reads the following tags.
+			final String a=lp.parseString(0);
 			
 			if(a.equals("@SQ")){
 				Scaffold sc=new Scaffold(lp);
@@ -144,7 +174,7 @@ public class SamToEst {
 				refCount++;
 			}else if(a.equals("@PG")){
 				lp.set(line);
-				for(int i=1, terms=lp.terms(); i<terms; i++) {
+				for(int i=1, terms=lp.terms(); i<terms; i++){
 					String s=lp.parseString(i);
 					if(s.startsWith("PN:")){
 						String s2=s.substring(3);
@@ -218,6 +248,8 @@ public class SamToEst {
 //					scaf.basehits+=(b-a+1);
 					String name=sl.qname;
 					int x=name.lastIndexOf('_');
+					//Strip a trailing _part_N token after a nonempty prefix for grouping;
+					//the parsed part number is historical.
 					int part=1;
 //					if(x>0){
 					if(x>5 && name.charAt(x-5)=='_' && name.charAt(x-4)=='p' && name.charAt(x-3)=='a' && name.charAt(x-2)=='r' && name.charAt(x-1)=='t'){
@@ -350,24 +382,27 @@ public class SamToEst {
 				}
 			}
 			
-			tsw.println("all:\t"+allBasesMapped+"\t"+Tools.format("%.4f%%",allBasesPct)+"\t"+allBasesMappedB+"\t"+Tools.format("%.4f%%",allBasesPctB));
-			tsw.println("most:\t"+mostBasesMapped+"\t"+Tools.format("%.4f%%",mostBasesPct)+"\t"+mostBasesMappedB+"\t"+Tools.format("%.4f%%",mostBasesPctB));
-			tsw.println("some:\t"+someBasesMapped+"\t"+Tools.format("%.4f%%",someBasesPct)+"\t"+someBasesMappedB+"\t"+Tools.format("%.4f%%",someBasesPctB));
-			tsw.println("zero:\t"+noBasesMapped+"\t"+Tools.format("%.4f%%",noBasesPct)+"\t"+noBasesMappedB+"\t"+Tools.format("%.4f%%",noBasesPctB));
-			tsw.println("multi:\t"+multiScaffold+"\t"+Tools.format("%.4f%%",multiScaffoldPct)+"\t"+multiScaffoldB+"\t"+Tools.format("%.4f%%",multiScaffoldPctB));
+			tsw.println("all:\t"+allBasesMapped+"\t"+Tools.format("%.4f%%", allBasesPct)+"\t"+allBasesMappedB+"\t"+Tools.format("%.4f%%", allBasesPctB));
+			tsw.println("most:\t"+mostBasesMapped+"\t"+Tools.format("%.4f%%", mostBasesPct)+"\t"+mostBasesMappedB+"\t"+Tools.format("%.4f%%", mostBasesPctB));
+			tsw.println("some:\t"+someBasesMapped+"\t"+Tools.format("%.4f%%", someBasesPct)+"\t"+someBasesMappedB+"\t"+Tools.format("%.4f%%", someBasesPctB));
+			tsw.println("zero:\t"+noBasesMapped+"\t"+Tools.format("%.4f%%", noBasesPct)+"\t"+noBasesMappedB+"\t"+Tools.format("%.4f%%", noBasesPctB));
+			tsw.println("multi:\t"+multiScaffold+"\t"+Tools.format("%.4f%%", multiScaffoldPct)+"\t"+multiScaffoldB+"\t"+Tools.format("%.4f%%", multiScaffoldPctB));
 //			tsw.println("numIntrons:\t"+count);
 //			tsw.println("minIntron:\t"+min);
 //			tsw.println("maxIntron:\t"+max);
 //			tsw.println("medIntron:\t"+median);
-//			tsw.println("avgIntron:\t"+(long)(sum/(double)(Tools.max(count,1))));
+//			tsw.println("avgIntron:\t"+(long)(sum/(double)(Tools.max(count, 1))));
 			tsw.println("introns\tmin\tmax\tmedian\taverage");
-			tsw.println(count+"\t"+min+"\t"+max+"\t"+median+"\t"+Tools.format("%.1f", (sum/(double)(Tools.max(count,1)))));
+			tsw.println(count+"\t"+min+"\t"+max+"\t"+median+"\t"+Tools.format("%.1f", (sum/(double)(Tools.max(count, 1)))));
 
 			tsw.poisonAndWait();
 		}
-		if(ranBBMap && deleteTemp) {new File(in).delete();}
+		if(ranBBMap && deleteTemp){new File(in).delete();}
 	}
 
+	/**
+	 * Adds one complete EST group to the report counters.
+	 */
 	private void addEst(EST est){
 //		outstream.println("\n"+est);
 		estCount++;
@@ -399,6 +434,9 @@ public class SamToEst {
 			noPartsMapped++;
 		}
 		
+		//Base columns add the whole EST length to one bucket: all uses
+		//match>=length*fractionForAll, most uses match>=length/2 with
+		//integer division, and some uses match>0.
 		int match=est.match();
 		if(match>=(est.length*fractionForAll)){
 //			outstream.print("E");
@@ -419,48 +457,81 @@ public class SamToEst {
 		}
 	}
 	
+	/** Minimum match fraction for assigning an EST to the all-bases bucket. */
 	public final float fractionForAll;
+	/** Input path, or the temporary BBMap SAM path after FASTA/FASTQ alignment. */
 	public String in;
+	/** Output stats path. */
 	public final String stats;
+	/** Reference path used by BBMap for FASTA/FASTQ input and echoed to the report. */
 	public final String ref;
+	/** EST path echoed to the report. */
 	public final String estFile;
+	/** True after this invocation generated {@link #in} by running BBMap. */
 	public boolean ranBBMap=false;
+	/** Attempt to delete the temporary BBMap SAM when this invocation generated it. */
 	public boolean deleteTemp=true;
 	
+	/** Sum of lengths from leading @SQ header lines. */
 	public long refBases=0;
+	/** Sum of accepted EST group lengths. */
 	public long estBases=0;
+	/** Sum of full SEQ lengths for mapped, accepted EST records. */
 	public long estBasesMapped=0;
 
+	/** Number of reference scaffolds from leading @SQ header lines. */
 	public long refCount=0;
+	/** Number of accepted EST groups. */
 	public long estCount=0;
+	/** Number of accepted records in those EST groups. */
 	public long partCount=0;
+	/** Number of mapped accepted records in those EST groups. */
 	public long partCountMapped=0;
 	
+	/** Legacy-unused EST classification counters. */
 	public long good=0, best=0, miss=0, zero=0;
+	/** EST groups and bases that overlap more than one reference, reported in addition to the main buckets. */
 	public long multiScaffold=0, multiScaffoldB=0;
+	/** EST-group buckets by mapped part count. */
 	public long allPartsMapped=0, mostPartsMapped=0, somePartsMapped=0, noPartsMapped=0;
+	/** EST-group buckets by matched base count. */
 	public long allBasesMapped=0, mostBasesMapped=0, someBasesMapped=0, noBasesMapped=0;
+	/** Whole EST lengths assigned to the matched-base buckets. */
 	public long allBasesMappedB=0, mostBasesMappedB=0, someBasesMappedB=0, noBasesMappedB=0;
+	/** Aggregate m/S/D/I/(C,X,Y)/(N,R) vector. */
 	public long[] msdicnOverall=new long[6];
+	/** Histogram of D/N CIGAR run lengths. */
 	public LongList introns=new LongList(1);
 	
+	/** Initial capacity of the presently unused table allocated in process(). */
 	public int initialSize=4096;
+	/** Retained flag; not read by this class. */
 	public boolean ADD_FROM_REF=true;
+	/** If true, include secondary alignments in EST groups. */
 	public boolean USE_SECONDARY=false;
+	/** Minimum D/N CIGAR run length included in intron statistics. */
 	public static int minIntron=10;
+	/** Allows overwriting the report path. */
 	public static boolean overwrite=true;
+	/** Parsed flag; the main report writer is currently constructed with append disabled. */
 	public static boolean append=false;
 //	public HashMap<String, EST> //Only needed if sam file is unordered.
 	
+	/** Diagnostic stream supplied by the pre-parser. */
 	static PrintStream outstream=System.err;
 	
+	/**
+	 * One contiguous group of accepted SAM records sharing a normalized EST name.
+	 */
 	public static class EST{
 		
+		/** Creates a contiguous group for one normalized EST name. */
 		public EST(String name_){
 			name=name_;
 			outstream.println("New EST: "+name);
 		}
 		
+		/** Adds one accepted SAM alignment to this EST group. */
 		public void add(SamLine sl){
 			outstream.println("Adding samline "+sl.qname+" to EST "+name);
 			parts++;
@@ -489,8 +560,10 @@ public class SamToEst {
 			}
 		}
 		
+		/** Returns the number of matching bases in this EST group. */
 		public int match(){return msdicn[0];}
 		
+		/** Formats this group for debug output. */
 		@Override
 		public String toString(){
 			StringBuilder sb=new StringBuilder();
@@ -504,11 +577,16 @@ public class SamToEst {
 			return sb.toString();
 		}
 		
+		/** Normalized group name after any trailing _part_N suffix is stripped. */
 		final String name;
+		/** Total full SEQ length and full SEQ length in mapped records. */
 		int length=0, mappedLength=0;
+		/** Accepted record count and mapped accepted record count. */
 		int parts=0, mappedParts=0;
+		/** Distinct reference names from mapped records in this EST group. */
 		HashSet<String> scafnames=new HashSet<String>(4);
 		
+		/** Per-group m/S/D/I/(C,X,Y)/(N,R) vector. */
 		int[] msdicn=KillSwitch.allocInt1D(6);
 		
 	}

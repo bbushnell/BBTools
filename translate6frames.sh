@@ -6,7 +6,7 @@ Written by Brian Bushnell
 Last modified February 17, 2015
 
 Description:  Translates nucleotide sequences to all 6 amino acid frames,
-or amino acids to a canonical nucleotide representation.
+or amino acids to representative nucleotide codons.
 Input may be fasta or fastq, compressed or uncompressed.
 
 Usage:  translate6frames.sh in=<input file> out=<output file>
@@ -20,7 +20,7 @@ in=<file>       Main input. in=stdin.fa will pipe from stdin.
 in2=<file>      Input for 2nd read of pairs in a different file.
 int=auto        (interleaved) t/f overrides interleaved autodetection.
 qin=auto        Input quality offset: 33 (Sanger), 64, or auto.
-aain=f          False if input is nucleotides, true for amino acids.
+aain=f          True if input is amino acids; false for nucleotides.
 reads=-1        If positive, quit after processing X reads or pairs.
 
 Output parameters:
@@ -31,10 +31,12 @@ append=f        Append to existing files.
 ziplevel=2      (zl) Compression level; 1 (min) through 9 (max).
 fastawrap=80    Length of lines in fasta output.
 qout=auto       Output quality offset: 33 (Sanger), 64, or auto.
-aaout=t         False to output nucleotides, true for amino acids.
-tag=t           Tag read id with the frame, adding e.g. ' fr1'
-frames=6        Only print this many frames.  
-                If you already know the sense, set 'frames=3'.
+aaout=t         True to output amino acids; false for representative codons.
+tag=t           For nucleotide input, add ' fr1' through ' fr6'.
+frames=6        For nucleotide input, emit up to this many first frames:
+                forward 0, 1, 2, then reverse-complement 0, 1, 2.
+                Frames where neither mate has a complete codon are omitted.
+                frames=0 emits no translated products; amino input ignores this.
 
 Java Parameters:
 -Xmx            This will set Java's memory usage, overriding autodetection.

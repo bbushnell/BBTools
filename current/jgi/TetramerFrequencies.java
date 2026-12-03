@@ -1,8 +1,3 @@
-/*
- * To change this license header, choose License Headers in Project Properties.
- * To change this template file, choose Tools | Templates
- * and open the template in the editor.
- */
 package jgi;
 
 import java.util.ArrayList;
@@ -28,13 +23,16 @@ import structures.ByteBuilder;
 import structures.ListNum;
 
 /**
- * Calculates k-mer frequencies in sequences using a sliding window approach.
- * Processes reads to generate tetramer (4-mer) frequency profiles across sequence windows with configurable step size and window dimensions.
- * Supports GC compensation and both count and frequency output formats.
+ * Counts canonical k-mers in sequence windows.
+ * Defaults to tetramers (4-mers); reverse-complement pairs share one output column.
+ * Supports raw counts, raw fractions, rounded GC-compensated counts,
+ * and GC-compensated fractions that may not sum to 1 when GC groups are absent.
  * @author syao
  * @contributor Brian Bushnell
  */
-public class TetramerFrequencies {
+public class TetramerFrequencies{
+	
+	/** Runs TetramerFrequencies and restores the previous shared thread cap on normal completion. */
 	public static void main(String[] args){
 
 		System.out.println("Start Tetramer Frequencies analysis ...");
@@ -44,18 +42,16 @@ public class TetramerFrequencies {
 
 		Timer t=new Timer();
 
-		//Create an instance of this class
 		TetramerFrequencies x=new TetramerFrequencies(args);
 
-		//Run the object
 		x.process(t);
 
-		//Close the print stream if it was redirected
 		Shared.closeStream(x.outstream);
 		
 		Shared.setThreads(oldThreads);
 	}
 
+	/** Parses arguments, prepares input metadata/output, and initializes k-mer remaps. */
 	public TetramerFrequencies(String[] args){
 
 		{//Preparse block for help, config files, and outstream
@@ -66,34 +62,34 @@ public class TetramerFrequencies {
 
 		int k_=4;
 		Parser parser=new Parser();
-		for (String arg : args) {
+		for(String arg : args){
 			String[] split=arg.split("=");
 			String a=split[0].toLowerCase();
 			String b=split.length>1 ? split[1] : null;
 
-			if (a.equals("s") || a.equals("step")){
-				step = Integer.parseInt(b);
-			} else if (a.equals("w") || a.equals("window")){
-				winSize = Integer.parseInt(b);
-			} else if (a.equals("out") || a.equals("freq")){
-				out1 = b;
-			} else if (a.equals("dropshort")){
+			if(a.equals("s") || a.equals("step")){
+				step=Integer.parseInt(b);
+			}else if(a.equals("w") || a.equals("window")){
+				winSize=Integer.parseInt(b);
+			}else if(a.equals("out") || a.equals("freq")){
+				out1=b;
+			}else if(a.equals("dropshort")){
 				keepShort=!Parse.parseBoolean(b);
-			} else if (a.equals("keepshort") || a.equals("short")){
+			}else if(a.equals("keepshort") || a.equals("short")){
 				keepShort=Parse.parseBoolean(b);
-			} else if (a.equalsIgnoreCase("gc")){
+			}else if(a.equalsIgnoreCase("gc")){
 				printGC=Parse.parseBoolean(b);
-			} else if (a.equalsIgnoreCase("float") || a.equals("floats") || a.equals("fraction")){
+			}else if(a.equalsIgnoreCase("float") || a.equals("floats") || a.equals("fraction")){
 				printFloats=Parse.parseBoolean(b);
-			} else if (a.equalsIgnoreCase("gccomp") || a.equals("comp") || a.equals("compensate")
-					|| a.equalsIgnoreCase("gccompensate")|| a.equalsIgnoreCase("gccompensated") 
+			}else if(a.equalsIgnoreCase("gccomp") || a.equals("comp") || a.equals("compensate")
+					|| a.equalsIgnoreCase("gccompensate") || a.equalsIgnoreCase("gccompensated")
 					|| a.equals("compensated")){
 				gcCompensate=Parse.parseBoolean(b);
-			} else if (a.equals("k")){
-				k_ = Integer.parseInt(b);
-			} else if(parser.parse(arg, a, b)){
+			}else if(a.equals("k")){
+				k_=Integer.parseInt(b);
+			}else if(parser.parse(arg, a, b)){
 				//do nothing
-			} else {
+			}else{
 				throw new RuntimeException("Unknown argument "+arg);
 			}
 		}
@@ -111,9 +107,8 @@ public class TetramerFrequencies {
 		assert(ffin1.exists() && ffin1.canRead()) : "Cannot read input file "+in1+".";
 
 
-		// initialize the class member textstream writer here, so no need of keep results in memory
-		if (out1==null || out1.equals("")){
-			out1 = "stdout";
+		if(out1==null || out1.equals("")){
+			out1="stdout";
 		}
 		
 		remap=BinObject.makeRemap(k);
@@ -124,7 +119,7 @@ public class TetramerFrequencies {
 		inq=new ArrayBlockingQueue<Line>(threads+1);
 		
 		FileFormat ff=FileFormat.testOutput(out1, FileFormat.TEXT, null, true, true, false, true);
-		bsw = new ByteStreamWriter(ff);
+		bsw=new ByteStreamWriter(ff);
 		bsw.start();
 		
 		ByteBuilder header=header().nl();
@@ -132,6 +127,7 @@ public class TetramerFrequencies {
 		nextID++;
 	}
 
+	/** Streams primary reads, queues their windows, then closes output before input. */
 	void process(Timer t){
 		
 		ArrayList<PrintThread> alpt=spawnThreads();
@@ -155,7 +151,7 @@ public class TetramerFrequencies {
 			while(ln!=null && reads!=null && reads.size()>0){//ln!=null prevents a compiler potential null access warning
 				if(verbose){outstream.println("Fetched "+reads.size()+" reads.");}
 
-				for (Read r1 : reads){
+				for(Read r1 : reads){
 					windowedTetramerProfile(r1.bases, r1.id);
 					readsProcessed++;
 				}
@@ -187,11 +183,15 @@ public class TetramerFrequencies {
 		outstream.println("Reads Processed:    "+readsProcessed+" \t"+Tools.format("%.2fk reads/sec", (readsProcessed/(double)(t.elapsed))*1000000));
 	}
 
+	/**
+	 * Queues groups of successive, possibly overlapping windows from one read.
+	 * Coordinates are 0-based and exclusive-ended until formatted by append().
+	 */
 	private void windowedTetramerProfile(byte[] bases, String header){
-		int sidx = 0;
-		int eidx = winSize<1 ? bases.length : Tools.min(bases.length, winSize);
+		int sidx=0;
+		int eidx=winSize<1 ? bases.length : Tools.min(bases.length, winSize);
 		
-		while (eidx <= bases.length){
+		while(eidx<=bases.length){
 			Line line=new Line(header, bases, sidx, eidx, nextID);
 			putLine(line);
 			sidx+=windowsPerLine*step;
@@ -200,40 +200,44 @@ public class TetramerFrequencies {
 		}
 	}
 	
+	/**
+	 * Appends one output row to a caller-owned builder with a displayed
+	 * 1-based inclusive range, reading caller-owned counts without clearing them.
+	 */
 	void append(Line line, int[] counts, float gc, ByteBuilder bb){
 		bb.append(line.header);
 		bb.tab();
 		bb.append(line.sidx+1);
 		bb.append('-');
 		bb.append(line.eidx);
-		if(printGC) {
+		if(printGC){
 			bb.tab().append(gc, 4);
 		}
-		if(printFloats) {
-			if(gcCompensate) {
+		if(printFloats){
+			if(gcCompensate){
 				float[] freqs=Vector.compensate(counts, k, gcmap);
-				for (float f: freqs){
+				for(float f: freqs){
 					bb.tab();
 					bb.append(f, 5);
 				}
-			}else {
+			}else{
 				long sum=Tools.sum(counts);
 				float inv=1f/Math.max(1, sum);
-				for (int cnt: counts){
+				for(int cnt: counts){
 					bb.tab();
 					bb.append(cnt*inv, 5);
 				}
 			}
-		}else {
-			if(gcCompensate) {
+		}else{
+			if(gcCompensate){
 				long sum=Tools.sum(counts);
 				float[] freqs=Vector.compensate(counts, k, gcmap);
-				for (float f: freqs){
+				for(float f: freqs){
 					bb.tab();
 					bb.append(Math.round(f*sum));
 				}
-			}else {
-				for (int cnt: counts){
+			}else{
+				for(int cnt: counts){
 					bb.tab();
 					bb.append(cnt);
 				}
@@ -242,23 +246,28 @@ public class TetramerFrequencies {
 		bb.nl();
 	}
 	
-	// factor this out so we can work on reads
+	/**
+	 * Increments caller-owned canonical k-mer counts for bases[startidx,endidx)
+	 * without clearing them, and returns the same counts array. Resets the rolling
+	 * k-mer on ambiguous bases and treats U as T. Sets gc[0] to the C+G fraction
+	 * of mapped A/C/G/T bases, or zero if none are recognized.
+	 */
 	public int[] countKmers(byte[] bases, int startidx, int endidx, int[] counts, float[] gc){
 		final int mask=(1<<(2*k))-1;
 		final int[] acgtn=new int[5];
 		
 		int len=0, kmer=0;
-		for (int i=startidx; i<endidx; i++){
-			int x = AminoAcid.baseToNumberACGTother[bases[i]];
+		for(int i=startidx; i<endidx; i++){
+			int x=AminoAcid.baseToNumberACGTother[bases[i]];
 			acgtn[x]++;
-			kmer=((kmer<<2)|x)&mask;   // this can produce -1 vaue if any base in tetramer is N!
-			if(x<4) {
+			kmer=((kmer<<2)|x)&mask;//Reset rolling state below for ambiguous bases; skip their k-mer count.
+			if(x<4){
 				len++;
-				if (len>=k){
-					int idx = remap[kmer];
-					counts[idx]++; 
+				if(len>=k){
+					int idx=remap[kmer];
+					counts[idx]++;
 				}
-			}else {
+			}else{
 				len=0;
 				kmer=0;
 			}
@@ -270,102 +279,119 @@ public class TetramerFrequencies {
 		return counts;
 	}
 	
-	public ByteBuilder header() {
+	/** Builds the output header with one column per canonical reverse-complement. */
+	public ByteBuilder header(){
 		ByteBuilder bb=new ByteBuilder();
 
 		bb.append("scaffold");
 		bb.append("\trange");
-		if(printGC) {bb.append("\tGC");}
+		if(printGC){bb.append("\tGC");}
 
 		final int limit=(1<<(2*k));
-		for(int kmer=0; kmer<limit; kmer++) {
-			if(kmer<=AminoAcid.reverseComplementBinaryFast(kmer, k)) {
+		for(int kmer=0; kmer<limit; kmer++){
+			if(kmer<=AminoAcid.reverseComplementBinaryFast(kmer, k)){
 				bb.tab().append(AminoAcid.kmerToString(kmer, k));
 			}
 		}
 		return bb;
 	}
 
+	/** Prints dormant in-class help text kept consistent with the launcher. */
 	public static void printHelp(){
-		List<String> helplist = new ArrayList<String>();
-		helplist.add("Program Name : TetramerFrequencies v1.1");
-		helplist.add("Usage : ");
-		helplist.add(" -h : this page");
-		helplist.add(" -s : step [500]");
-		helplist.add(" -w : window size [2000]. If set to 0 the whole sequence is processed");
+		List<String> helplist=new ArrayList<String>();
+		helplist.add("Program Name: TetramerFrequencies");
+		helplist.add("By default, canonical DNA tetramers are counted for each window.");
+		helplist.add("Reverse-complement pairs share one column. U is treated as T.");
+		helplist.add("K-mers spanning N or other ambiguous bases are ignored.");
+		helplist.add("Ignored bases are excluded from the GC denominator.");
+		helplist.add("Usage: tetramerfreq.sh in=<input file> out=<output file> step=500 window=2000");
+		helplist.add("in=<file>           DNA sequence input file");
+		helplist.add("out/freq=<file>     Output file name");
+		helplist.add("step/s=INT          Step size; must be positive (default 500)");
+		helplist.add("window/w=INT        Window size; <=0 uses one whole-sequence row (default 2kb)");
+		helplist.add("                    For positive sizes, a final partial window is omitted");
+		helplist.add("short/keepshort=T/F Print rows for sequences shorter than the window (default F)");
+		helplist.add("dropshort=T/F       Suppress rows for sequences shorter than the window (default T)");
+		helplist.add("k=INT               Kmer length (default 4)");
+		helplist.add("gc=T/F              Print a GC column in the output");
+		helplist.add("float/floats/fraction=T/F");
+		helplist.add("                    Output fractions instead of counts");
+		helplist.add("comp/gccomp/compensate=T/F");
+		helplist.add("                    GC-compensate k-mer values");
+		helplist.add("float=F comp=F      Raw counts");
+		helplist.add("float=T comp=F      Raw fractions");
+		helplist.add("float=F comp=T      Rounded GC-compensated counts");
+		helplist.add("float=T comp=T      GC-compensated fractions");
+		helplist.add("                    GC-compensated fractions may not sum to 1");
 		System.out.println(String.join("\n", helplist));
 	}
 
 	/*--------------------------------------------------------------*/
+	/*----------------           Queueing           ----------------*/
+	/*--------------------------------------------------------------*/
 	
+	/** Blocks until a line is available from the input queue. */
 	final Line takeLine(){
 		Line line=null;
 		while(line==null){
-			try {
+			try{
 				line=inq.take();
-			} catch (InterruptedException e) {
-				// TODO Auto-generated catch block
+			}catch(InterruptedException e){
 				e.printStackTrace();
 			}
 		}
-//		System.err.println("takeLine("+line.id+")");
 		return line;
 	}
 	
+	/** Enqueues line unless it is null, in which case this is a no-op. */
 	final void putLine(Line line){
-//		System.err.println("putLine("+line.id+")");
 		while(line!=null){
-			try {
+			try{
 				inq.put(line);
 				line=null;
-			} catch (InterruptedException e) {
-				// TODO Auto-generated catch block
+			}catch(InterruptedException e){
 				e.printStackTrace();
 			}
 		}
 	}
 	
+	/** Constructs and starts print threads. */
 	private ArrayList<PrintThread> spawnThreads(){
 		
-		//Do anything necessary prior to processing
-		
-		//Fill a list with PrintThreads
 		ArrayList<PrintThread> alpt=new ArrayList<PrintThread>(threads);
 		for(int i=0; i<threads; i++){
 			alpt.add(new PrintThread());
 		}
 		if(verbose){outstream.println("Spawned threads.");}
 		
-		//Start the threads
 		for(PrintThread pt : alpt){
 			pt.start();
 		}
 		if(verbose){outstream.println("Started threads.");}
 		
-		//Do anything necessary after processing
 		return alpt;
 	}
 	
+	/** Joins all print threads. */
 	private void waitForFinish(ArrayList<PrintThread> alpt){
-		//Wait for completion of all threads
 		boolean allSuccess=true;
 		for(PrintThread pt : alpt){
 			while(pt.getState()!=Thread.State.TERMINATED){
-				try {
-					//Attempt a join operation
+				try{
 					pt.join();
-				} catch (InterruptedException e) {
-					//Potentially handle this, if it is expected to occur
+				}catch(InterruptedException e){
 					e.printStackTrace();
 				}
 			}
 		}
 	}
 	
-	private class PrintThread extends Thread {
+	/** Formats queued Lines and passes them to the ByteStreamWriter. */
+	private class PrintThread extends Thread{
 		
 		PrintThread(){}
 		
+		/** Processes lines until receiving the poison sentinel, then re-enqueues it before returning. */
 		@Override
 		public void run(){
 			Line line=takeLine();
@@ -376,6 +402,7 @@ public class TetramerFrequencies {
 			putLine(POISON_LINE);
 		}
 		
+		/** Formats up to windowsPerLine windows from a borrowed bases array. */
 		private void processLine(Line line){
 			ByteBuilder bb=new ByteBuilder(512);
 			for(int i=0; i<windowsPerLine && line.eidx<=line.bases.length; i++){
@@ -394,8 +421,10 @@ public class TetramerFrequencies {
 		private final float[] gc=new float[1];
 	}
 	
-	private class Line {
+	/** A queued group of successive windows from one read; windows may overlap. */
+	private class Line{
 		
+		/** Wraps borrowed header/bases references with the first window and output ID. */
 		Line(String header_, byte[] bases_, int sidx_, int eidx_, long id_){
 			header=header_;
 			bases=bases_;
@@ -404,8 +433,9 @@ public class TetramerFrequencies {
 			id=id_;
 		}
 		
-		public int length() {
-			return eidx-sidx+1; //Possible bug: should this be eidx-sidx for exclusive end?
+		/** Returns the current window length; JGI-291 established eidx is exclusive. */
+		public int length(){
+			return eidx-sidx; //JGI291: eidx is exclusive.
 		}
 
 		final String header;
@@ -417,38 +447,57 @@ public class TetramerFrequencies {
 	}
 	
 	/*--------------------------------------------------------------*/
+	/*----------------       Queueing Fields        ----------------*/
+	/*--------------------------------------------------------------*/
 	
+	/** Poison sentinel re-enqueued by each PrintThread when received. */
 	final Line POISON_LINE=new Line(null, null, -1, -1, -1);
+	/** Queue of Line batches waiting to be formatted. */
 	private final ArrayBlockingQueue<Line> inq;
+	/** Number of print threads. */
 	private final int threads;
+	/** Next ByteStreamWriter ordering ID for an enqueued Line. */
 	private long nextID=0;
 	
 	/*--------------------------------------------------------------*/
+	/*----------------          I/O Fields          ----------------*/
+	/*--------------------------------------------------------------*/
 
-	private String in1 = null;
-	private String out1 = null;
-	private ByteStreamWriter bsw = null; // for output
+	private String in1=null;
+	private String out1=null;
+	private ByteStreamWriter bsw=null; // for output
 
 	private final FileFormat ffin1;
 
 	private java.io.PrintStream outstream=System.err;
 
 	/*--------------------------------------------------------------*/
+	/*----------------         Parameters          ----------------*/
+	/*--------------------------------------------------------------*/
 
 	private long maxReads=-1;
-	int step = 500;
-	private int winSize = 2000;
+	/** Window step size in bases. */
+	int step=500;
+	/** Window length in bases; values below 1 start at the full sequence length. */
+	private int winSize=2000;
 	private boolean keepShort=false;
 	private boolean printGC=false;
 	private boolean printFloats=false;
 	private boolean gcCompensate=false;
+	/** K-mer length. */
 	private final int k;
+	/** Maps binary k-mers to canonical reverse-complement column indices. */
 	private final int[] remap;
+	/** GC-base counts per canonical k-mer column. */
 	private final int[] gcmap;
+	/** Number of canonical reverse-complement k-mer columns. */
 	private final int canonicalKmers;
 
 	/*--------------------------------------------------------------*/
+	/*----------------          Constants           ----------------*/
+	/*--------------------------------------------------------------*/
 
+	/** Maximum number of successive windows carried in one Line. */
 	private final static int windowsPerLine=8;
 	public static boolean verbose=false;
 }

@@ -12,19 +12,15 @@ import shared.Tools;
  * @author Brian Bushnell
  * @date Sep 19, 2012
  */
-public final class Info {
-	
+public final class Info{
 	/** Prints built-in demonstrations or command-line sequence summaries. */
 	public static void main(String[] args){
-		
 		if(args.length>0){
 			if(args.length==2 && Tools.isDigit(args[1].charAt(0))){
 				byte[] s=args[0].getBytes();
 				int b=Integer.parseInt(args[1]);
 				int len=prefixForInfoBits(s, b);
-				if(len<0){
-					System.out.println("Input string only contains "+Tools.format("%.2f",infoInBitsDouble(s, 0, s.length))+" bits.");
-				}else{
+				if(len<0){System.out.println("Input string only contains "+Tools.format("%.2f", infoInBitsDouble(s, 0, s.length))+" bits.");}else{
 					System.out.println("Prefix needed for "+b+" bits is length "+len+": "+args[0].substring(0, len));
 //					assert(false) : "TODO: This is clearly broken.";
 				}
@@ -36,7 +32,7 @@ public final class Info {
 			}
 			System.exit(0);
 		}
-		
+
 		System.out.println();
 		printInfo("");
 		System.out.println();
@@ -58,32 +54,24 @@ public final class Info {
 		System.out.println();
 		printInfo("GCGCGCGCGCGCGCGC");
 		System.out.println();
-		
-		String[] s=new String[] {"A", "G", "C", "T", ""};
+
+		String[] s=new String[]{"A", "G", "C", "T", ""};
 		for(int i=0; i<40; i++){
 			System.out.println();
 			s[4]=s[4]+s[i%4];
 			printInfo(s[4]);
 		}
-		
+
 		System.out.println("PrefixForBits for AAAATATATGAAATGCATGCAATATGTTATGAAA");
-		for(int i=0; i<60; i+=2){
-			System.out.println(i+"\t"+prefixForInfoBits("AAAATATATGAAATGCATGCAATATGTTATGAAA".getBytes(), i));
-		}
+		for(int i=0; i<60; i+=2){System.out.println(i+"\t"+prefixForInfoBits("AAAATATATGAAATGCATGCAATATGTTATGAAA".getBytes(), i));}
 
-		
 		System.out.println("PrefixForBits for GCGCGCGCGCGCGCGCGCGCGCGCGCGCGCGCGC");
-		for(int i=0; i<60; i+=2){
-			System.out.println(i+"\t"+prefixForInfoBits("GCGCGCGCGCGCGCGCGCGCGCGCGCGCGCGCGC".getBytes(), i));
-		}
+		for(int i=0; i<60; i+=2){System.out.println(i+"\t"+prefixForInfoBits("GCGCGCGCGCGCGCGCGCGCGCGCGCGCGCGCGC".getBytes(), i));}
 
-		
 		System.out.println("PrefixForBits for ACGTACGTACGTACGTACGTACGTACGTACGTAC");
-		for(int i=0; i<63; i+=2){
-			System.out.println(i+"\t"+prefixForInfoBits("ACGTACGTACGTACGTACGTACGTACGTACGTAC".getBytes(), i));
-		}
+		for(int i=0; i<63; i+=2){System.out.println(i+"\t"+prefixForInfoBits("ACGTACGTACGTACGTACGTACGTACGTACGTAC".getBytes(), i));}
 	}
-	
+
 	/** Prints one sequence, its length in characters, its approximate information in bits,
 	 * and its capped multinomial count.
 	 * @param s ASCII DNA sequence to print; the count is delegated to info(String)
@@ -93,16 +81,14 @@ public final class Info {
 		double bits=Math.log(r)/Math.log(2);
 		System.out.println(s+"\nlen="+s.length()+" \tinfo = "+Tools.format("%.2f", bits)+" bits. \t("+r+")");
 	}
-	
+
 	/** Counts arrangements of recognized bases in an ASCII string.
 	 * @param s ASCII DNA sequence; converted with the default charset, then the
 	 * first s.length() bytes are scored
 	 * @return Multinomial count of recognized bases, capped at Long.MAX_VALUE
 	 */
-	public static long info(String s){
-		return info(s.getBytes(), 0, s.length());
-	}
-	
+	public static long info(String s){return info(s.getBytes(), 0, s.length());}
+
 	/** Returns the integer floor of a slice's capped count in log2 units.
 	 * @param array ASCII base array
 	 * @param from First absolute index to score
@@ -141,7 +127,7 @@ public final class Info {
 			if(num>=0){
 				counts[num]++;
 				used++;
-				
+
 				// JGI-216: Preserve a representable quotient when the product would overflow.
 				if(used>32 && used>MAX/r){//overflow
 					r=nextInfo(r, used, counts[num]);
@@ -149,15 +135,15 @@ public final class Info {
 					continue;
 				}
 				r=r*used;
-				
+
 				/* alternate method */
 //				long temp=r*used;
 //			    if(used>32 && temp/used!=r){//overflow
 //			    	return MAX;
 //			    }
 //			    r=temp;
-			    
-			    r=r/counts[num];
+
+				r=r/counts[num];
 			}
 		}
 		return r;
@@ -185,7 +171,7 @@ public final class Info {
 	 * thresholds 0 and 1 return the starting index before reading any byte
 	 */
 	public static int prefixForInfo(final byte[] array, final long info){return prefixForInfo(array, info, 0);}
-	
+
 	/** Finds the first prefix whose count reaches a raw count threshold.
 	 * Counts restart at from. Ignored ASCII bytes advance the returned endpoint but do
 	 * not contribute to base counts.
@@ -208,21 +194,21 @@ public final class Info {
 			if(num>=0){
 				counts[num]++;
 				used++;
-				
+
 				if(used>32 && used>MAX/r){//overflow
 					r=nextInfo(r, used, counts[num]);
 					continue;// JGI-217: Let the loop update produce the exclusive endpoint.
 				}
 				r=r*used;
-				
+
 				/* alternate method */
 //				long temp=r*used;
 //			    if(used>32 && temp/used!=r){//overflow
 //			    	return MAX;
 //			    }
 //			    r=temp;
-			    
-			    r=r/counts[num];
+
+				r=r/counts[num];
 //
 //			    {
 //			    	String s=new String(array).substring(0, i+1);
@@ -235,7 +221,7 @@ public final class Info {
 		}
 		return r<info ? -1 : i;
 	}
-	
+
 	/** Computes a capped multinomial count without overflowing the intermediate product.
 	 * Cancelling used/count makes the remaining denominator divide the exact prior count.
 	 * @param prior Exact previous count, before saturation
@@ -260,15 +246,15 @@ public final class Info {
 	}
 
 	private static final byte[] numberToBase={
-		'A','C','G','T','N'
+		'A', 'C', 'G', 'T', 'N'
 	};
-	
+
 	/** Initial mutable mapping from 7-bit ASCII bytes to base numbers.
 	 * A/C/G/T map to 0/1/2/3 case-insensitively, U/u map to T, and all other
 	 * 7-bit ASCII bytes including N are ignored with -1.
 	 */
 	public static final byte[] baseToNumber=new byte[128];
-	
+
 	static{
 		Arrays.fill(baseToNumber, (byte)-1);
 		for(int i=0; i<numberToBase.length; i++){
@@ -281,10 +267,10 @@ public final class Info {
 		baseToNumber['U']=3;
 		baseToNumber['u']=3;
 	}
-	
+
 	private static final int min(int x, int y){return x<y ? x : y;}
 	private static final int max(int x, int y){return x>y ? x : y;}
-	
+
 	private static final long MAX=Long.MAX_VALUE;
 	private static final double invlog2=1.0/Math.log(2);
 }

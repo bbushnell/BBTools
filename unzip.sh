@@ -16,7 +16,7 @@ Usage:  unzip.sh in=<file> out=<file>
 
 Parameters:
 in=<file>       Input file.
-out=<file>      Output file for good reads.
+out=<file>      Output file.
 zl=             Set the compression level; 0-9 or 11.
 
 Please contact Brian Bushnell at bbushnell@lbl.gov if you encounter any problems.

@@ -12,15 +12,22 @@ import stream.Read;
 import template.BBTool_ST;
 
 /**
- * Generates small-k k-mer frequency profiles for reads and writes the top hits.
- * Builds canonical k-mer indices, counts occurrences, and formats results per read.
+ * Generates small-k canonical kmer-frequency profiles for each read.
+ * Ambiguous bases break the active kmer window, and entries are attached to
+ * each read in descending count order, with optional count labels.
  * @author Brian Bushnell
  * @date Feb 19, 2015
  */
-public class SmallKmerFrequency extends BBTool_ST {
+public class SmallKmerFrequency extends BBTool_ST{
 	
-	/** Entry point that constructs the tool and runs processing with timing.
-	 * @param args Command-line arguments */
+	/*--------------------------------------------------------------*/
+	/*----------------        Initialization        ----------------*/
+	/*--------------------------------------------------------------*/
+	
+	/**
+	 * Entry point that constructs the tool and runs processing with timing.
+	 * @param args Command-line arguments
+	 */
 	public static void main(String[] args){
 		Timer t=new Timer();
 		FileFormat.PRINT_WARNING=false;
@@ -28,7 +35,7 @@ public class SmallKmerFrequency extends BBTool_ST {
 		bbt.process(t);
 	}
 	
-	/** Sets default parameters: k=2, display=3, numeric counts disabled. */
+	/** Sets default parameters: k=2, display=3, and numeric counts disabled. */
 	@Override
 	protected void setDefaults(){
 		k=2;
@@ -36,15 +43,19 @@ public class SmallKmerFrequency extends BBTool_ST {
 		addNumbers=false;
 	}
 
-	/** Parses arguments, builds k-mer index and count arrays, and prepares output.
-	 * @param args Command-line arguments */
-	public SmallKmerFrequency(String[] args) {
+	/**
+	 * Parses arguments, builds the canonical kmer index and count storage, and
+	 * prepares attachment-output metadata.
+	 * @param args Command-line arguments
+	 */
+	public SmallKmerFrequency(String[] args){
 		super(args);
 		reparse(args);
 		
 		kmerIndex=makeKmerIndex(k);
 		maxKmer=Tools.max(kmerIndex);
 		counts=new int[maxKmer+1];
+		//TODO JGI280: Documented k=0 conflicts with positive-capacity label construction; choose validation policy later.
 		display=Tools.min(display, counts.length);
 		if(out1!=null){
 			ffout1=FileFormat.testOutput(out1, FileFormat.ATTACHMENT, ".info", true, overwrite, append, false);
@@ -60,20 +71,21 @@ public class SmallKmerFrequency extends BBTool_ST {
 		}
 //		System.err.println(Arrays.toString(kmers));
 	}
-
-	/* (non-Javadoc)
-	 * @see jgi.BBTool_ST#parseArgument(java.lang.String, java.lang.String, java.lang.String)
-	 */
+	
+	/*--------------------------------------------------------------*/
+	/*----------------           Methods            ----------------*/
+	/*--------------------------------------------------------------*/
+	
 	/**
-	 * Parses tool-specific arguments (k, display, addnumbers/number/counts).
-	 *
+	 * Parses tool-specific arguments for k, display, and optional per-kmer count
+	 * labels: addnumbers, number, count, numbers, and counts.
 	 * @param arg Full argument string
 	 * @param a Argument key
 	 * @param b Argument value
 	 * @return true if the argument was handled
 	 */
 	@Override
-	public boolean parseArgument(String arg, String a, String b) {
+	public boolean parseArgument(String arg, String a, String b){
 		if(a.equals("k")){
 			k=Integer.parseInt(b);
 			return true;
@@ -88,15 +100,14 @@ public class SmallKmerFrequency extends BBTool_ST {
 	}
 	
 	/**
-	 * Creates k-mer frequency profiles for each read in a pair and attaches results.
-	 * Counts canonical k-mers, sorts by frequency, and emits top entries with optional counts.
-	 *
+	 * Creates independent canonical kmer profiles for each read in a pair and
+	 * attaches ID-first results without line terminators.
 	 * @param r1 First read (may be null)
 	 * @param r2 Second read (may be null)
 	 * @return true on success
 	 */
 	@Override
-	protected boolean processReadPair(Read r1, Read r2) {
+	protected boolean processReadPair(Read r1, Read r2){
 		if(r1!=null){
 			makeKmerProfile(r1.bases, counts, true);
 			sb.append(r1.id);
@@ -122,7 +133,7 @@ public class SmallKmerFrequency extends BBTool_ST {
 				kmers[i].count=counts[i];
 			}
 			Arrays.sort(kmers, countComparator);
-			for(int i=0; i<display; i++){ //Possible bug: should check kmers[i].count>0 like r1
+			for(int i=0; i<display && kmers[i].count>0; i++){
 				sb.append('\t');
 				sb.append(kmers[i].s);
 				if(addNumbers){sb.append('=').append(kmers[i].count);}
@@ -135,9 +146,8 @@ public class SmallKmerFrequency extends BBTool_ST {
 	}
 	
 	/**
-	 * Generates a canonical k-mer count array for a sequence.
-	 * Resets counts on ambiguous bases and uses a rolling hash for efficiency.
-	 *
+	 * Generates a canonical kmer count array for a sequence.  Ambiguous bases
+	 * reset the rolling key and length without clearing counts already observed.
 	 * @param bases Input bases
 	 * @param array_ Reusable count array (allocated if null)
 	 * @param clear Whether to zero the array before counting
@@ -171,27 +181,30 @@ public class SmallKmerFrequency extends BBTool_ST {
 		return array;
 	}
 	
-	/** Subclass hook for startup (no-op). */
+	/** Satisfies the BBTool_ST startup hook; no subclass work is needed. */
 	@Override
-	protected void startupSubclass() {}
+	protected void startupSubclass(){}
 	
-	/** Subclass hook for shutdown (no-op). */
+	/** Satisfies the BBTool_ST shutdown hook; no subclass work is needed. */
 	@Override
-	protected void shutdownSubclass() {}
+	protected void shutdownSubclass(){}
 	
 	/**
-	 * Subclass hook for stats reporting (no-op).
+	 * Satisfies the BBTool_ST stats hook; no subclass stats are emitted.
 	 * @param t Timer tracking execution
 	 * @param readsIn Reads processed
 	 * @param basesIn Bases processed
 	 */
 	@Override
-	protected void showStatsSubclass(Timer t, long readsIn, long basesIn) {}
+	protected void showStatsSubclass(Timer t, long readsIn, long basesIn){}
 	
 	private class Kmer{
 		
+		/** Canonical DNA label. */
 		String s;
+		/** Count for the current read. */
 		int count=0;
+		/** Raw-encoded representative kmer, for deterministic restoration before count-sorting. */
 		int num;
 		
 		@Override
@@ -202,7 +215,7 @@ public class SmallKmerFrequency extends BBTool_ST {
 	private static class NumComparator implements Comparator<Kmer>{
 		
 		@Override
-		public int compare(Kmer a, Kmer b) {
+		public int compare(Kmer a, Kmer b){
 			return a.num-b.num;
 		}
 		
@@ -211,16 +224,17 @@ public class SmallKmerFrequency extends BBTool_ST {
 	private static class CountComparator implements Comparator<Kmer>{
 		
 		@Override
-		public int compare(Kmer a, Kmer b) {
+		public int compare(Kmer a, Kmer b){
 			return b.count-a.count;
 		}
 		
 	}
 	
 	/**
-	 * Builds canonical index mapping for all k-mers of length n, pairing forward and reverse complements.
-	 * @param n K-mer length
-	 * @return Mapping from k-mer value to canonical index
+	 * Builds a raw-encoded kmer-to-index map, placing forward kmers and their
+	 * reverse complements in the same dense counter slot.
+	 * @param n Kmer length
+	 * @return Mapping from raw-encoded kmer value to canonical index
 	 */
 	public static final int[] makeKmerIndex(final int n){
 		final int max=(1<<(2*n))-1;
@@ -239,22 +253,33 @@ public class SmallKmerFrequency extends BBTool_ST {
 		return array;
 	}
 	
-	/** Indicates this tool uses the shared header format.
-	 * @return true */
+	/** Requests shared-header handling from the output factory. */
 	@Override
 	protected final boolean useSharedHeader(){return true;}
+	
+	/*--------------------------------------------------------------*/
+	/*----------------            Fields            ----------------*/
+	/*--------------------------------------------------------------*/
 
 	private static final NumComparator numComparator=new NumComparator();
 	private static final CountComparator countComparator=new CountComparator();
 	
+	/** Kmer length in bases. */
 	private int k;
+	/** Maximum positive-count entries to emit per read. */
 	private int display;
+	/** True to append =count after each emitted kmer label. */
 	private boolean addNumbers;
+	/** Highest canonical kmer index. */
 	private final int maxKmer;
+	/** Maps raw-encoded kmers to canonical count-array indexes. */
 	private final int[] kmerIndex;
+	/** Reusable counts for the current read. */
 	private final int[] counts;
+	/** Reusable output builder. */
 	private final StringBuilder sb=new StringBuilder();
 	
+	/** Canonical kmer descriptors, reused for every read. */
 	private final Kmer[] kmers;
 	
 }

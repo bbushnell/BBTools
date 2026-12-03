@@ -21,8 +21,8 @@ percent=f       Output identity as percent rather than a fraction.
 edits=          Allow at most this much edit distance.  Default is the
                 length of the longest input sequence. Lower is faster.
 width=          Alignment bandwidth, lower is faster.  Default: 2*edits+1.
-usejni=f        (jni) Do alignments faster, in C code.  Requires
-                compiling the C code; details are in /jni/README.txt.
+usejni=f        (jni) Parsed for compatibility but ignored here;
+                IdentityMatrix always uses the scalar Java banded aligner.
 
 Java Parameters:
 -Xmx            This will set Java's memory usage, overriding automatic

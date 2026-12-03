@@ -5,7 +5,7 @@ echo "
 Written by Brian Bushnell
 Last modified February 17, 2015
 
-Description:  Concatenates barcodes and quality onto read names.
+Description:  Prepends barcode bases and qualities to matching read IDs.
 
 Usage:        mergebarcodes.sh in=<file> out=<file> barcode=<file>
 
@@ -16,17 +16,19 @@ Optional parameters (and their defaults)
 
 Input parameters:
 in=<file>       Input reads. 'in=stdin.fq' will pipe from standard in.
-bar=<file>      File containing barcodes.
+bar=<file>      (barcode,index) Barcode file with IDs matching input IDs up to the first space.
 int=auto        (interleaved) If true, forces fastq input to be paired and interleaved.
 qin=auto        ASCII offset for input quality.  May be 33 (Sanger), 64 (Illumina), or auto.
 
 Output parameters:
-out=<file>      Write muxed sequences here.  'out=stdout.fa' will pipe to standard out.
+out=<file>      Write reads carrying annotated IDs here.  'out=stdout.fa' will pipe to standard out.
 overwrite=t     (ow) Set to false to force the program to abort rather than overwrite an existing file.
 ziplevel=2      (zl) Set to 1 (lowest) through 9 (max) to change compression level; lower compression is faster.
 qout=auto       ASCII offset for output quality.  May be 33 (Sanger), 64 (Illumina), or auto (same as input).
 
 Other parameters:
+rcomp=f         (rc) Reverse-complement reads before writing.
+rcompmate=f     (rcm) Reverse-complement mate reads before writing.
 pigz=t          Use pigz to compress.  If argument is a number, that will set the number of pigz threads.
 unpigz=t        Use pigz to decompress.
 

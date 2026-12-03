@@ -99,8 +99,7 @@ public class TestFilesystem {
 			ReadWrite.write(s, s, false);
 		}
 		for(String s : fnames){
-			InputStream is=ReadWrite.getRawInputStream(s, false);
-			try {
+			try(InputStream is=ReadWrite.getRawInputStream(s, false)){
 				is.read(buffer);
 			} catch (IOException e) {
 				// TODO Auto-generated catch block

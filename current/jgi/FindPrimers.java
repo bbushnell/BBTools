@@ -34,13 +34,15 @@ import template.Accumulator;
 import template.ThreadWaiter;
 
 /**
+ * Aligns each input read against literal or file-backed query sequences and
+ * writes manually constructed headerless SAM text through the attachment writer.
+ * Construction eagerly prepares queries and changes shared process configuration.
  * @author Brian Bushnell
  * @date Oct 6, 2014
- *
  */
-public class FindPrimers implements Accumulator<FindPrimers.ProcessThread> {
+public class FindPrimers implements Accumulator<FindPrimers.ProcessThread>{
 
-	/** Program entry point for primer finding and alignment.
+	/** Runs alignment; diagnostic-stream cleanup is attempted only after processing returns normally.
 	 * @param args Command-line arguments for configuration */
 	public static void main(String[] args){
 		Timer t=new Timer();
@@ -52,9 +54,11 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread> {
 	}
 	
 	/**
-	 * Constructs FindPrimers with parsed command-line arguments.
-	 * Initializes alignment parameters, input/output streams, and query sequences.
-	 * Supports both file-based queries and literal sequence strings.
+	 * Parses options and eagerly loads file-backed or comma-separated literal queries.
+	 * Query files use format detection with FASTA fallback, independently of the main read limit.
+	 * Configures shared buffer/quality settings and publishes a JVM-wide SAM header.
+	 * Main alignment input and attachment output start later in {@link #process(Timer)}.
+	 * Construction does not restore shared settings if a later step fails.
 	 * @param args Command-line arguments containing input files, output paths, and alignment options
 	 */
 	public FindPrimers(String[] args){
@@ -65,7 +69,7 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread> {
 			outstream=pp.outstream;
 		}
 		
-		Shared.capBufferLen(8);
+		Shared.capBufferLen(8);//Lower the shared buffer-length limit to at most eight.
 		
 		float cutoff_=0;
 		String literal_=null;
@@ -73,7 +77,7 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread> {
 		Parser parser=new Parser();
 		for(int i=0; i<args.length; i++){
 			String arg=args[i];
-			String[] split=arg.split("=");
+			String[] split=Parse.splitOnFirst(arg, '=');
 			String a=split[0].toLowerCase();
 			String b=split.length>1 ? split[1] : null;
 
@@ -104,8 +108,8 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread> {
 				if(cutoff_>1){cutoff_=cutoff_/100;}
 				assert(cutoff_>=0 && cutoff_<=1) : "Cutoff should range from 0 to 1";
 			}else if(a.equals("primer") || a.equals("query") || a.equals("ref")){
-				if(new File(b).exists()){ref_=b;}
-				else{literal_=b;}
+				//Existing paths select query files with FASTA fallback; other values select literal queries.
+				if(new File(b).exists()){ref_=b;}else{literal_=b;}
 			}else if(a.equals("idhist")){
 				outIdHist=b;
 			}else if(a.equals("parse_flag_goes_here")){
@@ -128,9 +132,10 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread> {
 		}
 		cutoff=cutoff_;
 		
+		//Build a header from original queries; attachment output does not emit this shared header.
 		ArrayList<byte[]> sharedHeader=new ArrayList<byte[]>();
 		sharedHeader.add("@HD\tVN:1.4\tSO:unsorted".getBytes());
-		if(ref_!=null){
+		if(ref_!=null){//A retained file selection takes precedence over the literal slot.
 			ArrayList<Read> list=FastaReadInputStream.toReads(ref_, FileFormat.FASTA, -1);
 			int max=0;
 			queries=new ArrayList<Read>();
@@ -169,13 +174,13 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread> {
 			maxqlen=0;
 		}
 		
-		SamReadInputStream.setSharedHeader(sharedHeader);
+		SamReadInputStream.setSharedHeader(sharedHeader);//Publish the shared reference before generating variants.
 		
-		if(replicateAmbiguous){
+		if(replicateAmbiguous){//Expand first; unchanged queries may retain their original Read objects.
 			queries=Tools.replicateAmbiguous(queries, 1);
 		}
-		if(Shared.AMINO_IN){rcomp=false;}
-		if(rcomp){
+		if(Shared.AMINO_IN){rcomp=false;}//Amino input overrides the requested reverse-complement option.
+		if(rcomp){//Append one reverse-complement copy per current variant, not copies of appended copies.
 			for(int i=0, max=queries.size(); i<max; i++){
 				Read r=queries.get(i).copy();
 				r.reverseComplement();
@@ -193,9 +198,13 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread> {
 	}
 	
 	/**
-	 * Main processing method that executes primer alignment pipeline.
-	 * Creates input/output streams, spawns processing threads, and generates statistics.
+	 * Starts the read and attachment-output streams, spawns processing threads,
+	 * closes the streams after the workers finish, and prints summary statistics.
+	 * A latched worker failure is thrown after stream closure and before writing
+	 * the identity histogram or printing normal completion statistics.
+	 *
 	 * @param t Timer for tracking execution time
+	 * @throws RuntimeException If a worker failed and stream closure returned normally
 	 */
 	void process(Timer t){
 		
@@ -219,17 +228,17 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread> {
 //		}else{bsw=null;}
 		
 		spawnThreads(cris, ros);
-		
+		//JGI-346: Propagate latched worker failure after the existing stream-close step.
 //		if(bsw!=null){bsw.poisonAndWait();}
 		ReadWrite.closeStreams(cris, ros);
-		
+		if(errorState){throw new RuntimeException("FindPrimers terminated after a worker failure; output may be incomplete.");}
 		int minid=100;
 		{
 			ByteBuilder bb=new ByteBuilder();
 			bb.append(oneColumn ? ReadWrite.stripToCore(outIdHist) : "ID\tCount").nl();
 			for(int i=0; i<idHist.length(); i++){
 				int count=idHist.get(i);
-				if(count>0 || printZeros) {
+				if(count>0 || printZeros){
 					if(!oneColumn){bb.append(i).tab();}
 					bb.append(count).nl();
 					if(count>0){minid=Tools.min(minid, i);}
@@ -248,9 +257,10 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread> {
 	}
 	
 	/**
-	 * Creates concurrent output stream for SAM format results.
-	 * Configures buffer size based on thread ordering requirements.
-	 * @return ConcurrentReadOutputStream for writing alignment results, or null if no output specified
+	 * Starts the optional attachment writer for manually constructed headerless SAM
+	 * text.  The processing method owns closure; workers borrow the returned stream.
+	 *
+	 * @return Started writer, or null when the output format is absent
 	 */
 	private ConcurrentReadOutputStream makeCros(){
 		if(ffout1==null){return null;}
@@ -267,10 +277,8 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread> {
 	/*----------------       Thread Management      ----------------*/
 	/*--------------------------------------------------------------*/
 	
-	/** Spawn process threads */
+	/** Starts and joins workers, aggregates their counters, and latches unsuccessful completion. */
 	private void spawnThreads(final ConcurrentReadInputStream cris, final ConcurrentReadOutputStream ros){
-		
-		//Do anything necessary prior to processing
 		
 		//Determine how many threads may be used
 		final int threads=Shared.threads();
@@ -284,11 +292,8 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread> {
 		//Start the threads and wait for them to finish
 		boolean success=ThreadWaiter.startAndWait(alpt, this);
 		errorState|=!success;
-		
-		//Do anything necessary after processing
-		
 	}
-	
+	/** Merges a joined worker's possibly partial counters and failure flag; the caller supplies locking. */
 	@Override
 	public final void accumulate(ProcessThread pt){
 		readsProcessed+=pt.readsProcessedT;
@@ -299,7 +304,7 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread> {
 		identityCount+=pt.identityCountT;
 		errorState|=(!pt.success);
 	}
-	
+	/** Reports whether worker aggregation has left the error flag clear. */
 	@Override
 	public final boolean success(){return !errorState;}
 	
@@ -307,15 +312,13 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread> {
 	/*----------------         Inner Classes        ----------------*/
 	/*--------------------------------------------------------------*/
 	
-	/** This class is static to prevent accidental writing to shared variables.
-	 * It is safe to remove the static modifier. */
-	class ProcessThread extends Thread {
+	/** Worker owning its aligner and scratch buffer while borrowing streams and outer query references. */
+	class ProcessThread extends Thread{
 		
-		//Constructor
 		/**
-		 * Constructs processing thread with input/output streams.
-		 * @param cris_ Input stream for reading sequences
-		 * @param ros_ Output stream for writing results
+		 * Borrows shared streams; this worker does not close them.
+		 * @param cris_ Started input stream supplying batches
+		 * @param ros_ Started attachment writer, or null to skip submission
 		 * @param tid_ Thread identifier
 		 */
 		ProcessThread(final ConcurrentReadInputStream cris_, final ConcurrentReadOutputStream ros_, final int tid_){
@@ -324,21 +327,16 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread> {
 			tid=tid_;
 		}
 		
-		//Called by start()
+		/** Marks this worker successful only after processing returns normally. */
 		@Override
 		public void run(){
-			//Do anything necessary prior to processing
-			
-			//Process the reads
 			processInner();
-			
-			//Do anything necessary after processing
 			
 			//Indicate successful exit status
 			success=true;
 		}
 		
-		/** Iterate through the reads */
+		/** Processes input batches and returns them on normal iteration and exhaustion paths. */
 		void processInner(){
 			
 			//Grab the first ListNum of reads
@@ -347,18 +345,18 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread> {
 			//Check to ensure pairing is as expected
 			if(ln!=null && !ln.isEmpty()){
 				Read r=ln.get(0);
-//				assert(ffin1.samOrBam() || (r.mate!=null)==cris.paired()); //Disabled due to non-static access
+//				assert(ffin1.samOrBam() || (r.mate!=null)==cris.paired()); //Historical pairing check
 			}
 
 			//As long as there is a nonempty read list...
 			while(ln!=null && ln.size()>0){
-//				if(verbose){outstream.println("Fetched "+reads.size()+" reads.");} //Disabled due to non-static access
+//				if(verbose){outstream.println("Fetched "+reads.size()+" reads.");} //Historical logging
 				
 				processList(ln);
 				
 				//Notify the input stream that the list was used
 				cris.returnList(ln);
-//				if(verbose){outstream.println("Returned a list.");} //Disabled due to non-static access
+//				if(verbose){outstream.println("Returned a list.");} //Historical logging
 				
 				//Fetch a new list
 				ln=cris.nextList();
@@ -371,9 +369,9 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread> {
 		}
 		
 		/**
-		 * Processes a list of reads by aligning each against query sequences.
-		 * Validates reads, performs alignment, and prepares output data.
-		 * @param ln ListNum containing reads to process
+		 * Validates unpaired reads, builds attachments, and updates processed/retained counters.
+		 * A null writer skips submission; alignment and accounting still occur.
+		 * @param ln Borrowed input batch whose read attachments and entries may be modified
 		 */
 		void processList(ListNum<Read> ln){
 
@@ -399,8 +397,7 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread> {
 					//Reads are processed in this block.
 					boolean keep=processRead(r);
 					
-					if(!keep){reads.set(idx, null);}
-					else{
+					if(!keep){reads.set(idx, null);}else{
 						readsOutT+=r.pairCount();
 						basesOutT+=r.pairLength();
 					}
@@ -412,16 +409,17 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread> {
 		}
 		
 		/**
-		 * Process a read or a read pair.
-		 * @param r1 Read 1
-		 * @param r2 Read 2 (may be null)
-		 * @return True if the reads should be kept, false if they should be discarded.
+		 * Selects the highest {@code quickScore} alignment; the first candidate wins score ties.
+		 * Formats its mapped or fallback record and copies the worker buffer into {@code r.obj}.
+		 * The cutoff affects mapped fields and identity averages, not read retention.
+		 *
+		 * @param r Unpaired input read whose attachment is replaced
+		 * @return true on normal return, including when fallback fields are emitted
 		 */
 		boolean processRead(final Read r){
 			
 			final int a=0, b=(swapQuery ? maxqlen-1 : r.length()-1);
 			int[] max;
-			
 			
 			SiteScore bestSite=null;
 			Read bestQuery=null;
@@ -430,7 +428,6 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread> {
 				
 //				System.err.println("msa.maxColumns()="+msa.maxColumns()+", msa.maxRows()="+msa.maxRows()+
 //						", maxqlen="+maxqlen+", rlen="+r.length()+", qlen="+query.length());
-				
 				
 				//{rows, maxCol, maxState, maxScore, maxStart}
 				if(swapQuery){
@@ -451,14 +448,14 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread> {
 //					final int maxScore=max[3];
 //					final int maxStart=max[4];
 					
-					//{score, bestRefStart, bestRefStop} 
+					//{score, bestRefStart, bestRefStop}
 					//byte[] read, byte[] ref, int refStartLoc, int refEndLoc, int maxRow, int maxCol, int maxState
 //					int[] score=msa.score(query.bases, r.bases, a, b, max[0], max[1], max[2]);
 					int[] score;
 					if(swapQuery){
 						score=msa.score(r.bases, query.bases, a, b, rows, maxCol, maxState);
 					}else{
-						//returns {score, bestRefStart, bestRefStop} 
+						//returns {score, bestRefStart, bestRefStop}
 						score=msa.score(query.bases, r.bases, a, b, rows, maxCol, maxState);
 					}
 					SiteScore ss=new SiteScore(1, query.strand(), score[1], score[2], 1, score[0]);
@@ -489,17 +486,18 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread> {
 			return true;
 		}
 		
-
 		/*--------------------------------------------------------------*/
 		
 		/**
-		 * Converts alignment result to SAM format bytes with identity scoring.
-		 * Generates complete SAM line including CIGAR, position, and custom tags.
+		 * Formats the selected alignment in this worker's reusable headerless SAM buffer.
+		 * Nonnull sites update bin {@code (int)(100*identity)} before the {@link #cutoff} check.
+		 * Only identities meeting cutoff enter the accepted fraction sum and count;
+		 * lower identities use fallback fields, and absent sites add no histogram count.
 		 *
-		 * @param r Target read that was aligned
-		 * @param query Query sequence used for alignment
-		 * @param ss SiteScore containing alignment details, or null for unmapped
-		 * @return ByteBuilder containing SAM format line
+		 * @param r Input read that was aligned
+		 * @param query Selected query, used by mapped records and nonswapped fallback
+		 * @param ss SiteScore containing alignment details, or null for the fallback path
+		 * @return Borrowed worker buffer, cleared by the next formatting call; copy before retaining
 		 */
 		private ByteBuilder toBytes(Read r, Read query, SiteScore ss){
 			bb.clear();
@@ -523,11 +521,11 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread> {
 			String cigar;
 			if(swapQuery){
 				cigar=SamLine.toCigar14(ss.match, ss.start, ss.stop, query.length(), r.bases);
-//				assert(SamLine.calcCigarReadLength(cigar, true, false)==r.length()) : 
+//				assert(SamLine.calcCigarReadLength(cigar, true, false)==r.length()) :
 //					"cigar="+SamLine.calcCigarReadLength(cigar, true, false)+", r="+r.length()+", q="+query.length()+", swap="+swapQuery+", rid="+r.id;
 			}else{
 				cigar=SamLine.toCigar14(ss.match, ss.start, ss.stop, r.length(), query.bases);
-//				assert(SamLine.calcCigarReadLength(cigar, true, false)==query.length()) : 
+//				assert(SamLine.calcCigarReadLength(cigar, true, false)==query.length()) :
 //					"cigar="+SamLine.calcCigarReadLength(cigar, true, false)+", r="+r.length()+", q="+query.length()+", swap="+swapQuery+", rid="+r.id;
 			}
 			if(cigar==null){bb.append('*').append('\t');}else{bb.append(cigar).append('\t');}
@@ -556,12 +554,12 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread> {
 		}
 		
 		/**
-		 * Generates unmapped SAM entry for reads without valid alignments.
-		 * Creates SAM line with unmapped flag and minimal required fields.
+		 * Writes fallback unmapped fields for absent or below-cutoff selected alignments.
+		 * Nonswapped output dereferences the query; this path does not make a null query safe.
 		 *
-		 * @param r Target read
-		 * @param query Query sequence
-		 * @return ByteBuilder containing unmapped SAM line
+		 * @param r Input read
+		 * @param query Query supplying the ID and bases when query/target roles are not swapped
+		 * @return Borrowed worker buffer, cleared by the next formatting call; copy before retaining
 		 */
 		private ByteBuilder toBytes(Read r, Read query){
 			bb.clear();
@@ -594,14 +592,14 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread> {
 			return bb;
 		}
 		
-		//This seems to be up to 30% faster if the raw class rather than interface is used.
-		/**
-		 * Alignment algorithm instance selected based on input type and configuration
-		 */
-		Aligner msa=Shared.AMINO_IN ? new SingleStateAlignerFlat2Amino() : useMSA2 ? new MultiStateAligner9PacBioAdapter2() : 
+		//Historical comparison note: This seems to be up to 30% faster if the raw class rather than interface is used.
+		/** Worker-owned aligner selected with fixed priority: amino input, then useMSA2,
+		 * then useSSA1D, then useSSA2, otherwise SingleStateAlignerFlat.
+		 * The independently parsed switches request choices; the first applicable branch wins. */
+		Aligner msa=Shared.AMINO_IN ? new SingleStateAlignerFlat2Amino() : useMSA2 ? new MultiStateAligner9PacBioAdapter2() :
 			useSSA1D ? new SingleStateAlignerFlat2_1D() : useSSA2 ? new SingleStateAlignerFlat2() : new SingleStateAlignerFlat();
 //		SingleStateAlignerFlat msa=new SingleStateAlignerFlat(maxqlen+5, maxqlen+5);
-		
+		//Historical comparison scaffolding; the retained speed notes below are not current benchmarks.
 		SingleStateAlignerFlat xxx0; //Never fastest
 		MultiStateAligner9PacBioAdapter2 xxx1; //Best for indels, but slowest
 		SingleStateAlignerFlat2 xxx2; //Fastest for 16S
@@ -613,25 +611,25 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread> {
 		/** Number of bases processed by this thread */
 		protected long basesProcessedT=0;
 		
-		/** Number of reads retained by this thread */
+		/** Retained input reads, including fallback records, counted before optional writer submission. */
 		protected long readsOutT=0;
-		/** Number of bases retained by this thread */
+		/** Bases in retained input reads, counted before optional writer submission. */
 		protected long basesOutT=0;
 		
-		/** Sum of identity scores for alignments processed by this thread */
+		/** Sum of selected identity fractions meeting cutoff for this worker. */
 		double identitySumT=0;
-		/** Count of alignments with identity scores processed by this thread */
+		/** Number of selected alignments meeting cutoff for this worker. */
 		long identityCountT=0;
 		
 		/** True only if this thread has completed successfully */
 		boolean success=false;
 		
-		/** Reusable ByteBuilder for constructing SAM format output lines */
+		/** Worker-owned formatting scratch; processRead copies its bytes before attaching a record. */
 		private ByteBuilder bb=new ByteBuilder(1000);
 		
-		/** Shared input stream */
+		/** Borrowed shared input; batches are returned on the normal processing path. */
 		private final ConcurrentReadInputStream cris;
-		/** Shared output stream */
+		/** Borrowed shared writer, or null; closure belongs to the parent processing method. */
 		private final ConcurrentReadOutputStream ros;
 		/** Thread ID */
 		final int tid;
@@ -649,29 +647,25 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread> {
 		return flag;
 	}
 	
-	
-	
-	/*--------------------------------------------------------------*/
-	
 	/*--------------------------------------------------------------*/
 	
 	/** Input file path for sequences to align */
 	private String in1=null;
-	/** Output file path for SAM format results */
+	/** Output path for manually constructed headerless SAM text attachments */
 	private String out1=null;
-	/** Output file path for identity histogram */
+	/** Optional histogram file; its absence does not disable worker histogram accounting. */
 	private String outIdHist=null;
-	
-	/** Thread-safe histogram of alignment identity percentages (0-100) */
+	/** Counts selected nonnull alignments in bins {@code (int)(100*identity)}, before the cutoff check.
+	 * The reported minimum includes below-cutoff bins and remains 100 when every bin is empty. */
 	private AtomicIntegerArray idHist=new AtomicIntegerArray(101);
 	
-	/** Minimum identity threshold for reporting alignments */
+	/** Identity fraction required for mapped fields and accepted averages; lower identities use fallback fields. */
 	private final float cutoff;
 	/** Whether to include reverse complement of queries in alignment */
 	private boolean rcomp=true;
 	/** Whether to expand ambiguous nucleotides in queries */
 	private boolean replicateAmbiguous=false;
-	/** Whether to swap query and target roles in alignment output */
+	/** Swaps input-read and prepared-query roles during alignment and record construction. */
 	private boolean swapQuery=false;
 	/** Whether to add 'r_' prefix to reverse complement query names */
 	private boolean addR=false;
@@ -679,25 +673,25 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread> {
 	private boolean printZeros=true;
 	/** Whether to output identity histogram in single column format */
 	private boolean oneColumn=false;
-	/** Whether to use MultiStateAligner9PacBioAdapter2 for alignment */
+	/** Requests MultiStateAligner9PacBioAdapter2 unless amino input takes priority. */
 	private boolean useMSA2=false;
-	/** Whether to use SingleStateAlignerFlat2 for alignment (default) */
+	/** Requests SingleStateAlignerFlat2 by default, below amino input, useMSA2 and useSSA1D. */
 	private boolean useSSA2=true;
-	/** Whether to use SingleStateAlignerFlat2_1D for alignment */
+	/** Requests SingleStateAlignerFlat2_1D below amino input and useMSA2, above useSSA2. */
 	private boolean useSSA1D=false;
 	
 	/** File format for input sequence file */
 	private final FileFormat ffin1;
-	/** File format for output SAM file */
+	/** Attachment output format for manually constructed headerless SAM text */
 	private final FileFormat ffout1;
-	/** List of query/primer sequences to align against input reads */
+	/** Prepared query variants shared with workers; this class leaves the list unchanged during processing. */
 	private ArrayList<Read> queries;
-	/** Maximum length among all query sequences */
+	/** Maximum length of original query entries, measured before variant generation. */
 	private final int maxqlen;
-	
+	/** Supplies ThreadWaiter's lock for startup/join and counter aggregation. */
 	@Override
-	public final ReadWriteLock rwlock() {return rwlock;}
-	/** Read-write lock for coordinating thread access */
+	public final ReadWriteLock rwlock(){return rwlock;}
+	/** Read lock covers worker startup/join; write lock covers calling-thread aggregation. */
 	private final ReadWriteLock rwlock=new ReentrantReadWriteLock();
 	
 	/*--------------------------------------------------------------*/
@@ -707,22 +701,22 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread> {
 	/** Total number of bases processed across all threads */
 	protected long basesProcessed=0;
 	
-	/** Total number of reads written to output across all threads */
+	/** Retained input reads across workers, including fallback records and runs without a writer. */
 	protected long readsOut=0;
-	/** Total number of bases written to output across all threads */
+	/** Bases in retained input reads across workers, counted before optional writer submission. */
 	protected long basesOut=0;
 
 	/** Maximum number of reads to process (-1 for unlimited) */
 	private long maxReads=-1;
 	
-	/** Sum of all alignment identity scores for average calculation */
+	/** Sum of selected identity fractions meeting cutoff; the reported average is converted to percent. */
 	double identitySum=0;
-	/** Count of alignments with identity scores for average calculation */
+	/** Count of selected alignments meeting cutoff; zero leaves the printed average as NaN. */
 	long identityCount=0;
 	
 	/** Whether output should maintain input order */
 	boolean ordered=true;
-	/** Whether any thread encountered an error during processing */
+	/** Latched worker/aggregation failure; the discarded stream-close return flag is not included. */
 	boolean errorState=false;
 	
 	/*--------------------------------------------------------------*/

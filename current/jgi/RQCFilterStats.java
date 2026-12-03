@@ -12,36 +12,35 @@ import shared.Tools;
  *
  * @author Brian Bushnell
  */
-public class RQCFilterStats {
-	
+public class RQCFilterStats{
 	/** Total number of input reads */
 	long readsIn;
 	/** Total number of input bases */
 	long basesIn;
-	
+
 	/** Number of reads remaining after filtering */
 	long readsOut;
 	/** Number of bases remaining after filtering */
 	long basesOut;
-	
+
 	/** Number of duplicate reads removed */
 	long readsDuplicate;
 	/** Number of bases from duplicate reads removed */
 	long basesDuplicate;
-	
+
 	/** Number of low quality reads removed */
 	long readsLowQuality;
 	/** Number of bases from low quality reads removed */
 	long basesLowQuality;
 
-	/** These are already counted under low quality */
+	/** Number of PolyG reads already included in readsLowQuality */
 	long readsPolyG;
-	/** Number of bases from PolyG reads removed (subset of low quality) */
+	/** Number of bases from PolyG reads already included in basesLowQuality */
 	long basesPolyG;
 
-	/** These are already counted under low quality */
+	/** Number of N-containing reads already included in readsLowQuality */
 	long readsN;
-	/** Number of bases from N-containing reads removed (subset of low quality) */
+	/** Number of bases from N-containing reads already included in basesLowQuality */
 	long basesN;
 
 	/** Number of reads removed as artifacts or synthetic contamination */
@@ -49,7 +48,11 @@ public class RQCFilterStats {
 	/** Number of bases from artifact reads removed */
 	long basesArtifact;
 
-	/** Number of reads that underwent force trimming */
+	/**
+	 * Retained count of reads that underwent force trimming.
+	 * ForceTrim prints a literal 0 for reads, and totalReadsRemoved() excludes
+	 * this counter from the removed-read total.
+	 */
 	long readsFTrimmed;
 	/** Number of bases removed by force trimming */
 	long basesFTrimmed;
@@ -79,7 +82,7 @@ public class RQCFilterStats {
 	/** Number of bases from mitochondrial reads removed */
 	long basesMitoMap;
 
-	/** Number of reads removed by SIP (Stable Isotope Probing) mapping */
+	/** Number of reads removed by SIP spike-in mapping */
 	long readsSipMap;
 	/** Number of bases from SIP reads removed */
 	long basesSipMap;
@@ -118,13 +121,15 @@ public class RQCFilterStats {
 	long readsOther;
 	/** Number of bases from other contamination reads removed */
 	long basesOther;
-	
+
 	/** Ratio related to GC content and polymer detection */
 	double gcPolymerRatio;
-	
+
 	/**
 	 * Calculates the total number of reads removed across all filtering categories.
-	 * Excludes readsFTrimmed and readsN from the total as noted in comments.
+	 * Excludes readsPolyG and readsN because both are LowQuality subsets already
+	 * included under readsLowQuality. Excludes readsFTrimmed because it is a
+	 * retained force-trimmed-read counter, while the ForceTrim row prints literal 0.
 	 * @return Total count of reads removed by all filtering steps
 	 */
 	long totalReadsRemoved(){
@@ -135,7 +140,9 @@ public class RQCFilterStats {
 	}
 	/**
 	 * Calculates the total number of bases removed across all filtering categories.
-	 * Includes basesFTrimmed but excludes basesN from the total as noted in comments.
+	 * Excludes basesPolyG and basesN because both are LowQuality subsets already
+	 * included under basesLowQuality. Includes basesFTrimmed; the adapter caller
+	 * subtracts basesFTrimmed before storing basesAdapter.
 	 * @return Total count of bases removed by all filtering steps
 	 */
 	long totalBasesRemoved(){
@@ -144,18 +151,19 @@ public class RQCFilterStats {
 				+basesRiboMap+basesChloroMap+basesMitoMap+basesSipMap+basesRiboKmer
 				+basesMouse+basesCat+basesDog+basesHuman+basesMicrobe+basesOther;
 	}
-	
+
 	@Override
-	public String toString(){
-		return toString(false);
-	}
-	
+	public String toString(){return toString(false);}
+
 	/**
 	 * Generates a comprehensive formatted report of RQC filtering statistics.
 	 * Creates tab-separated table with read counts, base counts, and percentages
-	 * for each filtering category. Includes validation assertions unless skipped.
+	 * for each filtering category. Can skip the final reconciliation assertions;
+	 * the per-row assertions in format() are still evaluated when assertions are
+	 * enabled. Final reconciliation requires input minus category totals to equal
+	 * output for both reads and bases.
 	 *
-	 * @param skipAssertion If true, skips validation assertions for debugging
+	 * @param skipAssertion If true, skip final read/base reconciliation assertions
 	 * @return Formatted multi-line report with headers and statistics
 	 */
 	public String toString(boolean skipAssertion){
@@ -182,15 +190,15 @@ public class RQCFilterStats {
 		sb.append(format("Dog", readsDog, basesDog, readsIn, basesIn));
 		sb.append(format("Microbe", readsMicrobe, basesMicrobe, readsIn, basesIn));
 		sb.append(format("Other", readsOther, basesOther, readsIn, basesIn));
-		
+
 		assert(skipAssertion || readsIn>=readsOut) : toString(true)+"\n\nsb:\n"+sb+"\n";
 		assert(skipAssertion || basesIn>=basesOut) : toString(true)+"\n\n"+sb+"\n";
 		assert(skipAssertion || readsIn-totalReadsRemoved()==readsOut) : toString(true)+"\n\ntrr="+totalReadsRemoved()+"\nri="+readsIn+"\nro="+readsOut+"\n\nsb:\n"+sb+"\n";
 		assert(skipAssertion || basesIn-totalBasesRemoved()==basesOut) : toString(true)+"\n"+basesIn+"-"+totalBasesRemoved()+"!="+basesOut+"\n\nsb:\n"+sb+"\n";
-		
+
 		return sb.toString();
 	}
-	
+
 	/**
 	 * Formats a single statistics line for the report.
 	 *
@@ -201,20 +209,20 @@ public class RQCFilterStats {
 	 * @param btot Total bases for percentage calculation
 	 * @return Formatted StringBuilder with tab-separated values
 	 */
-	StringBuilder format(String name, long reads, long bases, long rtot, long btot){
-		return format(name, reads, bases, rtot, btot, null);
-	}
-	
+	StringBuilder format(String name, long reads, long bases, long rtot, long btot){return format(name, reads, bases, rtot, btot, null);}
+
 	/**
 	 * Formats a single statistics line with optional suffix annotation.
-	 * Creates tab-separated line with counts and percentages, validates inputs.
+	 * Creates a tab-separated line with counts and percentages, and always keeps
+	 * its assertions independent of the reconciliation skip flag.
 	 *
 	 * @param name Category name
 	 * @param reads Read count for this category
 	 * @param bases Base count for this category
 	 * @param rtot Total reads for percentage calculation
 	 * @param btot Total bases for percentage calculation
-	 * @param suffix Optional annotation text (e.g., "SubsetOfLowQuality")
+	 * @param suffix Optional annotation text appended verbatim; callers supply any
+	 * leading tab
 	 * @return Formatted StringBuilder with tab-separated values and newline
 	 */
 	StringBuilder format(String name, long reads, long bases, long rtot, long btot, String suffix){
@@ -232,9 +240,10 @@ public class RQCFilterStats {
 		sb.append('\n');
 		return sb;
 	}
-	
+
 	/**
 	 * Converts fraction to formatted percentage string.
+	 * Denominators less than 1 are clamped to 1.
 	 *
 	 * @param numerator Numerator value
 	 * @param denominator Denominator value (minimum 1 to avoid division by zero)
@@ -243,13 +252,17 @@ public class RQCFilterStats {
 	 */
 	private static String toPercent(long numerator, long denominator, int decimals){
 		if(denominator<1){denominator=1;}
-		return Tools.format("%."+decimals+"f",numerator*100.0/denominator);
+		return Tools.format("%."+decimals+"f", numerator*100.0/denominator);
 	}
-	
+
 	/**
 	 * Parses contamination statistics from human/animal screening results file.
 	 * Reads tab-separated file and accumulates counts for human, cat, dog, and mouse
 	 * DNA contamination based on line prefixes.
+	 *
+	 * TODO JGI-272: This method, parseChloro(), and parseSip() should check the
+	 * sticky TextFile close status and close the file when parsing throws.
+	 *
 	 * @param fname Path to contamination screening results file
 	 */
 	void parseHuman(String fname){
@@ -277,15 +290,7 @@ public class RQCFilterStats {
 		}
 		tf.close();
 	}
-	
-//	long[] parseStatsLine(String line){
-//		String[] split=line.split("\t");
-//		long[] ret=KillSwitch.allocLong1D(2);
-//		ret[0]=Long.parseLong(split[5])+Long.parseLong(split[6])/2;
-//		ret[1]=(long)(1000000L*(Double.parseDouble(split[2])+Long.parseLong(split[4])/2));
-//		return ret;
-//	}
-	
+
 	/**
 	 * Parses read and base counts from a tab-separated statistics line.
 	 * Extracts values from columns 7 and 8 (0-based indexing).
@@ -299,11 +304,16 @@ public class RQCFilterStats {
 		ret[1]=Long.parseLong(split[8]);
 		return ret;
 	}
-	
+
 	/**
 	 * Parses organellar contamination statistics from mapping results file.
 	 * Categorizes reads as ribosomal (SSU/LSU), mitochondrial, chloroplast,
 	 * or other based on reference sequence identifiers in the mapping results.
+	 *
+	 * JGI-271: Accepts chloroplast/plastid names either at the start of
+	 * the emitted BBSplitter row or after a leading space marker inside
+	 * a prefixed reference name, as shown in the examples below.
+	 *
 	 * @param fname Path to organellar mapping results file
 	 */
 	void parseChloro(String fname){
@@ -318,7 +328,8 @@ public class RQCFilterStats {
 				}else if(line.contains("mitochondrion")){
 					readsMitoMap+=ret[0];
 					basesMitoMap+=ret[1];
-				}else if(line.startsWith("plastid") || line.startsWith("chloroplast")){
+				}else if(line.startsWith("plastid") || line.startsWith("chloroplast") ||
+						line.contains(" plastid") || line.contains(" chloroplast")){
 					readsChloroMap+=ret[0];
 					basesChloroMap+=ret[1];
 				}else{
@@ -329,11 +340,11 @@ public class RQCFilterStats {
 		}
 		tf.close();
 	}
-	
+
 	/**
-	 * Parses SIP (Stable Isotope Probing) contamination statistics from file.
-	 * Currently adds all reads to SIP category unconditionally due to
-	 * condition always being true.
+	 * Parses SIP spike-in scaffold statistics. The caller maps to
+	 * SIP_spikeins.fa.gz, and the current always-true condition adds every
+	 * non-comment row to the SipMap category.
 	 * @param fname Path to SIP mapping results file
 	 */
 	void parseSip(String fname){
@@ -353,41 +364,12 @@ public class RQCFilterStats {
 		}
 		tf.close();
 	}
-	
-//	//Ribo:
-//	tid|39138|lcl|SSU_GQ398331.1.1377 Bacteria;Proteobacteria;Gammaproteobacteria;Enterobacteriales;Enterobacteriaceae;Enterobacter;bacterium A1(2009)
-//	//Chloro:
-//	tid|48534|ref|NC_016471.1| Neottia nidus-avis plastid, complete genome
-//	tid|13331|ref|NC_033913.1| Akebia quinata chloroplast, complete genome
-//	//Mito:
-//	tid|935657|ref|NC_026218.1| Colletes gigas mitochondrion, complete genome
-	
-	/*
-	Input Reads: 53768366
-	Input Bases: 8119023266
 
-	Reads Removed for:
-	Low Quality: xxx
-	N's: xxx
-	Too Short after trimming: (minlen param)
-	Artifact/synthetic contamination: xxx
-	Adapter:
-	Spike-in
-	Ribosomal RNA (also Mito, Chloro)
-	Microbial contamination:
-	Cat DNA
-	Dog DNA
-	Mouse DNA
-	Human DNA
-	Total reads removed:
-
-	Bases removed from reads by trimming:
-	low quality on end: xxx
-	adapters: xxx
-	Total bases removed: xxx
-
-	Remaining Reads: xxx (yy%)
-	Remaining Bases: xxxx (yy%)
-	*/
-	
+	//Ribo:
+	//tid|39138|lcl|SSU_GQ398331.1.1377 Bacteria;Proteobacteria;Gammaproteobacteria;Enterobacteriales;Enterobacteriaceae;Enterobacter;bacterium A1(2009)
+	//Chloro:
+	//tid|48534|ref|NC_016471.1| Neottia nidus-avis plastid, complete genome
+	//tid|13331|ref|NC_033913.1| Akebia quinata chloroplast, complete genome
+	//Mito:
+	//tid|935657|ref|NC_026218.1| Colletes gigas mitochondrion, complete genome
 }

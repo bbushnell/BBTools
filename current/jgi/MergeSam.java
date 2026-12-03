@@ -20,9 +20,12 @@ import stream.ConcurrentGenericReadInputStream;
 import stream.FastaReadInputStream;
 
 /**
- * Merges multiple SAM files while filtering out invalid entries.
- * Maintains proper header ordering by collecting all headers first,
- * then processing alignment records from all input files sequentially.
+ * Merges multiple alignment files by sequentially copying nonempty lines from each input.
+ *
+ * Header handling is one global state across the run. Lines beginning with '@' are written
+ * to the main output only until the first non-header line is processed from any input;
+ * later headers are suppressed from the main output and written to invalid= when that
+ * stream is configured. Non-header lines are written unchanged, and empty lines are ignored.
  *
  * @author Brian Bushnell
  * @date March 8, 2017
@@ -38,6 +41,15 @@ public class MergeSam {
 		Shared.closeStream(x.outstream);
 	}
 	
+	/**
+	 * Parses command-line arguments and creates the input, main-output, and optional invalid-output format descriptors.
+	 * Accepts repeated in= flags; existing positional files when the legacy split leaves {@code b==null}
+	 * and the whole argument exists as a file; out=; invalid=; lines=; verbose=; and standard
+	 * Parser flags such as ow=. When legacy splitting yields a value, {@code out=} retains the
+	 * full suffix after the first equals sign; missing-value spellings keep legacy handling.
+	 * {@code lines<=0} is treated as unlimited.
+	 * @param args Command-line arguments
+	 */
 	public MergeSam(String[] args){
 		
 		{//Preparse block for help, config files, and outstream
@@ -72,7 +84,8 @@ public class MergeSam {
 			}else if(a.equals("in")){
 				in.add(b);
 			}else if(a.equals("out")){
-				out=b;
+				// Preserve old positional/no-value handling while retaining full named output suffixes.
+				out=(split.length>1 ? arg.substring(arg.indexOf('=')+1) : b);
 			}else if(b==null && new File(arg).exists()){
 				in.add(arg);
 			}else if(parser.parse(arg, a, b)){//Parse standard flags in the parser
@@ -105,6 +118,16 @@ public class MergeSam {
 		ffin=FileFormat.testInputList(in, FileFormat.SAM, null, true, true);
 	}
 	
+	/**
+	 * Reads each input sequentially and writes each nonempty line according to the global header state.
+	 * A line starting with '@' is valid only before any non-header line has been processed; the first
+	 * non-header line turns header mode off for the rest of the run, including later files. Suppressed
+	 * headers count as processed invalid lines and, when invalid= is set, are copied there.
+	 * A positive lines= limit stops processing lines once linesProcessed reaches the limit; later
+	 * inputs are still opened, queried for their first line, and closed. On the normal
+	 * processing path, closes all readers and writers, then throws if any close reported an error.
+	 * @param t Timer for reporting elapsed time and processed byte/line counts
+	 */
 	void process(Timer t){
 		
 		ByteStreamWriter bsw=null;

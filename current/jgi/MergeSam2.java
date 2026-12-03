@@ -20,24 +20,29 @@ import stream.WriterFactory;
 import structures.ListNum;
 
 /**
- * Merges multiple SAM or BAM files into a single output file.
- * Unlike the original {@link MergeSam}, which concatenated files line-by-line
- * via ByteFile and therefore only worked on text SAM, this version reads each
- * input through a Streamer (native BGZF/BAM decoding) and writes through a
- * Writer, so BAM inputs and outputs are handled correctly.
+ * Concatenates alignment inputs through format-specific readers and writers.
+ * Unlike the line-oriented {@link MergeSam}, this driver passes SamLine batches
+ * between the selected Streamer and Writer. It does not perform a coordinate-sorted merge.
  *
- * The output header is taken from the first input file (all inputs are assumed
- * to share the same reference dictionary).  Records are streamed as raw SamLines
- * and passed through unchanged, so the merge never reconstructs reads from the
- * CIGAR/MD tags and therefore needs no reference.  A single drain thread assigns
- * globally-ascending batch ids to the writer; the heavy work (BGZF inflate on
- * input, deflate on output) runs in the Streamer's and Writer's own thread pools.
+ * The output uses the first input's header. A nonnull header is copied into a new
+ * list with its @HD sort-order declarations changed to SO:unsorted; a missing @HD
+ * line is inserted. A null header remains null. Reference dictionaries are assumed
+ * compatible and are not compared or reconciled here.
+ *
+ * A finite reads/maxreads setting limits alignment records across all inputs.
+ * Mates and secondary or supplementary alignments count separately, so a limit
+ * can split a pair or group. The logical quota excludes header loading, and
+ * reader buffering may read ahead.
+ *
+ * Inputs are drained sequentially, with increasing batch IDs across files.
+ * The selected backends provide threading and serialization. This driver passes
+ * SamLine objects without creating Read objects or reconstructing alignments
+ * from CIGAR/MD tags; this does not imply byte-identical output serialization.
  *
  * @author UMP45
  * @date June 7, 2026
  */
-public class MergeSam2 {
-
+public class MergeSam2{
 	/*--------------------------------------------------------------*/
 	/*----------------        Initialization        ----------------*/
 	/*--------------------------------------------------------------*/
@@ -59,7 +64,6 @@ public class MergeSam2 {
 	 * @param args Command line arguments
 	 */
 	public MergeSam2(String[] args){
-
 		{//Preparse block for help, config files, and outstream
 			PreParser pp=new PreParser(args, getClass(), false);
 			args=pp.args;
@@ -83,7 +87,8 @@ public class MergeSam2 {
 				//Allow comma-delimited lists as well as repeated in= flags
 				for(String s : b.split(",")){in.add(s);}
 			}else if(a.equals("out")){
-				out=b;
+				// Keep legacy positional/no-value classification; preserve the full output value.
+				out=(split.length>1 ? arg.substring(arg.indexOf('=')+1) : b);
 			}else if(b==null && new File(arg).exists()){
 				in.add(arg);//Positional input file (matches mergesam.sh usage)
 			}else if(parser.parse(arg, a, b)){//Parse standard flags (ow, zl, t, etc.)
@@ -97,12 +102,27 @@ public class MergeSam2 {
 		{//Process parser fields
 			overwrite=parser.overwrite;
 			append=parser.append;
+			maxReads=parser.maxReads;
 		}
 
 		if(out!=null && out.equalsIgnoreCase("null")){out=null;}
 
 		if(in.isEmpty()){throw new RuntimeException("Error - at least one input file is required.");}
 
+		// Reject file-name collisions before header loading or writer creation can alter an input.
+		// Match FileFormat's name normalization without changing the stored arguments.
+		if(out!=null){
+			final String outName=out.trim().replace('\\', '/');
+			if(!outName.equals("/dev/null") && !outName.equals("stdout") && !outName.startsWith("stdout.") &&
+					!outName.equals("stderr") && !outName.startsWith("stderr.")){
+				for(String input : in){
+					final String inName=input.trim().replace('\\', '/');
+					if(!inName.startsWith("jar:") && outName.equalsIgnoreCase(inName)){
+						throw new RuntimeException("Output file matches input file: out="+out+", in="+input);
+					}
+				}
+			}
+		}
 		if(!Tools.testOutputFiles(overwrite, append, false, out)){
 			outstream.println((out==null)+", "+out);
 			throw new RuntimeException("\n\noverwrite="+overwrite+"; Can't write to output file "+out+"\n");
@@ -121,14 +141,16 @@ public class MergeSam2 {
 	/*--------------------------------------------------------------*/
 
 	/**
-	 * Reads every input file and writes all alignment records to the output.
-	 * The output header is loaded once from the first input file.
-	 * @param t Timer for tracking execution time
+	 * Loads the first input's header, prepares an optional shared writer, and drains
+	 * each started input's SamLine batches in turn. A finite record quota is shared
+	 * across inputs; no further main reader is started once it is exhausted.
+	 * Transforms a nonnull header with
+	 * {@link #forceUnsorted(ArrayList)} and reports observed input/output counts
+	 * after normal completion.
+	 * @param t Timer stopped and reported at normal completion
 	 */
 	void process(Timer t){
-
-		//Take the header from the first input file, forced to SO:unsorted (this is a
-		//concatenation merge, so the output is never sorted even if an input claimed to be).
+		//Mark the first input's nonnull header SO:unsorted; concatenation does not ensure global order.
 		final ArrayList<byte[]> header=forceUnsorted(StreamerFactory.loadSharedHeader(ffin[0]));
 
 		//Single shared output writer for all inputs
@@ -138,16 +160,18 @@ public class MergeSam2 {
 		readsProcessed=readsOut=0;
 		basesProcessed=basesOut=0;
 
-		//Globally-ascending batch id across all input files (required by the ordered Writer)
+		//Assign increasing batch IDs across input files.
 		long id=0;
 
 		//Drain each input file in turn into the shared writer
 		for(FileFormat ff : ffin){
-			final Streamer ss=StreamerFactory.makeStreamer(ff, 0, false, maxReads, false, false, -1);
+			if(maxReads>=0 && readsProcessed>=maxReads){break;}
+			final long remaining=(maxReads<0 ? -1 : maxReads-readsProcessed);
+			final Streamer ss=StreamerFactory.makeStreamer(ff, 0, false, remaining, false, false, -1);
 			ss.start();
 			if(verbose){outstream.println("Started streamer for "+ff.name());}
 
-			//makeReads=false: stream raw SamLines and pass them through unchanged
+			//Request SamLine batches without constructing Read objects.
 			for(ListNum<SamLine> ln=ss.nextLines(); ln!=null && ln.size()>0; ln=ss.nextLines()){
 				for(SamLine sl : ln){
 					readsProcessed++;
@@ -176,12 +200,13 @@ public class MergeSam2 {
 	}
 
 	/**
-	 * Forces the @HD line's sort-order (SO:) field to "unsorted" in a copy of the header.
-	 * A concatenation merge does not preserve any input's sort order, so the output must
-	 * not advertise one.  Rewrites an existing SO: token, appends SO:unsorted if the @HD
-	 * line lacks one, and synthesizes a minimal @HD line if the header has none.
-	 * @param header Header lines from the first input file (not modified)
-	 * @return A new header list with SO:unsorted guaranteed
+	 * Returns null for a null header; otherwise creates a new header list marked SO:unsorted.
+	 * Rebuilds every line beginning with @HD, replacing its SO: fields or appending
+	 * SO:unsorted when absent. Inserts a minimal @HD line at the front when none exists.
+	 * The input list and line arrays are not modified; arrays for other lines are
+	 * shared with the result. This helper does not validate or reconcile the header.
+	 * @param header First input's header lines, or null; not modified
+	 * @return null for a null header, otherwise a new list with transformed sort-order declarations
 	 */
 	private static ArrayList<byte[]> forceUnsorted(ArrayList<byte[]> header){
 		if(header==null){return header;}
@@ -220,6 +245,7 @@ public class MergeSam2 {
 	private final ArrayList<String> in=new ArrayList<String>();
 	private String out="stdout.sam";
 
+	/** Total alignment-record quota across inputs; negative is unlimited, zero merges no records. */
 	private long maxReads=-1;
 
 	protected long readsProcessed=0;
@@ -235,5 +261,4 @@ public class MergeSam2 {
 	public boolean errorState=false;
 	private boolean overwrite=true;
 	private boolean append=false;
-
 }

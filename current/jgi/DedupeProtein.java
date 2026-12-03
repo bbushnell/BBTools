@@ -47,6 +47,10 @@ import structures.LongM;
 import tracker.ReadStats;
 
 /**
+ * Amino-acid Dedupe implementation selected by Dedupe.main when
+ * amino/protein mode is enabled. K-mers use five bits per residue;
+ * k is bounded to 1..10 and defaults to 10.
+ *
  * @author Brian Bushnell
  * @date Nov 30, 2017
  *
@@ -92,7 +96,7 @@ public final class DedupeProtein {
 		
 		boolean setMcsfs=false;
 		int bandwidth_=-1;
-		int k_=31;
+		int k_=10;
 		int subset_=0, subsetCount_=1;
 		boolean ascending=false;
 		Parser parser=new Parser();
@@ -1516,7 +1520,7 @@ public final class DedupeProtein {
 	private void writeOutput(String clusterStatsFile, Timer t){
 //		verbose=true;
 //		assert(false) : (processedClusters==null)+", "+(processedClusters.isEmpty())+", "+outgraph+", "+out+", "+clusterFilePattern;
-		if(processedClusters==null || processedClusters.isEmpty()){
+		if(processedClusters==null){
 			
 			if(out!=null || clusterFilePattern!=null){
 

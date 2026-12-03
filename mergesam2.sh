@@ -3,7 +3,7 @@
 usage(){
 echo "
 Written by Brian Bushnell
-Last modified June 7, 2026
+Last modified November 26, 2026
 
 Description:  Merges multiple SAM or BAM files into one, keeping only the header
 from the first file.  Reads and writes BAM natively.  This is a concatenation,
@@ -11,6 +11,13 @@ not a coordinate-sorted merge, so the output header is marked SO:unsorted.
 
 Usage:  mergesam2.sh <files> out=<file>
    or:  mergesam2.sh in=a.bam,b.bam,c.bam out=merged.bam
+
+Parameters:
+reads=-1        Maximum total alignment records to merge across all inputs.
+                Alias: maxreads. Negative is unlimited; zero merges no records.
+                Headers do not count. Mates and secondary/supplementary
+                alignments count separately; the limit may split a pair or group.
+                Header loading and buffering may read ahead of the logical limit.
 
 Java Parameters:
 -da             Disable assertions.

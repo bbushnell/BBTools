@@ -5,25 +5,38 @@ echo "
 Written by Shijie Yao and Brian Bushnell
 Last modified April 25, 2025
 
-Description: DNA Tetramer analysis.
-DNA tetramers are counted for each sub-sequence of window size in the sequence.
+Description: DNA canonical k-mer window analysis.
+By default, canonical DNA tetramers are counted for each window in a sequence.
 The window slides along the sequence by the step length.
-Sub-sequence shorter than the window size is ignored. Tetramers containing N are ignored.
+Reverse-complement pairs share one column. U is treated as T.
+K-mers spanning N or other ambiguous bases are ignored; those bases are
+excluded from the GC denominator.
 
 Usage: tetramerfreq.sh in=<input file> out=<output file> step=500 window=2000
 
 Input may be fasta or fastq, compressed or uncompressed.
 
 Standard parameters:
-in=<file>       DNA sequence input file
-out=<file>      Output file name
-step/s=INT      Step size (default 500)
-window/w=INT    Window size (default 2kb); <=0 turns windowing off (e.g. short reads)
-short=T/F       Print lines for sequences shorter than window (default F)
-k=INT           Kmer length (default 4)
-gc              Print a GC column in the output.
-float           Output kmer frequencies instead of counts.
-comp            Output GC-compensated kmer frequencies.
+in=<file>           DNA sequence input file
+out/freq=<file>     Output file name
+step/s=INT          Step size; must be positive (default 500)
+window/w=INT        Window size; <=0 uses one whole-sequence row (default 2kb)
+                    For positive sizes, a final partial window is omitted
+short/keepshort=T/F Print rows for sequences shorter than the window (default F)
+dropshort=T/F       Suppress rows for sequences shorter than the window (default T)
+k=INT               Kmer length (default 4)
+gc=T/F              Print a GC column in the output
+float/floats/fraction=T/F
+                    Output fractions instead of counts
+comp/gccomp/compensate=T/F
+                    GC-compensate k-mer values
+
+Output modes:
+float=F comp=F      Raw counts
+float=T comp=F      Raw fractions
+float=F comp=T      Rounded GC-compensated counts
+float=T comp=T      GC-compensated fractions
+                    GC-compensated fractions may not sum to 1
 
 Java Parameters:
 -Xmx            This will set Java's memory usage, overriding autodetection.

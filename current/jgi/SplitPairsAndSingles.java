@@ -26,14 +26,24 @@ import structures.ListNum;
 import tracker.ReadStats;
 
 /**
+ * Splits paired reads from singletons, fixes adjacent pairs in interleaved input,
+ * or repairs pairs by storing reads under an existing parsed name prefix until
+ * their mates are encountered.
+ *
  * @author Brian Bushnell
  * @date Sep 4, 2013
- *
  */
-public final class SplitPairsAndSingles {
-	
-	/** Program entry point for splitting paired and single reads.
-	 * @param args Command-line arguments specifying input/output files and processing options */
+public final class SplitPairsAndSingles{
+
+	/*--------------------------------------------------------------*/
+	/* Initialization                                               */
+	/*--------------------------------------------------------------*/
+
+	/**
+	 * Parses arguments, runs the selected split or repair mode, and closes the
+	 * redirected status stream after normal processing returns.
+	 * @param args Command-line arguments
+	 */
 	public static void main(String[] args){
 		SplitPairsAndSingles x=new SplitPairsAndSingles(args);
 		x.process();
@@ -43,10 +53,10 @@ public final class SplitPairsAndSingles {
 	}
 	
 	/**
-	 * Constructs a new SplitPairsAndSingles processor with command-line arguments.
-	 * Parses arguments to configure input/output files, quality trimming parameters,
-	 * and processing modes (standard, fix interleaving, or repair).
-	 * @param args Command-line arguments including file paths and options
+	 * Parses input/output paths, trimming options, name-handling flags, and the
+	 * mutually exclusive fix-interleaving and repair modes; expands # read-pair
+	 * path templates; and selects the stream interleaving state for the mode.
+	 * @param args Command-line arguments
 	 */
 	public SplitPairsAndSingles(String[] args){
 
@@ -73,7 +83,7 @@ public final class SplitPairsAndSingles {
 		for(int i=0; i<args.length; i++){
 
 			final String arg=args[i];
-			String[] split=arg.split("=");
+			String[] split=Parse.splitOnFirst(arg, '=');
 			String a=split[0].toLowerCase();
 			String b=split.length>1 ? split[1] : null;
 			
@@ -149,7 +159,7 @@ public final class SplitPairsAndSingles {
 		allowIdenticalPairNames=allowIdenticalPairNames_;
 		fixInterleaving=fixInterleaving_;
 		repair=repair_;
-		assert(!repair || ! fixInterleaving) : "ERROR: Choose 'fixInterleaving' or 'repair', but not both.";
+		assert(!repair || !fixInterleaving) : "ERROR: Choose 'fixInterleaving' or 'repair', but not both.";
 		
 		assert(FastaReadInputStream.settingsOK());
 		
@@ -162,7 +172,7 @@ public final class SplitPairsAndSingles {
 			in1=a+1+b;
 			in2=a+2+b;
 		}
-		if(in2!=null && (in2.contains("=") || in2.equalsIgnoreCase("null"))){in2=null;}
+		if(in2!=null && in2.equalsIgnoreCase("null")){in2=null;}
 		
 		if(fixInterleaving){
 			if(in2!=null){
@@ -221,10 +231,13 @@ public final class SplitPairsAndSingles {
 		Shared.closeStream(outstream);
 	}
 
+	/*--------------------------------------------------------------*/
+	/* Top-level processing                                         */
+	/*--------------------------------------------------------------*/
+
 	/**
-	 * Main processing method that executes the read splitting pipeline.
-	 * Invokes the appropriate processing mode, measures execution time,
-	 * and reports processing statistics including input/output counts and trimming results.
+	 * Runs the selected processing mode, records elapsed time, and reports input,
+	 * routed-output, paired-read, singleton-read, and trimming counters.
 	 */
 	public void process(){
 		
@@ -237,15 +250,15 @@ public final class SplitPairsAndSingles {
 		outstream.println("\nInput:                  \t"+readsIn+" reads \t\t"+basesIn+" bases.");
 		
 		if(qtrimLeft || qtrimRight){
-			outstream.println("Trimmed:                \t"+readsTrimmed+" reads ("+Tools.format("%.2f",readsTrimmed*100.0/readsIn)+"%) \t"+
-					basesTrimmed+" bases ("+Tools.format("%.2f",basesTrimmed*100.0/basesIn)+"%)");
+			outstream.println("Trimmed:                \t"+readsTrimmed+" reads ("+Tools.format("%.2f", readsTrimmed*100.0/readsIn)+"%) \t"+
+					basesTrimmed+" bases ("+Tools.format("%.2f", basesTrimmed*100.0/basesIn)+"%)");
 		}
-		outstream.println("Result:                 \t"+readsOut+" reads ("+Tools.format("%.2f",readsOut*100.0/readsIn)+"%) \t"+
-				basesOut+" bases ("+Tools.format("%.2f",basesOut*100.0/basesIn)+"%)");
-		outstream.println("Pairs:                  \t"+pairsOut+" reads ("+Tools.format("%.2f",pairsOut*100.0/readsIn)+"%) \t"+
-				pairBasesOut+" bases ("+Tools.format("%.2f",pairBasesOut*100.0/basesIn)+"%)");
-		outstream.println("Singletons:             \t"+singlesOut+" reads ("+Tools.format("%.2f",singlesOut*100.0/readsIn)+"%) \t"+
-				singleBasesOut+" bases ("+Tools.format("%.2f",singleBasesOut*100.0/basesIn)+"%)");
+		outstream.println("Result:                 \t"+readsOut+" reads ("+Tools.format("%.2f", readsOut*100.0/readsIn)+"%) \t"+
+				basesOut+" bases ("+Tools.format("%.2f", basesOut*100.0/basesIn)+"%)");
+		outstream.println("Pairs:                  \t"+pairsOut+" reads ("+Tools.format("%.2f", pairsOut*100.0/readsIn)+"%) \t"+
+				pairBasesOut+" bases ("+Tools.format("%.2f", pairBasesOut*100.0/basesIn)+"%)");
+		outstream.println("Singletons:             \t"+singlesOut+" reads ("+Tools.format("%.2f", singlesOut*100.0/readsIn)+"%) \t"+
+				singleBasesOut+" bases ("+Tools.format("%.2f", singleBasesOut*100.0/basesIn)+"%)");
 		
 		if(showSpeed){
 			outstream.println();
@@ -258,9 +271,9 @@ public final class SplitPairsAndSingles {
 	}
 	
 	/**
-	 * Sets up input and output streams and delegates to the appropriate processing method.
-	 * Creates concurrent read input/output streams, determines if input is paired,
-	 * and calls process3, process3_fixInterleaving, or process3_repair based on mode.
+	 * Opens a single or dual input stream and optional pair/singleton output
+	 * streams, then dispatches to standard splitting, adjacency repair, or
+	 * name-prefix repair.
 	 */
 	private void process2(){
 		final ConcurrentReadInputStream cris;
@@ -270,7 +283,8 @@ public final class SplitPairsAndSingles {
 			cris=DualCris.getReadInputStream(maxReads, true, ff1, ff2, null, null);
 		}else{
 			FileFormat ff1=FileFormat.testInput(in1, FileFormat.FASTQ, null, true, true);
-			cris=ConcurrentReadInputStream.getReadInputStream(maxReads, true, ff1, null, null, null);
+			FileFormat ff2=in2==null ? null : FileFormat.testInput(in2, FileFormat.FASTQ, null, true, true);
+			cris=ConcurrentReadInputStream.getReadInputStream(maxReads, true, ff1, ff2, null, null);
 		}
 		if(verbose){System.err.println("Started cris");}
 		cris.start();
@@ -294,7 +308,6 @@ public final class SplitPairsAndSingles {
 			outstream.println("Started output stream.");
 		}
 		
-//		assert(false) : out1+", "+out2+", "+outsingle;
 		if(fixInterleaving){
 			process3_fixInterleaving(cris, ros, rosb);
 		}else if(repair){
@@ -307,112 +320,20 @@ public final class SplitPairsAndSingles {
 			process3(cris, ros, rosb);
 		}
 
-		
 		ReadWrite.closeStreams(cris, ros, rosb);
 	}
-//
-//	private void process3_old(final ConcurrentReadInputStream cris, final ConcurrentReadOutputStream ros, final ConcurrentReadOutputStream rosb){
-//
-//		ListNum<Read> ln=cris.nextList();
-//		ArrayList<Read> reads0=(ln!=null ? ln.list : null);
-//		ArrayList<Read> single=(rosb==null ? null : new ArrayList<Read>(Shared.bufferLen()));
-//
-//		while(reads0!=null && reads0.size()>0){
-//			ArrayList<Read> reads=(ArrayList<Read>) reads0.clone();
-//			int removed=0;
-//			for(int i=0; i<reads.size(); i++){
-//				Read r1=reads.get(i);
-//				Read r2=r1.mate;
-//
-//				readsIn++;
-//				basesIn+=r1.length();
-//				if(r2!=null){
-//					readsIn++;
-//					basesIn+=r2.length();
-//				}
-//
-//				{
-//					if(trimLeft || trimRight){
-//						if(r1!=null){
-//							int x=TrimRead.trimFast(r1, trimLeft, trimRight, trimq, 1);
-//							basesTrimmed+=x;
-//							readsTrimmed+=(x>0 ? 1 : 0);
-//						}
-//						if(r2!=null){
-//							int x=TrimRead.trimFast(r2, trimLeft, trimRight, trimq, 1);
-//							basesTrimmed+=x;
-//							readsTrimmed+=(x>0 ? 1 : 0);
-//						}
-//					}
-//
-//					final int rlen1=(r1==null ? -1 : r1.length());
-//					final int rlen2=(r2==null ? -1 : r2.length());
-//
-//					if(verbose){System.err.println("rlen1="+rlen1+", rlen2="+rlen2);}
-//
-//					if(rlen1<minReadLength || rlen2<minReadLength){
-//						reads.set(i, null);
-//						removed++;
-//						r1.mate=null;
-//						if(r2!=null){
-//							r2.mate=null;
-//						}
-//
-//						if(rlen1>=minReadLength){
-//							single.add(r1);
-//							singlesOut++;
-//							singleBasesOut+=rlen1;
-//						}
-//						if(rlen2>=minReadLength){
-//							single.add(r2);
-//							singlesOut++;
-//							singleBasesOut+=rlen2;
-//						}
-//					}else{
-//						if(r1!=null){
-//							pairsOut++;
-//							pairBasesOut+=rlen2;
-//						}
-//						if(r2!=null){
-//							pairsOut++;
-//							pairBasesOut+=rlen2;
-//						}
-//					}
-//				}
-//			}
-//
-//			if(rosb!=null){
-//				if(verbose){System.err.println("Adding "+single.size()+" to single out.");}
-//				rosb.add(new ArrayList<Read>(single), ln.id);
-//				single.clear();
-//			}
-//
-//			if(ros!=null){
-//				if(removed>0){Tools.condenseStrict(reads);}
-//				ArrayList<Read> x=new ArrayList<Read>(reads.size());
-//				x.addAll(reads);
-//				if(verbose){System.err.println("Adding "+x.size()+" to pair out.");}
-//				ros.add(x, ln.id);
-//			}
-//
-//			cris.returnList(ln);
-//			ln=cris.nextList();
-//			reads0=(ln!=null ? ln.list : null);
-//		}
-//		cris.returnList(ln);
-//
-//		readsOut+=singlesOut+pairsOut;
-//		basesOut+=singleBasesOut+pairBasesOut;
-//	}
-	
+	/*--------------------------------------------------------------*/
+	/* Standard and interleaving modes                              */
+	/*--------------------------------------------------------------*/
+
 	/**
-	 * Standard processing mode that splits paired and single reads.
-	 * Processes each read pair, applies trimming and length filters,
-	 * then routes to paired or single output streams accordingly.
+	 * Standard mode: sends each input read and its current mate through
+	 * processPair(), which may trim, minlen-filter, and route reads to the paired
+	 * or singleton output buffers.
 	 *
 	 * @param cris Concurrent read input stream
-	 * @param ros Output stream for paired reads (may be null)
-	 * @param rosb Output stream for single reads (may be null)
+	 * @param ros Output stream for paired reads, or null to count only
+	 * @param rosb Output stream for singleton reads, or null to count only
 	 */
 	private void process3(final ConcurrentReadInputStream cris, final ConcurrentReadOutputStream ros, final ConcurrentReadOutputStream rosb){
 
@@ -452,13 +373,13 @@ public final class SplitPairsAndSingles {
 	}
 	
 	/**
-	 * Interleaving repair mode that fixes improperly interleaved files.
-	 * Reads sequential reads and tests pair names to determine proper pairing,
-	 * handling cases where reads may not be properly alternated in the input.
+	 * Fix-interleaving mode: compares adjacent read names, sends matched pairs
+	 * through processPair(), and sends each unmatched previous read through
+	 * processPair() as a singleton candidate.
 	 *
-	 * @param cris Concurrent read input stream containing improperly interleaved reads
-	 * @param ros Output stream for properly paired reads (may be null)
-	 * @param rosb Output stream for orphaned single reads (may be null)
+	 * @param cris Concurrent read input stream containing interleaved reads
+	 * @param ros Output stream for repaired paired reads, or null to count only
+	 * @param rosb Output stream for singleton reads, or null to count only
 	 */
 	private void process3_fixInterleaving(final ConcurrentReadInputStream cris, final ConcurrentReadOutputStream ros, final ConcurrentReadOutputStream rosb){
 
@@ -474,7 +395,6 @@ public final class SplitPairsAndSingles {
 			for(int i=0; i<reads.size(); i++){
 				
 				current=reads.get(i);
-//				if(verbose){System.err.println("Fetched "+current);}
 				
 				if(prev!=null){
 					boolean b=FASTQ.testPairNames(prev, current, allowIdenticalPairNames);
@@ -492,8 +412,6 @@ public final class SplitPairsAndSingles {
 				prev=current;
 				current=null;
 			}
-			
-//			if(verbose){System.err.println("X\n"+current+"\n"+prev+"\n");}
 			
 			cris.returnList(ln);
 			ln=cris.nextList();
@@ -531,14 +449,19 @@ public final class SplitPairsAndSingles {
 		basesOut+=singleBasesOut+pairBasesOut;
 	}
 	
+	/*--------------------------------------------------------------*/
+	/* Name repair modes                                            */
+	/*--------------------------------------------------------------*/
+
 	/**
-	 * Repair mode for dual input streams that matches reads by name prefix.
-	 * Uses a HashMap to store unpaired reads temporarily and matches them
-	 * when their mate is encountered, outputting remaining singletons at the end.
+	 * Dual-input repair mode: calls repair() on both mates in each input batch,
+	 * bypasses processPair() trimming and minlen filtering, returns pair-presence
+	 * flags to the DualCris, and writes any final unmatched reads from pairMap in
+	 * insertion order as singletons.
 	 *
 	 * @param cris Dual concurrent read input stream
-	 * @param ros Output stream for repaired paired reads (may be null)
-	 * @param rosb Output stream for singleton reads (may be null)
+	 * @param ros Output stream for repaired paired reads, or null to count only
+	 * @param rosb Output stream for singleton reads, or null to count only
 	 */
 	private void process3_repair(final DualCris cris, final ConcurrentReadOutputStream ros, final ConcurrentReadOutputStream rosb){
 
@@ -552,11 +475,9 @@ public final class SplitPairsAndSingles {
 			for(Read r1 : reads){
 				Read r2=r1.mate;
 				
-				if(r1.pairnum()==0){foundR1=true;}
-				else{foundR2=true;}
+				if(r1.pairnum()==0){foundR1=true;}else{foundR2=true;}
 				if(r2!=null){
-					if(r2.pairnum()==0){foundR1=true;}
-					else{foundR2=true;}
+					if(r2.pairnum()==0){foundR1=true;}else{foundR2=true;}
 				}
 				
 				{
@@ -568,8 +489,6 @@ public final class SplitPairsAndSingles {
 					if(pair!=null && pairs!=null){pairs.add(pair);}
 				}
 			}
-			
-//			if(verbose){System.err.println("X\n"+current+"\n"+prev+"\n");}
 			
 			cris.returnList(ln.id, foundR1, foundR2);
 			foundR1=foundR2=false;
@@ -602,13 +521,13 @@ public final class SplitPairsAndSingles {
 	}
 	
 	/**
-	 * Repair mode for single input stream that matches reads by name prefix.
-	 * Uses a HashMap to store unpaired reads temporarily and matches them
-	 * when their mate is encountered, outputting remaining singletons at the end.
+	 * Single-input repair mode: calls repair() on each read and its current mate,
+	 * bypasses processPair() trimming and minlen filtering, and writes any final
+	 * unmatched reads from pairMap in insertion order as singletons.
 	 *
 	 * @param cris Concurrent read input stream
-	 * @param ros Output stream for repaired paired reads (may be null)
-	 * @param rosb Output stream for singleton reads (may be null)
+	 * @param ros Output stream for repaired paired reads, or null to count only
+	 * @param rosb Output stream for singleton reads, or null to count only
 	 */
 	private void process3_repair(final ConcurrentReadInputStream cris, final ConcurrentReadOutputStream ros, final ConcurrentReadOutputStream rosb){
 
@@ -630,8 +549,6 @@ public final class SplitPairsAndSingles {
 					if(pair!=null && pairs!=null){pairs.add(pair);}
 				}
 			}
-			
-//			if(verbose){System.err.println("X\n"+current+"\n"+prev+"\n");}
 			
 			cris.returnList(ln);
 			ln=cris.nextList();
@@ -661,17 +578,20 @@ public final class SplitPairsAndSingles {
 		readsOut+=singlesOut+pairsOut;
 		basesOut+=singleBasesOut+pairBasesOut;
 	}
-	
-	
+
+	/*--------------------------------------------------------------*/
+	/* Per-read helpers                                             */
+	/*--------------------------------------------------------------*/
+
 	/**
-	 * Processes a single read pair, applying quality trimming and length filtering.
-	 * Routes reads to paired output if both pass filters, to single output if only one passes,
-	 * or discards both if neither passes minimum length requirements.
+	 * Counts and optionally trims a read with its mate; qtrim-dependent addcolon
+	 * handling uses contains() before appending 1:/2: display suffixes. Retained
+	 * reads are routed to paired or singleton buffers when those buffers are open.
 	 *
-	 * @param r1 First read in the pair (never null)
-	 * @param r2 Second read in the pair (may be null for singleton)
-	 * @param pairs List to collect paired reads (may be null)
-	 * @param singles List to collect singleton reads (may be null)
+	 * @param r1 Non-null first read in the pair
+	 * @param r2 Second read in the pair, or null for a singleton
+	 * @param pairs List to collect paired reads, or null to count only
+	 * @param singles List to collect singleton reads, or null to count only
 	 * @return Number of reads removed due to filtering
 	 */
 	private int processPair(Read r1, Read r2, ArrayList<Read> pairs, ArrayList<Read> singles){
@@ -740,14 +660,18 @@ public final class SplitPairsAndSingles {
 		return removed;
 	}
 	
-	
 	/**
-	 * Attempts to repair a read by finding its mate in the repair HashMap.
-	 * Parses read names to determine pair numbers, stores unpaired reads,
-	 * and returns properly paired reads when both mates are found.
+	 * Counts a read for repair mode, skips secondary/supplementary SAM records,
+	 * parses its existing name prefix and mate number, and pairs it with any prior
+	 * unmatched read stored under that parsed key. addcolon appends a missing
+	 * display suffix after the map key is derived.
 	 *
-	 * @param r Read to repair (may be null)
-	 * @return Paired read if mate was found, null if read was stored for later pairing
+	 * @param r Read to repair, or null
+	 * @return Paired read if a key match was found; null for null reads, skipped
+	 * secondary/supplementary SAM records, newly stored unmatched reads, or unnamed
+	 * reads when assertions are disabled
+	 * @throws AssertionError If an unnamed, otherwise eligible read reaches name
+	 * parsing while assertions are enabled
 	 */
 	private Read repair(Read r){
 		if(r==null){return null;}
@@ -766,7 +690,7 @@ public final class SplitPairsAndSingles {
 		String[] split=id.split("\\s+");
 		
 		if(split.length==1 && slash>0){
-			split=new String[] {id.substring(0, slash), id.substring(slash)};
+			split=new String[]{id.substring(0, slash), id.substring(slash)};
 		}
 		
 		assert(split.length>0);
@@ -808,8 +732,6 @@ public final class SplitPairsAndSingles {
 		
 		Read old=pairMap.remove(prefix);
 		
-//		System.out.println("Processing:\n"+r+"\n"+old+"\n"+readsIn+", "+readsOut+", "+pairsOut);
-		
 		if(old==null){
 			pairMap.put(prefix, r);
 			return null;
@@ -831,79 +753,82 @@ public final class SplitPairsAndSingles {
 			}
 		}
 	}
-	
-	
+
+	/*--------------------------------------------------------------*/
+	/* Fields                                                       */
+	/*--------------------------------------------------------------*/
+
 	private String in1=null, in2=null;
 	private String out1=null, out2=null;
-	/** Output file path for singleton reads */
+	/** Output file path for singleton reads. */
 	private String outsingle=null;
-	/** Maximum number of reads to process (-1 for unlimited) */
+	/** Maximum number of reads to process; -1 means unlimited. */
 	private long maxReads=-1;
-	/** Indicates whether processing encountered errors */
+	/** Checked by process() after normal processing; not set internally. */
 	public boolean errorState=false;
 	
-	/** Total number of input reads processed */
+	/** Input reads counted before mode-specific repair exclusions. */
 	long readsIn=0;
-	/** Total number of input bases processed */
+	/** Input bases counted before mode-specific repair exclusions. */
 	long basesIn=0;
-	/** Total number of reads written to output */
+	/** Retained paired plus singleton reads routed by this tool. */
 	long readsOut=0;
-	/** Total number of bases written to output */
+	/** Bases in retained paired plus singleton reads. */
 	long basesOut=0;
-	/** Number of reads written as properly paired */
+	/** Retained reads routed as pairs; this counts reads, not pairs. */
 	long pairsOut=0;
-	/** Number of bases in reads written as properly paired */
+	/** Bases in retained reads routed as pairs. */
 	long pairBasesOut=0;
-	/** Number of reads written as singletons */
+	/** Retained reads routed as singletons. */
 	long singlesOut=0;
-	/** Number of bases in reads written as singletons */
+	/** Bases in retained singleton reads. */
 	long singleBasesOut=0;
-	/** Number of reads that underwent quality trimming */
+	/** Reads that lost at least one base to quality trimming. */
 	long readsTrimmed=0;
-	/** Number of bases removed by quality trimming */
+	/** Bases removed by quality trimming. */
 	long basesTrimmed=0;
 
-	/** HashMap for storing unpaired reads during repair mode operations */
+	/** Unmatched repair-mode reads, keyed by parsed name prefix. */
 	private final LinkedHashMap<String, Read> pairMap;
 
-	/** Quality score threshold for trimming (Phred scale) */
+	/** Phred quality score threshold for trimming. */
 	private float trimq=6;
-	/** Error rate for trimming (derived from trimq) */
+	/** Error rate derived from trimq. */
 	private final float trimE;
-	/** Minimum read length after trimming to retain the read */
+	/** Minimum post-trim length to retain a read. */
 	private int minReadLength=20;
 	private final boolean qtrimLeft, qtrimRight;
 	
-	/** Flag indicating interleaving repair mode is enabled */
+	/** True in adjacent-pair repair mode. */
 	private final boolean fixInterleaving;
-	/** Flag allowing identical read names for paired reads */
+	/** True if identical read names may form a pair in fixInterleaving mode. */
 	private final boolean allowIdenticalPairNames;
-	/** Flag indicating name-based read repair mode is enabled */
+	/** True in name-prefix repair mode. */
 	private final boolean repair;
 
-	/** Flag to add slash notation (/1, /2) to read names */
+	/** Parsed but currently unused slash-suffix display flag. */
 	private boolean addslash=false;
-	/** Flag to add colon notation (1:, 2:) to read names */
+	/** True to append missing colon-suffix display text. */
 	private boolean addcolon=false;
 	
-	/** Output stream for status messages and statistics */
+	/** Output stream for status messages and statistics. */
 	private static PrintStream outstream=System.err;
-	/** Permission to overwrite existing files */
+	/** True to overwrite existing files. */
 	public static boolean overwrite=true;
-	/** Permission to append to existing files */
+	/** True to append to existing files. */
 	public static boolean append=false;
-	/** Flag to display processing speed statistics */
+	/** True to display processing speed statistics. */
 	public static boolean showSpeed=true;
-	/** Flag for verbose debugging output */
+	/** True for verbose debugging output. */
 	public static boolean verbose=false;
 	
-	/** Slash notation suffix for first read in pair */
+	/** Unused read-1 slash suffix constant. */
 	private static final String slash1=" /1";
-	/** Slash notation suffix for second read in pair */
+	/** Unused read-2 slash suffix constant. */
 	private static final String slash2=" /2";
-	/** Colon notation suffix for first read in pair */
+	/** Colon suffix for read 1. */
 	private static final String colon1=" 1:";
-	/** Colon notation suffix for second read in pair */
+	/** Colon suffix for read 2. */
 	private static final String colon2=" 2:";
 	
 }
