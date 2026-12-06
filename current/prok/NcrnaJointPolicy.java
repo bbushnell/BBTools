@@ -64,7 +64,7 @@ public final class NcrnaJointPolicy{
 				final int minHits=NcrnaShortlistTarget.fixedHits(line, parser.a(), parser.b());
 				final float topFrac=number(parser, 6), qFrac=number(parser, 7);
 				members.add(new Member(member, adaptive, cap, floor, minHits, topFrac, qFrac,
-					Integer.parseInt(parser.parseString(8))));
+					NcrnaPatience.parse(parser.parseString(8))));
 			}
 		}
 		if(name!=null){append(policies, name, members);}

@@ -95,7 +95,7 @@ public final class NcrnaCallerPolicy{
 			final NcrnaJointPolicy.Member member=policy.member(i);
 			out.println("Explicit ncRNA policy: family="+member.name+" mode="+(member.adaptive ? "adaptive" : "fixed")
 				+" topN="+member.topN+" floor="+member.floor+" minHits="+member.minHits
-				+" topFrac="+member.topFrac+" qFrac="+member.qFrac+" patience="+member.patience);
+				+" topFrac="+member.topFrac+" qFrac="+member.qFrac+" patience="+NcrnaPatience.format(member.patience));
 		}
 	}
 

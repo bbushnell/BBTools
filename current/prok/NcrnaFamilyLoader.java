@@ -18,7 +18,32 @@ public final class NcrnaFamilyLoader {
 	public static NcrnaFamily load(String familyId, Options options, FamilyResourceResolver resolver){
 		require(options!=null && resolver!=null, "Explicit load options and resolver required");
 		if(!options.enabled){return null;}//A disabled selection never resolves or opens a resource.
+		NcrnaDdlAdmission.validateTopFraction(options.consensusDdlTopFraction);
+		require(options.consensusDdlBins>0 || !options.consensusDdlQueryFilter && options.consensusDdlTopFraction==0,
+			"Consensus query filtering and relative admission require an explicitly selected consensus mapper");
 		final NcrnaFamilyRegistry.Entry p=NcrnaFamilyRegistry.get(familyId);
+		final boolean memberIdentity=NcrnaFamilyRegistry.isCobalamin(p.id);
+		final boolean storedDdl=options.seeds && p.boundary!=null && !p.boundary.trna
+			&& !memberIdentity && !options.nativeDdl;
+		final FamilyResourceResolver.Handle profiles=storedDdl ? resolver.optionalTable(p.id, "ddl_profiles", options.resources) : null;
+		final FamilyResourceResolver.Handle profilePolicy=storedDdl ? resolver.optionalTable(p.id, "ddl_policy", options.resources) : null;
+		final NcrnaFamilyRegistry.OrdinaryDdl ordinary=options.ordinaryDdl && storedDdl && profiles==null && profilePolicy==null
+			? NcrnaFamilyRegistry.ordinaryDdl(p.id) : null;
+		assert(ordinary==null || options.consensusDdlBins==0 && options.consensusDdlMinHits==0 && p.indexK==7)
+			: "CallGenes supplies either the measured defaults for a 7-mer family or explicit consensus settings";
+		final NcrnaDdlScheme scheme=options.consensusDdlScheme==null ? p.ddlScheme : options.consensusDdlScheme;
+		final NcrnaDdlSplit split=options.consensusDdlSplit==null ? NcrnaDdlSplit.QUARTER_SHORT : options.consensusDdlSplit;
+		require(options.consensusDdlScheme==null && options.consensusDdlSplit==null || options.consensusDdlBins>0,
+			"An explicit consensus word scheme or bin allocation requires an enabled consensus mapper: "+p.id);
+		require(scheme!=NcrnaDdlScheme.FORWARD7_MASKED9 || p.indexK==7,
+			"The 7+9 comparison is limited to families with native 7-mer model ranking: "+p.id);
+		if(options.consensusDdlBins!=0 || options.consensusDdlMinHits!=0){
+			NcrnaDdlSketchBuilder.validateBins(options.consensusDdlBins);
+			require(options.consensusDdlMinHits>0 && options.consensusDdlMinHits<=options.consensusDdlBins
+				&& options.seeds && p.boundary!=null && !p.boundary.trna && p.outputType==ProkObject.RNA
+				&& !NcrnaFamilyRegistry.isCobalamin(p.id),
+				"Explicit consensus ranking requires complete width/admission options and a supported seeded generic family");
+		}
 		CobalaminCallerResources.Policy callerPolicy=null;
 		if(NcrnaFamilyRegistry.isCobalamin(p.id)){
 			callerPolicy=options.cobalaminCallerPolicy!=null ? options.cobalaminCallerPolicy
@@ -40,7 +65,8 @@ public final class NcrnaFamilyLoader {
 			options.boundary=false;
 			options.endpoints=false;
 		}
-		final int patience=options.modelPatience==Options.UNSET_PATIENCE ? p.modelPatience : options.modelPatience;
+		final int patience=ordinary!=null ? ordinary.patience
+			: options.modelPatience==Options.UNSET_PATIENCE ? p.modelPatience : options.modelPatience;
 		NcrnaPatience.validate(patience);
 		require(patience==-1 || p.boundary!=null && !p.boundary.trna,
 			"Explicit ncRNA model patience requires a generic shared-boundary caller: "+p.id);
@@ -79,17 +105,19 @@ public final class NcrnaFamilyLoader {
 		require(!options.seeds || keys!=null && keys.size()>=p.minSeedKeys,
 			"Incompatible "+p.id+" seed resource: require at least "+p.minSeedKeys+" distinct forward k-mers: "+seeds);
 		final int k=options.indexK<0 ? p.indexK : options.indexK;
-		final int top=options.topN<0 ?
-			(p.topN<0 || p.dynamicModels && p.models.length>0 ? library.length : p.topN) : options.topN;
-		final int hits=options.minHits<0 ? p.minHits : options.minHits;
-		final boolean adaptive=options.adaptive==null ? p.boundary!=null && p.boundary.adaptive : options.adaptive;
-		final float floor=setNonnegative(options.floor, "floor") ? options.floor : (p.boundary==null ? 0f : p.boundary.floor);
-		final float topFrac=setNonnegative(options.topFrac, "topFrac") ? options.topFrac : (p.boundary==null ? 0f : p.boundary.topFrac);
-		final float qFrac=setNonnegative(options.qFrac, "qFrac") ? options.qFrac : (p.boundary==null ? 0f : p.boundary.qFrac);
+		final int top=ordinary!=null ? ordinary.topN : options.topN<0
+			? (p.topN<0 || p.dynamicModels && p.models.length>0 ? library.length : p.topN) : options.topN;
+		final int hits=ordinary!=null ? 1 : options.minHits<0 ? p.minHits : options.minHits;
+		final boolean adaptive=ordinary==null && (options.adaptive==null ? p.boundary!=null && p.boundary.adaptive : options.adaptive);
+		final float floor=ordinary!=null ? 0f
+			: setNonnegative(options.floor, "floor") ? options.floor : (p.boundary==null ? 0f : p.boundary.floor);
+		final float topFrac=ordinary!=null ? 0f
+			: setNonnegative(options.topFrac, "topFrac") ? options.topFrac : (p.boundary==null ? 0f : p.boundary.topFrac);
+		final float qFrac=ordinary!=null ? 0f
+			: setNonnegative(options.qFrac, "qFrac") ? options.qFrac : (p.boundary==null ? 0f : p.boundary.qFrac);
 		TrnaKmerIndex.validateConfiguration(k, floor, topFrac, qFrac, hits);
 		TrnaKmerIndex.validateTopN(top);
 		final float weight=setNonnegative(options.weight, "weight") ? options.weight : p.weight;
-		final boolean memberIdentity=NcrnaFamilyRegistry.isCobalamin(p.id);
 		final FamilyResourceResolver.Handle cutoff=memberIdentity && options.cutoffs ?
 			resolver.optional(p.id, "cutoffs", options.resources) : null;
 		final MemberCutoffs member=cutoff==null ? null : loadMemberCutoffs(cutoff.path, p.id);
@@ -210,6 +238,29 @@ public final class NcrnaFamilyLoader {
 			}
 			family.keyBounds=caps;
 		}
+		// The legacy clan owns its required profiles and independent policy. Library-only
+		// readers and independent tRNA/rRNA adapters do not consume generic ranking data.
+		if(storedDdl){
+			family.ddlPolicy=NcrnaDdlFamilyPolicy.loadStored(family, profiles, profilePolicy);
+		}
+		if(ordinary!=null){
+			family.ddlPolicy=NcrnaDdlFamilyPolicy.consensus(family, NcrnaFamilyRegistry.OrdinaryDdl.BINS, ordinary.minHits,
+				ordinary.scheme, ordinary.split, NcrnaDdlProfileResource.DEFAULT_CONSENSUS_HASH_MASK, false, ordinary.topFraction);
+		}else if(options.consensusDdlBins!=0 || options.consensusDdlMinHits!=0){
+			require(options.seeds && p.boundary!=null && !p.boundary.trna && !memberIdentity,
+				"Consensus ranking supports only generic non-cobalamin ncRNA families with loaded seeds: "+p.id);
+			family.ddlPolicy=NcrnaDdlFamilyPolicy.consensus(family, options.consensusDdlBins, options.consensusDdlMinHits,
+				scheme, split, options.consensusDdlHashMask, options.consensusDdlQueryFilter, options.consensusDdlTopFraction);
+		}
+		if(options.seeds && p.boundary!=null && !p.boundary.trna && !memberIdentity && p.outputType==ProkObject.RNA){
+			final NcrnaDdlFamilyPolicy policy=family.ddlPolicy;
+			final String mode=policy==null ? "native" : policy.resource.consensusOnly() ? "consensus" : "stored";
+			final String words=policy==null ? "native" : policy.resource.scheme().name;
+			final int cap=policy==null ? family.indexTopN : policy.topN;
+			final int budget=policy==null ? family.modelPatience : policy.patience;
+			System.err.println("ncRNA mapper controls: family="+family.name+" mode="+mode+" scheme="+words
+				+" topN="+cap+" patience="+NcrnaPatience.format(budget)+" nativeIndexK="+family.indexK);
+		}
 		return family;
 	}
 	/** Bind sibling observations once before workers share these read-only families.
@@ -324,6 +375,19 @@ public final class NcrnaFamilyLoader {
 		/** Distinguishes an omitted registry choice from an explicit legacy value -1. */
 		public static final int UNSET_PATIENCE=Integer.MIN_VALUE;
 		public int modelPatience=UNSET_PATIENCE;
+		/** Ordinary calling may inherit consensus defaults or explicitly force the native index. */
+		boolean ordinaryDdl=false, nativeDdl=false;
+		/** Both zero omit an explicit consensus selection. */
+		public int consensusDdlBins=0, consensusDdlMinHits=0;
+		/** Independent experimental controls; no default change to prior queries or admission. */
+		public boolean consensusDdlQueryFilter=false;
+		public float consensusDdlTopFraction=0;
+		/** Per-family XOR mask, shared by model construction and worker query hashing. */
+		public long consensusDdlHashMask=NcrnaDdlProfileResource.DEFAULT_CONSENSUS_HASH_MASK;
+		/** Null inherits this member's immutable registry default, not a global choice. */
+		public NcrnaDdlScheme consensusDdlScheme;
+		/** Null preserves quarter-short allocation; equal halves require an explicit experiment. */
+		public NcrnaDdlSplit consensusDdlSplit;
 		/** Zero leaves the entire ordinary endpoint path and loading unchanged. */
 		public int cobalaminCmPolicy=CobalaminCmEndpointRefiner.OFF;
 		public boolean cobalaminCmGa=false;

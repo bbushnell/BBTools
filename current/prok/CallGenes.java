@@ -151,6 +151,13 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 	public CallGenes(String[] args){
 		NCRNA_BOUNDARY_NN_OVERRIDE=null;
 		NCRNA_FAMILY_ROOT=null;
+		NCRNA_CONSENSUS_DDL_FAMILY=null;
+		NCRNA_CONSENSUS_DDL_SELECTION=null;
+		NCRNA_CONSENSUS_DDL_LEGACY=false;
+		NCRNA_NATIVE_DDL=false;
+		NCRNA_ORDINARY_DDL_DEFAULTS=false;
+		NCRNA_DDL_BINS=0;
+		NCRNA_DDL_MIN_HITS=0;
 		COBALAMIN_CM_POLICY=CobalaminCmEndpointRefiner.OFF;
 		COBALAMIN_CM_GA=false;
 		COBALAMIN_CM_MEMBERS=7;
@@ -225,9 +232,9 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 		Parser parser=new Parser();
 		Integer translationTable=null;
 		String codeFile=null;
-		boolean ncrnaExplicit=false, tmrnaExplicit=false, sixsExplicit=false, fmnExplicit=false,
-			eukRequested=false, onlyMode=false;
-		Boolean itsExplicit=null;
+		boolean tmrnaExplicit=false, sixsExplicit=false, eukRequested=false, onlyMode=false, slow=false;
+		boolean cobalaminExplicit=false, fmnExplicit=false, sam1Explicit=false, tppExplicit=false, glycineExplicit=false;
+		Boolean ncrnaExplicit=null, itsExplicit=null;
 		for(int i=0; i<args.length; i++){
 			String arg=args[i];
 			//[CallGenes/CG03] Split only the flag separator; paths may contain '='. Empty values still mean null.
@@ -699,7 +706,10 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 			}else if(a.equalsIgnoreCase("trnaboundarycrossenrichment")){
 				prok.TrnaBoundaryVectorGen.INCLUDE_CROSS_ENRICHMENT=Parse.parseBoolean(b);
 			}else if(a.equalsIgnoreCase("ncrna") || a.equalsIgnoreCase("generalncrna")){
-				NCRNA_FAMILIES_ENABLED=Parse.parseBoolean(b);ncrnaExplicit=true;
+				NCRNA_FAMILIES_ENABLED=Parse.parseBoolean(b);
+				ncrnaExplicit=NCRNA_FAMILIES_ENABLED;
+			}else if(a.equals("slow")){
+				slow=Parse.parseBoolean(b);
 			}else if(a.equalsIgnoreCase("euk")){
 				eukRequested=Parse.parseBoolean(b);setEukFamilies(eukRequested, euk18sRuntime);
 			}else if(a.equalsIgnoreCase("rrna17") || a.equalsIgnoreCase("rrna17mer")){
@@ -788,15 +798,15 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 			}else if(a.equalsIgnoreCase("sixs") || a.equalsIgnoreCase("ssrs") || a.equalsIgnoreCase("6s")){
 				SIXS_ENABLED=Parse.parseBoolean(b);sixsExplicit=true;
 			}else if(parseCobalaminFlag(a, b)){
-				// Opt-in B12 families; missing selected resources fail loudly.
+				if(a.equals("cobalamin")){cobalaminExplicit=true;}
 			}else if(parseFmnFlag(a, b)){
-				if(a.equalsIgnoreCase("fmn")){fmnExplicit=true;}
+				if(a.equals("fmn")){fmnExplicit=true;}
 			}else if(parseSam1Flag(a, b)){
-				// SAM-I remains opt-in under the selected accuracy/cost policy.
+				if(a.equals("sam1") || a.equals("sami")){sam1Explicit=true;}
 			}else if(parseTppFlag(a, b)){
-				// Experimental TPP remains opt-in while its controls are calibrated.
+				if(a.equals("tpp")){tppExplicit=true;}
 			}else if(parseGlycineFlag(a, b)){
-				// Glycine caller experiments remain explicitly selected.
+				if(a.equals("glycine")){glycineExplicit=true;}
 			}else if(a.equalsIgnoreCase("r58lsu")){
 				setR58LsuEnabled(Parse.parseBoolean(b));
 			}else if(a.equalsIgnoreCase("s18")){
@@ -805,6 +815,21 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 				S18_ENABLED=Parse.parseBoolean(b);
 			}else if(a.equalsIgnoreCase("ncrnafamily")){
 				NCRNA_FAMILY_FILTER=parseNcrnaFamily(b);
+			}else if(a.equals("ncrnanativeddl")){
+				NCRNA_NATIVE_DDL=Parse.parseBoolean(b);
+			}else if(a.equals("ncrnaconsensusddl")){
+				if(b!=null && b.indexOf(':')>=0){
+					if(NCRNA_CONSENSUS_DDL_SELECTION==null){NCRNA_CONSENSUS_DDL_SELECTION=new NcrnaConsensusDdlSelection();}
+					NCRNA_CONSENSUS_DDL_SELECTION.add(b);
+				}else{
+					NCRNA_CONSENSUS_DDL_LEGACY=true;
+					NCRNA_CONSENSUS_DDL_FAMILY=parseNcrnaFamily(b);
+				}
+			}else if(a.equals("ncrnaddlbins")){
+				NCRNA_DDL_BINS=parseSweepInt(a, b, 256, 32768);
+				NcrnaDdlSketchBuilder.validateBins(NCRNA_DDL_BINS);
+			}else if(a.equals("ncrnaddlminhits")){
+				NCRNA_DDL_MIN_HITS=parseSweepInt(a, b, 1, 32768);
 			}else if(a.equals("cobalaminddl")){
 				if(b==null || b.isEmpty()){
 					throw new IllegalArgumentException("cobalaminddl requires the explicit RF00174 profile path");
@@ -1078,11 +1103,20 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 				resources, new FamilyResourceResolver()));
 		}
 		//Resolve defaults and umbrella dependencies before validating/loading any family.
-		resolveNcrnaDefaults(tmrnaExplicit, sixsExplicit, eukRequested, onlyMode && !ncrnaExplicit, fmnExplicit);
+		final boolean singleFamily=onlyMode && ncrnaExplicit==null;
+		final boolean enableOptInFamilies=slow && NCRNA_FAMILIES_ENABLED
+			&& !singleFamily && !Boolean.FALSE.equals(ncrnaExplicit);
+		if(!cobalaminExplicit){COBALAMIN_ENABLED=enableOptInFamilies;}
+		if(!glycineExplicit){GLYCINE_ENABLED=enableOptInFamilies;}
+		resolveNcrnaDefaults(tmrnaExplicit, sixsExplicit, eukRequested, singleFamily,
+			cobalaminExplicit, fmnExplicit, sam1Explicit, tppExplicit, glycineExplicit);
 		callIts=resolveIts(itsExplicit, outIts!=null, euk18sRuntime.enabled, R58LSU_ENABLED);
 		resolveRrnaDefaults();
 		validateNcrnaGateCombo();
 		validateNcrnaSweepOverrides();
+		validateConsensusDdlOptions();
+		NCRNA_ORDINARY_DDL_DEFAULTS=!NCRNA_NATIVE_DDL && !NCRNA_CONSENSUS_DDL_LEGACY
+			&& NCRNA_CONSENSUS_DDL_SELECTION==null && ncrnaCallerPolicy==null && !hasNcrnaIndexOverride();
 		validateRrna17GateCombo();
 		if(NCRNA_FAMILIES_ENABLED){loadNcrnaResources();}
 		if(RRNA17_ENABLED){loadRrna17Resources(RRNA17_PROFILE);}
@@ -1100,6 +1134,8 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 			ncrnaCallerPolicy.report(outstream);
 		}
 		configureCobalaminDdl();
+		NcrnaConsensusDdlSelection.validateInvocation(GeneCaller.ncrnaFamilies, NCRNA_CONSENSUS_DDL_SELECTION,
+			NCRNA_CONSENSUS_DDL_FAMILY, NCRNA_DDL_BINS, NCRNA_DDL_MIN_HITS, NCRNA_ORDINARY_DDL_DEFAULTS);
 		if(physicalNcrnaEdges){for(NcrnaFamily family:GeneCaller.ncrnaFamilies){NcrnaFamilyRegistry.enablePhysicalEdges(family);}}
 		for(NcrnaFamily family:GeneCaller.ncrnaFamilies){if(MitoSsuModelPolicy.coverage(family.name,family.modelNames)){
 			MitoSsuTierPolicy.configured();// Reject malformed experiment controls before workers or output streams.
@@ -4042,10 +4078,28 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 			resolver.bindRoot(name, NCRNA_FAMILY_ROOT);
 		}
 		final NcrnaFamily family=NcrnaFamilyLoader.load(name, options, resolver);
+		if(family.ddlPolicy!=null){
+			final NcrnaDdlFamilyPolicy policy=family.ddlPolicy;
+			System.err.println("ncRNA DDL controls: family="+family.name+" bins="+policy.resource.buckets()
+				+" minHits="+policy.minimumHits+" topN="+policy.topN+" patience="+NcrnaPatience.format(policy.patience)
+				+" consensusOnly="+policy.resource.consensusOnly()+" nativeModelIndex=false");
+			if(policy.resource.consensusOnly()){
+				System.err.println("ncRNA consensus DDL construction: family="+family.name
+					+" consensusModels="+policy.resource.models()+" cpuNs="+policy.buildCpuNanos
+					+" elapsedNs="+policy.buildWallNanos+" primitivePayloadBytes="+policy.resource.primitivePayloadBytes()
+					+" newBiologicalResourceBytes=0; payload excludes object headers, references and worker scratch");
+			}
+		}
 		// A stronger B12 seed gate uses independently selected keys, not repeats of
 		// one key. A one-hit override keeps the existing allocation-free counter.
 		if(NcrnaFamilyRegistry.isCobalamin(name)){family.seedDistinct=family.seedMinHits>1;}
 		return family;
+	}
+
+	/** Native index fields are defaults when the optional model policy replaces them. */
+	private static String ncrnaControlsLabel(final NcrnaFamily family, final String label){
+		assert(family!=null && label!=null) : "A loaded family determines whether printed mapper fields are defaults or effective controls";
+		return label+(family.ddlPolicy==null ? " controls: models=" : " native mapper defaults: models=");
 	}
 
 	/** Selected FMN uses the existing generic caller and shared17mer scan. */
@@ -4065,7 +4119,7 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 			}
 		}
 		GeneCaller.ncrnaFamilies.add(family);
-		System.err.println("FMN controls: models="+family.library.length+" seedK="+family.kLong
+		System.err.println(ncrnaControlsLabel(family, "FMN")+family.library.length+" seedK="+family.kLong
 			+" seedKeys="+family.kmerSet.size()
 			+" seedMinHits="+family.seedMinHits+" seedDistinct="+family.seedDistinct+" indexK="+family.indexK
 			+" topN="+family.indexTopN+" minHits="+family.fixedMinHits+" minLen="+family.minLen
@@ -4073,7 +4127,7 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 			+" idBorderline="+family.idBorderline+" hbmPass="+family.hbmPass);
 	}
 
-	/** Opt-in TPP uses the shared 17-mer scan and packaged boundary refinement. */
+	/** TPP uses the shared 17-mer scan and packaged boundary refinement. */
 	public static synchronized void loadTppResources(){
 		if(!TPP_ENABLED){return;}
 		if(!NCRNA_FAMILIES_ENABLED){throw new IllegalArgumentException("tpp=t requires ncrna=t");}
@@ -4096,7 +4150,7 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 			family.cdsStopConstraintFactory=new NcrnaCdsStopConstraint.Factory(null);
 		}
 		GeneCaller.ncrnaFamilies.add(family);
-		System.err.println("TPP controls: models="+family.library.length
+		System.err.println(ncrnaControlsLabel(family, "TPP")+family.library.length
 			+" seedK="+family.kLong+" seedKeys="+family.kmerSet.size()+" seedMinHits="+family.seedMinHits
 			+" seedDistinct="+family.seedDistinct+" indexK="+family.indexK+" topN="+family.indexTopN
 			+" minHits="+family.fixedMinHits+" minLen="+family.minLen+" windowPad="+family.windowPad
@@ -4122,14 +4176,14 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 			}
 		}
 		GeneCaller.ncrnaFamilies.add(family);
-		System.err.println("Glycine experimental controls: models="+family.library.length
+		System.err.println(ncrnaControlsLabel(family, "Glycine experimental")+family.library.length
 			+" seedK="+family.kLong+" seedKeys="+family.kmerSet.size()+" seedMinHits="+family.seedMinHits
 			+" seedDistinct="+family.seedDistinct+" indexK="+family.indexK+" topN="+family.indexTopN
 			+" minHits="+family.fixedMinHits+" minLen="+family.minLen+" windowPad="+family.windowPad
 			+" idPass="+family.idPass+" idBorderline="+family.idBorderline+" hbmPass="+family.hbmPass);
 	}
 
-	/** Opt-in SAM-I uses the existing generic caller and shared 17-mer scan. */
+	/** SAM-I uses the existing generic caller and shared 17-mer scan. */
 	public static synchronized void loadSam1Resources(){
 		validateSam1BoundaryConfig();
 		if(!SAM1_ENABLED){return;}
@@ -4147,7 +4201,7 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 			}
 		}
 		GeneCaller.ncrnaFamilies.add(family);
-		System.err.println("SAM-I controls: models="+family.library.length+" seedK="+family.kLong
+		System.err.println(ncrnaControlsLabel(family, "SAM-I")+family.library.length+" seedK="+family.kLong
 			+" seedKeys="+family.kmerSet.size()
 			+" seedMinHits="+family.seedMinHits+" seedDistinct="+family.seedDistinct+" indexK="+family.indexK
 			+" topN="+family.indexTopN+" minHits="+family.fixedMinHits+" minLen="+family.minLen
@@ -4175,9 +4229,14 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 		final FamilyResourceResolver.Overrides resources=new FamilyResourceResolver.Overrides();
 		resources.root=COBALAMIN_RESOURCE_ROOT;
 		final CobalaminCallerResources.Policy callerPolicy=CobalaminCallerResources.Policy.find(resolver, resources);
-		if(callerPolicy!=null && (COBALAMIN_CM_EXPLICIT && COBALAMIN_CM_POLICY!=CobalaminCmEndpointRefiner.LEARNED
+		// On the December 5, 2026 selection panel of 10,000 genomes, disabling refinement
+		// saved 2.2% of whole-caller CPU. Both ends were exact in 6% of matched calls,
+		// down from 73% with refinement.
+		// Covariance-based acceptance still performs the same search with refinement off.
+		final boolean refineMainEnds=!COBALAMIN_CM_EXPLICIT || COBALAMIN_CM_POLICY==CobalaminCmEndpointRefiner.LEARNED;
+		if(callerPolicy!=null && (COBALAMIN_CM_POLICY!=CobalaminCmEndpointRefiner.OFF && !refineMainEnds
 			|| COBALAMIN_CM_GA_EXPLICIT && !COBALAMIN_CM_GA || COBALAMIN_CM_MEMBERS_EXPLICIT && COBALAMIN_CM_MEMBERS!=1)){
-			throw new IllegalArgumentException("The packaged cobalamin caller requires learned main-member covariance ends with GA hold; use its complete resource group");
+			throw new IllegalArgumentException("The packaged cobalamin caller supports cobalamincm=off or learned main-member ends with GA hold");
 		}
 		final String[] names={"cobalamin_rf00174", "cobalamin_rf01482", "cobalamin_rf01689"};
 		final NcrnaFamily[] families=new NcrnaFamily[names.length];
@@ -4188,7 +4247,8 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 			&& NcrnaFamilyRegistry.isCobalamin(NCRNA_FAMILY_FILTER) && !"cobalamin".equals(NCRNA_FAMILY_FILTER)
 			? NCRNA_FAMILY_FILTER : null;
 		requireCobalaminGroup(families, replacedMember);
-		final CobalaminCallerResources serving=callerPolicy==null ? null : new CobalaminCallerResources(callerPolicy, families);
+		final CobalaminCallerResources serving=(callerPolicy==null ? null
+			: new CobalaminCallerResources(callerPolicy, families, refineMainEnds));
 		int modelCount=0;
 		for(NcrnaFamily family:families){
 			GeneCaller.ncrnaFamilies.add(family);modelCount+=family.library.length;
@@ -4201,6 +4261,9 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 		}
 		System.err.println("Cobalamin clan: families="+families.length+" models="+modelCount
 			+" seedKeyCounts="+families[0].kmerSet.size()+","+families[1].kmerSet.size()+","+families[2].kmerSet.size());
+		if(serving!=null){
+			System.err.println("Cobalamin RF00174 covariance endpoint refinement: "+(refineMainEnds ? "learned" : "off"));
+		}
 		GeneCaller.cobalaminCallerResources=serving;
 	}
 
@@ -4460,6 +4523,8 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 		final NcrnaFamilyRegistry.Entry p=NcrnaFamilyRegistry.get(name);
 		final IndexOverrides overrides=familyIndexOverrides(name);
 		final NcrnaFamilyLoader.Options options=new NcrnaFamilyLoader.Options();
+		options.ordinaryDdl=NCRNA_ORDINARY_DDL_DEFAULTS;
+		options.nativeDdl=NCRNA_NATIVE_DDL && p.outputType==ProkObject.RNA && !NcrnaFamilyRegistry.isCobalamin(p.id);
 		options.endpoints=false;//Window controls still precede endpoint installation.
 		if(name.equals("srp_small")){options.collapsedWindowPad=SRPSMALL_COLLAPSED_PAD_OVERRIDE;}
 		options.indexK=resolveFamilyInt(name, overrides.k, NCRNA_INDEX_K_OVERRIDE, p.indexK);
@@ -4474,7 +4539,44 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 		options.qFrac=resolveFamilyFloat(name, overrides.qFrac, NCRNA_ADAPT_QFRAC_OVERRIDE,
 			p.boundary==null ? 0f : p.boundary.qFrac);
 		if(ncrnaCallerPolicy!=null){ncrnaCallerPolicy.apply(name, options);}
+		if(name.equals(NCRNA_CONSENSUS_DDL_FAMILY)){
+			options.consensusDdlBins=NCRNA_DDL_BINS;
+			options.consensusDdlMinHits=NCRNA_DDL_MIN_HITS;
+		}
+		if(NCRNA_CONSENSUS_DDL_SELECTION!=null){NCRNA_CONSENSUS_DDL_SELECTION.apply(name, options);}
 		return options;
+	}
+
+	/** Select the ranking target independently of the existing generic override selector. */
+	private static void validateConsensusDdlOptions(){
+		if(NCRNA_NATIVE_DDL){
+			if(NCRNA_CONSENSUS_DDL_LEGACY || NCRNA_CONSENSUS_DDL_SELECTION!=null ||
+					NCRNA_DDL_BINS!=0 || NCRNA_DDL_MIN_HITS!=0){
+				throw new IllegalArgumentException("Native and explicit consensus ncRNA model ranking cannot be selected together");
+			}
+			if(!GeneCaller.ncrnaFamilies.isEmpty()){
+				throw new IllegalStateException("ncrnanativeddl requires fresh family resources, not an already loaded caller roster");
+			}
+		}
+		if(NCRNA_CONSENSUS_DDL_SELECTION!=null){
+			if(NCRNA_CONSENSUS_DDL_LEGACY || NCRNA_DDL_BINS!=0 || NCRNA_DDL_MIN_HITS!=0){
+				throw new IllegalArgumentException("Use structured family:bins:hits consensus selections or the single-family width/admission flags, not both");
+			}
+			return;
+		}
+		if(NCRNA_CONSENSUS_DDL_FAMILY==null && NCRNA_DDL_BINS==0 && NCRNA_DDL_MIN_HITS==0){return;}
+		if(NCRNA_CONSENSUS_DDL_FAMILY==null || NCRNA_DDL_BINS==0
+			|| NCRNA_DDL_MIN_HITS<1 || NCRNA_DDL_MIN_HITS>NCRNA_DDL_BINS){
+			throw new IllegalArgumentException("Supply ncrnaconsensusddl=family, ncrnaddlbins and ncrnaddlminhits together");
+		}
+		NcrnaConsensusDdlSelection.supportedFamily(NCRNA_CONSENSUS_DDL_FAMILY);
+	}
+
+	/** Explicit native shortlist tuning keeps its prior mapper in research runs. */
+	private static boolean hasNcrnaIndexOverride(){
+		return NCRNA_INDEX_K_OVERRIDE>=0 || NCRNA_INDEX_TOP_N_OVERRIDE>=0 || NCRNA_INDEX_MIN_HITS_OVERRIDE>=0
+			|| NCRNA_ADAPTIVE_MINHITS_OVERRIDE!=null || NCRNA_ADAPT_FLOOR_OVERRIDE>=0
+			|| NCRNA_ADAPT_TOPFRAC_OVERRIDE>=0 || NCRNA_ADAPT_QFRAC_OVERRIDE>=0;
 	}
 
 	/** Registers the standalone family without changing any legacy calling flag. */
@@ -5386,9 +5488,7 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 			|| NCRNA_ID_PASS_OVERRIDE>=0 || NCRNA_ID_BORDERLINE_OVERRIDE>=0
 			|| NCRNA_HBM_PASS_OVERRIDE>=0 || scoreSet(NCRNA_SCORE_A_OVERRIDE, NCRNA_SCORE_A_OVERRIDE_SET)
 			|| scoreSet(NCRNA_SCORE_B_OVERRIDE, NCRNA_SCORE_B_OVERRIDE_SET) || NCRNA_COLLAPSE_FRAC_OVERRIDE>=0
-			|| NCRNA_INDEX_K_OVERRIDE>=0 || NCRNA_INDEX_TOP_N_OVERRIDE>=0 || NCRNA_INDEX_MIN_HITS_OVERRIDE>=0
-			|| NCRNA_ADAPTIVE_MINHITS_OVERRIDE!=null || NCRNA_ADAPT_FLOOR_OVERRIDE>=0
-			|| NCRNA_ADAPT_TOPFRAC_OVERRIDE>=0 || NCRNA_ADAPT_QFRAC_OVERRIDE>=0;
+			|| hasNcrnaIndexOverride();
 		final boolean anyFamilyKmers=RNASEP_KMERS_OVERRIDE!=null || SRPSMALL_KMERS_OVERRIDE!=null
 			|| SRPLARGE_KMERS_OVERRIDE!=null || TMRNA_KMERS_OVERRIDE!=null
 			|| SIXS_RF00013_KMERS_OVERRIDE!=null || SIXS_RF01685_KMERS_OVERRIDE!=null
@@ -6029,10 +6129,10 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 	public static boolean TMRNA_ENABLED=true;
 	/** Default-on paired RF00013/RF01685 gate, subordinate to ncrna. */
 	public static boolean SIXS_ENABLED=true;
-	/** Calibrated B12 calling remains opt-in because its measured CPU cost exceeds the default-on budget. */
+	/** Cobalamin is opt-in directly or through slow mode. */
 	public static boolean COBALAMIN_ENABLED=false;
 	public static String COBALAMIN_RESOURCE_ROOT=null;
-	/** Experimental endpoint method only; the cobalamin family stays separately opt-in. */
+	/** Cobalamin covariance endpoint method, separate from candidate acceptance. */
 	public static int COBALAMIN_CM_POLICY=CobalaminCmEndpointRefiner.OFF;
 	/** Default-off endpoint hold; the accepted call's detection score is unchanged. */
 	public static boolean COBALAMIN_CM_GA=false;
@@ -6059,8 +6159,8 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 		return true;
 	}
 
-	/** TPP is disabled until explicitly selected; its packaged endpoints then default on. */
-	public static boolean TPP_ENABLED=false;
+	/** TPP and its packaged endpoints follow the generic-RNA default. */
+	public static boolean TPP_ENABLED=true;
 	/** Opt-in ceiling prevents additional 3' extension across a downstream same-strand CDS start. */
 	public static boolean TPP_CDS_STOP=false;
 	public static String TPP_RESOURCE_ROOT=null;
@@ -6080,7 +6180,7 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 		return true;
 	}
 
-	/** Experimental glycine calling stays off until explicitly selected. */
+	/** Glycine is enabled explicitly within generic ncRNA calling. */
 	public static boolean GLYCINE_ENABLED=false;
 	public static String GLYCINE_RESOURCE_ROOT=null;
 	public static int GLYCINE_MIN_LEN=-1;
@@ -6098,8 +6198,8 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 		return true;
 	}
 
-	/** SAM-I family activation is opt-in; endpoint refinement defaults on within it. */
-	public static boolean SAM1_ENABLED=false;
+	/** SAM-I and its packaged endpoints follow the generic-RNA default. */
+	public static boolean SAM1_ENABLED=true;
 	public static String SAM1_RESOURCE_ROOT=null;
 	public static int SAM1_MIN_LEN=-1;
 	/** Null selects accepted default-on refinement; explicit false disables it independently. */
@@ -6285,6 +6385,11 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 
 	/** Root of the selected family only; grouped members use the full group directory. */
 	private static String NCRNA_FAMILY_ROOT=null;
+	private static String NCRNA_CONSENSUS_DDL_FAMILY=null;
+	private static NcrnaConsensusDdlSelection NCRNA_CONSENSUS_DDL_SELECTION=null;
+	private static boolean NCRNA_CONSENSUS_DDL_LEGACY=false;
+	private static boolean NCRNA_NATIVE_DDL=false, NCRNA_ORDINARY_DDL_DEFAULTS=false;
+	private static int NCRNA_DDL_BINS=0, NCRNA_DDL_MIN_HITS=0;
 	/** Explicit one-policy table; null opens no file and preserves scalar defaults. */
 	private static NcrnaCallerPolicy ncrnaCallerPolicy;
 	/** Omitted path means no profile I/O, worker scratch or experimental ORF fields. */
@@ -6558,11 +6663,23 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 			boolean eukRequested, boolean singleFamily){
 		resolveNcrnaDefaults(tmrnaExplicit, sixsExplicit, eukRequested, singleFamily, false);
 	}
-	/** An omitted FMN default follows explicit umbrella/only selections; explicit
-	 * contradictions remain visible to validateNcrnaGateCombo, as for tmRNA/6S. */
 	public static void resolveNcrnaDefaults(boolean tmrnaExplicit, boolean sixsExplicit,
 			boolean eukRequested, boolean singleFamily, boolean fmnExplicit){
-		if(!fmnExplicit && (singleFamily || !NCRNA_FAMILIES_ENABLED)){FMN_ENABLED=false;}
+		resolveNcrnaDefaults(tmrnaExplicit, sixsExplicit, eukRequested, singleFamily,
+			false, fmnExplicit, false, false, false);
+	}
+
+	/** Suppress omitted riboswitch defaults for the umbrella opt-out or a single-type caller. */
+	private static void resolveNcrnaDefaults(boolean tmrnaExplicit, boolean sixsExplicit,
+			boolean eukRequested, boolean singleFamily, boolean cobalaminExplicit, boolean fmnExplicit,
+			boolean sam1Explicit, boolean tppExplicit, boolean glycineExplicit){
+		if(singleFamily || !NCRNA_FAMILIES_ENABLED){
+			if(!cobalaminExplicit){COBALAMIN_ENABLED=false;}
+			if(!fmnExplicit){FMN_ENABLED=false;}
+			if(!sam1Explicit){SAM1_ENABLED=false;}
+			if(!tppExplicit){TPP_ENABLED=false;}
+			if(!glycineExplicit){GLYCINE_ENABLED=false;}
+		}
 		//An enabled paired family explicitly implies its infrastructure; a later euk=f does not.
 		if(singleFamily && !R58LSU_ENABLED && !COBALAMIN_ENABLED && !FMN_ENABLED
 			&& !SAM1_ENABLED && !TPP_ENABLED && !GLYCINE_ENABLED){NCRNA_FAMILIES_ENABLED=false;}

@@ -87,7 +87,7 @@ public final class CrossCutScore32 {
 		return q==r && q<=8 ? 1 : (q>8 || r>8 ? 0 : -1);
 	}
 
-	static int baseCode(final byte base) {
+	public static int baseCode(final byte base) {
 		assert(base>=0 && base<CODES.length) : "Base is outside ASCII: "+base;
 		return CODES[base];
 	}

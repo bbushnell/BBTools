@@ -110,6 +110,49 @@ public final class NcrnaFamilyRegistry {
 		return entry;
 	}
 
+	/** Ordinary CallGenes defaults. The native registry policies remain available. */
+	static OrdinaryDdl ordinaryDdl(final String id){
+		assert(id!=null) : "Ordinary ranking is selected only for a named caller member";
+		final NcrnaDdlScheme words=NcrnaDdlScheme.FORWARD7_MASKED9;
+		final NcrnaDdlSplit split=NcrnaDdlSplit.QUARTER_SHORT;
+		switch(id){
+			case "fmn": return new OrdinaryDdl(4, .21875f, 38, 3, NcrnaDdlScheme.FORWARD8_MASKED10, split);
+			case "rnasep": return new OrdinaryDdl(22, .6f, 26, 3, words, split);
+			case "tmrna": return new OrdinaryDdl(16, .15f, 56, 8, words, split);
+			// Dec. 3, 2026, 10,000-genome selection panel (means across five masks), patience 8 vs 16:
+			// 10,451.2 vs 10,451.8 references found, 9,614.8 vs 9,651.8 exact at both ends,
+			// and 284,131.6 vs 430,747.8 alignment requests.
+			case "sam1": return new OrdinaryDdl(3, .2f, 101, 8, words, split);
+			case "tpp": return new OrdinaryDdl(3, .1f, 192, 14, words, split);
+			case "glycine": return new OrdinaryDdl(8, .15f, 104, 3, words, split);
+			case "sixs_rf00013": return new OrdinaryDdl(8, .475f, 42, 1, words, NcrnaDdlSplit.HALF_SHORT);
+			case "sixs_rf01685": return new OrdinaryDdl(12, .5f, 5, Integer.MAX_VALUE, words, split);
+			case "srp_large": return new OrdinaryDdl(24, .875f, 8, 2, words, split);
+			case "srp_small": return new OrdinaryDdl(12, .675f, 8, 4, words, split);
+			default: return null;
+		}
+	}
+
+	static final class OrdinaryDdl{
+		OrdinaryDdl(final int minHits_, final float topFraction_, final int topN_, final int patience_,
+				final NcrnaDdlScheme scheme_, final NcrnaDdlSplit split_){
+			assert(minHits_>0 && minHits_<=BINS && topFraction_>0 && topFraction_<=1 && topN_>0 && patience_>=0)
+				: "The ordinary consensus ranker needs an attainable admission cutoff, finite cap and explicit walk budget";
+			minHits=minHits_;
+			topFraction=topFraction_;
+			topN=topN_;
+			patience=patience_;
+			scheme=scheme_;
+			split=split_;
+		}
+
+		static final int BINS=512;
+		final int minHits, topN, patience;
+		final float topFraction;
+		final NcrnaDdlScheme scheme;
+		final NcrnaDdlSplit split;
+	}
+
 	public static final class Entry {
 		private Entry(String id_, String directory_, String gate_, String[] models_,
 				int minLen_, int windowPad_, int indexK_, int topN_, int minHits_,
@@ -155,6 +198,8 @@ public final class NcrnaFamilyRegistry {
 			scoreA=boundary==null ? 0f : boundary.scoreA;
 		}
 		public final String id, directory, gate;
+		/** Explicit default for this family's optional quarter-short DDL mapper. */
+		public final NcrnaDdlScheme ddlScheme=NcrnaDdlScheme.FORWARD8_MASKED10;
 		final String privateLegacyConsensus;
 		final String legacyConsensusRole;
 		final ResourcePolicy resources;
@@ -257,7 +302,7 @@ public final class NcrnaFamilyRegistry {
 		new String[0], 50, 232, 7, 361, 1, 1f, .70f, .70f, 1.01f, true, ProkObject.RNA,
 		true, false, false, 0, 1, 60, -1, false, new String[0], .85f, false, true, 1, null,
 		new BoundaryPolicy("tpp_consensus.fa", "tpp_models.hbmc", 0f, true, 5f, .1875f, 0f, new int[]{0}), null, "", "consensus");
-	/** Selected glycine policy for the 329-model library, disabled by default.
+	/** Native glycine policy for the 329-model library.
 	 * Two distinct 17-mer seeds enter the shared scan. Adaptive 7-mer mapping keeps
 	 * the measured 223 reference detections with 13,436 alignments on 198 genomes.
 	 * Keep the evaluated 222-base padding when replacing the model library.
@@ -352,7 +397,7 @@ public final class NcrnaFamilyRegistry {
 		}
 		boolean shared(String role){return contains(sharedRoles, role);}
 		boolean optional(String role){return role.equals("key_bounds") || role.equals("length_bounds") || role.equals("boundary_config")
-			|| role.equals("positional_config") || contains(optionalRoles, role);}
+			|| role.equals("positional_config") || role.equals("ddl_profiles") || role.equals("ddl_policy") || contains(optionalRoles, role);}
 		boolean permits(String member, String role){
 			assert(role!=null) : "Grouped roles are constrained by the package's declared contract";
 			if(id.equals("cobalamin") && (role.equals("caller_policy") || role.equals("path_policy") || role.equals("acceptance_policy"))){

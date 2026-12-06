@@ -97,14 +97,66 @@ public final class NcrnaDdlShortlist{
 	}
 	/** Explicit replacement of native admission, not the historical native OR DDL rule. */
 	public void configureDdlOnly(final int minimumHits){
-		if(!orderOnly || consensusPair==null || replacementWalk!=null || memberEligibility!=null
-			|| ties!=null || memberPrefix!=null || ddlAdmission!=null || modelAttemptSink!=null || profiles.buckets()!=1024){
-			throw new IllegalStateException("DDL-only admission requires one complete merged 1024-bin pair without a native gate or another ordering experiment");
+		if(profiles.buckets()!=1024){
+			throw new IllegalStateException("The legacy clan experiment retains its reviewed 1024-bin geometry");
 		}
+		configureFamilyDdlOnly(minimumHits);
+	}
+	/** Generic families take their width from the validated profile resource. */
+	public void configureFamilyDdlOnly(final int minimumHits){
+		configureFamilyDdlOnly(minimumHits, 0);
+	}
+	public void configureFamilyDdlOnly(final int minimumHits, final float topFraction){
+		NcrnaDdlAdmission.validateTopFraction(topFraction);
+		if(topFraction>0 && !profiles.consensusOnly()){
+			throw new IllegalArgumentException("Relative admission is configured only for the single consensus route");
+		}
+		if(!orderOnly || consensusPair==null && !profiles.consensusOnly() || replacementWalk!=null || memberEligibility!=null
+			|| ties!=null || memberPrefix!=null || ddlAdmission!=null || modelAttemptSink!=null){
+			throw new IllegalStateException("DDL-only admission requires one consensus index or a complete merged pair without a native gate or another ordering experiment");
+		}
+		NcrnaDdlSketchBuilder.validateBins(profiles.buckets());
 		ddlAdmission=new NcrnaDdlAdmission(scores.length, minimumHits, profiles.buckets());
+		ddlAdmission.setTopFraction(topFraction);
 		ddlOnly=true;
 	}
 	public boolean ddlOnly(){return ddlOnly;}
+	/** One consensus walk uses only its own loaded model postings before maxima. */
+	public void useConsensusReferenceKeys(final NcrnaDdlReferenceKeys allowed){
+		if(!ddlOnly || !profiles.consensusOnly() || consensusPair!=null
+			|| allowed==null || !allowed.matchesResource(profiles)){
+			throw new IllegalStateException("A consensus query filter requires one ordinary sketch-only ranking resource");
+		}
+		referenceKeys=allowed;
+		cachedReferenceKeys=allowed;
+	}
+	/** Reuse one lookup when a cached sweep toggles its worker between complete policies. */
+	public void setConsensusQueryFilter(final boolean enabled){
+		if(!ddlOnly || !profiles.consensusOnly() || consensusPair!=null){
+			throw new IllegalStateException("Query-filter calibration requires one generic consensus ranking index");
+		}
+		if(enabled && cachedReferenceKeys==null){cachedReferenceKeys=NcrnaDdlReferenceKeys.forResource(profiles);}
+		referenceKeys=enabled ? cachedReferenceKeys : null;
+	}
+	/** Between complete caller iterations, vary admission/cap without rebuilding the index. */
+	public void setFamilyDdlPolicy(final int minimumHits, final int topN){
+		setFamilyDdlPolicy(minimumHits, topN, 0);
+	}
+	public void setFamilyDdlPolicy(final int minimumHits, final int topN, final float topFraction){
+		NcrnaDdlFamilyPolicy.validateTopN(topN);
+		NcrnaDdlAdmission.validateTopFraction(topFraction);
+		if(!ddlOnly || ddlAdmission==null || unlimited || minimumHits<1 || minimumHits>profiles.buckets()){
+			throw new IllegalArgumentException("DDL calibration requires a finite sketch-only walk and a cutoff within its loaded width");
+		}
+		if(topFraction>0 && !profiles.consensusOnly()){
+			throw new IllegalArgumentException("Relative admission cannot change a stored/clan ranking experiment");
+		}
+		final int nextCap=Math.min(topN, profiles.models());
+		if(models.length<nextCap){models=new int[nextCap];}
+		ddlAdmission.setMinimumHits(minimumHits);
+		ddlAdmission.setTopFraction(topFraction);
+		cap=nextCap;
+	}
 	/** Frozen experimental reordering after raw-hit admission, before cap/patience.
 	 * Only the order changes; score(model) retains its raw-count provenance. */
 	public void configureWindowDimers(final NcrnaRankingFeatures.Profiles windows){
@@ -169,7 +221,11 @@ public final class NcrnaDdlShortlist{
 					counts[model]=(char)nativeIndex.lastSharedCount(model);
 				}
 			}
-			if(consensusPair==null){scorer.score(bases, scores);}
+			if(consensusPair==null){
+				if(referenceKeys==null){scorer.score(bases, scores);}
+				else{scorer.scoreWithReferenceKeys(bases, scores, referenceKeys);}
+				if(ddlOnly){count=ddlAdmission.select(scores, nativeEligible);}
+			}
 			else{
 				scorer.scorePair(bases, consensusPair, scores, replacementScores);
 				if(modelAttemptSink!=null && !ddlOnly){
@@ -258,14 +314,14 @@ public final class NcrnaDdlShortlist{
 	/*----------------            Fields            ----------------*/
 	/*--------------------------------------------------------------*/
 
-	private final int cap;
+	private int cap;
 	private NcrnaModelAttemptInstrumentSink modelAttemptSink;
 	private final NcrnaDdlProfileResource profiles;
 	private final boolean unlimited, selected, orderOnly;
 	private final boolean dual;
 	private final char[] counts;
 	private final float[] scores;
-	private final int[] models;
+	private int[] models;
 	private final int[] nativeEligible;
 	private final NcrnaDdlInterleave order;
 	private final NcrnaDdlProfileResource.Scorer scorer;
@@ -277,6 +333,7 @@ public final class NcrnaDdlShortlist{
 	private float[] replacementScores;
 	private NcrnaMemberNativeEligibility memberEligibility;
 	private NcrnaDdlAdmission ddlAdmission;
+	private NcrnaDdlReferenceKeys referenceKeys, cachedReferenceKeys;
 	private boolean ddlOnly;
 	private NcrnaRankingFeatures.WindowRanking windowRanking;
 }

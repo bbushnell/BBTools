@@ -9,8 +9,9 @@ import simd.Vector;
  * Scoring enforces the conservative numeric/dimension contract of {@link AffineScore32}.
  *
  * <p>AUTO falls back to row scoring when the Vector API or backend class is
- * absent, 256-bit vectors are unavailable, or the backend class version is unsupported. FORCE_SIMD retains
- * loading failures. Other backend defects are not suppressed.</p>
+ * absent, 256-bit vectors are unavailable, SIMD is disabled, or the backend class
+ * version is unsupported. FORCE_SIMD overrides the enable preference but rejects
+ * unavailable support with a diagnostic error. Other backend defects are not suppressed.</p>
  *
  * <p>The default query-length boundary is a provisional result from the
  * exclusive-node synthetic benchmark. Callers can force either implementation
@@ -39,7 +40,7 @@ public final class AffineScore32Hybrid {
 		final boolean useSimd=mode_==Mode.FORCE_SIMD ||
 				(mode_==Mode.AUTO && vectorBackendPresent());
 		simd=useSimd ? new AffineScore32DiagonalActiveSIMDWords(match, substitution, ambiguity,
-				insertionOpen, insertionExtend, deletionOpen, deletionExtend) : null;
+				insertionOpen, insertionExtend, deletionOpen, deletionExtend, mode_==Mode.FORCE_SIMD) : null;
 		mode=mode_;
 		simdQueryThreshold=simdQueryThreshold_;
 	}
@@ -91,16 +92,8 @@ public final class AffineScore32Hybrid {
 		return row.score(query, ref, refStart, refEnd, incumbent);
 	}
 
-	private static boolean vectorBackendPresent() {
-		if(!Vector.simd256){return false;}
-		try {
-			final ClassLoader loader=AffineScore32Hybrid.class.getClassLoader();
-			Class.forName("jdk.incubator.vector.IntVector", false, loader);
-			Class.forName("idaligner.AffineScore32DiagonalActiveSIMDWords", false, loader);
-			return true;
-		} catch(ClassNotFoundException | UnsupportedClassVersionError unavailable) {
-			return false;
-		}
+	private static boolean vectorBackendPresent(){
+		return Vector.affineActiveAvailable();
 	}
 
 	private Route selectRoute(final int queryLength) {

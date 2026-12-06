@@ -30,12 +30,53 @@ public final class NcrnaDdlAdmission{
 	/*----------------           Methods            ----------------*/
 	/*--------------------------------------------------------------*/
 
+	/** Calibration changes only the inclusive count threshold, retaining worker scratch. */
+	public void setMinimumHits(final int hits){
+		if(hits<1 || hits>maximumHits){
+			throw new IllegalArgumentException("DDL admission must fit the loaded sketch width: hits="+hits+", bins="+maximumHits);
+		}
+		minimumHits=hits;
+	}
+
+	/** Zero retains absolute-only admission; the fraction uses this window's best raw score. */
+	public void setTopFraction(final float fraction){
+		validateTopFraction(fraction);
+		topFraction=fraction;
+	}
+	public static void validateTopFraction(final float fraction){
+		if(!Float.isFinite(fraction) || fraction<0 || fraction>1){
+			throw new IllegalArgumentException("DDL relative admission requires a finite fraction from0through1: "+fraction);
+		}
+	}
+
+	/** Inclusive admission from one consensus score, without a native eligibility union. */
+	public int select(final float[] scores, final int[] eligible){
+		assert(scores!=null && scores.length==nativeModels.length
+			&& eligible!=null && eligible.length>=scores.length)
+			: KillSwitch.assertDie("Consensus admission needs the complete model axis before the caller applies its cap");
+		float cutoff=minimumHits;
+		if(topFraction>0){
+			float best=0;
+			for(final float score:scores){best=Math.max(best, score);}
+			cutoff=Math.max(cutoff, topFraction*best);
+		}
+		int written=0;
+		for(int model=0; model<scores.length; model++){
+			final float score=scores[model];
+			assert(Float.isFinite(score) && score>=0 && score<=maximumHits && score==(int)score)
+				: KillSwitch.assertDie("Consensus admission uses raw equal nonempty-bin counts: model="+model+", score="+score);
+			if(score>=cutoff){eligible[written++]=model;}
+		}
+		return written;
+	}
+
 	/** Forms the caller's existing maximum and ascending-ID union in one pass.
 	 * Both complete score vectors already exist; no query is scored again.
 	 * memberScores becomes the same maximum-score vector used by final ordering.
 	 * Zero-hit native members, including an existing fallback, remain members.
 	 */
 	public int select(final float[] memberScores, final float[] consensusScores, final int[] eligible, final int count){
+		if(topFraction!=0){throw new IllegalArgumentException("Relative admission is a consensus-only control, not a native OR-gate change");}
 		assert(memberScores!=null && memberScores.length==nativeModels.length
 			&& consensusScores!=null && consensusScores.length==nativeModels.length
 			&& eligible!=null && eligible.length>=nativeModels.length && count>=0 && count<=nativeModels.length)
@@ -66,5 +107,7 @@ public final class NcrnaDdlAdmission{
 	/*--------------------------------------------------------------*/
 
 	private final boolean[] nativeModels;
-	private final int minimumHits, maximumHits;
+	private int minimumHits;
+	private float topFraction;
+	private final int maximumHits;
 }

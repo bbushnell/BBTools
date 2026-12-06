@@ -3,6 +3,7 @@ package test.prok;
 import prok.*;
 
 import java.io.File;
+import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import fileIO.ByteFile;
 
@@ -11,9 +12,9 @@ import fileIO.ByteFile;
 public final class NcrnaCpuProfileTest {
 	public static void main(String[] args){
 		final parse.PreParser pp=new parse.PreParser(args, NcrnaCpuProfileTest.class, false);
-		try{run(pp.args);}finally{shared.Shared.closeStream(pp.outstream);}
+		try{run(pp.args, pp.outstream);}finally{shared.Shared.closeStream(pp.outstream);}
 	}
-	private static void run(String[] args){
+	private static void run(final String[] args, final PrintStream outstream){
 		check(args.length==1 && args[0].startsWith("outdir="), "Expected fresh outdir");
 		check(!NcrnaCpuProfile.enabled() && NcrnaCpuProfile.create(2)==null, "Absent property must leave CPU observation disabled");
 		final String root=args[0].substring(7);check(new File(root).mkdir(), "Fresh fixture directory required");
@@ -24,6 +25,12 @@ public final class NcrnaCpuProfileTest {
 		first.begin(2, NcrnaCpuProfile.SHARED_SCAN);clock.add(3);first.end();
 		first.begin(2, NcrnaCpuProfile.TRNA);
 		clock.add(5);
+		first.end();
+		first.begin(2, NcrnaCpuProfile.ORF_GENERATION);
+		clock.add(17);
+		first.end();
+		first.begin(2, NcrnaCpuProfile.CDS_SCORING);
+		clock.add(19);
 		first.end();
 		first.activity(0, 2, 100, 1, 44, 7, 3);
 		first.verification(0, 14, 4, 2, 10, 3, 2);
@@ -46,7 +53,9 @@ public final class NcrnaCpuProfileTest {
 			"GLOBAL\tSSU_APPLY\t1\t6\tNA\tNA\tNA\tNA\tNA\tNA",
 			"GLOBAL\tSSU_FINISH\t0\t0\tNA\tNA\tNA\tNA\tNA\tNA",
 			"GLOBAL\tFIND_PATH\t1\t12\tNA\tNA\tNA\tNA\tNA\tNA",
-			"GLOBAL\tTRNA\t1\t5\tNA\tNA\tNA\tNA\tNA\tNA"};
+			"GLOBAL\tTRNA\t1\t5\tNA\tNA\tNA\tNA\tNA\tNA",
+			"GLOBAL\tORF_GENERATION\t1\t17\tNA\tNA\tNA\tNA\tNA\tNA",
+			"GLOBAL\tCDS_SCORING\t1\t19\tNA\tNA\tNA\tNA\tNA\tNA"};
 		try{
 			for(byte[] line; (line=in.nextLine())!=null;){
 				final String text=new String(line, StandardCharsets.UTF_8);
@@ -54,7 +63,7 @@ public final class NcrnaCpuProfileTest {
 				check(row<expected.length && text.equals(expected[row++]), "CPU deltas, invocations and activity must keep family/stage identity");
 			}
 		}finally{check(!in.close(), "Fixture output read failed");}
-		check(row==9, "Each family has two stages; shared scan, SSU phases, path and independent tRNA appear once each");
+		check(row==11, "Each family has two stages; each global scan, RNA, path and CDS stage appears once");
 		final ByteFile details=RrnaResourceIO.open(path+".verification.tsv");int detailRows=0;
 		final String[] expectedDetails={"familyA\t14\t4\t2\t10\t3\t2", "familyB\t7\t2\t1\t8\t1\t1"};
 		try{for(byte[] line; (line=details.nextLine())!=null; ){
@@ -67,7 +76,7 @@ public final class NcrnaCpuProfileTest {
 		boolean overwrite=false;try{total.write(path, new String[]{"familyA", "familyB"});}catch(IllegalArgumentException e){overwrite=true;}
 		check(overwrite, "Diagnostic output must fail loudly instead of overwriting prior evidence");
 		windowHistograms(root);
-		System.out.println("PASS default-off, disjoint per-family/shared CPU accounting, exact counters, post-join merge, duplicate merge and output collision rejection");
+		outstream.println("PASS default-off, disjoint per-family/shared CPU accounting, exact counters, post-join merge, duplicate merge and output collision rejection");
 	}
 
 	/** Unequal windows plus cache reuse distinguish per-window work from attempts

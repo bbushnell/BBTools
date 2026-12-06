@@ -546,8 +546,15 @@ public class GeneCaller extends ProkObject {
 		ArrayList<Orf>[] brokenLists=iterationCandidates==null ? null : iterationCandidates.restoreCds(pgm_);
 		if(brokenLists==null){
 			// All scored pre-path starts, including alternatives sharing a stop.
-			final ArrayList<Orf>[] frameLists=makeOrfs(name, bases, minLen, geneticCode);
-			brokenLists=(breakOrfs ? breakOrfs(frameLists, bases) : frameLists);
+			final ArrayList<Orf>[] frameLists;
+			if(ncrnaCpuProfile!=null){ncrnaCpuProfile.begin(ncrnaFamilies.size(), NcrnaCpuProfile.ORF_GENERATION);}
+			try{frameLists=makeOrfs(name, bases, minLen, geneticCode);}
+			finally{if(ncrnaCpuProfile!=null){ncrnaCpuProfile.end();}}
+			if(breakOrfs){
+				if(ncrnaCpuProfile!=null){ncrnaCpuProfile.begin(ncrnaFamilies.size(), NcrnaCpuProfile.CDS_SCORING);}
+				try{brokenLists=breakOrfs(frameLists, bases);}
+				finally{if(ncrnaCpuProfile!=null){ncrnaCpuProfile.end();}}
+			}else{brokenLists=frameLists;}
 			if(iterationCandidates!=null){
 				if(!breakOrfs){throw new IllegalArgumentException("Candidate reuse requires ordinary CDS start enumeration");}
 				iterationCandidates.captureCds(brokenLists, pgm_);
@@ -971,7 +978,7 @@ public class GeneCaller extends ProkObject {
 					fam.boundaryStartTable, fam.boundaryStopTable,
 					fam.boundaryStartInside, fam.boundaryStartOutside, fam.boundaryStopInside, fam.boundaryStopOutside,
 					fam.boundaryMeanLen, fam.boundaryStartOffsets, fam.boundaryStopOffsets,
-					fam.boundaryMarginStart, fam.boundaryMarginStop, !sketchOnly
+					fam.boundaryMarginStart, fam.boundaryMarginStop, !sketchOnly && fam.ddlPolicy==null
 						&& !(cobalaminJoint && isCobalaminMember(fam.name)));
 				applyNcrnaFamilyControls(scavenger, fam);
 				if(boundaryTrace!=null && boundaryTrace.accepts(fam)){
@@ -982,6 +989,7 @@ public class GeneCaller extends ProkObject {
 				if(cobalaminDdlProfiles!=null && "cobalamin_rf00174".equals(fam.name)){
 					scavenger.useDdlProfiles(cobalaminDdlProfiles, cobalaminDdlCap);
 				}
+				if(fam.ddlPolicy!=null){scavenger.useFamilyDdlPolicy(fam.ddlPolicy);}
 				scavenger.setStageDiagSink(ncrnaDiagSink,fam.name);
 				scavenger.setVoteDiagSink(ncrnaVoteDiagSink, fam.name);
 				scavenger.setAttemptLog(Euk18sAttemptLog.forFamily(fam.name));
@@ -3484,8 +3492,10 @@ public class GeneCaller extends ProkObject {
 	/** Whether to use IDAligner instead of SingleStateAligner for refinement */
 	public static boolean useIDAligner=false;//Quantum/Drifting are fastest
 	
-	/** Maximum number of alternative starts to generate per stop codon */
-	public static int breakLimit=12;
+	/** Common default for ordinary and family-scored calling; explicit limits still win. */
+	public static final int DEFAULT_START_LIMIT=36;
+	/** Maximum number of alternative starts to generate per stop codon. */
+	public static int breakLimit=DEFAULT_START_LIMIT;
 	/** Immutable experiment policy shared by all refinement/final callers in this JVM.
 	 * Default1.0 bypasses the hook; it changes no genetic-code permissions or model counts. */
 	private static final float MINOR_START_MULTIPLIER=parseMinorStartMultiplier(

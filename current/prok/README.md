@@ -4,6 +4,17 @@ BBTools prokaryotic package providing comprehensive tools for bacterial and arch
 
 ## ncRNA resource development
 
+`dev/buildncrnaddlprofiles.sh family=tmrna in=originals.fa ref=current_consensus.fa assignments=builder.assignments.tsv orderonly=t refit=t expectedinput=N expectedmembers=KEPT expectedmodels=M partitionbins=256 paddingblacklist=none seed=12345 out=profiles.tsv`
+builds registered-family ordering profiles from an authentic current-library
+builder ledger. Complete original FASTA headers join exactly once; only `kept`
+rows vote for their recorded retained model. `small` and `orphan` rows have empty
+model labels and remain counted nonvoters. Every model's vote count and every
+original disposition are audited; zero-voter models stop export. The alternative
+`graph=` route uses saved-best qualifying support, with its own explicit cutoff;
+these evidence modes cannot be combined. No alignment, reassignment, consensus
+pseudo-vote or caller is run. Existing cobalamin modes remain separate. Profiles
+do not choose a caller policy or establish an improvement by construction alone.
+
 `dev/evaluatencrnapositionalnet.sh in=evaluation.tsv rows=evaluation.rows.tsv net=endpoint.bbnet end=5prime out=summary.tsv`
 scores one exported69-input/21-output positional network on paired held-out
 jitter trials. It checks exact headers, finite raw features, one-hot labels,
@@ -415,12 +426,12 @@ The preserved mitochondrial experiment and its driver live in `test/prok` and
 are invoked explicitly through `dev/mito_endpoint_callgenes.sh`; they are not
 enabled by ordinary CallGenes. Their class headers describe why they were kept.
 
-## Optional TPP and glycine riboswitch calling
+## TPP and glycine riboswitch calling
 
-`callgenes.sh tpp=t` enables the packaged 425-model TPP riboswitch family.
+`callgenes.sh` enables the packaged 425-model TPP riboswitch family by default.
 `tppcdsstop=t` separately limits additional three-prime endpoint extension across
-a downstream same-strand CDS start, preserving existing overlap. Both options
-are off by default. With both enabled on 3,210 genomes, the final family detected
+a downstream same-strand CDS start, preserving existing overlap. The CDS limit
+is opt-in. With both enabled on 3,210 genomes, the final family detected
 5,763 confirmed references, missed 101 and produced 500 unmatched scored calls;
 355 calls overlapping uncertain reference regions remained unscored. Both ends
 were exact for 2,362 matched calls. Compared with the initial 1,442-model library,
@@ -436,8 +447,8 @@ and at most 361 models. The endpoint network was fitted against the 425-model
 library before this shortlist selection and evaluated with the selected policy.
 
 `callgenes.sh glycine=t` enables the packaged 329-model glycine riboswitch
-family. Its models represent individual aptamers, including separately supported
-adjacent aptamers; there is no composite tandem model. Calling is off by default.
+family. Its models represent individual aptamers, including separately
+supported adjacent aptamers; there is no composite tandem model.
 Within the enabled family, the packaged nine-base endpoint network refines the
 reported coordinates. Original alignment bounds govern acceptance, neighboring
 candidate discovery and final-path selection. Applying refinement only after
@@ -467,8 +478,8 @@ bounds, not independent generalization or physical transcript-end accuracy.
 Unmatched calls have not all been established to be false positives.
 
 Resources live in `resources/callgenes_TPP/` and `resources/callgenes_Glycine/`.
-Selecting a family with missing or incompatible resources fails loudly. Omitted
-options and explicit `tpp=f glycine=f` preserve ordinary production-family defaults.
+Selecting a family with missing or incompatible resources fails loudly.
+`tpp=f` and `glycine=f` disable the corresponding family.
 
 ## Experimental protein-family stop support
 
@@ -700,25 +711,40 @@ correction does not change the separate protein-output translation policy.
 
 ## ncRNA shortlist measurement
 
+Ordinary CallGenes uses one 512-bin consensus sketch index per enabled
+FMN, RNase P, tmRNA, SAM-I, TPP, glycine, 6S and SRP member. It builds
+the index from the loaded consensus sequences. The registry sets each
+member's minimum shared bins, fraction of the window's best match,
+shortlist cap and stopping budget. Discovery seeds and the alignment
+verifier follow their existing paths. Use `ncrnanativeddl=t` to select
+the native model index for these callers. An installed stored-profile
+pair takes precedence over an implicit consensus default, and an
+explicit consensus selection requires a resource without stored profiles.
+
 `callgenes.sh ncrnapolicy=one_policy.tsv` applies a measured complete shortlist/
 verifier tuple to each named shared-boundary family member. It reads the same
 nine-column policy table as the sweep, requires exactly one policy and does not
 enable callers. Rows override scalar shortlist controls for those members; other
-families retain their settings. Missing, repeated or incompletely configured
-loaded members fail before workers or output. Registry, loader and ordinary
-worker construction preserve each packaged stopping policy when the option is
-omitted. SAM-I uses the public fixed 238-model shortlist with patience16;
+members retain their policy. The table, explicit native shortlist tuning and
+explicit consensus selections preserve the prior native or stored mapper for
+members without an explicit consensus selection. Missing, repeated or
+incompletely configured members fail before workers or output.
+SAM-I's native policy uses a fixed 238-model shortlist with patience 16;
 cobalamin legacy development groups retain their individual registry policies.
 A complete release cobalamin package instead binds one merged 1,024-bin DDL
 walk, shortlist 100 and patience 4, with DDL admission 10. It uses protected
-per-key windows and the packaged path factors, main-member covariance ends,
-second-member positional tips and alignment-gated covariance acceptance.
-`callgenes.sh cobalamin=t` selects that complete package; the family stays off
-by default. `cobalaminroot=` selects a complete alternate group. Missing or
-mixed policy resources and incompatible explicit endpoint choices fail before
-workers. Main covariance selection precedes opening old main tip payloads.
-These controls leave other family switches unchanged; enabled RNA/CDS competition
-remains part of the final caller evaluation.
+per-key windows, packaged path factors, second-member positional tips and
+alignment-gated covariance acceptance. Enable cobalamin with `cobalamin=t`
+or `slow=t`. The packaged caller uses learned covariance endpoint refinement
+for RF00174. `cobalamincm=off` disables this refinement while preserving
+covariance-based acceptance. `cobalaminroot=` selects
+a complete alternate group. Missing or mixed policy resources and incompatible
+explicit endpoint choices fail before workers. Enabled RNA/CDS competition remains
+part of the final caller evaluation.
+Use `slow=t` to enable all prokaryotic ncRNA families, including cobalamin
+and glycine. Explicit family options such as `glycine=f` override it in
+either argument order. `ncrna=f` and single-family selectors still apply.
+Use `euk=t` to select eukaryotic families separately.
 Mapping K, seed and resource selection, identity cutoffs, endpoint models and
 path scoring remain independent; the tRNA `patience=` flag keeps its meaning.
 

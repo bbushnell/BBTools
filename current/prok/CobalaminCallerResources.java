@@ -13,11 +13,13 @@ public final class CobalaminCallerResources{
 	/*----------------        Initialization        ----------------*/
 	/*--------------------------------------------------------------*/
 
-	public CobalaminCallerResources(final Policy policy_, final NcrnaFamily[] families_){
+	public CobalaminCallerResources(final Policy policy_, final NcrnaFamily[] families_,
+			final boolean refineMainEnds_){
 		require(policy_!=null && families_!=null && families_.length==3,
 			"The packaged caller binds one declared policy and all three loaded members");
 		policy=policy_;
 		families=families_.clone();
+		refineMainEnds=refineMainEnds_;
 		require(families[1]!=null && families[1].boundaryRefinerFactory instanceof NcrnaPositionalBoundaryRefiner.Resources,
 			"The packaged second member requires its selected positional endpoint resources");
 		final NcrnaPositionalBoundaryRefiner.Resources tips=(NcrnaPositionalBoundaryRefiner.Resources)families[1].boundaryRefinerFactory;
@@ -93,6 +95,7 @@ public final class CobalaminCallerResources{
 		clan.setOverlapWindows(true, caps);
 		clan.setWindowCeilings(policy.ceilings);
 		clan.setCandidateAcceptance(new CobalaminCmAcceptance(acceptance, clan, 0));
+		if(!refineMainEnds){clan.disableCustomBoundaryRefinement(0);}
 	}
 	NcrnaDdlProfileResource memberProfiles(){return profiles.memberOnly;}
 
@@ -198,6 +201,7 @@ public final class CobalaminCallerResources{
 	private static void require(final boolean valid, final String why){if(!valid){throw new IllegalArgumentException(why);}}
 	private final Policy policy;
 	private final NcrnaFamily[] families;
+	private final boolean refineMainEnds;
 	private final NcrnaDdlProfileResource.ConsensusPair profiles;
 	private final NcrnaOverlapWindowBuilder.Caps[] caps=new NcrnaOverlapWindowBuilder.Caps[3];
 	private final NcrnaPathScoreConfig.Cell scoreCell;

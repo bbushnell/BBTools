@@ -91,7 +91,13 @@ public final class FamilyResourceResolver {
 	}
 	/** A declared binding wins; otherwise one canonical raw or gzip table enables per-key windows. */
 	public Handle optionalKeyBounds(final String familyId, final Overrides overrides){
-		final Handle declared=resolve(familyId, "key_bounds", ".", ".", overrides, false);
+		return optionalTable(familyId, "key_bounds", overrides);
+	}
+	/** Optional serving tables share family/group roots and raw/gzip ambiguity checks. */
+	public Handle optionalTable(final String familyId, final String role, final Overrides overrides){
+		require(role.equals("key_bounds") || role.equals("ddl_profiles") || role.equals("ddl_policy"),
+			"Automatic discovery is limited to declared optional serving tables: "+role);
+		final Handle declared=resolve(familyId, role, ".", ".", overrides, false);
 		if(declared!=null){return declared;}
 		final NcrnaFamilyRegistry.Entry family=NcrnaFamilyRegistry.get(familyId);
 		final String root=overrides==null ? null : overrides.root;
@@ -101,10 +107,10 @@ public final class FamilyResourceResolver {
 		loadManifest(family, path);
 		File directory=new File(manifest.source).getParentFile();
 		if(family.group!=null){directory=new File(directory, family.member);}
-		final File raw=new File(directory, "key_bounds.tsv"), gzip=new File(directory, "key_bounds.tsv.gz");
-		require(!(raw.exists() && gzip.exists()), "One canonical per-key table is required; raw and gzip files cannot both select windows: "+directory);
+		final File raw=new File(directory, role+".tsv"), gzip=new File(directory, role+".tsv.gz");
+		require(!(raw.exists() && gzip.exists()), "One canonical table is required; raw and gzip files cannot both select "+role+": "+directory);
 		final File selected=raw.exists() ? raw : gzip.exists() ? gzip : null;
-		return selected==null ? null : checked(family.id, "key_bounds", selected.getPath(), false);
+		return selected==null ? null : checked(family.id, role, selected.getPath(), false);
 	}
 	private Handle resolve(String familyId, String role, String model, String end, Overrides overrides, boolean required){
 		final NcrnaFamilyRegistry.Entry family=NcrnaFamilyRegistry.get(familyId);
@@ -131,7 +137,7 @@ public final class FamilyResourceResolver {
 		// Fully explicit legacy resource overrides may never need a manifest.
 		// An optional new length profile must not add that requirement.
 		if(!required && (role.equals("length_bounds") || role.equals("boundary_config") || role.equals("positional_config")
-				|| role.equals("caller_policy") || role.equals("ddl_profiles") || role.equals("key_bounds")
+				|| role.equals("caller_policy") || role.equals("ddl_profiles") || role.equals("ddl_policy") || role.equals("key_bounds")
 				|| role.equals("path_policy") || role.equals("acceptance_policy"))
 				&& (manifestPath==null || !new File(manifestPath).isFile())){return null;}
 		loadManifest(family, manifestPath);

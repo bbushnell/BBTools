@@ -200,12 +200,8 @@ public class QuantumAligner implements IDAligner{
 		// Initialize active list to all but first column
 		for(int j=0; j<=rLen; j++) {activeList.addUnchecked(j);}
 		
-		//Prefill next list
-		//TODO: Probable bug - nextList is sized by reference length but prefilled
-		//by query length; a long query overruns it for a1/2-base reference.
-		//Observed in a tiny-contig fixture; normal caller-window reachability is
-		//unknown. The trace path below mirrors this limitation. No kernel fix yet.
-		for(int j=0; (j<=sideWidth0 || j<=topWidth*2) && j<qLen; j++) {nextList.addUnchecked(j);}
+		//nextList is sized by rLen; prefill only existing reference columns.
+		for(int j=0; (j<=sideWidth0 || j<=topWidth*2) && j<qLen && j<=rLen; j++){nextList.addUnchecked(j);}
 
 		int bridgeTime=BRIDGE_PERIOD;
 		int maxPos=0; // Best scoring position
@@ -405,8 +401,8 @@ public class QuantumAligner implements IDAligner{
 			for(int j=0; j<=rLen; j++){prev[j]=j*mult;}
 		}
 		for(int j=0; j<=rLen; j++){activeList.addUnchecked(j);}
-		//Mirrors the ordinary fill, including its qLen<=rLen operating assumption.
-		for(int j=0; (j<=sideWidth0 || j<=topWidth*2) && j<qLen; j++){nextList.addUnchecked(j);}
+		//nextList is sized by rLen; prefill only existing reference columns.
+		for(int j=0; (j<=sideWidth0 || j<=topWidth*2) && j<qLen && j<=rLen; j++){nextList.addUnchecked(j);}
 
 		int bridgeTime=BRIDGE_PERIOD;
 		int maxPos=0, maxNode=-1;

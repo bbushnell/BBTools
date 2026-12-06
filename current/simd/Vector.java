@@ -29,6 +29,83 @@ import structures.IntList;
  */
 public final class Vector{
 
+	/* Portable contracts keep optional Vector API types out of callers. */
+	public interface AffineBanded{
+		int score(byte[] query, byte[] ref, int centerDiagonal, int halfWidth);
+		int score(byte[] query, byte[] ref, int refStart, int refEnd, int centerDiagonal, int halfWidth);
+		int scoreWithEndpoint(byte[] query, byte[] ref, int centerDiagonal, int halfWidth, int[] result);
+		int scoreWithEndpoint(byte[] query, byte[] ref, int refStart, int refEnd, int centerDiagonal, int halfWidth, int[] result);
+		long lastDenseCells();
+		long lastVisitedCells();
+		long lastVectorChunks();
+		long lastVectorCells();
+		int lastBestColumn();
+		int lastBestRefStop();
+		int lastBestState();
+		boolean lastBestOnCorridorEdge();
+	}
+
+	/** Creates reusable scoring state after checking the requested SIMD policy. */
+	public static AffineBanded createAffineBanded(int match, int substitution, int ambiguity, int insertionOpen, int insertionExtend, int deletionOpen, int deletionExtend, boolean force){
+		requireAlignmentBackend(256, force, "simd.SIMDAffineScore32Banded");
+		return new SIMDAffineScore32Banded(match, substitution, ambiguity, insertionOpen, insertionExtend, deletionOpen, deletionExtend);
+	}
+
+	public interface AffineActive{
+		int score(byte[] query, byte[] ref, int incumbent);
+		int score(byte[] query, byte[] ref, int refStart, int refEnd, int incumbent);
+		long lastDenseCells();
+		long lastProcessedCells();
+		long lastVectorChunks();
+		long lastVectorCells();
+	}
+
+	/** Creates reusable scoring state after checking the requested SIMD policy. */
+	public static AffineActive createAffineActive(int match, int substitution, int ambiguity, int insertionOpen, int insertionExtend, int deletionOpen, int deletionExtend, boolean force){
+		requireAlignmentBackend(256, force, "simd.SIMDAffineScore32ActiveWords");
+		return new SIMDAffineScore32ActiveWords(match, substitution, ambiguity, insertionOpen, insertionExtend, deletionOpen, deletionExtend);
+	}
+
+	/** AUTO's scalar fallback is selected before any optional backend initializes. */
+	public static boolean affineActiveAvailable(){
+		return Shared.SIMD && simd256 && alignmentBackendPresent("simd.SIMDAffineScore32ActiveWords");
+	}
+
+	/** The seeded scorer may skip its optional band when SIMD is disabled. */
+	public static boolean affineBandedAvailable(){
+		return Shared.SIMD && simd256 && alignmentBackendPresent("simd.SIMDAffineScore32Banded");
+	}
+
+	/** This algorithm has no interchangeable scalar implementation. */
+	public static idaligner.IDAligner createDiagonalAligner(){
+		requireAlignmentBackend(128, false, "simd.SIMDDiagonalAligner");
+		return new SIMDDiagonalAligner();
+	}
+
+	private static void requireAlignmentBackend(final int bits, final boolean force, final String name){
+		assert(bits==128 || bits==256) : "Relocated alignment kernels retain fixed 128-bit or 256-bit species";
+		if(!force && !Shared.SIMD){
+			throw new UnsupportedOperationException("SIMD alignment is disabled by simd=f; use an AUTO scalar scorer or enable SIMD");
+		}
+		if(bits==256 ? !simd256 : !simd128){
+			throw new UnsupportedOperationException("SIMD alignment requires the Vector API and "+bits+"-bit support; detected width="+maxSimdWidth);
+		}
+		if(!alignmentBackendPresent(name)){
+			throw new UnsupportedOperationException("SIMD alignment backend is absent or has an unsupported class version: "+name);
+		}
+	}
+
+	private static boolean alignmentBackendPresent(final String name){
+		assert(name!=null && name.startsWith("simd.")) : "Optional alignment implementations must remain behind the simd facade";
+		try{
+			Class.forName(name, false, Vector.class.getClassLoader());
+			return true;
+		}catch(ClassNotFoundException | UnsupportedClassVersionError unavailable){
+			return false;
+		}
+	}
+
+
 	/**
 	 * Performance benchmark comparing scalar and SIMD implementations.
 	 * Tests sum and max operations on integer arrays using both execution paths.

@@ -10,7 +10,7 @@ import simd.Vector;
  * Scoring enforces the conservative numeric/dimension contract of {@link AffineScore32}.
  *
  * <p>If the banded Vector backend is absent or has an unsupported class
- * version, or 256-bit vectors are unavailable, the caller's achievable fallback is used directly. The requested
+ * version, SIMD is disabled, or 256-bit vectors are unavailable, the caller's achievable fallback is used directly. The requested
  * mode still controls the exact scorer. Other backend defects propagate.</p>
  *
  * <p>The delegates use reusable linear-memory arrays. This first composition
@@ -86,16 +86,8 @@ public final class AffineScore32SeededHybrid {
 	public long lastTotalCells() {return lastBandCells+lastExactCells;}
 	public AffineScore32Hybrid.Route lastExactRoute() {return exact.lastRoute();}
 
-	private static boolean bandBackendPresent() {
-		if(!Vector.simd256){return false;}
-		try {
-			final ClassLoader loader=AffineScore32SeededHybrid.class.getClassLoader();
-			Class.forName("jdk.incubator.vector.IntVector", false, loader);
-			Class.forName("idaligner.AffineScore32BandedSIMD", false, loader);
-			return true;
-		} catch(ClassNotFoundException | UnsupportedClassVersionError unavailable) {
-			return false;
-		}
+	private static boolean bandBackendPresent(){
+		return Vector.affineBandedAvailable();
 	}
 
 	private final AffineScore32BandedSIMD banded;

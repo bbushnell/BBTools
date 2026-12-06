@@ -38,6 +38,19 @@ public final class NcrnaPatience{
 		if(value<-1){throw new IllegalArgumentException("ncRNA patience must be -1 (legacy) or a nonnegative alignment count: "+value);}
 	}
 
+	/** Human-readable policy text keeps a full walk distinct from legacy early exit. */
+	public static int parse(final String text){
+		final int value="full".equalsIgnoreCase(text) ? Integer.MAX_VALUE : Integer.parseInt(text);
+		validate(value);
+		return value;
+	}
+
+	/** Do not expose the internal full-walk sentinel in caller logs or policy tables. */
+	public static String format(final int value){
+		validate(value);
+		return value==Integer.MAX_VALUE ? "full" : Integer.toString(value);
+	}
+
 	private int limit=-1, sinceImproved;
 	private float bestIdentity;
 	private boolean passed;

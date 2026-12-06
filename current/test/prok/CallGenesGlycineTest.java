@@ -31,7 +31,7 @@ import prok.TrnaBoundaryFeatures;
 import shared.Shared;
 import structures.ByteBuilder;
 
-/** Finite loading controls for the default-off glycine caller.
+/** Finite loading controls for the glycine caller.
  * Writes three literal paired models, then checks loading, overrides and failures.
  * Run in a fresh JVM. This fixture does not measure scientific caller accuracy.
  * @author Brian Bushnell, Raiden
@@ -59,7 +59,9 @@ public final class CallGenesGlycineTest{
 
 	/** Checks the direct and caller factories against the same independent fixture. */
 	private static void run(final File root){
-		check(!CallGenes.GLYCINE_ENABLED && GeneCaller.ncrnaFamilies.isEmpty(), "Fresh startup must leave glycine disabled");
+		check(CallGenes.GLYCINE_ENABLED && GeneCaller.ncrnaFamilies.isEmpty(), "Fresh startup must enable glycine before loading resources");
+		check(CallGenes.parseGlycineFlag("glycine", "f") && !CallGenes.GLYCINE_ENABLED,
+			"An explicit glycine opt-out must disable loading");
 		final String absent=new File(root, "absent").getPath();
 		CallGenes.parseGlycineFlag("glycineroot", absent);
 		CallGenes.loadGlycineResources();

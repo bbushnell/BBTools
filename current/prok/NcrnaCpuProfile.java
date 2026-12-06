@@ -12,7 +12,8 @@ import structures.ByteBuilder;
 public final class NcrnaCpuProfile {
 	static final String PROPERTY="bbtools.diagnostic.ncrnaCpuOut";
 	static final String OUTPUT=System.getProperty(PROPERTY);
-	public static final int INIT=0, SCAVENGE=1, SHARED_SCAN=2, SSU_APPLY=3, SSU_FINISH=4, PATH=5, TRNA=6, STAGE_COUNT=7;
+	public static final int INIT=0, SCAVENGE=1, SHARED_SCAN=2, SSU_APPLY=3, SSU_FINISH=4, PATH=5, TRNA=6,
+		ORF_GENERATION=7, CDS_SCORING=8, STAGE_COUNT=9;
 	private static final Clock CLOCK=OUTPUT==null ? null : systemClock();
 	public static boolean enabled(){return OUTPUT!=null;}
 	/** Shared current-thread clock for disjoint kernel measurements inside a
@@ -38,7 +39,7 @@ public final class NcrnaCpuProfile {
 	public void begin(int family, int stage){
 		assert(!active && !merged && family>=0 && family<=families && stage>=0 && stage<STAGE_COUNT
 			&& (family==families ? stage>=SHARED_SCAN : stage<SHARED_SCAN))
-			: shared.KillSwitch.assertDie("CPU spans must be disjoint family INIT/SCAVENGE or GLOBAL scan/SSU/path stages");
+			: shared.KillSwitch.assertDie("CPU spans must be disjoint family INIT/SCAVENGE or GLOBAL scan/SSU/path/CDS stages");
 		final long thread=Thread.currentThread().getId();
 		assert(owner==0 || owner==thread) : shared.KillSwitch.assertDie("One CPU profile belongs to one worker thread");
 		owner=thread; slot=(family*STAGE_COUNT+stage)*2; active=true;
@@ -138,6 +139,7 @@ public final class NcrnaCpuProfile {
 		try{
 			out.println("# Diagnostic current-thread total CPU nanoseconds, not process user time; excludes other threads (GC/JIT/I/O). Clock overhead remains included.");
 			out.println("# Stages are disjoint. GLOBAL scan/SSU/path are not allocated to families. SSU_APPLY includes eligibility checks; SSU_FINISH is final-path checking.");
+			out.println("# ORF_GENERATION enumerates stop-delimited frames; CDS_SCORING includes start enumeration, scoring and frame-list sorting. Neither includes RNA or path selection.");
 			out.println("# Family activity covers scavengers, excluding external SSU competition. Invocations count measured spans, including early returns.");
 			out.println("family\tstage\tinvocations\tcpu_ns\talignments\taligned_bases\thbm_calls\thbm_bases\tseed_hits\twindows");
 			for(int f=0; f<=families; f++){
@@ -321,7 +323,7 @@ public final class NcrnaCpuProfile {
 	}
 
 	static void require(boolean ok, String message){if(!ok){throw new IllegalArgumentException(message);}}
-	private static final String[] STAGES={"INIT", "SCAVENGE", "SHARED_SEED_SCAN", "SSU_APPLY", "SSU_FINISH", "FIND_PATH", "TRNA"};
+	private static final String[] STAGES={"INIT", "SCAVENGE", "SHARED_SEED_SCAN", "SSU_APPLY", "SSU_FINISH", "FIND_PATH", "TRNA", "ORF_GENERATION", "CDS_SCORING"};
 	private static final String[] SUFFIXES={"", ".verification.tsv", ".kernels.tsv", ".windows.tsv", ".window_hist.tsv", ".proposals.tsv", ".clan_members.tsv", ".cm_endpoints.tsv"};
 	private static final String[] PROPOSAL_STREAMS={"native", "sketch", "sketch_only"};
 	private static final String[] PROPOSAL_SUPPORT={"BELOW_SHIPPED_FLOOR_2", "AT_LEAST_SHIPPED_FLOOR_2", "NA"};

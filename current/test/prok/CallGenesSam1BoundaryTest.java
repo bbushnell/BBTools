@@ -1,12 +1,17 @@
 package test.prok;
 
 import java.util.Arrays;
+
+import parse.Parse;
+import parse.Parser;
+import parse.PreParser;
 import prok.CallGenes;
 import prok.GeneCaller;
 import prok.NcrnaFamily;
 import prok.Orf;
 import prok.ProkObject;
 import prok.R58BoundaryConfig;
+import shared.Shared;
 
 /** Tests scoped SAM-I boundary controls against core-only and boundary fixture roots.
  * Run in a fresh JVM; the supplied boundary network is a loading fixture, not a
@@ -15,20 +20,30 @@ import prok.R58BoundaryConfig;
  */
 public final class CallGenesSam1BoundaryTest {
 
-	public static void main(String[] args){
-		check(args.length==2, "Supply core-only and boundary-fixture family roots");
-		check(!CallGenes.SAM1_ENABLED && CallGenes.SAM1_BOUNDARY_NN_OVERRIDE==null
-			&& !CallGenes.NCRNA_BOUNDARY_NN_ENABLED && GeneCaller.ncrnaFamilies.isEmpty(),
-			"Configuration checks require fresh startup state");
-		testAliases();
-		testOutputLabel();
-		testDefaults(args[1]);
-		testGates();
-		testLoading(args[0], args[1]);
-		System.out.println("SAM1_BOUNDARY_CONFIG_PASS gates=PASS ranges=PASS loader=PASS off_no_boundary_io=PASS");
+	public static void main(final String[] args){
+		final PreParser pp=new PreParser(args, CallGenesSam1BoundaryTest.class, false);
+		try{
+			final Parser parser=new Parser();
+			for(final String arg:pp.args){
+				final String[] split=Parse.splitOnFirst(arg, '=');
+				final String a=split[0].toLowerCase(java.util.Locale.ROOT);
+				final String b=split.length>1 ? split[1] : null;
+				if(!parser.parse(arg, a, b)){throw new IllegalArgumentException("Unknown parameter "+arg);}
+			}
+			final String coreRoot=parser.in1, boundaryRoot=parser.in2;
+			check(coreRoot!=null && boundaryRoot!=null, "Use in= for the core root and in2= for the boundary fixture root");
+			check(CallGenes.SAM1_ENABLED && CallGenes.SAM1_BOUNDARY_NN_OVERRIDE==null
+				&& !CallGenes.NCRNA_BOUNDARY_NN_ENABLED && GeneCaller.ncrnaFamilies.isEmpty(),
+				"Configuration checks require fresh startup state");
+			testAliases();
+			testOutputLabel();
+			testDefaults(boundaryRoot);
+			testGates();
+			testLoading(coreRoot, boundaryRoot);
+			pp.outstream.println("SAM1_BOUNDARY_CONFIG_PASS gates=PASS ranges=PASS loader=PASS off_no_boundary_io=PASS");
+		}finally{Shared.closeStream(pp.outstream);}
 	}
 	private static void testAliases(){
-		check(!CallGenes.SAM1_ENABLED, "Neither activation flag is present at fresh startup");
 		for(String key:new String[]{"sam1", "sami", "SaM1", "SaMi"}){
 			check(CallGenes.parseSam1Flag(key, "t") && CallGenes.SAM1_ENABLED,
 				"Both case-insensitive spellings must activate the same SAM-I field: "+key);
@@ -65,6 +80,8 @@ public final class CallGenesSam1BoundaryTest {
 	}
 
 	private static void testGates(){
+		check(CallGenes.parseSam1Flag("sam1", "f") && !CallGenes.SAM1_ENABLED,
+			"An explicit SAM-I opt-out must disable loading");
 		check(CallGenes.parseSam1Flag("sam1boundarynn", "f"), "SAM-I parser must consume the explicit disable flag");
 		CallGenes.parseSam1Flag("sam1root", "/absent/sam1_boundary_fixture");
 		CallGenes.loadSam1Resources();

@@ -1,6 +1,8 @@
 package test.prok;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Locale;
@@ -54,10 +56,11 @@ public final class NcrnaCallerPolicyTest{
 
 	private void run(){
 		final String rows="candidate\tcobalamin_rf00174\tadaptive\t384\t2\t1\t0\t0\t8\n"
-			+"candidate\tcobalamin_rf01482\tadaptive\t39\t1\t1\t0.25\t0.00390625\t2147483647\n"
-			+"candidate\tcobalamin_rf01689\tadaptive\t8\t1\t1\t0\t0\t2147483647\n"
+			+"candidate\tcobalamin_rf01482\tadaptive\t39\t1\t1\t0.25\t0.00390625\tfull\n"
+			+"candidate\tcobalamin_rf01689\tadaptive\t8\t1\t1\t0\t0\tFULL\n"
 			+"candidate\tsam1\tadaptive\t2\t2\t1\t0.25\t0.0625\t0\n";
 		final NcrnaCallerPolicy policy=load("valid.tsv", HEADER+rows);
+		reporting(policy);
 		final ArrayList<NcrnaFamily> families=new ArrayList<NcrnaFamily>();
 		final String[] names={"cobalamin_rf00174", "cobalamin_rf01482", "cobalamin_rf01689", "sam1"};
 		final int[] caps={384, 39, 8, 2}, patience={8, Integer.MAX_VALUE, Integer.MAX_VALUE, 0};
@@ -85,13 +88,7 @@ public final class NcrnaCallerPolicyTest{
 				"The actual GeneCaller configuration path must install verifier stopping: "+family.name);
 		}
 		final NcrnaFamilyLoader.Options legacyOptions=new NcrnaFamilyLoader.Options();
-		legacyOptions.topN=3;
-		legacyOptions.adaptive=false;
-		legacyOptions.floor=0;
-		legacyOptions.minHits=1;
-		legacyOptions.topFrac=0;
-		legacyOptions.qFrac=0;
-		legacyOptions.modelPatience=-1;
+		load("legacy.tsv", HEADER+"legacy\tsam1\tfixed\t3\t0\t1\t0\t0\t-1\n").apply("sam1", legacyOptions);
 		check(worker(family("sam1", legacyOptions)).modelPatience()==-1, "An explicit legacy policy must retain native stopping");
 		final ArrayList<NcrnaFamily> missing=new ArrayList<NcrnaFamily>(families);
 		missing.remove(2);
@@ -107,9 +104,25 @@ public final class NcrnaCallerPolicyTest{
 		rejected(()->load("alias.tsv", HEADER+"candidate\tSAMI\tfixed\t2\t0\t1\t0\t0\t-1\n"), "No unified ncRNA resource registration");
 		rejected(()->load("trna.tsv", HEADER+"candidate\ttRNA\tfixed\t2\t0\t1\t0\t0\t-1\n"), "generic shared-boundary caller");
 		rejected(()->load("negative.tsv", HEADER+rows.replace("\t8\n", "\t-2\n")), "patience must be");
+		rejected(()->load("invalid_full.tsv", HEADER+rows.replace("\tfull\n", "\tfullx\n")), "fullx");
 		rejected(()->NcrnaCallerPolicy.load(null), "requires a joint-policy");
 		loader(policy);
 		packagedPolicies();
+	}
+
+	/** Public policy diagnostics must name full walks while preserving finite budgets. */
+	private static void reporting(final NcrnaCallerPolicy policy){
+		final ByteArrayOutputStream buffer=new ByteArrayOutputStream();
+		try(PrintStream out=new PrintStream(buffer)){policy.report(out);}
+		final String text=new String(buffer.toByteArray(), StandardCharsets.UTF_8);
+		final String newline=System.lineSeparator();
+		check(text.contains(" qFrac=0.00390625 patience=full"+newline)
+			&& text.contains(" topN=8 floor=1.0 minHits=1 topFrac=0.0 qFrac=0.0 patience=full"+newline),
+			"Both lowercase and uppercase full policies must report a human-readable full walk");
+		check(text.contains(" qFrac=0.0 patience=8"+newline) && text.contains(" qFrac=0.0625 patience=0"+newline),
+			"Positive and zero patience budgets must retain their ordinary diagnostic values");
+		check(!text.contains(Integer.toString(Integer.MAX_VALUE)),
+			"Caller diagnostics must not expose the internal full-walk sentinel");
 	}
 
 	/** Literal owner-selected tuples are independent of the integration fixture's package-derived root. */

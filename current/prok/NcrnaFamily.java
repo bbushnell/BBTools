@@ -213,6 +213,8 @@ public class NcrnaFamily {
 	public NcrnaBoundaryRefiner.Factory boundaryRefinerFactory=null;
 	/** Immutable per-key resources, resolved once before any worker is created. Null keeps legacy windows. */
 	public NcrnaOverlapWindowBuilder.Caps keyBounds=null;
+	/** Shared immutable optional ranking data; null retains the native mapper. */
+	public NcrnaDdlFamilyPolicy ddlPolicy=null;
 	/** Optional pre-path CDS context for constrained stop searches; install before
 	 * workers start. Null leaves every ordinary family unchanged. */
 	public NcrnaCdsStopConstraint.Factory cdsStopConstraintFactory=null;

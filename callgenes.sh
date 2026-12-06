@@ -455,9 +455,13 @@ euk5smodelcutoffs=  Override resources/callgenes_euk5S/cutoffs.tsv; f uses scala
                 Explicit model tables take precedence over scalar identity flags.
                 Targeted scalar overrides bypass the default table, retaining .68
                 for either unset scalar. euk5s=f loads none of these resources.
-ncrna=t         Enable conserved RNase P, SRP, tmRNA and6S calling by default.
+slow=f          Enable all prokaryotic ncRNA families with slow=t, including
+                cobalamin and glycine. Explicit family flags override it in
+                either order. ncrna=f and single-family selectors still apply.
+                Eukaryotic families are controlled separately by euk=t.
+ncrna=t         Call RNase P, SRP, tmRNA, 6S, FMN, SAM-I and TPP by default.
                 Alias: generalncrna=.
-                Set f to disable this umbrella and omitted tmRNA/6S defaults.
+                Set f to disable this umbrella and its omitted child defaults.
                 Explicit conflicting child opt-ins fail loudly. Existing
                 cdsonly/trnaonly/etc selectors suppress these new defaults
                 unless generic families are also explicitly requested.
@@ -547,16 +551,17 @@ v2refresh=f     Recheck claimed loci before each ncRNA window when enabled.
 tmrna=t         Enable tmRNA; requires ncrna=t (or
                 generalncrna=t).  Endpoint refinement follows the global
                 ncrnaboundarynet flag below.
-cobalamin=f     Enable B12 riboswitch calling (RF00174, RF01482, RF01689).
-                Default off. The complete package uses one merged model walk,
-                covariance ends for RF00174, positional tips for RF01482, and
+cobalamin=f     Call B12 riboswitches (RF00174, RF01482, RF01689) with
+                cobalamin=t or slow=t. The complete package
+                uses one merged model walk, positional tips for RF01482, and
                 alignment-gated covariance acceptance. Calls retain their member.
 cobalaminroot=  Explicit group directory containing manifest.tsv, shared seeds,
                 and the three RF-named resource subdirectories. Select a complete
                 group; mixing individual payloads with its caller policy fails.
-cobalamincm=    Explicit development endpoint policy for legacy groups. A complete
-                release package selects learned main-member ends with GA hold;
-                incompatible explicit CM, GA or member choices fail.
+cobalamincm=learned  Refine RF00174 ends with GA hold in the release package.
+                Use cobalamincm=off to skip covariance endpoint refinement.
+                Borderline covariance acceptance still runs in both modes.
+                Legacy groups also support these development endpoint policies.
                 Legacy off preserves configured tips;
                 contact tries radius16 then32 on band contact or impossibility,
                 keeping original ends when no finite band result is available.
@@ -607,7 +612,7 @@ fmn=t           Call FMN riboswitches (RF00050), enabled by default.
                 suppress the omitted FMN default. Endpoints are not yet NN-refined.
 fmnroot=        Optional FMN resource directory containing manifest.tsv.
 fmnminlen=      Override the FMN minimum called length (default100).
-sam1=f          Enable SAM-I riboswitch calling (RF00162). Alias: sami.
+sam1=t          Call SAM-I riboswitches (RF00162), enabled by default. Alias: sami.
                 Requires ncrna=t. GFF family labels use SAM-I.
                 Uses 238 models, 70% identity and two distinct 17-mer seeds;
                 mapping uses 7-mers. HBM rescue is off; endpoint networks are on.
@@ -617,7 +622,7 @@ sam1boundarynn=t Refine SAM-I endpoints with the packaged networks; f disables.
 sam1boundarystartrange=-8,8  Inclusive start-offset search range.
 sam1boundarystoprange=-12,12 Inclusive stop-offset search range.
                 Family-scoped tuning uses ncrnafamily=sam1 and the controls below.
-tpp=f           Enable TPP riboswitch calling (RF00059), off by default.
+tpp=t           Call TPP riboswitches (RF00059), enabled by default.
                 Requires resources/callgenes_TPP or an explicit tpproot directory.
                 Uses 425 models, two distinct 17-mer seeds, mapping K7,
                 minimum one shared mapping kmer, all-model shortlist capacity,
@@ -630,7 +635,7 @@ tppcdsstop=f    Limit TPP 3' extension at the next same-strand CDS start.
 tpproot=        Optional TPP resource directory containing manifest.tsv.
 tppminlen=      Override the minimum called length (default 50 bases).
                 Family-scoped tuning uses ncrnafamily=tpp and the controls below.
-glycine=f      Glycine aptamer calling (RF00504), off by default.
+glycine=f      Call glycine aptamers (RF00504) with glycine=t or slow=t.
                 Requires ncrna=t and a complete callgenes_Glycine resource package.
                 Uses two distinct 17-mer seeds,
                 7-mer mapping with at least one hit, all hit-bearing models ranked,
@@ -747,6 +752,15 @@ ncrnaseedminhits=  Conserved 17-mer seed threshold for selected euk5S, B12,
 ncrnaindexk=    Targeted family mapping k (1-15); seed k remains unchanged. Larger values
                 allocate exponentially larger indices; 6/7 are tuning choices.
 ncrnaindextopn=  Maximum models shortlisted per candidate (>=1).
+ncrnanativeddl=t  Use native k-mer model ranking for generic prokaryotic ncRNAs.
+                Ordinary calling uses consensus sketches made from the installed
+                model sequences. This switch leaves cobalamin and typed RNAs
+                on their usual paths and cannot accompany ncrnaconsensusddl=.
+ncrnaconsensusddl= Experimental per-member consensus model ranking. Use comma-
+                separated family:bins:hits[:scheme[:split[:hashmask]]]]
+                records. Schemes are7+9 or8+10; split25/75 or50/50; default mask12345.
+                Other members keep their experimental native or stored mapper.
+                Example: srp_large:512:24:7+9:25/75:12345
 ncrnapolicy=    Optional TSV containing exactly one complete policy for named
                 shared-boundary ncRNA members. Uses the sweep policy columns:
                 policy, member, mode, topn, floor, minhits, topfrac, qfrac, patience.
@@ -756,9 +770,10 @@ ncrnapolicy=    Optional TSV containing exactly one complete policy for named
                 shortlist flags for those members only. Mapping K, resources,
                 seeds, identity thresholds, endpoints and path scores are separate.
                 Patience -1 keeps legacy stopping, 0 stops at the first eligible
-                pass, 2147483647 visits the
-                entire shortlist. Failed-primary rescue retains legacy stopping.
-                Omitted means no table; packaged defaults remain unchanged.
+                pass, and full visits the entire shortlist.
+                Failed-primary rescue retains legacy stopping.
+                An explicit table uses the previous native or stored mapper for
+                each member without an explicit consensus selection.
                 Example invocation: callgenes.sh in=genome.fa out=calls.gff \
                 sam1=t ncrnapolicy=policy.tsv
                 Minimal policy.tsv (literal tabs between columns):

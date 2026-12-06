@@ -740,8 +740,9 @@ public final class BuildNcrnaDdlLayoutCounts implements CardinalityTracker.KmerC
 	 * The wrapped exponent can depend on this region when hash>>>36==0.
 	 * Public for the routing-bit fixture; the original native hash is unchanged. */
 	public static int partitionFor(final long hash, final int buckets, final int partitionBits, final boolean shortWord){
-		assert((buckets==512 || buckets==1024) && (partitionBits==1 || partitionBits==2))
-			: "The released single-DDL partition experiment reserves one or two selector bits at512/1024bins";
+		assert(buckets>=256 && buckets<=32768 && (buckets&(buckets-1))==0
+			&& (partitionBits==1 || partitionBits==2))
+			: "Native selector replacement requires power-of-two bins and one or two partition bits; the bin15/key16 vote encoding limits bins to32768";
 		if(shortWord){return 0;}
 		if(partitionBits==1){return 1;}
 		final int binBits=Integer.numberOfTrailingZeros(buckets), routingBits=36-binBits;

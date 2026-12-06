@@ -1,8 +1,11 @@
 package test.prok;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.PrintStream;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Locale;
 
 import dna.AminoAcid;
@@ -161,11 +164,16 @@ public final class CobalaminCallerResourcesTest{
 	private static void resetOptions(final File source, final File root){
 		final File fasta=new File(root, "constructor.fa");
 		try(Output out=new Output(fasta.getPath())){out.writer.print(">constructor\nACGTACGTACGTACGTACGT\n");}
-		for(final String option:new String[]{"cobalamincm=off", "cobalamincmga=f", "cobalamincmmembers=all"}){
+		final String[] base={"in="+fasta.getPath(), "out=null", "taxonomy=f", "rna=f", "ncrna=f", "cobalamin=f"};
+		final String[] off=Arrays.copyOf(base, base.length+1);
+		off[base.length]="cobalamincm=off";
+		checkPackagedRefinement(source, off, "off");
+		checkPackagedRefinement(source, base, "learned");
+		for(final String option:new String[]{"cobalamincmga=f", "cobalamincmmembers=all"}){
 			try(CallGenes explicit=new CallGenes(new String[]{"in="+fasta.getPath(), "out=null", "taxonomy=f", "rna=f", "ncrna=f", "cobalamin=f", option})){
 				boolean rejected=false;
 				try{load(source);}catch(IllegalArgumentException expected){
-					rejected=expected.getMessage()!=null && expected.getMessage().contains("The packaged cobalamin caller requires learned main-member covariance ends with GA hold");
+					rejected=expected.getMessage()!=null && expected.getMessage().contains("The packaged cobalamin caller supports cobalamincm=off or learned");
 				}
 				check(rejected, "An explicitly incompatible current option must fail: "+option);
 			}
@@ -175,6 +183,18 @@ public final class CobalaminCallerResourcesTest{
 					"A later constructor with omitted CM options must not inherit an earlier explicit-conflict flag: "+option);
 			}
 		}
+	}
+
+	/** Check the actual loaded package mode without changing production visibility for the fixture. */
+	private static void checkPackagedRefinement(final File source, final String[] args, final String mode){
+		final PrintStream stderr=System.err;
+		final ByteArrayOutputStream log=new ByteArrayOutputStream();
+		try(PrintStream capture=new PrintStream(log)){
+			System.setErr(capture);
+			try(CallGenes caller=new CallGenes(args)){load(source);}
+			check(log.toString().contains("Cobalamin RF00174 covariance endpoint refinement: "+mode),
+				"The packaged caller lost the explicit-off or reset-to-learned endpoint mode: "+mode);
+		}finally{System.setErr(stderr);}
 	}
 
 	/** The independently spelled development setup uses the frozen selected controls. */

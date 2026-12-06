@@ -4,7 +4,6 @@ import java.util.Arrays;
 
 import cardinality.CardinalityTracker;
 import cardinality.DynamicDemiLog;
-import kmer.AbstractKmerTable;
 import map.LongHashSet;
 import map.IntHashSet;
 import parse.LineParser1;
@@ -12,7 +11,7 @@ import prok.NcrnaTextIO.Input;
 import shared.Tools;
 import structures.IntList;
 
-/** Native forward8/masked10 quarter-short sketches. Each worker reuses one
+/** Native forward short/masked-long sketches with immutable bin allocation. Each worker reuses one
  * builder; returned DDL objects own only their native key arrays. The blacklist
  * is borrowed read-only and never learned from a clustering query.
  * @author Brian, Raiden, Ganyu
@@ -24,21 +23,54 @@ public final class NcrnaDdlSketchBuilder implements CardinalityTracker.KmerConsu
 	/*--------------------------------------------------------------*/
 
 	public NcrnaDdlSketchBuilder(final int bins_, final long seed_, final LongHashSet blacklist_){
-		this(bins_, seed_, blacklist_, false);
+		this(bins_, seed_, blacklist_, false, NcrnaDdlScheme.FORWARD8_MASKED10);
+	}
+
+	public NcrnaDdlSketchBuilder(final int bins, final long seed, final LongHashSet blacklist,
+			final NcrnaDdlScheme scheme){
+		this(bins, seed, blacklist, false, scheme);
 	}
 
 	/** Fixed encoded keys do not need or change the caller's global DDL exponent. */
 	public static NcrnaDdlSketchBuilder forKeyArrays(final int bins, final long seed, final LongHashSet blacklist){
-		return new NcrnaDdlSketchBuilder(bins, seed, blacklist, true);
+		return forKeyArrays(bins, seed, blacklist, NcrnaDdlScheme.FORWARD8_MASKED10);
 	}
 
-	private NcrnaDdlSketchBuilder(final int bins_, final long seed_, final LongHashSet blacklist_, final boolean arraysOnly){
-		if((bins_!=512 && bins_!=1024) || !arraysOnly && DynamicDemiLog.exponentBits()!=4 || blacklist_==null){
-			throw new IllegalArgumentException("Quarter-short sketches need explicit512/1024bins, native4+12keys and an explicit padding-word set");
+	public static NcrnaDdlSketchBuilder forKeyArrays(final int bins, final long seed, final LongHashSet blacklist,
+			final NcrnaDdlScheme scheme){
+		return new NcrnaDdlSketchBuilder(bins, seed, blacklist, true, scheme);
+	}
+
+	private NcrnaDdlSketchBuilder(final int bins_, final long seed_, final LongHashSet blacklist_,
+			final boolean arraysOnly, final NcrnaDdlScheme scheme_){
+		this(bins_, seed_, blacklist_, arraysOnly, scheme_, NcrnaDdlSplit.QUARTER_SHORT);
+	}
+
+	/** Direct consensus resources and their queries share the explicitly selected split. */
+	public static NcrnaDdlSketchBuilder forKeyArrays(final int bins, final long seed, final LongHashSet blacklist,
+			final NcrnaDdlScheme scheme, final NcrnaDdlSplit split){
+		return new NcrnaDdlSketchBuilder(bins, seed, blacklist, true, scheme, split);
+	}
+
+	private NcrnaDdlSketchBuilder(final int bins_, final long seed_, final LongHashSet blacklist_,
+			final boolean arraysOnly, final NcrnaDdlScheme scheme_, final NcrnaDdlSplit split_){
+		validateBins(bins_);
+		if(!arraysOnly && DynamicDemiLog.exponentBits()!=4 || blacklist_==null || scheme_==null || split_==null){
+			throw new IllegalArgumentException("Sketches need native4+12keys, explicit word geometry, bin split and padding-word set");
 		}
+		scheme=scheme_;
+		split=split_;
 		bins=bins_;
 		seed=seed_;
 		blacklist=blacklist_;
+	}
+
+	/** Both supported selector partitions need a power of two; the vote map packs
+	 * bin15/key16 into a nonnegative int (NcrnaDdlLayoutVotes). */
+	public static void validateBins(final int bins){
+		if(bins<256 || bins>32768 || (bins&(bins-1))!=0){
+			throw new IllegalArgumentException("Profiles need a power-of-two bin count from256through32768: "+bins);
+		}
 	}
 
 	/*--------------------------------------------------------------*/
@@ -47,7 +79,7 @@ public final class NcrnaDdlSketchBuilder implements CardinalityTracker.KmerConsu
 
 	public DynamicDemiLog newSketch(){
 		if(DynamicDemiLog.exponentBits()!=4){throw new IllegalStateException("Native DDL objects require exponent4; use fixed key arrays without changing a caller's global exponent");}
-		return DynamicDemiLog.create(bins, 10, seed, 0, false, false);
+		return DynamicDemiLog.create(bins, scheme.longK, seed, 0, false, false);
 	}
 
 	/** Replaces reusable per-worker maxima with explicit native4+12 keys. */
@@ -67,8 +99,8 @@ public final class NcrnaDdlSketchBuilder implements CardinalityTracker.KmerConsu
 		if(sequence==null || output==null || output.length!=bins || active!=null || activePrefix!=null || activeKeys!=null){
 			throw new IllegalArgumentException("A worker fills one complete matching key array at a time");
 		}
-		if(allowed!=null && (allowed.bins!=bins || allowed.seed!=seed)){
-			throw new IllegalArgumentException("Query reference-key filter must share this builder's exact bin width and hash seed");
+		if(allowed!=null && (allowed.bins!=bins || allowed.seed!=seed || allowed.scheme!=scheme || allowed.split!=split)){
+			throw new IllegalArgumentException("Query reference-key filter must share this builder's exact word scheme, bin split, width and hash seed");
 		}
 		if(stats!=null){
 			if(stats.bins!=bins){throw new IllegalArgumentException("Query-work counters must match this builder's bin width");}
@@ -78,7 +110,7 @@ public final class NcrnaDdlSketchBuilder implements CardinalityTracker.KmerConsu
 		activeKeys=output;
 		activeReferenceKeys=allowed;
 		activeStats=stats;
-		try{CardinalityTracker.forEachKmer(sequence, 8, 10, false, true, this);}
+		try{CardinalityTracker.forEachKmer(sequence, scheme.shortK, scheme.longK, false, true, this);}
 		finally{
 			activeKeys=null;
 			activeReferenceKeys=null;
@@ -94,7 +126,7 @@ public final class NcrnaDdlSketchBuilder implements CardinalityTracker.KmerConsu
 		}
 		output.clear();
 		active=output;
-		try{CardinalityTracker.forEachKmer(sequence, 8, 10, false, true, this);}
+		try{CardinalityTracker.forEachKmer(sequence, scheme.shortK, scheme.longK, false, true, this);}
 		finally{active=null;}
 	}
 
@@ -106,25 +138,27 @@ public final class NcrnaDdlSketchBuilder implements CardinalityTracker.KmerConsu
 		}
 		output.clear();
 		activePrefix=output;
-		try{CardinalityTracker.forEachKmer(sequence, 8, 10, false, true, this);}
+		try{CardinalityTracker.forEachKmer(sequence, scheme.shortK, scheme.longK, false, true, this);}
 		finally{activePrefix=null;}
 	}
 
 	@Override
 	public void accept(final long word, final int k){
-		assert((active!=null || activePrefix!=null || activeKeys!=null) && (k==8 || k==10))
-			: "The shared forward iterator must preserve the declared8/10word lengths before native routing";
-		final boolean shortWord=k==8;
-		final long tagged=(shortWord ? word : word&LONG_MASK)
+		assert((active!=null || activePrefix!=null || activeKeys!=null) && (k==scheme.shortK || k==scheme.longK))
+			: "The shared forward iterator must preserve the declared word spans before native routing: "+scheme.name;
+		final boolean shortWord=k==scheme.shortK;
+		final long tagged=(shortWord ? word : word&scheme.longMask)
 			|BuildNcrnaDdlLayoutCounts.wordTag(k, shortWord, true);
 		if(blacklist.contains(tagged)){return;}
 		final long hash=Tools.hash64shift(tagged^seed);
-		final int partition=BuildNcrnaDdlLayoutCounts.partitionFor(hash, bins, 2, shortWord);
-		if(active!=null){active.storeHashed(tagged, hash, partition, 2);}
+		final int partitionBits=split.partitionBits;
+		final int partition=BuildNcrnaDdlLayoutCounts.partitionFor(hash, bins, partitionBits, shortWord);
+		if(active!=null){active.storeHashed(tagged, hash, partition, partitionBits);}
 		else{
 			//Exact high-selector replacement used by DynamicDemiLog.storeHashed;
 			//keep every encoded key here instead of that method's bin maximum.
-			final int bucket=((int)hash&((bins-1)>>>2))|(partition<<(Integer.numberOfTrailingZeros(bins)-2));
+			final int bucket=((int)hash&((bins-1)>>>partitionBits))
+				|(partition<<(Integer.numberOfTrailingZeros(bins)-partitionBits));
 			final int key=DynamicDemiLog.encodeKey(hash, 4, 12);
 			if(activePrefix!=null){activePrefix.add((bucket<<16)|key);}
 			else{
@@ -147,7 +181,7 @@ public final class NcrnaDdlSketchBuilder implements CardinalityTracker.KmerConsu
 	 */
 	public static final class QueryStats{
 		public QueryStats(final int bins_){
-			if(bins_!=512 && bins_!=1024){throw new IllegalArgumentException("Query census requires the native bin width");}
+			validateBins(bins_);
 			bins=bins_;
 			contested=new boolean[bins];
 		}
@@ -181,7 +215,7 @@ public final class NcrnaDdlSketchBuilder implements CardinalityTracker.KmerConsu
 
 	public static final class Prefix implements NcrnaDdlLayoutVotes.KeyPrefix{
 		public Prefix(final int bins_){
-			if(bins_!=512 && bins_!=1024){throw new IllegalArgumentException("Consensus prefix width must match the explicit native512/1024layout");}
+			validateBins(bins_);
 			bins=bins_;
 		}
 		/** Historical bonus: exactly one native maximum per nonempty bin. */
@@ -214,7 +248,11 @@ public final class NcrnaDdlSketchBuilder implements CardinalityTracker.KmerConsu
 	 * explicitly, never inferred from the filename or treated as an all-gene fit.
 	 * Only the decided256short/2048long prefixes are retained. */
 	public static LongHashSet readBlacklist(final String path, final String scope){
-		if(path==null || scope==null || scope.isEmpty()){
+		return readBlacklist(path, scope, NcrnaDdlScheme.FORWARD8_MASKED10);
+	}
+
+	public static LongHashSet readBlacklist(final String path, final String scope, final NcrnaDdlScheme scheme){
+		if(path==null || scope==null || scope.isEmpty() || scheme==null){
 			throw new IllegalArgumentException("The padding word file and its literal fit_side scope are required");
 		}
 		final LongHashSet words=new LongHashSet(4096);
@@ -226,17 +264,17 @@ public final class NcrnaDdlSketchBuilder implements CardinalityTracker.KmerConsu
 				p.set(row);
 				if(p.terms()!=8){throw new IllegalArgumentException("Padding table requires eight fields: "+path);}
 				if(!p.termEquals("TRUE_WINDOW_PADDING", 0) || !p.termEquals(scope, 7)){continue;}
-				final boolean shortWord=p.termEquals("SHORT8", 1);
-				if(!shortWord && !p.termEquals("MASKED10", 1)){
-					throw new IllegalArgumentException("Selected padding scope must contain only SHORT8 and MASKED10 words");
+				final boolean shortWord=p.termEquals(scheme.shortWordForm, 1);
+				if(!shortWord && !p.termEquals(scheme.longWordForm, 1)){
+					throw new IllegalArgumentException("Selected padding scope must use declared DDL word scheme "+scheme.name);
 				}
 				final int part=shortWord ? 0 : 1, limit=shortWord ? 256 : 2048;
 				final int rank=p.parseInt(2);
 				if(rank>limit){continue;}
 				final long raw=p.parseLong(3), tagged=p.parseLong(4);
-				final int k=shortWord ? 8 : 10;
+				final int k=shortWord ? scheme.shortK : scheme.longK;
 				if(rank!=counts[part]+1 || raw<0 || raw>=(1L<<(2*k))
-						|| !shortWord && (raw&LONG_MASK)!=raw
+						|| !shortWord && (raw&scheme.longMask)!=raw
 						|| tagged!=(raw|BuildNcrnaDdlLayoutCounts.wordTag(k, shortWord, true))
 						|| p.parseLong(5)<1 || !words.add(tagged)){
 					throw new IllegalArgumentException("Padding prefixes need ordered ranks, valid native forward words/tags and distinct positive-frequency entries: "+path);
@@ -257,12 +295,13 @@ public final class NcrnaDdlSketchBuilder implements CardinalityTracker.KmerConsu
 
 	public final int bins;
 	public final long seed;
+	public final NcrnaDdlScheme scheme;
+	public final NcrnaDdlSplit split;
 	private final LongHashSet blacklist;
 	private DynamicDemiLog active;
 	private Prefix activePrefix;
 	private char[] activeKeys;
 	private NcrnaDdlReferenceKeys activeReferenceKeys;
 	private QueryStats activeStats;
-	private static final long LONG_MASK=AbstractKmerTable.makeMiddleMask(10, false, 1);
 	public static final String BLACKLIST_HEADER="definition\tword_form\trank\traw_word\ttagged_word\tfrequency\tforward_sequence\tfit_side";
 }

@@ -330,6 +330,7 @@ public final class NcrnaClanScavenger extends NcrnaScavenger{
 	long[] cmEndpointCounters(final int member){return refiners[member].cmEndpointCounters();}
 	/** The native main search is reused by acceptance; minor consumers score only. */
 	CobalaminCmEndpointRefiner cmEndpointRefiner(final int member){return refiners[member].cmEndpointRefiner();}
+	void disableCustomBoundaryRefinement(final int member){refiners[member].disableCustomBoundaryRefinement();}
 	@Override
 	public NcrnaBoundaryTrace.Family candidateTrace(final int model){return refiners[axis.owner[model]].candidateTrace(axis.local[model]);}
 	public void requireAcceptanceTrace(){

@@ -140,7 +140,7 @@ public final class AffineScore32 {
 	}
 
 	/** Checks the shared numeric contract once, outside all DP loops. */
-	static void validateScoreRange(final int qLen, final int rLen,
+	public static void validateScoreRange(final int qLen, final int rLen,
 			final int match, final int substitution, final int ambiguity,
 			final int insertionOpen, final int insertionExtend,
 			final int deletionOpen, final int deletionExtend) {
@@ -185,5 +185,5 @@ public final class AffineScore32 {
 	final int deletionOpen;
 	final int deletionExtend;
 	// validateScoreRange keeps reachable states distinct from this sentinel.
-	static final int BAD=Integer.MIN_VALUE/4;
+	public static final int BAD=Integer.MIN_VALUE/4;
 }

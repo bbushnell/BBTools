@@ -46,7 +46,7 @@ final class FamilyResourceManifest {
 						|| role.equals("vote_offsets") || role.equals("joined_model_positions") || role.equals("length_bounds")
 						|| role.equals("boundary_config") || role.equals("positional_config") || role.equals("cm") || role.equals("cm_map") || role.equals("cm_corridors")
 						|| role.equals("cm_unmapped_models") || role.equals("cm_input_padding")
-						|| role.equals("caller_policy") || role.equals("ddl_profiles") || role.equals("key_bounds")
+						|| role.equals("caller_policy") || role.equals("ddl_profiles") || role.equals("ddl_policy") || role.equals("key_bounds")
 						|| role.equals("path_policy") || role.equals("acceptance_policy"),
 						"Unknown resource role for "+family.id+": "+role);
 				}

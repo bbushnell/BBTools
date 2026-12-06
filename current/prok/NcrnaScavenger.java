@@ -256,6 +256,49 @@ public class NcrnaScavenger {
 		ddlShortlist.setModelAttemptSink(modelAttemptSink);
 	}
 
+	/** Replaces only ranking/admission; ordinary verification and winner rules remain.
+	 * The constructor omitted the native index, rather than allocating an unused one. */
+	public void useFamilyDdlPolicy(final NcrnaDdlFamilyPolicy policy){
+		if(policy==null || !policy.family.name.equals(family) || policy.family.library!=library
+			|| policy.family.modelNames!=modelNames || kmerIndex!=null || ddlShortlist!=null
+			|| !annotate || windowCount!=0 || scorePatience!=null || consensusPolicy || pairedWalk!=null
+			|| mappingOracleExhaustive || indexScoreMargin>=0 || modelAttemptSink!=null){
+			throw new IllegalArgumentException("Generic DDL ranking requires its exact loaded family, no native index and a fresh ordinary worker");
+		}
+		final NcrnaDdlShortlist shortlist=new NcrnaDdlShortlist(policy.resource, policy.topN);
+		if(policy.pair!=null){shortlist.configureConsensusPair(policy.pair, true);}
+		shortlist.configureFamilyDdlOnly(policy.minimumHits, policy.topFraction);
+		if(policy.queryReferenceKeys!=null){shortlist.useConsensusReferenceKeys(policy.queryReferenceKeys);}
+		ddlShortlist=shortlist;
+		indexTopN=policy.topN;
+		setModelPatience(policy.patience);
+	}
+
+	/** Calibration-only DDL controls; native mapping minhits retains its own meaning.
+	 * Called between complete contig policies, never during a window walk. */
+	public void setDdlShortlistPolicy(final int minimumHits, final int topN, final int patience){
+		setDdlShortlistPolicy(minimumHits, topN, patience, 0);
+	}
+	public void setDdlShortlistPolicy(final int minimumHits, final int topN, final int patience, final float topFraction){
+		setDdlShortlistPolicy(minimumHits, topN, patience, topFraction, -1);
+	}
+	public void setDdlShortlistPolicy(final int minimumHits, final int topN, final int patience,
+			final float topFraction, final int queryFilter){
+		NcrnaPatience.validate(patience);
+		if(queryFilter<-1 || queryFilter>1){throw new IllegalArgumentException("Query filter is inherited,-1, or explicit0/1");}
+		if(ddlShortlist==null || !ddlShortlist.ddlOnly() || kmerIndex!=null || consensusPolicy
+			|| pairedWalk!=null || nativeRescue!=null || rescueDdl!=null || mappingOracleExhaustive){
+			throw new IllegalStateException("DDL calibration requires the loaded ordinary generic sketch-only caller without a clan or diagnostic rescue");
+		}
+		if(queryFilter>=0 && !ddlShortlist.profiles().consensusOnly()){
+			throw new IllegalArgumentException("Query-filter calibration cannot modify a stored or clan ranking route");
+		}
+		ddlShortlist.setFamilyDdlPolicy(minimumHits, topN, topFraction);
+		if(queryFilter>=0){ddlShortlist.setConsensusQueryFilter(queryFilter==1);}
+		indexTopN=topN;
+		modelPatience=patience;
+	}
+
 	/** Selected all-model walks retain every eligible primary and rescue identity. */
 	private boolean unlimitedDdl(){return ddlShortlist!=null && ddlShortlist.unlimited();}
 	private boolean selectedDdl(){return ddlShortlist!=null && ddlShortlist.selected();}
@@ -289,7 +332,7 @@ public class NcrnaScavenger {
 			: shared.KillSwitch.assertDie("Only historical RF00174 formats own experimental proposal metadata; ordinary member reordering uses plain Orfs");
 		if(deferBoundaryReport){
 			if(ddlShortlist!=null || family==null || !family.startsWith("cobalamin_") || outputType!=ProkObject.RNA
-				|| !annotate || voteEnds || boundaryRefiner==null || !boundaryRefiner.afterAlignmentTrim()){
+				|| !annotate || voteEnds || !refineCustomBoundary || boundaryRefiner==null || !boundaryRefiner.afterAlignmentTrim()){
 				throw new IllegalStateException("Deferred cobalamin reporting requires annotated post-trim refinement without DDL metadata or endpoint voting");
 			}
 			return new NcrnaReportedOrf(name, start, stop, strand, bases);
@@ -2832,7 +2875,7 @@ public class NcrnaScavenger {
 		}
 		// One coarse check after alignment/model selection, never inside either
 		// alignment loop. The ordinary null path does not compute GC or call out.
-		final boolean custom=boundaryRefiner!=null && boundaryRefiner.applies(model);
+		final boolean custom=refineCustomBoundary && boundaryRefiner!=null && boundaryRefiner.applies(model);
 		final boolean postTrim=custom && boundaryRefiner.afterAlignmentTrim();
 		if(deferBoundaryReport && (!postTrim || !(orf instanceof NcrnaReportedOrf))){
 			throw new IllegalStateException("Deferred reporting must use its reported-ORF allocation and post-trim refiner");
@@ -3582,6 +3625,7 @@ public class NcrnaScavenger {
 	private RrnaEndpointCallerFeatures rrnaEndpointFeatures=null;
 	/** Worker-confined; the family's factory supplies a separate instance. */
 	private NcrnaBoundaryRefiner boundaryRefiner=null;
+	private boolean refineCustomBoundary=true;
 	private NcrnaCandidateAcceptance candidateAcceptance;
 	private NcrnaAcceptanceAlignments candidateAlignments;
 	private int[] candidateAlignmentHint;
@@ -3678,7 +3722,11 @@ public class NcrnaScavenger {
 	}
 
 	/** A selected trace-aware endpoint method also runs without annotation text. */
-	protected boolean tracedBoundary(){return boundaryRefiner!=null && boundaryRefiner.needsAlignmentTrace();}
+	protected boolean tracedBoundary(){
+		return refineCustomBoundary && boundaryRefiner!=null && boundaryRefiner.needsAlignmentTrace();
+	}
+	/** Keep the worker's covariance scorer available for candidate acceptance. */
+	void disableCustomBoundaryRefinement(){refineCustomBoundary=false;}
 	/** Read scalar endpoint counters only after the caller worker has joined. */
 	long[] cmEndpointCounters(){
 		return boundaryRefiner instanceof CobalaminCmEndpointRefiner ? ((CobalaminCmEndpointRefiner)boundaryRefiner).counters : null;
@@ -3749,12 +3797,17 @@ public class NcrnaScavenger {
 	//different consumer (a B4/B5 family evaluator driver, not boundary-NN training).
 	private NcrnaWorkloadInstrumentSink workloadSink=null;
 	private NcrnaWindowCaptureSink windowCaptureSink=null;
-	/** Install before calling on this worker. The first ranking experiment covers
-	 * ordinary RF00174 windows only; other family routes require separate review.
-	 */
+	/** Observes the ordinary post-seed/pre-shortlist path. Joined and alternate
+	 * verifiers have different candidate/span contracts and remain excluded. */
 	public void setWindowCaptureSink(final NcrnaWindowCaptureSink sink){
-		if(sink!=null && (!("cobalamin_rf00174".equals(family) || "cobalamin_clan".equals(family)) || hasJoinedRoute() || cmVerifier!=null)){
-			throw new IllegalArgumentException("Window capture requires ordinary main/shared cobalamin without joined or CM verification");
+		if(sink!=null){
+			final boolean legacy="cobalamin_rf00174".equals(family) || "cobalamin_clan".equals(family);
+			final NcrnaFamilyRegistry.Entry registered=legacy ? null : NcrnaFamilyRegistry.get(family);
+			final boolean generic=registered!=null && registered.boundary!=null && !registered.boundary.trna
+				&& !NcrnaFamilyRegistry.isCobalamin(family);
+			if(!(legacy || generic) || hasJoinedRoute() || cmVerifier!=null || pacBioConsensusAlignment || mitoOriginalFirst){
+				throw new IllegalArgumentException("Window capture requires an ordinary registered family without joined, alternate or external CM verification");
+			}
 		}
 		windowCaptureSink=sink;
 	}
