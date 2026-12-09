@@ -42,22 +42,44 @@ public final class NcrnaPositionalBoundaryFeatures{
 			new NcrnaWeightedEndpointTable[][]{fiveBackground.clone(), threeBackground.clone()}, leaveOneOut);
 	}
 
+	/** Compact full-error features keep one measured K9 background per end. */
+	public NcrnaPositionalBoundaryFeatures(final NcrnaWeightedEndpointTable five,
+			final NcrnaWeightedEndpointTable three, final boolean leaveOneOut){
+		this(geometry(five), geometry(three), null, new NcrnaWeightedEndpointTable[][]{{five}, {three}}, leaveOneOut);
+	}
+
+	private static RrnaPositionalKmerTable.Table geometry(final NcrnaWeightedEndpointTable table){
+		if(table==null){throw new IllegalArgumentException("Compact full-error features require a weighted table at each end");}
+		return table.geometry;
+	}
+
 	private NcrnaPositionalBoundaryFeatures(final RrnaPositionalKmerTable.Table five,
 			final RrnaPositionalKmerTable.Table three, final RrnaPositionalKmerTable.Table[][] probes_,
 			final NcrnaWeightedEndpointTable[][] backgrounds_, final boolean leaveOneOut){
+		final boolean compact=probes_==null && backgrounds_!=null;
 		if(five==null || three==null || !five.finished || !three.finished
 				|| !five.model.equals(three.model) || !five.end.equals("5prime") || !three.end.equals("3prime")
-				|| five.radius!=three.radius){
+				|| !compact && five.radius!=three.radius){
 			throw new IllegalArgumentException("Positional features require finalized same-member tables for both ends and one radius");
+		}
+		if(compact && (five.k!=9 || three.k!=9 || five.offset!=0 || three.offset!=-8)){
+			throw new IllegalArgumentException("Compact full-error features require one fully inside K9 table at each end");
 		}
 		tables=new RrnaPositionalKmerTable.Table[]{five, three};
 		probes=probes_;
 		backgrounds=backgrounds_;
 		radius=five.radius;
-		final int width=probes==null ? five.inputs : Math.addExact(Math.multiplyExact(3, five.sites), 6);
-		values=new float[][]{new float[width], new float[width]};
+		final int fiveWidth=probes==null ? five.inputs : Math.addExact(Math.multiplyExact(3, five.sites), 6);
+		final int threeWidth=probes==null ? three.inputs : fiveWidth;
+		values=new float[][]{new float[fiveWidth], new float[threeWidth]};
 		fuzzStats=probes==null ? null : new AlignmentStats(true);
-		loo=leaveOneOut ? new NcrnaPositionalLeaveOneOut[2][3] : null;
+		loo=leaveOneOut ? new NcrnaPositionalLeaveOneOut[2][compact ? 1 : 3] : null;
+		if(compact){
+			for(int end=0; end<2; end++){
+				backgrounds[end][0].scoreKey(0);
+				if(loo!=null){loo[end][0]=new NcrnaPositionalLeaveOneOut(tables[end], backgrounds[end][0]);}
+			}
+		}
 		if(probes!=null){
 			for(int end=0; end<2; end++){
 				if(backgrounds!=null && backgrounds[end].length!=3){
@@ -118,7 +140,12 @@ public final class NcrnaPositionalBoundaryFeatures{
 			final int bit=1<<end;
 			if((fixedMask&bit)!=0){continue;}
 			final RrnaPositionalKmerTable.Table table=tables[end];
-			if(!scoreWindow(table, bases, end==0 ? start : stop, values[end], 0)){continue;}
+			final int rawEnd=end==0 ? start : stop;
+			final boolean complete;
+			if(backgrounds==null){complete=scoreWindow(table, bases, rawEnd, values[end], 0);}
+			else if(loo!=null){complete=loo[end][0].scoreDistantWindow(rawEnd, values[end], 0);}
+			else{complete=backgrounds[end][0].scoreWindow(bases, rawEnd, values[end], 0);}
+			if(!complete){continue;}
 			values[end][table.sites]=(stop-start+1)/(float)selectedConsensus.length;
 			values[end][table.sites+1]=contigGC;
 			values[end][table.sites+2]=identity;
@@ -219,8 +246,9 @@ public final class NcrnaPositionalBoundaryFeatures{
 
 	/** Resource-sized feature arrays,5prime then3prime; borrowed until next fill. */
 	public final float[][] values;
-	/** Inclusive signed correction radius, in bases. */
+	/** The common legacy radius, or the five-prime radius in compact mode. */
 	public final int radius;
+	public int radius(final int end){return tables[end].radius;}
 	private final RrnaPositionalKmerTable.Table[] tables;
 	private final RrnaPositionalKmerTable.Table[][] probes;
 	/** Null preserves old uniform-background train/serve arithmetic and bounds. */

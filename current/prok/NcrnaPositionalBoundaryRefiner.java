@@ -18,6 +18,17 @@ public final class NcrnaPositionalBoundaryRefiner implements NcrnaBoundaryRefine
 
 	/** Immutable routing installed on this exact loaded family before workers start. */
 	public static final class Resources implements NcrnaBoundaryRefiner.Factory{
+		/** Explicit compact package route retains the full-error veto at each end. */
+		public static Resources compactFull(final NcrnaFamily family, final NcrnaWeightedEndpointTable five,
+				final NcrnaWeightedEndpointTable three, final CellNet fiveNet, final CellNet threeNet,
+				final float margin, final float oorMargin){
+			if(five==null || three==null){throw new IllegalArgumentException("Compact resources need two weighted end tables");}
+			return new Resources(family, new RrnaPositionalKmerTable.Table[]{five.geometry},
+				new RrnaPositionalKmerTable.Table[]{three.geometry}, new NcrnaWeightedEndpointTable[]{five},
+				new NcrnaWeightedEndpointTable[]{three}, fiveNet, threeNet, margin, oorMargin, true,
+				null, null, 0, 0, null, GatePolicy.THRESHOLD, GatePolicy.THRESHOLD, true);
+		}
+
 		public Resources(final NcrnaFamily family_, final RrnaPositionalKmerTable.Table five,
 				final RrnaPositionalKmerTable.Table three, final CellNet fiveNet, final CellNet threeNet, final float margin_){
 			this(family_, new RrnaPositionalKmerTable.Table[]{five}, new RrnaPositionalKmerTable.Table[]{three}, fiveNet, threeNet, margin_);
@@ -79,6 +90,16 @@ public final class NcrnaPositionalBoundaryRefiner implements NcrnaBoundaryRefine
 				final float margin_, final float oorMargin_, final boolean useOorHead_, final CellNet fiveGate, final CellNet threeGate,
 				final float fiveCutoff, final float threeCutoff, final NcrnaEndpointModelOffsets modelOffsets_,
 				final GatePolicy fivePolicy, final GatePolicy threePolicy){
+			this(family_, five, three, fiveBackground, threeBackground, fiveNet, threeNet, margin_, oorMargin_,
+				useOorHead_, fiveGate, threeGate, fiveCutoff, threeCutoff, modelOffsets_, fivePolicy, threePolicy, false);
+		}
+
+		private Resources(final NcrnaFamily family_, final RrnaPositionalKmerTable.Table[] five,
+				final RrnaPositionalKmerTable.Table[] three, final NcrnaWeightedEndpointTable[] fiveBackground,
+				final NcrnaWeightedEndpointTable[] threeBackground, final CellNet fiveNet, final CellNet threeNet,
+				final float margin_, final float oorMargin_, final boolean useOorHead_, final CellNet fiveGate, final CellNet threeGate,
+				final float fiveCutoff, final float threeCutoff, final NcrnaEndpointModelOffsets modelOffsets_,
+				final GatePolicy fivePolicy, final GatePolicy threePolicy, final boolean compact){
 			if(family_==null || family_.library==null || family_.modelNames==null || family_.library.length==0
 					|| family_.modelNames.length!=family_.library.length || !Float.isFinite(margin_) || margin_<0){
 				throw new IllegalArgumentException("Positional resources bind a loaded family and finite nonnegative confidence margin");
@@ -103,10 +124,15 @@ public final class NcrnaPositionalBoundaryRefiner implements NcrnaBoundaryRefine
 			if(!Float.isFinite(oorMargin_) || !full && (oorMargin_!=margin_ || !useOorHead_)){
 				throw new IllegalArgumentException("Only full-error resources may select a separate finite signed head margin or ignore the head");
 			}
-			if(full!=(threeBackground!=null) || full && !triple){
+			if(full!=(threeBackground!=null) || full && !triple && !compact){
 				throw new IllegalArgumentException("Full-error inference requires three signed-background probes at both ends");
 			}
-			final NcrnaPositionalBoundaryFeatures geometry=full
+			if(compact && (!full || triple || !useOorHead_ || oorMargin_<0 || gated || modelOffsets_!=null)){
+				throw new IllegalArgumentException("Compact resources use one weighted probe per end and a nonnegative veto margin");
+			}
+			final NcrnaPositionalBoundaryFeatures geometry=compact
+				? new NcrnaPositionalBoundaryFeatures(fiveBackground[0], threeBackground[0], false)
+				: full
 				? new NcrnaPositionalBoundaryFeatures(five, three, fiveBackground, threeBackground, false)
 				: triple ? new NcrnaPositionalBoundaryFeatures(five, three, false)
 				: new NcrnaPositionalBoundaryFeatures(five[0], three[0]);
@@ -199,7 +225,9 @@ public final class NcrnaPositionalBoundaryRefiner implements NcrnaBoundaryRefine
 
 	private NcrnaPositionalBoundaryRefiner(final Resources resources_){
 		resources=resources_;
-		features=resources.probes==null ? new NcrnaPositionalBoundaryFeatures(resources.tables[0], resources.tables[1])
+		features=resources.probes==null
+			? resources.fullErrors() ? new NcrnaPositionalBoundaryFeatures(resources.backgrounds[0][0], resources.backgrounds[1][0], false)
+				: new NcrnaPositionalBoundaryFeatures(resources.tables[0], resources.tables[1])
 			: resources.fullErrors() ? new NcrnaPositionalBoundaryFeatures(resources.probes[0], resources.probes[1],
 				resources.backgrounds[0], resources.backgrounds[1], false)
 			: new NcrnaPositionalBoundaryFeatures(resources.probes[0], resources.probes[1], false);
@@ -208,6 +236,8 @@ public final class NcrnaPositionalBoundaryRefiner implements NcrnaBoundaryRefine
 		gateValues=gateNets==null ? null : new float[resources.centeredGate ? 35 : 32];
 		gateScratch=resources.centeredGate ? new float[32] : null;
 		inferenceScores=gateNets==null && resources.modelOffsets==null ? null : new float[22];
+		compactScores=resources.fullErrors() && resources.probes==null
+			? new float[][]{new float[nets[0].numOutputs()], new float[nets[1].numOutputs()]} : null;
 		center=resources.modelOffsets==null ? null : new int[2];
 	}
 	@Override
@@ -322,22 +352,26 @@ public final class NcrnaPositionalBoundaryRefiner implements NcrnaBoundaryRefine
 	/** One forward evaluation yields every position; confidence never rescans the network. */
 	private int predict(final int end, final int raw, final byte[] bases, final int start, final int stop, final int model){
 		final CellNet net=nets[end];
+		final int radius=features.radius(end);
 		final float[] observedInput=observer==null ? null : features.values[end].clone();
 		net.applyInput(features.values[end]);
 		net.feedForward();
-		final float[] scores=inferenceScores==null ? net.getOutput() : inferenceScores;
-		if(inferenceScores!=null){for(int i=0; i<22; i++){scores[i]=net.getOutput(i);}}
+		final float[] scratch=compactScores==null ? inferenceScores : compactScores[end];
+		final float[] scores=scratch==null ? net.getOutput() : scratch;
+		if(scratch!=null){
+			for(int i=0; i<scratch.length; i++){scratch[i]=net.getOutput(i);}
+		}
 		if(trace!=null){
 			trace.scores(end, NcrnaBoundaryTrace.INDEPENDENT, traceStart, traceStop, scores.clone());
 		}
 		final int selected;
 		if(gateNets==null){
-			selected=resources.fullErrors() ? NcrnaEndpointConfidence.selectFull(scores, features.radius,
+			selected=resources.fullErrors() ? NcrnaEndpointConfidence.selectFull(scores, radius,
 				resources.margin, resources.oorMargin, resources.useOorHead)
-				: NcrnaEndpointConfidence.select(scores, features.radius, RrnaResourceIO.argmax(scores), resources.margin);
+				: NcrnaEndpointConfidence.select(scores, radius, RrnaResourceIO.argmax(scores), resources.margin);
 		}else{
 			final int proposed=NcrnaEndpointGateFeatures.proposal(scores);
-			if(proposed<0){selected=features.radius;}
+			if(proposed<0){selected=radius;}
 			else{
 				if(gateSpanGC<0){
 					gateSpanGC=NcrnaEndpointGateFeatures.gc(bases, start, stop);
@@ -352,12 +386,12 @@ public final class NcrnaPositionalBoundaryRefiner implements NcrnaBoundaryRefine
 				final float score=gate.getOutput(0);
 				if(!Float.isFinite(score)){throw new IllegalArgumentException("Movement gate must emit a finite score");}
 				final boolean accepted=score>=resources.gateCutoffs[end];
-				selected=accepted ? proposed : features.radius;
+				selected=accepted ? proposed : radius;
 				if(gateObserver!=null){gateObserver.accept(end, observedGate, score, proposed, accepted);}
 			}
 		}
 		if(observer!=null){observer.accept(end, observedInput, scores.clone(), selected);}
-		return RrnaEndpointVector.endpointFromClass(raw, selected, features.radius);
+		return RrnaEndpointVector.endpointFromClass(raw, selected, radius);
 	}
 
 	private final Resources resources;
@@ -366,6 +400,8 @@ public final class NcrnaPositionalBoundaryRefiner implements NcrnaBoundaryRefine
 	private final CellNet[] gateNets;
 	/** Reused gate inputs and full-error scores; centered inference also reuses scores. */
 	private final float[] gateValues, gateScratch, inferenceScores;
+	/** Worker-local output arrays retain the independent end widths. */
+	private final float[][] compactScores;
 	/** Present only for centered resources; no per-call coordinate allocation. */
 	private final int[] center;
 	/** GC is in [0,1]; -1 is a finite, noncolliding unmeasured cache value. */

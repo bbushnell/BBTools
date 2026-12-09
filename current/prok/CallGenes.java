@@ -151,6 +151,12 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 	public CallGenes(String[] args){
 		NCRNA_BOUNDARY_NN_OVERRIDE=null;
 		NCRNA_FAMILY_ROOT=null;
+		SAMIV_RESOURCE_ROOT=null;
+		MSIK_RESOURCE_ROOT=null;
+		ZMPZTP_RESOURCE_ROOT=null;
+		RNASEP_ENABLED=true;
+		SRP_ENABLED=true;
+		NCRNA_OPT_IN.clear();
 		NCRNA_CONSENSUS_DDL_FAMILY=null;
 		NCRNA_CONSENSUS_DDL_SELECTION=null;
 		NCRNA_CONSENSUS_DDL_LEGACY=false;
@@ -234,6 +240,8 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 		String codeFile=null;
 		boolean tmrnaExplicit=false, sixsExplicit=false, eukRequested=false, onlyMode=false, slow=false;
 		boolean cobalaminExplicit=false, fmnExplicit=false, sam1Explicit=false, tppExplicit=false, glycineExplicit=false;
+		boolean samivExplicit=false, msikExplicit=false, zmpztpExplicit=false;
+		boolean rnasepExplicit=false, srpExplicit=false;
 		Boolean ncrnaExplicit=null, itsExplicit=null;
 		for(int i=0; i<args.length; i++){
 			String arg=args[i];
@@ -477,6 +485,10 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 				|| a.equals("overlapoppositestrand") || a.equals("moos")
 				|| a.equalsIgnoreCase("maxOverlapOppositeStrand")){
 				maxOverlapOppositeStrand=Integer.parseInt(b);
+			}else if(a.equals("maxcdscdsoverlapss")){
+				Orf.maxCdsCdsOverlapSameStrand=parseNonnegativeInt(a, b);
+			}else if(a.equals("maxcdscdsoverlapos")){
+				Orf.maxCdsCdsOverlapOppositeStrand=parseNonnegativeInt(a, b);
 			}else if(a.equalsIgnoreCase("minStartScore")){
 				minStartScore=Float.parseFloat(b);
 			}else if(a.equalsIgnoreCase("minStopScore")){
@@ -490,7 +502,26 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 			}else if(a.equalsIgnoreCase("dumporfscores")){
 				GeneCaller.dumpOrfScores=Parse.parseBoolean(b);
 			}else if(a.equalsIgnoreCase("breakLimit")){
-				GeneCaller.breakLimit=Integer.parseInt(b);
+				final int limit=Integer.parseInt(b);
+				GeneCaller.breakLimit=(limit==-1 ? Integer.MAX_VALUE : limit);
+			}else if(a.equals("relorfscorefraction")){
+				GeneCaller.relativeOrfScoreFraction=parseFiniteFloat(a, b);
+			}else if(a.equals("relorfscoreoffset")){
+				GeneCaller.relativeOrfScoreOffset=parseFiniteFloat(a, b);
+			}else if(a.equals("relstartscoremargin")){
+				GeneCaller.relativeStartScoreMargin=parseFiniteFloat(a, b);
+			}else if(a.equals("relstartcodingfactor")){
+				GeneCaller.relativeStartCodingFactor=parseNonnegativeFloat(a, b);
+			}else if(a.equals("startrankfloor")){
+				GeneCaller.startRankFloor=parseNonnegativeInt(a, b);
+			}else if(a.equals("startrankdivisor")){
+				GeneCaller.startRankDivisor=parseNonnegativeInt(a, b);
+			}else if(a.equals("cdscdsoverlaplengthpower")){
+				Orf.cdsCdsOverlapLengthPower=parseOverlapPower(a, b);
+			}else if(a.equals("cdscdsoverlapoffset")){
+				Orf.cdsCdsOverlapOffset=parseNonnegativeInt(a, b);
+			}else if(a.equals("cdscdsoverlappenaltypower")){
+				Orf.cdsCdsOverlapPenaltyPower=parseOverlapPower(a, b);
 			}else if(a.equalsIgnoreCase("clearcutoffs") || a.equalsIgnoreCase("clearfilters")){
 				GeneCaller.breakLimit=9999;
 				minOrfScore=-9999;
@@ -710,6 +741,12 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 				ncrnaExplicit=NCRNA_FAMILIES_ENABLED;
 			}else if(a.equals("slow")){
 				slow=Parse.parseBoolean(b);
+			}else if(a.equals("rnasep")){
+				RNASEP_ENABLED=Parse.parseBoolean(b);
+				rnasepExplicit=true;
+			}else if(a.equals("srp")){
+				SRP_ENABLED=Parse.parseBoolean(b);
+				srpExplicit=true;
 			}else if(a.equalsIgnoreCase("euk")){
 				eukRequested=Parse.parseBoolean(b);setEukFamilies(eukRequested, euk18sRuntime);
 			}else if(a.equalsIgnoreCase("rrna17") || a.equalsIgnoreCase("rrna17mer")){
@@ -868,6 +905,15 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 					throw new IllegalArgumentException("ncrnafamilyroot requires a directory containing manifest.tsv");
 				}
 				NCRNA_FAMILY_ROOT=b;
+			}else if(a.equals("samivroot")){
+				if(b==null){throw new IllegalArgumentException("samivroot requires a family resource directory");}
+				SAMIV_RESOURCE_ROOT=b;
+			}else if(a.equals("msikroot")){
+				if(b==null){throw new IllegalArgumentException("msikroot requires a family resource directory");}
+				MSIK_RESOURCE_ROOT=b;
+			}else if(a.equals("zmpztproot")){
+				if(b==null){throw new IllegalArgumentException("zmpztproot requires a family resource directory");}
+				ZMPZTP_RESOURCE_ROOT=b;
 			}else if(a.equalsIgnoreCase("ncrnaconsensus")){
 				if(b==null){throw new IllegalArgumentException(a+" requires a consensus FASTA path");}
 				NCRNA_CONSENSUS_OVERRIDE=b;
@@ -1016,6 +1062,10 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 
 			else if(parser.parse(arg, a, b)){
 				//do nothing
+			}else if(parseNcrnaOptIn(a, b)){
+				samivExplicit|=a.equals("samiv");
+				msikExplicit|=a.equals("msik");
+				zmpztpExplicit|=a.equals("zmpztp");
 			}else{
 				outstream.println("Unknown parameter "+args[i]);
 				assert(false) : "Unknown parameter "+args[i];
@@ -1107,14 +1157,24 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 		final boolean enableOptInFamilies=slow && NCRNA_FAMILIES_ENABLED
 			&& !singleFamily && !Boolean.FALSE.equals(ncrnaExplicit);
 		if(!cobalaminExplicit){COBALAMIN_ENABLED=enableOptInFamilies;}
-		if(!glycineExplicit){GLYCINE_ENABLED=enableOptInFamilies;}
+		if(!glycineExplicit){GLYCINE_ENABLED=true;}
 		resolveNcrnaDefaults(tmrnaExplicit, sixsExplicit, eukRequested, singleFamily,
 			cobalaminExplicit, fmnExplicit, sam1Explicit, tppExplicit, glycineExplicit);
+		if(NCRNA_FAMILIES_ENABLED && !singleFamily){
+			if(!samivExplicit){enableDefaultPairedFamily("samiv", enableOptInFamilies);}
+			if(!msikExplicit){enableDefaultPairedFamily("msik", enableOptInFamilies);}
+			if(!zmpztpExplicit){enableDefaultPairedFamily("zmpztp", enableOptInFamilies);}
+		}
+		if(!NCRNA_FAMILIES_ENABLED && (rnasepExplicit && RNASEP_ENABLED || srpExplicit && SRP_ENABLED)){
+			throw new IllegalArgumentException("rnasep=t and srp=t require ncrna=t");
+		}
 		callIts=resolveIts(itsExplicit, outIts!=null, euk18sRuntime.enabled, R58LSU_ENABLED);
 		resolveRrnaDefaults();
 		validateNcrnaGateCombo();
 		validateNcrnaSweepOverrides();
 		validateConsensusDdlOptions();
+		//TODO: Probable bug - one family policy or index override suppresses ordinary DDL for every family.
+		//A family sweep must bind competing families' resolved mapping routes explicitly.
 		NCRNA_ORDINARY_DDL_DEFAULTS=!NCRNA_NATIVE_DDL && !NCRNA_CONSENSUS_DDL_LEGACY
 			&& NCRNA_CONSENSUS_DDL_SELECTION==null && ncrnaCallerPolicy==null && !hasNcrnaIndexOverride();
 		validateRrna17GateCombo();
@@ -3967,10 +4027,12 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 		//evaluation harness snapshots and restores this static state, but a persistent caller
 		//should fail loud rather than emit calls using a stale resource configuration.
 		if(!GeneCaller.ncrnaFamilies.isEmpty()){return;}
-		addSharedBoundaryFamily("rnasep", RNASEP_KMERS_OVERRIDE, null, null,
-			RNASEP_PAD_OVERRIDE, RNASEP_SCORE_A_OVERRIDE, RNASEP_SCORE_A_OVERRIDE_SET,
-			RNASEP_SCORE_B_OVERRIDE, RNASEP_SCORE_B_OVERRIDE_SET);
-		loadSrpResources();
+		if(RNASEP_ENABLED){
+			addSharedBoundaryFamily("rnasep", RNASEP_KMERS_OVERRIDE, null, null,
+				RNASEP_PAD_OVERRIDE, RNASEP_SCORE_A_OVERRIDE, RNASEP_SCORE_A_OVERRIDE_SET,
+				RNASEP_SCORE_B_OVERRIDE, RNASEP_SCORE_B_OVERRIDE_SET);
+		}
+		if(SRP_ENABLED){loadSrpResources();}
 		if(TMRNA_ENABLED){
 			addSharedBoundaryFamily("tmrna", TMRNA_KMERS_OVERRIDE, TMRNA_CONSENSUS_OVERRIDE, TMRNA_MODELS_OVERRIDE,
 				TMRNA_PAD_OVERRIDE, TMRNA_SCORE_A_OVERRIDE, TMRNA_SCORE_A_OVERRIDE_SET,
@@ -3984,7 +4046,76 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 		if(GLYCINE_ENABLED){loadGlycineResources();}
 		if(R58LSU_ENABLED){loadR58LsuResources();}
 		if(S18_ENABLED){loadS18DevelopmentResources();}
+		loadNcrnaOptIns();
 		NcrnaFamilyLoader.attributeMemberKeys(GeneCaller.ncrnaFamilies);
+	}
+
+	private static boolean parseNcrnaOptIn(final String key, final String value){
+		final NcrnaFamilyRegistry.OptIn selected=NcrnaFamilyRegistry.optIn(key);
+		if(selected==null){return false;}
+		if(Parse.parseBoolean(value)){
+			if(!NCRNA_OPT_IN.contains(selected)){NCRNA_OPT_IN.add(selected);}
+		}else{
+			NCRNA_OPT_IN.remove(selected);
+		}
+		return true;
+	}
+
+	/** Apply omitted paired-family switches after resolving the ncRNA umbrella. */
+	private static void enableDefaultPairedFamily(final String id, final boolean slow){
+		final NcrnaFamilyRegistry.OptIn selected=NcrnaFamilyRegistry.optIn(id);
+		assert(selected!=null) : "Default activation requires a paired registry entry for "+id;
+		if(selected.defaultEnabled || slow){NCRNA_OPT_IN.add(selected);}
+	}
+
+	/** A typed root overrides one paired package independently of the others. */
+	private static String pairedResourceRoot(final String family){
+		assert(family!=null) : "Paired resource selection looks up a named registry family";
+		switch(family){
+			case "samiv": return SAMIV_RESOURCE_ROOT;
+			case "msik": return MSIK_RESOURCE_ROOT;
+			case "zmpztp": return ZMPZTP_RESOURCE_ROOT;
+			default: return null;
+		}
+	}
+
+	/** Resolve every selected package before appending optional containers. */
+	private static void loadNcrnaOptIns(){
+		if(NCRNA_OPT_IN.isEmpty()){return;}
+		final ArrayList<NcrnaFamily> loaded=new ArrayList<NcrnaFamily>(NCRNA_OPT_IN.size());
+		for(final NcrnaFamilyRegistry.OptIn selected:NCRNA_OPT_IN){
+			final String id=selected.policy.id;
+			final NcrnaFamily family=loadSharedBoundaryFamily(id, null, null, null, -1, 0f, false, 0f, false);
+			loaded.add(family);
+			System.err.println(ncrnaControlsLabel(family, selected.displayName)+family.library.length
+				+" seedK="+family.kLong+" seedKeys="+family.kmerSet.size()+" seedMinHits="+family.seedMinHits
+				+" seedDistinct="+family.seedDistinct+" topN="+family.indexTopN+" patience="+NcrnaPatience.format(family.modelPatience)
+				+" scoreA="+family.scoreA+" scoreB="+family.scoreB);
+		}
+		GeneCaller.ncrnaFamilies.addAll(loaded);
+	}
+
+	private static void validateNcrnaOptInSelection(){
+		if(!NCRNA_FAMILIES_ENABLED && !NCRNA_OPT_IN.isEmpty()){
+			throw new IllegalArgumentException("Optional paired ncRNA families require ncrna=t");
+		}
+		final NcrnaFamilyRegistry.OptIn target=NcrnaFamilyRegistry.optIn(NCRNA_FAMILY_FILTER);
+		if(target!=null && !NCRNA_OPT_IN.contains(target)){
+			throw new IllegalArgumentException("ncrnafamily="+target.policy.id+" requires "+target.policy.gate);
+		}
+		if(GeneCaller.ncrnaFamilies.isEmpty()){return;}
+		int visible=0;
+		for(final NcrnaFamily family:GeneCaller.ncrnaFamilies){
+			final NcrnaFamilyRegistry.OptIn loaded=NcrnaFamilyRegistry.optIn(family.name);
+			if(loaded==null){continue;}
+			if(!NCRNA_OPT_IN.contains(loaded)){
+				throw new IllegalStateException("Optional ncRNA selection changed after resources loaded: "+family.name);
+			}
+			visible++;
+		}
+		if(visible!=NCRNA_OPT_IN.size()){
+			throw new IllegalStateException("Optional ncRNA selection changed after resources loaded");
+		}
 	}
 
 	/** The unified loader retains generic scoring/alignment and the shared-end boundary adapter. */
@@ -4003,6 +4134,7 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 			int pad, float scoreA, boolean scoreASet, float scoreB, boolean scoreBSet, CobalaminCallerResources.Policy callerPolicy){
 		final NcrnaFamilyRegistry.Entry p=NcrnaFamilyRegistry.get(name);
 		assert(p.boundary!=null) : "Generic family loading must not acquire the rRNA endpoint/alignment policy";
+		final NcrnaFamilyRegistry.OptIn selected=NcrnaFamilyRegistry.optIn(name);
 		final NcrnaFamilyLoader.Options options=unifiedFamilyOptions(name);
 		options.cobalaminCallerPolicy=callerPolicy;
 		options.resources.seeds=effectiveNcrnaSeedOverride(name, seeds);
@@ -4053,8 +4185,9 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 			options.minLen=GLYCINE_MIN_LEN;
 			options.seedMinHits=resolveSweepInt(name, NCRNA_SEED_MIN_HITS_OVERRIDE, p.seedMinHits);
 		}
-		options.boundary=ncrnaBoundaryEnabled(name);
+		options.boundary=(selected==null || selected.endpointsReady) && ncrnaBoundaryEnabled(name);
 		options.boundaryOverride=ncrnaBoundaryOverride(name);
+		if(selected!=null){options.seedMinHits=resolveSweepInt(name, NCRNA_SEED_MIN_HITS_OVERRIDE, selected.seedSupport);}
 		options.windowPad=resolveSweepPad(name, pad, p.windowPad);
 		options.scoreA=resolveFamilyScore(name, scoreA, scoreASet,
 			NCRNA_SCORE_A_OVERRIDE, NCRNA_SCORE_A_OVERRIDE_SET, p.scoreA);
@@ -4073,9 +4206,11 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 		if("sixs_rf00013".equals(name)){SIXS_RF00013_BOUNDARY_CONFIG.apply(name, options, true);}
 		else if("sixs_rf01685".equals(name)){SIXS_RF01685_BOUNDARY_CONFIG.apply(name, options, true);}
 		final FamilyResourceResolver resolver=new FamilyResourceResolver();
-		if(NCRNA_FAMILY_ROOT!=null && name.equals(NCRNA_FAMILY_FILTER)){
-			options.resources.root=NCRNA_FAMILY_ROOT;
-			resolver.bindRoot(name, NCRNA_FAMILY_ROOT);
+		final String selectedRoot=name.equals(NCRNA_FAMILY_FILTER) && NCRNA_FAMILY_ROOT!=null ? NCRNA_FAMILY_ROOT
+			: pairedResourceRoot(name);
+		if(selectedRoot!=null){
+			options.resources.root=selectedRoot;
+			resolver.bindRoot(name, selectedRoot);
 		}
 		final NcrnaFamily family=NcrnaFamilyLoader.load(name, options, resolver);
 		if(family.ddlPolicy!=null){
@@ -4124,7 +4259,8 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 			+" seedMinHits="+family.seedMinHits+" seedDistinct="+family.seedDistinct+" indexK="+family.indexK
 			+" topN="+family.indexTopN+" minHits="+family.fixedMinHits+" minLen="+family.minLen
 			+" windowPad="+family.windowPad+" idPass="+family.idPass
-			+" idBorderline="+family.idBorderline+" hbmPass="+family.hbmPass);
+			+" idBorderline="+family.idBorderline+" hbmPass="+family.hbmPass
+			+" scoreA="+family.scoreA+" scoreB="+family.scoreB);
 	}
 
 	/** TPP uses the shared 17-mer scan and packaged boundary refinement. */
@@ -5294,6 +5430,8 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 		else if(s.equals("srplarge")){s="srp_large";}
 		else if(s.equals("tm_rna") || s.equals("ssra")){s="tmrna";}
 		if(s.equals("euk5s")){return "euk5S";}
+		final NcrnaFamilyRegistry.OptIn selected=NcrnaFamilyRegistry.optIn(s);
+		if(selected!=null){return selected.policy.id;}
 		if(!s.equals("rnasep") && !s.equals("srp_small") && !s.equals("srp_large") && !s.equals("tmrna")
 				&& !s.equals("sixs_rf00013") && !s.equals("sixs_rf01685") && !s.equals("r58") && !s.equals("lsu")
 				&& !s.equals("s18") && !s.equals("fmn") && !s.equals("sam1") && !s.equals("tpp")
@@ -5306,6 +5444,8 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 	}
 
 	public static float defaultNcrnaIdPass(String family){
+		final NcrnaFamilyRegistry.OptIn selected=NcrnaFamilyRegistry.optIn(family);
+		if(selected!=null){return selected.policy.idPass;}
 		if("glycine".equals(family)){return NcrnaFamilyRegistry.get(family).idPass;}
 		if("fmn".equals(family) || "sam1".equals(family) || "tpp".equals(family)){
 			return NcrnaFamilyRegistry.get(family).idPass;
@@ -5321,6 +5461,8 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 	}
 
 	public static float defaultNcrnaIdBorderline(String family){
+		final NcrnaFamilyRegistry.OptIn selected=NcrnaFamilyRegistry.optIn(family);
+		if(selected!=null){return selected.policy.idBorderline;}
 		if("glycine".equals(family)){return NcrnaFamilyRegistry.get(family).idBorderline;}
 		if("fmn".equals(family) || "sam1".equals(family) || "tpp".equals(family)){
 			return NcrnaFamilyRegistry.get(family).idBorderline;
@@ -5342,6 +5484,20 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 		final float x=Float.parseFloat(value);
 		if(!Float.isFinite(x)){throw new IllegalArgumentException(flagName+" must be finite: "+value);}
 		return x;
+	}
+
+	private static double parseOverlapPower(final String flag, final String value){
+		final double power=NcrnaNumbers.doubleValue(flag, value);
+		if(!Double.isFinite(power) || power<0){
+			throw new IllegalArgumentException(flag+" must be finite and nonnegative: "+value);
+		}
+		return power;
+	}
+
+	private static int parseNonnegativeInt(final String flag, final String value){
+		final int count=NcrnaNumbers.intValue(flag, value);
+		if(count<0){throw new IllegalArgumentException(flag+" must be nonnegative: "+value);}
+		return count;
 	}
 
 	static float parseUnitFloat(String flagName, String value){
@@ -5427,14 +5583,24 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 	 * rather than silently ignoring an explicitly requested resource directory.
 	 */
 	private static void validateSelectedFamilyRoot(){
-		if(NCRNA_FAMILY_ROOT==null){return;}
+		if(!GeneCaller.ncrnaFamilies.isEmpty()){
+			for(final NcrnaFamilyRegistry.OptIn selected:NCRNA_OPT_IN){
+				final String id=selected.policy.id;
+				if(pairedResourceRoot(id)!=null){
+					throw new IllegalStateException(id+"root requires loading fresh family resources");
+				}
+			}
+		}
+		if(NCRNA_FAMILY_ROOT==null){
+			return;
+		}
 		if(NCRNA_FAMILY_FILTER==null){
 			throw new IllegalArgumentException("ncrnafamilyroot requires one shared-boundary ncrnafamily");
 		}
 		final String name=NcrnaFamilyRegistry.sharedBoundaryMember(NCRNA_FAMILY_FILTER).id;
 		final String typed=name.equals("fmn") ? FMN_RESOURCE_ROOT : name.equals("sam1") ? SAM1_RESOURCE_ROOT
 			: name.equals("tpp") ? TPP_RESOURCE_ROOT : name.equals("glycine") ? GLYCINE_RESOURCE_ROOT
-			: NcrnaFamilyRegistry.isCobalamin(name) ? COBALAMIN_RESOURCE_ROOT : null;
+			: NcrnaFamilyRegistry.isCobalamin(name) ? COBALAMIN_RESOURCE_ROOT : pairedResourceRoot(name);
 		if(typed!=null){
 			throw new IllegalArgumentException("Do not combine ncrnafamilyroot with the typed resource root for "+name);
 		}
@@ -5446,6 +5612,7 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 
 	/** Rejects ambiguous global overrides and logically inverted identity thresholds. */
 	public static void validateNcrnaSweepOverrides(){
+		validateNcrnaOptInSelection();
 		validateSelectedFamilyRoot();
 		if(ncrnaCallerPolicy!=null && !GeneCaller.ncrnaFamilies.isEmpty()){
 			throw new IllegalStateException("ncrnapolicy requires fresh family resources, not an already loaded caller roster");
@@ -5466,9 +5633,10 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 		final boolean tpp="tpp".equals(NCRNA_FAMILY_FILTER);
 		final boolean glycine="glycine".equals(NCRNA_FAMILY_FILTER);
 		if(NCRNA_SEED_MIN_HITS_OVERRIDE==0){throw new IllegalArgumentException("ncrnaseedminhits must be >=1");}
-		if(NCRNA_SEED_MIN_HITS_OVERRIDE>=0 && !euk5s && !cobalamin && !fmn && !sam1 && !tpp && !glycine){
+		if(NCRNA_SEED_MIN_HITS_OVERRIDE>=0 && !euk5s && !cobalamin && !fmn && !sam1 && !tpp && !glycine
+				&& NcrnaFamilyRegistry.optIn(NCRNA_FAMILY_FILTER)==null){
 			throw new IllegalArgumentException("ncrnaseedminhits requires ncrnafamily=euk5S, fmn, "+
-				"sam1, tpp, glycine or a cobalamin group/member");
+				"sam1, tpp, glycine, a cobalamin group/member or an optional paired family");
 		}
 		final boolean eukControls=NCRNA_MAX_LEN_OVERRIDE>=0
 			|| NCRNA_STRICT_INDEX_OVERRIDE!=null || NCRNA_RANKED_FALLBACK_OVERRIDE!=null;
@@ -5515,6 +5683,12 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 			|| scoreSet(TMRNA_SCORE_B_OVERRIDE, TMRNA_SCORE_B_OVERRIDE_SET);
 		if(NCRNA_FAMILY_FILTER!=null && !euk5s && !NCRNA_FAMILIES_ENABLED){
 			throw new IllegalArgumentException("ncrnafamily requires ncrna=t");
+		}
+		if("rnasep".equals(NCRNA_FAMILY_FILTER) && !RNASEP_ENABLED){
+			throw new IllegalArgumentException("ncrnafamily=rnasep requires rnasep=t");
+		}
+		if(NCRNA_FAMILY_FILTER!=null && NCRNA_FAMILY_FILTER.startsWith("srp_") && !SRP_ENABLED){
+			throw new IllegalArgumentException("An SRP ncrnafamily requires srp=t");
 		}
 		if(NCRNA_FAMILY_FILTER!=null && NCRNA_FAMILY_FILTER.equals("tmrna") && !TMRNA_ENABLED){
 			throw new IllegalArgumentException("ncrnafamily=tmrna requires tmrna=t");
@@ -6075,6 +6249,7 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 	/** Default-on RNase P/SRP umbrella, also required by selected tmRNA/6S and R58/LSU.
 	 * Explicit ncrna=f suppresses omitted child defaults before gate validation. */
 	public static boolean NCRNA_FAMILIES_ENABLED=true;
+	private static boolean RNASEP_ENABLED=true, SRP_ENABLED=true;
 	/** Explicit profile override. Omitted profiles use ProkRrnaDefaults independently. */
 	public static boolean RRNA17_ENABLED=false;
 	static boolean RRNA17_EXPLICIT=false;
@@ -6385,6 +6560,9 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 
 	/** Root of the selected family only; grouped members use the full group directory. */
 	private static String NCRNA_FAMILY_ROOT=null;
+	private static String SAMIV_RESOURCE_ROOT=null;
+	private static String MSIK_RESOURCE_ROOT=null;
+	private static String ZMPZTP_RESOURCE_ROOT=null;
 	private static String NCRNA_CONSENSUS_DDL_FAMILY=null;
 	private static NcrnaConsensusDdlSelection NCRNA_CONSENSUS_DDL_SELECTION=null;
 	private static boolean NCRNA_CONSENSUS_DDL_LEGACY=false;
@@ -6406,6 +6584,7 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 	/** Engineering-sweep controls. The generic overrides deliberately require one explicit
 	 * family so a command cannot silently apply one value to biologically different callers. */
 	public static String NCRNA_FAMILY_FILTER=null;
+	private static final ArrayList<NcrnaFamilyRegistry.OptIn> NCRNA_OPT_IN=new ArrayList<NcrnaFamilyRegistry.OptIn>();
 	/** Paired explicit models for a single generic family; other resource roles remain unchanged. */
 	public static String NCRNA_CONSENSUS_OVERRIDE=null,NCRNA_MODELS_OVERRIDE=null;
 	static String NCRNA_KMERS_OVERRIDE=null;
@@ -6470,17 +6649,17 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 		R58_BOUNDARY_CONFIG.validate(R58_BOUNDARY_NN_ENABLED);
 		SIXS_RF00013_BOUNDARY_CONFIG.validate(NCRNA_FAMILIES_ENABLED, SIXS_ENABLED, true);
 		SIXS_RF01685_BOUNDARY_CONFIG.validate(NCRNA_FAMILIES_ENABLED, SIXS_ENABLED, true);
-		if(Boolean.TRUE.equals(RNASEP_BOUNDARY_NN_OVERRIDE) && !NCRNA_FAMILIES_ENABLED){
-			throw new IllegalArgumentException("rnasepboundarynn=t requires ncrna=t");
+		if(Boolean.TRUE.equals(RNASEP_BOUNDARY_NN_OVERRIDE) && !(NCRNA_FAMILIES_ENABLED && RNASEP_ENABLED)){
+			throw new IllegalArgumentException("rnasepboundarynn=t requires ncrna=t and rnasep=t");
 		}
 		if(Boolean.TRUE.equals(TMRNA_BOUNDARY_NN_OVERRIDE) && !(NCRNA_FAMILIES_ENABLED && TMRNA_ENABLED)){
 			throw new IllegalArgumentException("tmrnaboundarynn=t requires ncrna=t and tmrna=t");
 		}
-		if(Boolean.TRUE.equals(SRPSMALL_BOUNDARY_NN_OVERRIDE) && !NCRNA_FAMILIES_ENABLED){
-			throw new IllegalArgumentException("srpsmallboundarynn=t requires ncrna=t");
+		if(Boolean.TRUE.equals(SRPSMALL_BOUNDARY_NN_OVERRIDE) && !(NCRNA_FAMILIES_ENABLED && SRP_ENABLED)){
+			throw new IllegalArgumentException("srpsmallboundarynn=t requires ncrna=t and srp=t");
 		}
-		if(Boolean.TRUE.equals(SRPLARGE_BOUNDARY_NN_OVERRIDE) && !NCRNA_FAMILIES_ENABLED){
-			throw new IllegalArgumentException("srplargeboundarynn=t requires ncrna=t");
+		if(Boolean.TRUE.equals(SRPLARGE_BOUNDARY_NN_OVERRIDE) && !(NCRNA_FAMILIES_ENABLED && SRP_ENABLED)){
+			throw new IllegalArgumentException("srplargeboundarynn=t requires ncrna=t and srp=t");
 		}
 		assert(!NCRNA_BOUNDARY_NN_ENABLED || NCRNA_FAMILIES_ENABLED) : "ncrnaboundarynet=t requires "
 			+"ncrna=t (or generalncrna=t) -- boundary refinement has no families to attach to "

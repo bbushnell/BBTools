@@ -1,6 +1,9 @@
 package test.prok;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Locale;
@@ -20,7 +23,9 @@ import prok.NcrnaCenteredGateFeatures;
 import prok.NcrnaNativeTrainer;
 import prok.NcrnaPositionalBoundaryRefiner;
 import prok.NcrnaScavenger;
+import prok.NcrnaSignedEndpointErrors;
 import prok.NcrnaTextIO.Output;
+import prok.NcrnaWeightedEndpointTable;
 import prok.Orf;
 import prok.PackagedBoundaryConfig;
 import prok.PackagedPositionalBoundaryConfig;
@@ -43,17 +48,20 @@ public final class PackagedPositionalBoundaryConfigTest{
 		try{
 			final Parser parser=new Parser();
 			parser.overwrite=false;
-			String installation=null;
+			String installation=null, zmpFixture=null;
 			for(final String arg:pp.args){
 				final String[] split=Parse.splitOnFirst(arg, '=');
 				final String a=split[0].toLowerCase(Locale.ROOT), b=split.length>1 ? split[1] : null;
 				if(a.equals("installation")){installation=b;}
+				else if(a.equals("zmpfixture")){zmpFixture=b;}
 				else{check(parser.parse(arg, a, b), "Unknown positional-package fixture argument: "+arg);}
 			}
 			check(parser.out1!=null && installation!=null && !parser.overwrite && !parser.append
 				&& parser.in1==null && parser.in2==null && parser.maxReads<0 && parser.samplerate==1
 				&& new File(parser.out1).mkdir(), "Supply installation= and out=fresh_fixture_directory");
-			run(new File(parser.out1), new File(installation));
+			final File root=new File(parser.out1);
+			run(root, new File(installation));
+			if(zmpFixture!=null){compactOptIn(root, new File(zmpFixture));}
 			pp.outstream.println("PACKAGED_POSITIONAL_BOUNDARY_TEST_PASS");
 		}finally{Shared.closeStream(pp.outstream);}
 	}
@@ -161,6 +169,7 @@ public final class PackagedPositionalBoundaryConfigTest{
 			fails(()->PackagedPositionalBoundaryConfig.read(path.getPath()));
 		}
 		tripleCases(root, baseline, core, installation);
+		compactCases(root, baseline, core);
 	}
 
 	/** Gate metadata is complete and unambiguous before any payload is opened. */
@@ -282,11 +291,185 @@ public final class PackagedPositionalBoundaryConfigTest{
 	static File tripleRoot(final File root, final File payload, final String name, final String config, final String[] files){
 		final File out=new File(root, name);
 		check(out.mkdir(), "Every optional loader fixture needs a fresh root");
-		for(final String file:files){ReadWrite.copyFile(path(payload, file), path(out, file));}
+		for(final String file:files){copyPayload(new File(payload, file), new File(out, file));}
 		write(new File(out, "positional.config"), config);
 		write(new File(out, "manifest.tsv"), "#ncrna_family\t1\tsam1\nrole\tmodel\tend\tpath\tformat\tbytes\tsha80\n"
 			+"positional_config\t.\t.\tpositional.config\tconfig\t-\t-\n");
 		return out;
+	}
+
+	/** Keep the existing compression framing of a saved package payload. */
+	private static void copyPayload(final File source, final File out){
+		assert(source.isFile() && !out.exists()) : "A fixture copies a finalized payload into a fresh case";
+		try{Files.copy(source.toPath(), out.toPath());}
+		catch(IOException failure){throw new UncheckedIOException("Could not copy fixture payload "+source, failure);}
+	}
+
+	/** Exercises real family loading with independently sized networks and ordinary decimal weights. */
+	private static void compactCases(final File root, final NcrnaFamily baseline, final String[] core){
+		final File payload=new File(root, "compact_payload");
+		check(payload.mkdir(), "Compact fixture payload must be fresh");
+		final NcrnaSignedEndpointErrors errors=compactErrors(payload, "sam1");
+		compactTable(payload, "five8.tsv.gz", true, 8, errors);
+		compactTable(payload, "three8.tsv.gz", false, 8, errors);
+		compactTable(payload, "three24.tsv.gz", false, 24, errors);
+		witness(new File(payload, "training.fa"), baseline, false, false);
+		final String hbmName=new File(core[1]).getName();
+		copyPayload(new File(core[1]), new File(payload, hbmName));
+		compactNet(payload, "start8.bbnet", 8, -3);
+		compactNet(payload, "stop8.bbnet", 8, 2);
+		compactNet(payload, "stop24.bbnet", 24, 2);
+		for(final int radius:new int[]{8, 24}){
+			final String config=compactConfig("sam1", radius, "training.fa", hbmName);
+			final String[] files={"training.fa", hbmName, "start8.bbnet", "stop8.bbnet", "stop24.bbnet",
+				"five8.tsv.gz", "three8.tsv.gz", "three24.tsv.gz"};
+			final File good=tripleRoot(root, payload, "compact_on_"+radius, config, files);
+			final NcrnaFamily loaded=NcrnaFamilyLoader.load("sam1", options(core, good, null), new FamilyResourceResolver());
+			check(loaded.boundaryRefinerFactory instanceof NcrnaPositionalBoundaryRefiner.Resources
+				&& ((NcrnaPositionalBoundaryRefiner.Resources)loaded.boundaryRefinerFactory).fullErrors(),
+				"Actual family loading must install the explicit weighted full-error refiner at each geometry");
+			compactCalls(loaded, radius);
+			if(radius==24){
+				final File badNet=tripleRoot(root, payload, "compact_wrong_net", config.replace("net3=stop24", "net3=stop8"), files);
+				final File badTable=tripleRoot(root, payload, "compact_wrong_table", config.replace("table3=three24", "table3=three8"), files);
+				fails(()->NcrnaFamilyLoader.load("sam1", options(core, badNet, null), new FamilyResourceResolver()));
+				fails(()->NcrnaFamilyLoader.load("sam1", options(core, badTable, null), new FamilyResourceResolver()));
+				final File badOrder=tripleRoot(root, payload, "compact_wrong_end", config.replace("table5=five8", "table5=three8"), files);
+				fails(()->NcrnaFamilyLoader.load("sam1", options(core, badOrder, null), new FamilyResourceResolver()));
+				compactReject(root, config.replace("stopoutputs=50", "stopoutputs=49"), "width");
+				compactReject(root, config+"radius=8\n", "legacy_radius");
+				compactReject(root, config+"table3left=three24.tsv.gz\n", "extra_probe");
+				compactReject(root, config+"oormargin=ignore\n", "ignored_veto");
+				compactReject(root, config+"oormargin=-0.1\n", "negative_veto");
+				compactReject(root, config.replace("stopinside=9", "stopinside=8").replace("stopoutside=0", "stopoutside=1"), "placement");
+			}
+		}
+	}
+
+	/** Exercises the optional-family readiness path with the real 196-pair package. */
+	private static void compactOptIn(final File root, final File baseline){
+		final String family="zmpztp";
+		final String[] noOverrides=new String[3];
+		final NcrnaFamily off=NcrnaFamilyLoader.load(family, options(noOverrides, baseline, null), new FamilyResourceResolver());
+		check(off.library.length==196 && off.boundaryRefinerFactory==null,
+			"The ordinary 196-pair ZMP-ZTP package must load with its refiner off");
+		final File payload=new File(root, "compact_zmp");
+		check(payload.mkdir(), "The optional compact fixture must have a fresh root");
+		for(final String file:new String[]{"consensus.fa", "models.hbmc.gz", "seeds.fa.gz", "key_bounds.tsv"}){
+			copyPayload(new File(baseline, file), new File(payload, file));
+		}
+		final String manifest=ReadWrite.readString(path(baseline, "manifest.tsv")).trim();
+		write(new File(payload, "manifest.tsv"), manifest+"\npositional_config\t.\t.\tpositional.config\tconfig\t-\t-\n");
+		write(new File(payload, "positional.config"), compactConfig(family, 24, "consensus.fa", "models.hbmc.gz"));
+		final NcrnaSignedEndpointErrors errors=compactErrors(payload, family);
+		compactTable(payload, "five8.tsv.gz", true, 8, errors);
+		compactTable(payload, "three24.tsv.gz", false, 24, errors);
+		compactNet(payload, "start8.bbnet", 8, -3);
+		compactNet(payload, "stop24.bbnet", 24, 2);
+		final NcrnaFamily on=NcrnaFamilyLoader.load(family, options(noOverrides, payload, null), new FamilyResourceResolver());
+		check(on.library.length==196 && on.boundaryRefinerFactory instanceof NcrnaPositionalBoundaryRefiner.Resources,
+			"An explicit optional positional package must reach its declared refiner on the actual model axis");
+		compactCalls(on, 24);
+		final NcrnaFamily disabled=NcrnaFamilyLoader.load(family, options(noOverrides, payload, false), new FamilyResourceResolver());
+		check(disabled.boundaryRefinerFactory==null, "An explicit off override must still disable the optional package");
+	}
+
+	private static NcrnaSignedEndpointErrors compactErrors(final File payload, final String member){
+		final String histogram=path(payload, "signed.tsv");
+		write(new File(histogram), "family\tend\tmeasure\toffset_bp\tloci\n"
+			+member+"\t5prime\tsigned\t0\t1\n"+member+"\t5prime\tsigned\t11\t1\n"
+			+member+"\t3prime\tsigned\t-11\t1\n"+member+"\t3prime\tsigned\t0\t1\n");
+		return NcrnaSignedEndpointErrors.load(histogram, member);
+	}
+
+	private static String compactConfig(final String family, final int radius, final String consensus, final String models){
+		return "schema=ncrna_positional_compact_full_error_v1\nfeatures="+PackagedPositionalBoundaryConfig.FEATURE_ORDER
+			+"\nfamily="+family+"\nenabled=t\nmargin=0\nstartradius=8\nstopradius="+radius
+			+"\nstartinputs=20\nstartoutputs=18\nstopinputs="+(2*radius+4)+"\nstopoutputs="+(2*radius+2)
+			+"\nstartinside=9\nstartoutside=0\nstopinside=9\nstopoutside=0\nlibrary="+consensus+"\ntraininghbm="+models
+			+"\nnet5=start8.bbnet\nnet3=stop"+radius+".bbnet\ntable5=five8.tsv.gz\ntable3=three"+radius+".tsv.gz\n";
+	}
+
+	/** A fixed winner and two GC-dependent competitors give exact ties without a fit. */
+	private static void compactNet(final File payload, final String name, final int radius, final int shift){
+		assert(shift!=0 && Math.abs(shift)<=radius) : "The literal winner must be a reachable endpoint move";
+		final int inputs=2*radius+4, outputs=2*radius+2;
+		final ByteBuilder text=new ByteBuilder("##bbnet\n#version 1\n#concise\n#dense\n#density 1\n#blocksize 1\n#seed 1\n#layers 2\n#dims ");
+		text.append(inputs).space().append(outputs).append("\n#edges ").append(inputs*outputs).append("\n#coding decimal\n");
+		for(int row=0; row<outputs; row++){
+			final boolean positional=row==radius+1, oor=row==outputs-1;
+			final int bias=positional || row==radius+shift ? 1 : 0;
+			final int gcWeight=positional ? -2 : oor ? 2 : 0;
+			text.append('C').append(inputs+row+1).append(" LINEAR ").append(bias);
+			for(int col=0; col<inputs; col++){text.space().append(col==inputs-2 ? gcWeight : 0);}
+			text.nl();
+		}
+		write(new File(payload, name), text.toString());
+	}
+
+	/** Exercise each loaded worker's buffers and selected coordinate, including a fixed end. */
+	private static void compactCalls(final NcrnaFamily family, final int stopRadius){
+		final NcrnaPositionalBoundaryRefiner refiner=
+			(NcrnaPositionalBoundaryRefiner)family.boundaryRefinerFactory.create(family);
+		final byte[] bases=new byte[240];
+		Arrays.fill(bases, (byte)'A');
+		compactCall(refiner, family, bases, stopRadius, .25f, 0, true);
+		compactCall(refiner, family, bases, stopRadius, .25f, 1, true);
+		compactCall(refiner, family, bases, stopRadius, .25f, 2, true);
+		compactCall(refiner, family, bases, stopRadius, .25f, 3, false);
+		compactCall(refiner, family, bases, stopRadius, 0, 0, false);
+		compactCall(refiner, family, bases, stopRadius, .5f, 0, false);
+		compactCall(refiner, family, bases, stopRadius, .75f, 0, false);
+	}
+
+	private static void compactCall(final NcrnaPositionalBoundaryRefiner refiner, final NcrnaFamily family,
+			final byte[] bases, final int stopRadius, final float gc, final int fixed, final boolean move){
+		final int[] radii={8, stopRadius}, shifts={-3, 2};
+		final boolean[] observed=new boolean[2];
+		refiner.setScoreObserver((end, input, scores, selected)->{
+			final int radius=radii[end], winner=radius+shifts[end];
+			check(!observed[end] && (fixed&(1<<end))==0, "A fixed end must never run its loaded network");
+			observed[end]=true;
+			check(input.length==2*radius+4 && scores.length==2*radius+2 && input[input.length-2]==gc,
+				"The loaded network must receive this end's exact feature order and return its full output width");
+			final float positional=scores[radius+1], oor=scores[scores.length-1];
+			check((gc==0 ? positional==scores[winner] : positional<scores[winner])
+				&& (gc==.5f ? oor==scores[winner] : gc>.5f ? oor>scores[winner] : oor<scores[winner]),
+				"The controlled native network must produce the expected reachable and veto comparisons");
+			check(selected==(move ? winner : radius), "A strict positional or out-of-range veto must hold the endpoint");
+		});
+		final Orf orf=new Orf("compact_fixture", 80, 149, 0, 0, bases, false, ProkObject.RNA);
+		orf.ncrnaFamily=family.name;
+		orf.trnaModel=family.modelNames[0];
+		final boolean changed=refiner.refine(orf, bases, 0, gc, 1f, true, fixed, family.minLen, 180);
+		final int start=move && (fixed&1)==0 ? 77 : 80;
+		final int stop=move && (fixed&2)==0 ? 151 : 149;
+		check(changed==move && orf.start==start && orf.stop==stop
+			&& observed[0]==((fixed&1)==0) && observed[1]==((fixed&2)==0),
+			"Loaded class indices must decode relative to each end's own radius and leave fixed coordinates alone");
+	}
+
+	private static void compactTable(final File payload, final String name, final boolean start, final int radius,
+			final NcrnaSignedEndpointErrors errors){
+		final RrnaPositionalKmerTable.Table counts=new RrnaPositionalKmerTable.Table(errors.member,
+			start ? "5prime" : "3prime", 9, start ? 0 : -8, 1.0/(1<<18), radius);
+		final NcrnaWeightedEndpointTable table=new NcrnaWeightedEndpointTable(counts, errors);
+		final byte[] bases=new byte[240];
+		Arrays.fill(bases, (byte)'A');
+		final int truth=start ? 80 : 139;
+		for(int i=0; i<3; i++){
+			counts.add(bases, truth);
+			table.add(bases, truth);
+		}
+		counts.finish();
+		table.finish();
+		table.writeScores(path(payload, name));
+	}
+
+	private static void compactReject(final File root, final String config, final String name){
+		final File path=new File(root, "invalid_compact_"+name+".config");
+		write(path, config);
+		fails(()->PackagedPositionalBoundaryConfig.read(path.getPath()));
 	}
 
 	static NcrnaFamilyLoader.Options options(final String[] core, final File root, final Boolean override){

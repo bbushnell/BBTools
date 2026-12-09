@@ -10,6 +10,7 @@ import parse.PreParser;
 import prok.NcrnaLearningContext;
 import prok.NcrnaLearningPopulation;
 import prok.NcrnaPositionalTables;
+import prok.NcrnaPositionalBoundaryFeatures;
 import prok.NcrnaSupportIO;
 import prok.NcrnaTextIO.Input;
 import prok.RrnaPositionalKmerTable;
@@ -100,6 +101,22 @@ public final class NcrnaPositionalTablesTest{
 					"Exclusive offsets remain signed sense coordinates at both ends");
 			}
 		}
+		for(int k=7; k<=8; k++){
+			final NcrnaPositionalTables shorter=NcrnaPositionalTables.buildTriple(population, fasta, "RF00174", new int[]{10},
+				k-2, 2, k-1, 1, 1);
+			final NcrnaPositionalBoundaryFeatures features=new NcrnaPositionalBoundaryFeatures(shorter.fiveProbes[0], shorter.threeProbes[0], true);
+			check(shorter.counted==16 && features.values[0].length==69 && features.values[1].length==69,
+				"Shorter word geometry changes table keys, not the eligible loci or three21-position windows plus six extras");
+			for(int end=0; end<2; end++){
+				for(int probe=0; probe<3; probe++){
+					final RrnaPositionalKmerTable.Table table=end==0 ? shorter.fiveProbes[0][probe] : shorter.threeProbes[0][probe];
+					check(table.k==k && table.offset==(probe==0 ? (end==0 ? -2 : 2-k) : probe==1 ? -k : 1)
+						&& table.alpha==1.0/(1<<(2*k)) && table.records==16,
+						"K7/K8 primary/exclusive probe coordinates must preserve the outside flank and total prior one");
+				}
+			}
+		}
+		NcrnaWeightedEndpointTableTest.runCompactFixtures(root);
 		fails(()->NcrnaPositionalTables.wordLength(10, 0));
 		fails(()->NcrnaPositionalTables.wordLength(6, -1));
 		fails(()->new RrnaPositionalKmerTable.Table("RF00174", "5prime", 10, 0, 1.0/1048576, 1));

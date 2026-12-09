@@ -91,6 +91,12 @@ public final class BuildNcrnaPositionalInputs{
 				final String[] terms=NcrnaNumbers.value(a, b).split(",");
 				radii=new int[terms.length];
 				for(int i=0; i<terms.length; i++){radii[i]=Parse.parseIntKMG(terms[i]);}
+			}else if(a.equals("startradius")){
+				startRadius=NcrnaNumbers.intValue(a, b);
+			}else if(a.equals("stopradius")){
+				stopRadius=NcrnaNumbers.intValue(a, b);
+			}else if(a.equals("compactfullerrors")){
+				compactFull=Parse.parseBoolean(b);
 			}else if(a.equals("samples")){
 				samples=Parse.parseIntKMG(b);
 			}else if(a.equals("trainseed")){
@@ -124,6 +130,22 @@ public final class BuildNcrnaPositionalInputs{
 		in=parser.in1;
 		out=parser.out1;
 		workers=Math.max(1, parser.workers()>0 ? parser.workers() : Shared.threads());
+		final boolean fixed=evaluationRows5!=null || evaluationRows3!=null || modelOffsets!=null || evaluationCounts!=null || offsetMinimum>=0;
+		if(compactFull){
+			if(radii!=null || tripleTables || fullErrors || fixed || enrichmentBits!=0
+					|| !validRadius(startRadius) || !validRadius(stopRadius)
+					|| startInside!=9 || stopInside!=9 || startOutside!=0 || stopOutside!=0){
+				throw new IllegalArgumentException("Compact full-error inputs require explicit start/stop radii and inside K9");
+			}
+			if(!refit && (exclude==null || evaluationSeed<0 || evaluationSeed==trainSeed || evaluationSeed==monitorSeed)){
+				throw new IllegalArgumentException("Split-trained compact inputs require excluded loci and three distinct draw seeds");
+			}
+			radii=new int[]{startRadius};
+			fullErrors=true;
+			interchange=true;
+		}else if(startRadius!=-1 || stopRadius!=-1){
+			throw new IllegalArgumentException("Separate positional radii require compactfullerrors=t");
+		}
 		if(in==null || out==null || family==null || familyRoot==null || ref==null || hbm==null || seeds==null
 				|| original==null || graph==null || roster==null || loci==null || histogram==null || radii==null
 				|| radii.length==0 || samples<1 || trainSeed<0 || monitorSeed<0 || trainSeed==monitorSeed
@@ -138,13 +160,12 @@ public final class BuildNcrnaPositionalInputs{
 		if(enrichmentBits!=0 && (enrichmentBits!=12 || !fullErrors)){
 			throw new IllegalArgumentException("enrichmentbits=12 requires fullerrors=t; omission preserves exact legacy float-log inputs");
 		}
-		if(interchange && (!tripleTables || radii.length!=1 || radii[0]!=10
+		if(interchange && !compactFull && (!tripleTables || radii.length!=1 || radii[0]!=10
 				|| !refit && (exclude==null || evaluationSeed<0 || evaluationSeed==trainSeed || evaluationSeed==monitorSeed))){
 			throw new IllegalArgumentException("interchange=t requires tripletables=t, radii=10, exclude= and three distinct nonnegative draw seeds");
 		}
 		if(!interchange && evaluationSeed>=0){throw new IllegalArgumentException("evaluationseed= requires explicit interchange=t");}
 		if(fullErrors && !interchange){throw new IllegalArgumentException("fullerrors=t requires explicit interchange=t and its source-excluded 69/22 schema");}
-		final boolean fixed=evaluationRows5!=null || evaluationRows3!=null || modelOffsets!=null || evaluationCounts!=null || offsetMinimum>=0;
 		if(refit && (!fullErrors || exclude!=null || fixed || evaluationSeed>=0)){
 			throw new IllegalArgumentException("All-data refit requires fullerrors=t and no excluded loci, evaluation seed or fixed evaluation trials");
 		}
@@ -160,7 +181,7 @@ public final class BuildNcrnaPositionalInputs{
 			throw new IllegalArgumentException("Read every unpaired original context into a fresh output directory; sampling, limits, overwrite and append are unsupported");
 		}
 		for(int i=0; i<radii.length; i++){
-			if(radii[i]<1 || radii[i]>(Integer.MAX_VALUE-4)/2 || (i>0 && radii[i]<=radii[i-1])){
+			if(!validRadius(radii[i]) || (i>0 && radii[i]<=radii[i-1])){
 				throw new IllegalArgumentException("Radii must be positive, strictly increasing base counts with representable feature widths");
 			}
 		}
@@ -177,6 +198,8 @@ public final class BuildNcrnaPositionalInputs{
 			throw new IllegalArgumentException("All inputs must be readable; out must be absent beneath an existing parent and familyroot must be a directory");
 		}
 	}
+
+	private static boolean validRadius(final int radius){return radius>0 && radius<=(Integer.MAX_VALUE-4)/2;}
 
 	/*--------------------------------------------------------------*/
 	/*----------------          Processing          ----------------*/
@@ -217,21 +240,23 @@ public final class BuildNcrnaPositionalInputs{
 			}
 		}
 		if(!available){throw new IllegalArgumentException("An observed conditioning window is empty; accounting is saved, but no fallback data will be invented");}
-		final NcrnaPositionalTables tables=fullErrors
+		final NcrnaPositionalTables tables=compactFull
+			? NcrnaPositionalTables.buildCompactFull(population, in, member, startRadius, stopRadius, prior, errors)
+			: fullErrors
 			? NcrnaPositionalTables.buildFull(population, in, member, radii, startInside, startOutside, stopInside, stopOutside, prior, errors)
 			: tripleTables
 			? NcrnaPositionalTables.buildTriple(population, in, member, radii, startInside, startOutside, stopInside, stopOutside, prior)
 			: NcrnaPositionalTables.build(population, in, member, radii, startInside, startOutside, stopInside, stopOutside, prior);
 		for(int r=0; r<radii.length; r++){
 			if(fullErrors){
-				for(int probe=0; probe<3; probe++){
+				for(int probe=0; probe<tables.fiveWeighted[r].length; probe++){
 					if(enrichmentBits!=0){
 						tables.fiveWeighted[r][probe].encodeEnrichment();
 						tables.threeWeighted[r][probe].encodeEnrichment();
 					}
-					final String suffix=enrichmentBits==0 ? ".weighted.tsv" : ".weighted.tsv.gz";
-					tables.fiveWeighted[r][probe].writeScores(path("r"+radii[r]+".5prime.probe"+probe+suffix));
-					tables.threeWeighted[r][probe].writeScores(path("r"+radii[r]+".3prime.probe"+probe+suffix));
+					final String suffix=enrichmentBits==0 && !compactFull ? ".weighted.tsv" : ".weighted.tsv.gz";
+					tables.fiveWeighted[r][probe].writeScores(path("r"+tables.five[r].radius+".5prime.probe"+probe+suffix));
+					tables.threeWeighted[r][probe].writeScores(path("r"+tables.three[r].radius+".3prime.probe"+probe+suffix));
 				}
 				continue;
 			}
@@ -246,8 +271,12 @@ public final class BuildNcrnaPositionalInputs{
 			}
 		}
 		if(enrichmentBits!=0){writeTableSizes(tables);}
+		if(compactFull){writeCompactTableSizes();}
 		final NcrnaPositionalVectors vectors=refit
 			? NcrnaPositionalVectors.writeRefit(population, in, accepted, tables, samples, trainSeed, monitorSeed, workers, root)
+			: compactFull
+			? NcrnaPositionalVectors.writeCompactFull(population, in, accepted, tables,
+				samples, trainSeed, monitorSeed, evaluationSeed, workers, root)
 			: interchange
 			? NcrnaPositionalVectors.writeInterchange(population, in, accepted, tables, jitter,
 				samples, trainSeed, monitorSeed, evaluationSeed, workers, root, fixed)
@@ -262,6 +291,21 @@ public final class BuildNcrnaPositionalInputs{
 				.tab().append(tables.availability[NcrnaLearningContext.AVAILABLE]).tab().append(tables.availability[NcrnaLearningContext.NO_GC])
 				.tab().append(tables.availability[NcrnaLearningContext.NO_FLANK]).tab().append(tables.availability[NcrnaLearningContext.MALFORMED_SPAN])
 				.tab().append(vectors.processed).tab().append(vectors.noModel).nl());
+		}
+	}
+
+	/** Record the stored decimal tables before any matrices are opened. */
+	private void writeCompactTableSizes(){
+		final String five="r"+startRadius+".5prime.probe0.weighted.tsv.gz";
+		final String three="r"+stopRadius+".3prime.probe0.weighted.tsv.gz";
+		final long fiveBytes=new File(path(five)).length(), threeBytes=new File(path(three)).length();
+		if(fiveBytes<=0 || threeBytes<=0){
+			throw new IllegalStateException("Both closed compact weighted tables must be present and nonempty");
+		}
+		try(Output output=new Output(path("tables.bytes.tsv"))){
+			output.writer.println("end\tradius_bp\tfile\tbytes");
+			output.writer.println("5prime\t"+startRadius+"\t"+five+"\t"+fiveBytes);
+			output.writer.println("3prime\t"+stopRadius+"\t"+three+"\t"+threeBytes);
 		}
 	}
 
@@ -300,6 +344,7 @@ public final class BuildNcrnaPositionalInputs{
 	private File root;
 	private NcrnaFamilyRegistry.Entry entry;
 	private int[] radii;
+	private int startRadius=-1, stopRadius=-1;
 	private int samples=-1, workers;
 	/** Semantic word placement; defaults preserve the original fully-inside K9 recipe. */
 	private int startInside=9, startOutside=0, stopInside=9, stopOutside=0;
@@ -312,6 +357,7 @@ public final class BuildNcrnaPositionalInputs{
 	private boolean interchange;
 	/** Opt-in full signed draws, weighted background and an explicit 22nd target. */
 	private boolean fullErrors;
+	private boolean compactFull;
 	/** Explicit changed-input experiment; zero retains the legacy table/vector path. */
 	private int enrichmentBits;
 }

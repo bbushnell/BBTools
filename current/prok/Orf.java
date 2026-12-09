@@ -119,22 +119,42 @@ public class Orf extends PFeature {
 	/** Combines start/stop/inner-kmer sub-scores and ORF length into the heuristic orfScore.
 	 * @param overlap Bases overlapping the previous ORF (subtracted as a length penalty).
 	 * @return The combined ORF score. */
-	public float calcOrfScore(int overlap){
-		//Heuristic: geometric-ish blend of start-codon (a), stop-codon (b) and inner-kmer (c) sub-scores,
-		//each floored by f1/f2/f3, then scaled by length^2.5 minus an overlap penalty.
-		double a=Math.sqrt(Tools.max(f1, e1+startScore));
-//		double b=Math.sqrt(f2/*Tools.max(f2, e2+stopScore)*/);//This is better, ignoring stopscore completely
-		double b=Math.sqrt(Tools.max(f2, e2+0.35f*stopScore));
+	public float calcOrfScore(final int overlap){
+		final double score=orfScoreScale()*(Math.pow(length()-overlap, 2.5)
+			-(overlap<1 ? 0 : Math.pow(overlap+50.0, 2)));
+		return finishOrfScore(score);
+	}
+
+	/** Rescores a positive overlap between two coding features during path selection. */
+	float calcCdsCdsOverlapScore(final int overlap, final double lengthPower, final int overlapOffset,
+			final double penaltyPower){
+		assert(type==CDS && overlap>0) : "CDS pair parameters require an overlapping coding successor";
+		final double score=orfScoreScale()*(Math.pow(length()-overlap, lengthPower)
+			-Math.pow((double)overlap+overlapOffset, penaltyPower));
+		return finishOrfScore(score);
+	}
+
+	static boolean customOverlapScore(final double lengthPower, final int offset, final double penaltyPower){
+		return lengthPower!=DEFAULT_LENGTH_POWER || offset!=DEFAULT_OVERLAP_OFFSET ||
+			penaltyPower!=DEFAULT_OVERLAP_PENALTY_POWER;
+	}
+
+	/** Blend the floored start-codon, stop-codon and inner-kmer scores. */
+	private double orfScoreScale(){
+		final double a=Math.sqrt(Tools.max(f1, e1+startScore));
+		final double b=Math.sqrt(Tools.max(f2, e2+0.35f*stopScore));
 		double c=Tools.max(f3, e3+averageKmerScore());
 		assert(Double.isFinite(a)) : shared.KillSwitch.assertDie("Nonfinite start subscore: "+a);
 		assert(Double.isFinite(b)) : shared.KillSwitch.assertDie("Nonfinite stop subscore: "+b);
 		assert(Double.isFinite(c)) : shared.KillSwitch.assertDie("Nonfinite inner subscore: "+c);
 		c=4*Math.pow(c, 2.2);
-		double d=(0.1*a*b*c*(Math.pow(length()-overlap, 2.5)
-			-(overlap<1 ? 0 : Math.pow(overlap+50, 2))));//TODO: Adjust these constants
-		if(d>0){d=Math.sqrt(d);}
-		assert(Double.isFinite(d)) : shared.KillSwitch.assertDie("Nonfinite ORF score: "+d);
-		return (float)d;
+		return 0.1*a*b*c;
+	}
+
+	private static float finishOrfScore(final double rawScore){
+		final double score=(rawScore>0 ? Math.sqrt(rawScore) : rawScore);
+		assert(Double.isFinite(score)) : shared.KillSwitch.assertDie("Nonfinite ORF score: "+score);
+		return (float)score;
 	}
 	
 	/** Adjusts the heuristic orfScore using a neural network prediction.
@@ -397,13 +417,32 @@ public class Orf extends PFeature {
 	 * @return True iff prev legally precedes this ORF. */
 	public boolean isValidPrev(Orf prev, int maxOverlap){
 		assert(prev!=null) : "GeneCaller path lists must supply a real predecessor for an edge";
-		//valid only if prev strictly precedes: ends before this ends, overlaps by <=maxOverlap, and starts earlier
-		if(prev.stop>=stop || prev.stop>=start+maxOverlap || prev.start>=start){return false;}
+		if(prev.stop>=stop || prev.start>=start){return false;}
+		int limit=maxOverlap;
+		if(type==CDS && prev.type==CDS){
+			final int override=(strand==prev.strand ? maxCdsCdsOverlapSameStrand : maxCdsCdsOverlapOppositeStrand);
+			if(override>=0){limit=override;}
+		}
+		return prev.stop<start+(long)limit && !sameFrameOverlap(prev);
+	}
+
+	/** Tests a predecessor against the exclusive common overlap limit. */
+	boolean isValidPrevDefault(final Orf prev, final long endLimit){
+		return prev.stop<stop && prev.start<start && prev.stop<endLimit && !sameFrameOverlap(prev);
+	}
+
+	/** For a coding successor, uses the exclusive CDS limit only for coding predecessors. */
+	boolean isValidPrevCds(final Orf prev, final long endLimit, final long cdsEndLimit){
+		assert(type==CDS);
+		return prev.stop<stop && prev.start<start &&
+			prev.stop<(prev.type==CDS ? cdsEndLimit : endLimit) && !sameFrameOverlap(prev);
+	}
+
+	private boolean sameFrameOverlap(final Orf prev){
 		//Reading-frame exclusion applies only to coding genes. NcrnaScavenger
 		//assigns RNA a placeholder frame0; applying this rule to RNA dropped two
 		//verified Tsukamurella SRPs after endpoint refinement introduced2bp CDS overlap.
-		if(type==CDS && prev.type==CDS && prev.frame==frame && prev.strand==strand && prev.stop>=start){return false;}
-		return true;
+		return prev.stop>=start && type==CDS && prev.type==CDS && prev.frame==frame && prev.strand==strand;
 	}
 
 	//path-finding accessors below: the prevStrand arg uses 0=plus, anything else=minus (matches Shared.PLUS=0)
@@ -705,5 +744,15 @@ public class Orf extends PFeature {
 	static float f1=0.08f; 
 	static float f2=0.02f; 
 	static float f3=0.09f;
-	
+
+	private static final double DEFAULT_LENGTH_POWER=2.5;
+	private static final int DEFAULT_OVERLAP_OFFSET=50;
+	private static final double DEFAULT_OVERLAP_PENALTY_POWER=2;
+	/** An unset CDS pair limit retains the existing path limit. */
+	static int maxCdsCdsOverlapSameStrand=-1;
+	static int maxCdsCdsOverlapOppositeStrand=-1;
+	static double cdsCdsOverlapLengthPower=DEFAULT_LENGTH_POWER;
+	static int cdsCdsOverlapOffset=DEFAULT_OVERLAP_OFFSET;
+	static double cdsCdsOverlapPenaltyPower=DEFAULT_OVERLAP_PENALTY_POWER;
+
 }

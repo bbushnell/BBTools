@@ -79,6 +79,18 @@ public final class NcrnaPositionalTables{
 			stopInside, stopOutside, alpha, alpha, true, errors);
 	}
 
+	/** Counts one fully-inside weighted K9 table per end with distinct correction windows. */
+	public static NcrnaPositionalTables buildCompactFull(final NcrnaLearningPopulation population, final String fasta,
+			final String member, final int startRadius, final int stopRadius, final double prior,
+			final NcrnaSignedEndpointErrors errors){
+		if(errors==null || !member.equals(errors.member) || startRadius<1 || stopRadius<1
+				|| !(prior>0 && Double.isFinite(prior))){
+			throw new IllegalArgumentException("Compact full-error tables require measured errors, two positive radii and positive prior");
+		}
+		final double alpha=prior/(1<<18);
+		return build(population, fasta, member, new int[]{startRadius}, 9, 0, 9, 0, alpha, alpha, false, errors, stopRadius);
+	}
+
 	private static NcrnaPositionalTables build(final NcrnaLearningPopulation population, final String fasta,
 			final String member, final int[] radii, final int startInside, final int startOutside,
 			final int stopInside, final int stopOutside, final double fiveAlpha, final double threeAlpha,
@@ -91,11 +103,19 @@ public final class NcrnaPositionalTables{
 			final String member, final int[] radii, final int startInside, final int startOutside,
 			final int stopInside, final int stopOutside, final double fiveAlpha, final double threeAlpha,
 			final boolean triple, final NcrnaSignedEndpointErrors errors){
+		return build(population, fasta, member, radii, startInside, startOutside,
+			stopInside, stopOutside, fiveAlpha, threeAlpha, triple, errors, 0);
+	}
+
+	private static NcrnaPositionalTables build(final NcrnaLearningPopulation population, final String fasta,
+			final String member, final int[] radii, final int startInside, final int startOutside,
+			final int stopInside, final int stopOutside, final double fiveAlpha, final double threeAlpha,
+			final boolean triple, final NcrnaSignedEndpointErrors errors, final int stopRadius){
 		if(population==null || population.split().selected!=0 || radii==null || radii.length==0){
 			throw new IllegalArgumentException("Pooled positional refit needs all-locus population and explicit positive radii");
 		}
 		final NcrnaPositionalTables result=new NcrnaPositionalTables(population, member, radii,
-			startInside, startOutside, stopInside, stopOutside, fiveAlpha, threeAlpha, triple, errors);
+			startInside, startOutside, stopInside, stopOutside, fiveAlpha, threeAlpha, triple, errors, stopRadius);
 		result.process(fasta);
 		return result;
 	}
@@ -121,7 +141,8 @@ public final class NcrnaPositionalTables{
 
 	private NcrnaPositionalTables(final NcrnaLearningPopulation population_, final String member_, final int[] radii_,
 			final int startInside, final int startOutside, final int stopInside, final int stopOutside,
-			final double fiveAlpha, final double threeAlpha, final boolean triple, final NcrnaSignedEndpointErrors errors){
+			final double fiveAlpha, final double threeAlpha, final boolean triple,
+			final NcrnaSignedEndpointErrors errors, final int stopRadius){
 		population=population_;
 		member=member_;
 		radii=radii_.clone();
@@ -130,14 +151,16 @@ public final class NcrnaPositionalTables{
 		fiveProbes=triple ? new RrnaPositionalKmerTable.Table[radii.length][3] : null;
 		threeProbes=triple ? new RrnaPositionalKmerTable.Table[radii.length][3] : null;
 		fullErrors=errors;
-		fiveWeighted=errors==null ? null : new NcrnaWeightedEndpointTable[radii.length][3];
-		threeWeighted=errors==null ? null : new NcrnaWeightedEndpointTable[radii.length][3];
+		final int probeCount=triple ? 3 : 1;
+		fiveWeighted=errors==null ? null : new NcrnaWeightedEndpointTable[radii.length][probeCount];
+		threeWeighted=errors==null ? null : new NcrnaWeightedEndpointTable[radii.length][probeCount];
 		for(int r=0; r<radii.length; r++){
 			if(radii[r]<1 || (r>0 && radii[r]<=radii[r-1])){
 				throw new IllegalArgumentException("Positional radii must be positive, unique and increasing");
 			}
 			five[r]=new RrnaPositionalKmerTable.Table(member, "5prime", wordLength(startInside, startOutside), -startOutside, fiveAlpha, radii[r]);
-			three[r]=new RrnaPositionalKmerTable.Table(member, "3prime", wordLength(stopInside, stopOutside), 1-stopInside, threeAlpha, radii[r]);
+			three[r]=new RrnaPositionalKmerTable.Table(member, "3prime", wordLength(stopInside, stopOutside),
+				1-stopInside, threeAlpha, stopRadius>0 ? stopRadius : radii[r]);
 			if(triple){
 				fiveProbes[r][0]=five[r];
 				threeProbes[r][0]=three[r];
@@ -146,11 +169,11 @@ public final class NcrnaPositionalTables{
 					fiveProbes[r][probe]=new RrnaPositionalKmerTable.Table(member, "5prime", k, offset, fiveAlpha, radii[r]);
 					threeProbes[r][probe]=new RrnaPositionalKmerTable.Table(member, "3prime", k, offset, threeAlpha, radii[r]);
 				}
-				if(errors!=null){
-					for(int probe=0; probe<3; probe++){
-						fiveWeighted[r][probe]=new NcrnaWeightedEndpointTable(fiveProbes[r][probe], errors);
-						threeWeighted[r][probe]=new NcrnaWeightedEndpointTable(threeProbes[r][probe], errors);
-					}
+			}
+			if(errors!=null){
+				for(int probe=0; probe<probeCount; probe++){
+					fiveWeighted[r][probe]=new NcrnaWeightedEndpointTable(triple ? fiveProbes[r][probe] : five[r], errors);
+					threeWeighted[r][probe]=new NcrnaWeightedEndpointTable(triple ? threeProbes[r][probe] : three[r], errors);
 				}
 			}
 		}
@@ -196,7 +219,7 @@ public final class NcrnaPositionalTables{
 				}
 			}
 			if(fullErrors!=null){
-				for(int probe=0; probe<3; probe++){
+				for(int probe=0; probe<fiveWeighted[r].length; probe++){
 					fiveWeighted[r][probe].finish();
 					threeWeighted[r][probe].finish();
 				}
@@ -248,7 +271,7 @@ public final class NcrnaPositionalTables{
 					}
 				}
 				if(owner.fullErrors!=null){
-					for(int probe=0; probe<3; probe++){
+					for(int probe=0; probe<owner.fiveWeighted[r].length; probe++){
 						owner.fiveWeighted[r][probe].add(read.bases, context.start);
 						owner.threeWeighted[r][probe].add(read.bases, context.stop);
 					}
@@ -265,6 +288,8 @@ public final class NcrnaPositionalTables{
 	boolean belongsTo(final NcrnaLearningPopulation candidate){return population==candidate;}
 	/** Whether the optional three-table, LOO and HBM-feature layout was requested. */
 	public boolean triple(){return fiveProbes!=null;}
+	boolean compactFull(){return fullErrors!=null && !triple();}
+	RrnaPositionalKmerTable.Table table(final int r, final int end){return end==0 ? five[r] : three[r];}
 	/** Feature width declared by the native matrix header, excluding output classes. */
 	public int inputs(final int r){return triple() ? Math.addExact(Math.multiplyExact(3, five[r].sites), 6) : five[r].inputs;}
 

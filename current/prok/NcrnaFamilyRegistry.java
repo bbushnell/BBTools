@@ -21,7 +21,9 @@ public final class NcrnaFamilyRegistry {
 			case "sam1": return "SAM-I";
 			case "tpp": return "TPP";
 			case "glycine": return "Glycine";
-			default: return id;
+			default:
+				final OptIn selected=optIn(id);
+				return selected==null ? id : selected.displayName;
 		}
 	}
 
@@ -64,7 +66,42 @@ public final class NcrnaFamilyRegistry {
 		if("sixs_rf01685".equalsIgnoreCase(id)){return SIXS_RF01685;}
 		if("srp_small".equalsIgnoreCase(id)){return SRP_SMALL;}
 		if("srp_large".equalsIgnoreCase(id)){return SRP_LARGE;}
+		final OptIn selected=optIn(id);
+		if(selected!=null){return selected.policy;}
 		throw new IllegalArgumentException("No unified ncRNA resource registration for family: "+id);
+	}
+
+	/** Opt-in policies share one activation path; the ordinary registry remains separate. */
+	static OptIn optIn(final String id){
+		for(final OptIn entry:OPT_IN_PAIRED){
+			if(entry.policy.id.equalsIgnoreCase(id)){return entry;}
+		}
+		return null;
+	}
+
+	static final class OptIn{
+		OptIn(final Entry policy_, final String displayName_, final String referenceFamily_, final String modelPrefix_,
+				final int seedSupport_, final int quantumThreshold_, final boolean endpointsReady_,
+				final boolean defaultEnabled_, final OrdinaryDdl ordinaryDdl_){
+			policy=policy_;
+			displayName=displayName_;
+			referenceFamily=referenceFamily_;
+			modelPrefix=modelPrefix_;
+			seedSupport=seedSupport_;
+			quantumThreshold=quantumThreshold_;
+			endpointsReady=endpointsReady_;
+			defaultEnabled=defaultEnabled_;
+			ordinaryDdl=ordinaryDdl_;
+			assert(policy.hasHbm && policy.boundary!=null && policy.group==null && policy.outputType==ProkObject.RNA
+				&& !modelPrefix.isEmpty() && !referenceFamily.isEmpty() && seedSupport>0 && quantumThreshold>=0
+				&& ordinaryDdl!=null)
+				: "Optional paired dispatch requires a standalone generic RNA library on the shared seed path";
+		}
+		final Entry policy;
+		final String displayName, referenceFamily, modelPrefix;
+		final int seedSupport, quantumThreshold;
+		final boolean endpointsReady, defaultEnabled;
+		final OrdinaryDdl ordinaryDdl;
 	}
 	/** The group selector controls all three independently attributed caller slots. */
 	public static boolean isCobalamin(String id){
@@ -129,7 +166,9 @@ public final class NcrnaFamilyRegistry {
 			case "sixs_rf01685": return new OrdinaryDdl(12, .5f, 5, Integer.MAX_VALUE, words, split);
 			case "srp_large": return new OrdinaryDdl(24, .875f, 8, 2, words, split);
 			case "srp_small": return new OrdinaryDdl(12, .675f, 8, 4, words, split);
-			default: return null;
+			default:
+				final OptIn selected=optIn(id);
+				return selected==null ? null : selected.ordinaryDdl;
 		}
 	}
 
@@ -294,6 +333,33 @@ public final class NcrnaFamilyRegistry {
 		new String[0], 50, 378, 7, 238, 1, 1f, .70f, .70f, 1.01f, true, ProkObject.RNA,
 		true, false, false, 0, 1, 60, -1, false, new String[0], .85f, false, true, 2, null,
 		new BoundaryPolicy("sam1_consensus.fa", "sam1_models.hbmc", 0f, false, 0f, 0f, 0f, new int[]{0}, 16), null, "", "consensus");
+
+	/** Paired resource families registered through the shared loader. */
+	private static final OptIn[] OPT_IN_PAIRED={
+		new OptIn(new Entry("samiv", "callgenes_SAM_IV", "samiv=t",
+			new String[0], 50, 144, 7, -1, 1, 12f, .70f, .70f, 1.01f, true, ProkObject.RNA,
+			true, false, false, 0, 1, 60, -1, false, new String[0], .85f, false, true, 1, null,
+			new BoundaryPolicy("samiv_consensus.fa", "samiv_models.hbmc.gz", 0f, false, 0f, 0f, 0f,
+				new int[]{0}, Integer.MAX_VALUE), null, "", "consensus"),
+			"SAM-IV", "RF00634", "SAMIV_", 1, 0, true,
+			true, new OrdinaryDdl(6, .25f, 32, 4, NcrnaDdlScheme.FORWARD8_MASKED10, NcrnaDdlSplit.QUARTER_SHORT)),
+		// The 32-base floor and padding come from the msiK training lengths.
+		new OptIn(new Entry("msik", "callgenes_msiK", "msik=t",
+			new String[0], 32, 45, 7, -1, 1, 4f, .70f, .70f, 1.01f, true, ProkObject.RNA,
+			true, false, false, 0, 1, 60, -1, false, new String[0], .85f, false, true, 2, null,
+			new BoundaryPolicy("msik_consensus.fa", "msik_models.hbmc.gz", 0f, false, 0f, 0f, 0f,
+				new int[]{0}, Integer.MAX_VALUE), null, "", "consensus"),
+			"msiK", "RF01747", "MSIK_", 2, 0, true,
+			true, new OrdinaryDdl(1, .10f, 8, 6, NcrnaDdlScheme.FORWARD8_MASKED10, NcrnaDdlSplit.QUARTER_SHORT)),
+		// The ZMP-ZTP length floor and padding come from the frozen training lengths.
+		new OptIn(new Entry("zmpztp", "callgenes_ZMP_ZTP", "zmpztp=t",
+			new String[0], 63, 161, 7, -1, 1, 8f, .70f, .70f, 1.01f, true, ProkObject.RNA,
+			true, false, false, 0, 1, 60, -1, false, new String[0], .85f, false, true, 2, null,
+			new BoundaryPolicy("zmpztp_consensus.fa", "zmpztp_models.hbmc.gz", 0f, false, 0f, 0f, 0f,
+				new int[]{0}, Integer.MAX_VALUE), null, "", "consensus"),
+			"ZMP-ZTP", "RF01750", "ZMPZTP_", 2, 0, true,
+			true, new OrdinaryDdl(5, .125f, 128, 2, NcrnaDdlScheme.FORWARD8_MASKED10, NcrnaDdlSplit.QUARTER_SHORT))
+	};
 	/** Selected TPP policy: 425 models, two distinct 17-mers and 70% identity.
 	 * Keep the evaluated 232-base padding when replacing the model library;
 	 * adaptive 7-mer mapping retains all 5,763 baseline detections on 3,210 genomes

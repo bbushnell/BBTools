@@ -124,9 +124,12 @@ public final class LineParser2 implements LineParser{
 
 	/** Advances to the next field and parses it as a float using A48 encoding.
 	 * @return The float value of the next field decoded from A48 */
-	public float parseFloatA48(){
+	public float parseFloatA48(){return parseFloatA48Next(32);}
+
+	/** Advances to the next field and decodes an A48 float of the specified width. */
+	public float parseFloatA48Next(final int bits){
 		advance();
-		return Float.intBitsToFloat((int)Parse.parseLongA48(line, a, b));
+		return Parse.parseFloatA48(line, a, b, bits);
 	}
 
 	/** Advances to the next field and decodes A48 raw double bits.
@@ -145,18 +148,7 @@ public final class LineParser2 implements LineParser{
 	/** Decodes one to precision/6 A48 symbols and fills omitted low float32 bits with zeros. */
 	public float parseFloatA48Truncated(final int precision){
 		if(precision!=18 && precision!=24){throw new IllegalArgumentException("A48 reduced weight precision must be18 or24");}
-		advance();
-		if(b-a<1 || b-a>precision/6){throw new IllegalArgumentException("A48 weight"+precision+" requires one to "+(precision/6)+" symbols");}
-		int bits=0;
-		for(int i=a; i<b; i++){
-			final int symbol=line[i]-48;
-			if(symbol<0 || symbol>63){throw new IllegalArgumentException("Invalid A48 weight"+precision+" symbol at byte "+i);}
-			bits=(bits<<6)|symbol;
-		}
-		assert((bits>>>precision)==0) : "The bounded six-bit symbol count must fit before restoring omitted low bits";
-		final float value=Float.intBitsToFloat(bits<<(32-precision));
-		if(!Float.isFinite(value)){throw new IllegalArgumentException("Nonfinite A48 weight"+precision);}
-		return value;
+		return parseFloatA48Next(precision);
 	}
 
 	/** Advances to the next field and parses it as a double.
@@ -209,8 +201,13 @@ public final class LineParser2 implements LineParser{
 	 * @param term The term index to advance to
 	 * @return The float value of the specified term decoded from A48 */
 	public float parseFloatA48(int term){
+		return parseFloatA48(term, 32);
+	}
+
+	/** Reads the requested A48 float field at the declared storage width. */
+	public float parseFloatA48(int term, int bits){
 		advanceTo(term);
-		return Float.intBitsToFloat((int)Parse.parseLongA48(line, a, b));
+		return Parse.parseFloatA48(line, a, b, bits);
 	}
 
 	/** Advances to the specified term and decodes A48 raw double bits.

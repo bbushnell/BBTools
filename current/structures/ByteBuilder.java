@@ -1029,7 +1029,22 @@ public final class ByteBuilder implements Serializable, CharSequence{
 	}
 
 	/** Appends raw float bits as an unsigned 32-bit A48 integer. */
-	public ByteBuilder appendFloatA48(float f){return appendA48(((long)Float.floatToRawIntBits(f))&0xFFFFFFFFL);}
+	public ByteBuilder appendFloatA48(float f){return appendFloatA48(f, 32);}
+
+	/** Appends a float in A48. At reduced widths, finite values round to the nearest
+	 * retained value, with ties away from zero. Finite overflow falls back to truncation. */
+	public ByteBuilder appendFloatA48(float f, int bits){
+		if(bits!=32 && ((bits!=18 && bits!=24 && bits!=30) || !Float.isFinite(f))){
+			throw new IllegalArgumentException("Reduced A48 floats require a finite value and 18, 24, or 30 bits");
+		}
+		final int raw=Float.floatToRawIntBits(f);
+		if(bits==32){return appendA48(Integer.toUnsignedLong(raw));}
+		final int shift=32-bits;
+		assert(shift==2 || shift==8 || shift==14) : "Reduced widths must preserve the sign and exponent";
+		final int rounded=raw+(1<<(shift-1));
+		final int retained=(rounded&0x7f800000)==0x7f800000 ? raw : rounded;
+		return appendA48(retained>>>shift);
+	}
 
 	/** Appends double raw bits in A48, preserving signed zero, infinities and quiet-NaN payloads. */
 	public ByteBuilder appendDoubleA48(double d){return appendA48(Double.doubleToRawLongBits(d));}

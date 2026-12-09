@@ -27,6 +27,26 @@ hist=null       Gene length histogram.
 compareto=      Optional reference gff file to compare with the gene calls.
                 'auto' will name it based on the input file name.
 
+Alternative CDS starts and path overlaps:
+breaklimit=36   Maximum generated starts per stop. -1 removes the cap.
+                Zero prevents start generation.
+relorfscorefraction=0.5  Minimum score is this fraction of the best ORF score
+                minus relorfscoreoffset. A negative fraction turns off the filter.
+relorfscoreoffset=10  Offset subtracted from the relative ORF score cutoff.
+relstartscoremargin=0.55  Reject a non-best ORF whose start score is below the
+                best start score minus this margin and whose inner coding score
+                falls below relstartcodingfactor times the best ORF's.
+                A negative margin turns off the filter.
+relstartcodingfactor=1.1  Coding score factor for the relative start filter.
+startrankfloor=5  Minimum inclusive cutoff for zero-based start rank.
+startrankdivisor=2  The cutoff is max(floor, start count / divisor) with integer
+                division. Zero turns off the rank filter.
+maxcdscdsoverlapss=80   Same-strand CDS-to-CDS overlap limit in bases.
+maxcdscdsoverlapos=110  Opposite-strand CDS-to-CDS overlap limit in bases.
+cdscdsoverlaplengthpower=2.5  Length exponent for positive CDS-to-CDS overlap.
+cdscdsoverlapoffset=50        Penalty offset in bases for positive CDS-to-CDS overlap.
+cdscdsoverlappenaltypower=2   Penalty exponent for positive CDS-to-CDS overlap.
+
 Experimental protein-family support (default off):
 annotation=off  off: ordinary calling without protein-family models.
                 core: load only bbgap/models, ignoring additional packs.
@@ -455,11 +475,12 @@ euk5smodelcutoffs=  Override resources/callgenes_euk5S/cutoffs.tsv; f uses scala
                 Explicit model tables take precedence over scalar identity flags.
                 Targeted scalar overrides bypass the default table, retaining .68
                 for either unset scalar. euk5s=f loads none of these resources.
-slow=f          Enable all prokaryotic ncRNA families with slow=t, including
-                cobalamin and glycine. Explicit family flags override it in
+slow=f          Add cobalamin with slow=t.
+                Explicit family flags override it in
                 either order. ncrna=f and single-family selectors still apply.
                 Eukaryotic families are controlled separately by euk=t.
-ncrna=t         Call RNase P, SRP, tmRNA, 6S, FMN, SAM-I and TPP by default.
+ncrna=t         Call RNase P, SRP, tmRNA, 6S, FMN, SAM-I, SAM-IV, TPP,
+                glycine, msiK and ZMP-ZTP by default.
                 Alias: generalncrna=.
                 Set f to disable this umbrella and its omitted child defaults.
                 Explicit conflicting child opt-ins fail loudly. Existing
@@ -470,6 +491,8 @@ ncrna=t         Call RNase P, SRP, tmRNA, 6S, FMN, SAM-I and TPP by default.
                 SRP resources: resources/callgenes_SRP/; one manifest binds
                 small/large models and shared seeds. Both subtypes are required.
                 tmRNA resources: resources/callgenes_tmRNA/.
+rnasep=t        Call RNase P. rnasep=f disables it independently.
+srp=t           Call both SRP subtypes. srp=f disables both independently.
 rrna17=         Omitted: 16S, 23S and 5S use the 17-mer callers with endpoint nets.
                 call16s=f/call23s=f/call5s=f disable the corresponding default.
                 Explicit f restores PGM methods for enabled prokaryotic families.
@@ -622,6 +645,14 @@ sam1boundarynn=t Refine SAM-I endpoints with the packaged networks; f disables.
 sam1boundarystartrange=-8,8  Inclusive start-offset search range.
 sam1boundarystoprange=-12,12 Inclusive stop-offset search range.
                 Family-scoped tuning uses ncrnafamily=sam1 and the controls below.
+samiv=t         Call SAM-IV riboswitches (RF00634), enabled by default.
+                Uses the packaged 47 model pairs and trained endpoint networks.
+samivroot=      Select a SAM-IV directory containing manifest.tsv.
+                When ncrnafamily=samiv, supply a single root option.
+msik=t          Call msiK riboswitches (RF01747), enabled by default.
+msikroot=       Select an msiK directory containing manifest.tsv.
+zmpztp=t        Call ZMP-ZTP riboswitches (RF01750), enabled by default.
+zmpztproot=     Select a ZMP-ZTP directory containing manifest.tsv.
 tpp=t           Call TPP riboswitches (RF00059), enabled by default.
                 Requires resources/callgenes_TPP or an explicit tpproot directory.
                 Uses 425 models, two distinct 17-mer seeds, mapping K7,
@@ -635,7 +666,7 @@ tppcdsstop=f    Limit TPP 3' extension at the next same-strand CDS start.
 tpproot=        Optional TPP resource directory containing manifest.tsv.
 tppminlen=      Override the minimum called length (default 50 bases).
                 Family-scoped tuning uses ncrnafamily=tpp and the controls below.
-glycine=f      Call glycine aptamers (RF00504) with glycine=t or slow=t.
+glycine=t      Call glycine aptamers (RF00504). glycine=f disables them.
                 Requires ncrna=t and a complete callgenes_Glycine resource package.
                 Uses two distinct 17-mer seeds,
                 7-mer mapping with at least one hit, all hit-bearing models ranked,
@@ -712,11 +743,14 @@ sixsrf00013boundarystoprange=-8,8  Inclusive 3' correction range.
                     Ranges include zero and contain at most 257 positions
                     within -256..256. Missing resources fail loudly.
 ncrnafamily=    Select rnasep, srp_small, srp_large, tmrna, sixs_rf00013,
-                sixs_rf01685, r58, lsu, s18, fmn, sam1, tpp, glycine, cobalamin, cobalamin_rf00174,
+                sixs_rf01685, r58, lsu, s18, fmn, sam1, samiv, msik, zmpztp, tpp,
+                glycine, cobalamin, cobalamin_rf00174,
                 cobalamin_rf01482, cobalamin_rf01689, or euk5S as the generic sweep
                 overrides below; requires ncrna=t (or generalncrna=t).  A tmrna
                 target also requires tmrna=t; a sixs_* target also requires
-                sixs=t; an r58 or lsu target also requires r58lsu=t; an s18
+                sixs=t; RNase P and SRP targets require their respective switches;
+                paired-family targets require their family to remain enabled.
+                An r58 or lsu target also requires r58lsu=t; an s18
                 target requires s18=t; cobalamin members require cobalamin=t.
                 ncrnafamily=cobalamin applies controls to all three B12 members.
                 euk5S instead requires euk5s=t,
@@ -728,7 +762,8 @@ ncrnafamily=    Select rnasep, srp_small, srp_large, tmrna, sixs_rf00013,
 ncrnafamilyroot= Optional resource directory for the selected ncrnafamily only.
                 Requires manifest.tsv matching that family; explicit payload
                 paths still take precedence. Supports rnasep, tmrna, srp_small,
-                srp_large, sixs_rf00013, sixs_rf01685, fmn, sam1, tpp, glycine and individual
+                srp_large, sixs_rf00013, sixs_rf01685, fmn, sam1, samiv, msik, zmpztp,
+                tpp, glycine and individual
                 cobalamin members. Other family selectors are not supported.
                 SRP, 6S and cobalamin members require the GROUP directory,
                 not its member subdirectory. Other members keep their usual

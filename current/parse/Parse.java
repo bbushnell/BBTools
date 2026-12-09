@@ -820,6 +820,34 @@ public final class Parse{
 		return x;
 	}
 	
+	/** Reads a variable-width A48 float, restoring zeroes to any omitted mantissa bits. */
+	public static float parseFloatA48(final byte[] array, final int a, final int b, final int bits){
+		if(bits!=18 && bits!=24 && bits!=30 && bits!=32){
+			throw new IllegalArgumentException("A48 float precision must be 18, 24, 30, or 32 bits");
+		}
+		assert(a>=0 && b<=array.length && a<=b) : "A48 bounds must select a field within the input";
+		final int length=b-a;
+		if(length<1 || length>(bits+5)/6){
+			throw new IllegalArgumentException("Invalid A48 float field length for "+bits+" bits");
+		}
+		long code=0;
+		for(int i=a; i<b; i++){
+			final int digit=array[i]-'0';
+			if(digit<0 || digit>63){
+				throw new IllegalArgumentException("Invalid A48 float symbol at byte "+i);
+			}
+			code=(code<<6)|digit;
+		}
+		if((code>>>bits)!=0){
+			throw new IllegalArgumentException("A48 float exceeds "+bits+" bits");
+		}
+		final float value=Float.intBitsToFloat((int)code<<(32-bits));
+		if(bits!=32 && !Float.isFinite(value)){
+			throw new IllegalArgumentException("Reduced A48 floats must be finite");
+		}
+		return value;
+	}
+
 	/**
 	 * Parses a long from string text without detecting overflow.
 	 * @param array Text

@@ -226,6 +226,12 @@ public final class LineParser1 implements LineParser{
 		return Parse.parseFloat(line, a, b);
 	}
 
+	/** Reads the requested A48 float field at the declared storage width. */
+	public float parseFloatA48(int term, int bits){
+		setBounds(term);
+		return Parse.parseFloatA48(line, a, b, bits);
+	}
+
 	@Override
 	public double parseDouble(int term){
 		setBounds(term);

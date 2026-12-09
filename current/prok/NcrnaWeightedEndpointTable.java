@@ -1,11 +1,13 @@
 package prok;
 
+import fileIO.ByteFile;
 import prok.NcrnaSignedEndpointErrors.Distribution;
 import prok.NcrnaTextIO.Input;
 import prok.NcrnaTextIO.Output;
 import prok.RrnaPositionalKmerTable.Table;
 import parse.LineParser1;
 import parse.Parse;
+import shared.Tools;
 import structures.ByteBuilder;
 import structures.DoubleList;
 import structures.IntList;
@@ -87,12 +89,28 @@ public final class NcrnaWeightedEndpointTable{
 	 * with table_loci. Saved doubles use an exact cold-path decimal round trip.
 	 */
 	public static NcrnaWeightedEndpointTable loadScores(final String path, final String member){
+		return loadScores(path, member, true, true);
+	}
+
+	/** Reads a legacy decimal score table. */
+	public static NcrnaWeightedEndpointTable loadDecimalScores(final String path, final String member){
+		return loadScores(path, member, false, false);
+	}
+
+	/** Reads keyed decimal or A48 log scores and implicit-order A48 log scores. */
+	public static NcrnaWeightedEndpointTable loadLogScores(final String path, final String member){
+		return loadScores(path, member, false, true);
+	}
+
+	private static NcrnaWeightedEndpointTable loadScores(final String path, final String member,
+			final boolean allowEnrichment, final boolean allowA48){
 		final LineParser1 parser=new LineParser1('\t');
 		try(Input input=new Input(path)){
 			fields(parser, input.reader.nextLine(), 1);
 			final boolean compact=parser.termEquals("#NCRNA_SIGNED_BACKGROUND_ENRICHMENT_A48_V1", 0);
 			require(compact || parser.termEquals("#NCRNA_SIGNED_BACKGROUND_SCORES_V1", 0),
 				"Weighted endpoint input must declare the legacy dense scores or compact enrichment schema");
+			require(allowEnrichment || !compact, "This weighted endpoint package requires signed log scores");
 			RrnaResourceIO.header(input.reader, "member\tend\tk\tradius_bp\tprobe_offset_bp\talpha_per_key\ttable_loci", path);
 			fields(parser, input.reader.nextLine(), 7);
 			require(member!=null && parser.termEquals(member, 0), "Signed scores must name the requested exact member");
@@ -107,7 +125,7 @@ public final class NcrnaWeightedEndpointTable{
 			int anchor=-1, previous=0;
 			long incorrect=0;
 			byte[] row=input.reader.nextLine();
-			while(row!=null && row.length>0 && row[0]=='#'){
+			while(row!=null && row.length>0 && row[0]=='#' && !Tools.startsWith(row, IMPLICIT_SCORE_PREFIX)){
 				fields(parser, row, 6);
 				parser.setBounds(0);
 				require(parser.length(0)>1, "A signed-background bin needs its integer offset after '#'");
@@ -162,27 +180,83 @@ public final class NcrnaWeightedEndpointTable{
 				result.enrichment=encoding;
 				return result;
 			}
-			fields(parser, row, 2);
-			require(parser.termEquals("kmer", 0) && parser.termEquals("log_score", 1), "Missing signed-score key header");
-			final double[] scores=new double[table.space];
-			final boolean[] seen=new boolean[table.space];
-			int keys=0;
-			for(row=input.reader.nextLine(); row!=null; row=input.reader.nextLine()){
-				fields(parser, row, 2);
-				parser.setBounds(0);
-				require(parser.length(0)==table.k, "Signed-score keys must have the declared word length");
-				final int word=RrnaPositionalKmerTable.encode(row, parser.a(), table.k);
-				require(word>=0 && !seen[word], "Invalid or duplicate signed-score key");
-				final double value=exactDouble(parser, 1);
-				require(Double.isFinite(value), "Nonfinite signed score would corrupt caller inputs");
-				seen[word]=true;
-				scores[word]=value;
-				keys++;
-			}
-			require(keys==table.space, "Signed-score format writes every key; no uniform or neutral omitted-key fallback is valid");
+			final double[] scores=row!=null && Tools.startsWith(row, IMPLICIT_SCORE_PREFIX)
+				? readImplicitScores(input.reader, parser, row, table, allowA48)
+				: readKeyedScores(input.reader, parser, row, table, allowA48);
 			return new NcrnaWeightedEndpointTable(table, offsets.toArray(), savedObserved, savedWeights,
 				valid.toArray(), clipped.toArray(), ambiguous.toArray(), anchor, scores);
 		}
+	}
+
+	private static double[] readKeyedScores(final ByteFile input, final LineParser1 parser,
+			final byte[] header, final Table table, final boolean allowA48){
+		fields(parser, header, 2);
+		require(parser.termEquals("kmer", 0), "Missing signed-score key header");
+		final int scoreBits=scoreBits(parser, allowA48);
+		final double[] scores=new double[table.space];
+		final boolean[] seen=new boolean[table.space];
+		int keys=0;
+		for(byte[] row=input.nextLine(); row!=null; row=input.nextLine()){
+			fields(parser, row, 2);
+			parser.setBounds(0);
+			require(parser.length(0)==table.k, "Signed-score keys must have the declared word length");
+			final int word=RrnaPositionalKmerTable.encode(row, parser.a(), table.k);
+			require(word>=0 && !seen[word], "Invalid or duplicate signed-score key");
+			final double value=scoreBits==0 ? exactDouble(parser, 1) : parser.parseFloatA48(1, scoreBits);
+			require(Double.isFinite(value), "Nonfinite signed score would corrupt caller inputs");
+			seen[word]=true;
+			scores[word]=value;
+			keys++;
+		}
+		require(keys==table.space, "Signed-score format writes every key; no uniform or neutral omitted-key fallback is valid");
+		return scores;
+	}
+
+	/** Dense positions are implicit packed keys; fixed fields may wrap only between values. */
+	private static double[] readImplicitScores(final ByteFile input, final LineParser1 parser,
+			final byte[] header, final Table table, final boolean allowA48){
+		fields(parser, header, 5);
+		require(allowA48 && parser.termEquals("k="+table.k, 1) && parser.termEquals("count="+table.space, 2),
+			"Implicit A48 scores must match the declared key geometry and an A48-capable reader");
+		final int bits;
+		if(parser.termEquals("bits=32", 3)){bits=32;}
+		else{
+			require(parser.termEquals("bits=24", 3), "Implicit A48 scores require 24 or 32 bits");
+			bits=24;
+		}
+		final boolean fixed=parser.termEquals("framing=fixed", 4);
+		require(fixed || parser.termEquals("framing=lines", 4), "Implicit A48 scores require fixed or line framing");
+		final int digits=(bits+5)/6;
+		final double[] scores=new double[table.space];
+		int keys=0;
+		for(byte[] row=input.nextLine(); row!=null; row=input.nextLine()){
+			final int step=fixed ? digits : row.length;
+			require(row.length>0 && row.length%step==0 && row.length/step<=scores.length-keys,
+				"Implicit A48 score rows must contain complete fields within the declared count");
+			for(int from=0; from<row.length; from+=step){
+				final float value=Parse.parseFloatA48(row, from, from+step, bits);
+				require(Float.isFinite(value), "Nonfinite signed score would corrupt caller inputs");
+				scores[keys++]=value;
+			}
+		}
+		require(keys==table.space, "Implicit A48 scores must include every packed key");
+		return scores;
+	}
+
+	private static int scoreBits(final LineParser1 parser, final boolean allowA48){
+		if(parser.termEquals(DECIMAL_SCORE, 1)){return 0;}
+		if(allowA48 && parser.termEquals(A48_32_SCORE, 1)){return 32;}
+		if(allowA48 && parser.termEquals(A48_24_SCORE, 1)){return 24;}
+		if(allowA48 && parser.termEquals(A48_18_SCORE, 1)){return 18;}
+		throw new IllegalArgumentException("Unsupported signed log score column: "+parser.parseString(1));
+	}
+
+	private static String scoreColumn(final int scoreBits){
+		if(scoreBits==0){return DECIMAL_SCORE;}
+		if(scoreBits==32){return A48_32_SCORE;}
+		if(scoreBits==24){return A48_24_SCORE;}
+		if(scoreBits==18){return A48_18_SCORE;}
+		throw new IllegalArgumentException("Signed log scores require decimal, A48-32, A48-24 or A48-18");
 	}
 
 	/** Empty fields must not become numeric zeros in saved model metadata or scores. */
@@ -370,7 +444,24 @@ public final class NcrnaWeightedEndpointTable{
 	 * This format is not accepted by the legacy uniform-background resource loader.
 	 */
 	public void writeScores(final String path){
+		writeScores(path, 0);
+	}
+
+	/** Writes decimal scores for zero bits, or signed A48 floats at 32, 24 or 18 bits. */
+	public void writeScores(final String path, final int scoreBits){
+		writeScores(path, scoreBits, null);
+	}
+
+	/** Writes signed A48 scores in consecutive packed-key order with no key columns. */
+	public void writeImplicitA48Scores(final String path, final int bits, final boolean fixedWidth){
+		require(bits==24 || bits==32, "Implicit A48 scores require 24 or 32 bits");
+		writeScores(path, bits, fixedWidth ? "fixed" : "lines");
+	}
+
+	private void writeScores(final String path, final int scoreBits, final String framing){
 		require(finished, "Write weighted scores only after all counted offsets have been validated");
+		final String column=scoreColumn(scoreBits);
+		require(enrichment==null || scoreBits==0, "Unsigned enrichment cannot be written as signed A48 floats");
 		try(Output output=new Output(path)){
 			final ByteBuilder buffer=new ByteBuilder();
 			output.writer.println(enrichment==null ? "#NCRNA_SIGNED_BACKGROUND_SCORES_V1" : "#NCRNA_SIGNED_BACKGROUND_ENRICHMENT_A48_V1");
@@ -396,13 +487,48 @@ public final class NcrnaWeightedEndpointTable{
 				if(buffer.length()>0){output.writer.print(buffer.nl());}
 				return;
 			}
-			output.writer.println("kmer\tlog_score");
+			if(framing!=null){
+				writeImplicitScores(output, buffer, scoreBits, framing);
+				return;
+			}
+			output.writer.println(buffer.clear().append("kmer\t").append(column));
 			for(int word=0; word<scores.length; word++){
 				buffer.clear();
 				RrnaPositionalKmerTable.appendKmer(buffer, word, geometry.k);
-				output.writer.print(buffer.tab().append(Double.toString(scores[word])).nl());
+				buffer.tab();
+				if(scoreBits==0){
+					buffer.append(Double.toString(scores[word]));
+				}else{
+					final float value=(float)scores[word];
+					require(Float.isFinite(value), "A48 endpoint scores must fit the finite neural input domain");
+					buffer.appendFloatA48(value, scoreBits);
+				}
+				output.writer.print(buffer.nl());
 			}
 		}
+	}
+
+	private void writeImplicitScores(final Output output, final ByteBuilder buffer, final int bits, final String framing){
+		output.writer.println(buffer.clear().append(IMPLICIT_SCORE_PREFIX).append("k=").append(geometry.k)
+			.append("\tcount=").append(scores.length).append("\tbits=").append(bits).append("\tframing=").append(framing));
+		buffer.clear();
+		final boolean fixed=framing.equals("fixed");
+		final int digits=(bits+5)/6;
+		final ByteBuilder field=new ByteBuilder(digits);
+		for(final double score:scores){
+			final float value=(float)score;
+			require(Float.isFinite(value), "A48 endpoint scores must fit the finite neural input domain");
+			field.clear().appendFloatA48(value, bits);
+			if(fixed){
+				for(int i=field.length(); i<digits; i++){buffer.append('0');}
+				buffer.append(field);
+			}else{buffer.append(field).nl();}
+			if(buffer.length()>=8192){
+				output.writer.print(buffer);
+				buffer.clear();
+			}
+		}
+		if(buffer.length()>0){output.writer.print(buffer);}
 	}
 
 	/** Independent worker state for exact literal omitted-locus normalization. */
@@ -453,6 +579,12 @@ public final class NcrnaWeightedEndpointTable{
 	public final Table geometry;
 	private final int[] offsets;
 	private final long[] observed, valid, clipped, ambiguous;
+	private static final String DECIMAL_SCORE="log_score";
+	private static final String A48_32_SCORE="log_score_a48_32";
+	private static final String A48_24_SCORE="log_score_a48_24";
+	private static final String A48_18_SCORE="log_score_a48_18";
+	private static final String IMPLICIT_SCORE_PREFIX="#implicit_a48_log_scores\t";
+
 	private final double[] weights;
 	private final long[][] counts;
 	private final int anchor;

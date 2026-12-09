@@ -1,0 +1,43 @@
+##bbnet
+#version 1
+##java 25.0.1
+##simd true
+##simd_ff true
+##simd_bp true
+#concise
+#dense
+#density 1
+#blocksize 1
+#seed 58
+#layers 3
+#epochs 100
+#dims 10 16 1
+#CL java -Djava.io.tmpdir=/clusterfs/jgi/scratch/gentech/genome_analysis/Raiden/samiv_reference_20261204_01/boundary_fit_all_data/tmp -XX:ActiveProcessorCount=16 -ea -XX:+ExitOnOutOfMemoryError --add-modules=jdk.incubator.vector -Xmx8192m -Xms64m ml.RegressionTrainer dims=10,16,1 seed=58 epochs=100 batch=8192 lr=0.003 wd=0.0001 vfraction=0 final=rslog hidden=tanh simd=t vsimd=f t=16 printevery=10 ow=t in=stdin.txt valin=/clusterfs/jgi/scratch/gentech/genome_analysis/Raiden/samiv_reference_20261204_01/boundary_fit_all_data/callgenes_SAM_IV.work/refit/vectors.train.0.tsv.gz out=/clusterfs/jgi/scratch/gentech/genome_analysis/Raiden/samiv_reference_20261204_01/boundary_fit_all_data/callgenes_SAM_IV.work/refit/boundary.bbnet t=16 vfraction=0 -Xmx8192m -Xms64m -ea eoom
+##fpr 999
+##fnr 999
+##err 999
+##wer 999
+##ctf -1
+#coding A48
+#zeroabsent true
+#liveedges 176
+#edges 176
+##layer 1
+C11 TANH lUkRe o11^\ 2lVB5` l>H42 2mW`A5 knAeE 2lX6Q1 kg]^k 2l8=M3 2lVMSe 2m5[ia
+C12 TANH oHMhf 2oQ_]3 2kaCa] k:mEa 2lU>EX kga0? 2k\V0b 2jU?f` 2k[BEa 2mW0l` 2m3MSg
+C13 TANH n0\Q] mm]^l 2lDPBJ j9adm 2m=G@E k4fJk 2lIFIi lX04k 2jSIKJ 2lFP]i 2mM^aT
+C14 TANH lA6Jc o6KnX 2nYMJR 2m[_RE 2o^aT\ 2nn;k2 nQ7W` mjl:L nQS0a oJ^>P m^JDR
+C15 TANH nK[8^ 2oM?U7 meGIj 2mWN1[ nZM6@ mREje mm\d` 2mU16? 2i6ZJ0 nfEWS 2nbHTf
+C16 TANH nkFUT 2nF=b9 2mTQUK lX_na 2mcABK 2mLBGE 2m3JE4 mUE?h m:F>M n882X l_dWj
+C17 TANH 2nH0h9 2n@<J` lii0^ j]H@1 n38el 2lRABH m38RL 2lkChZ l=iTk n0F68 n8aZ[
+C18 TANH 2m`UJ9 2nMiS[ lQiPC 2kM2J1 mZ4JN kPcFN lHnA: 2lZ5mW j?bOH kLSb4 m:VjB
+C19 TANH 306ALe o2U]9 2m_L=Q 2mnHC< oV<35 2nUna8 nBW=] l4>;C nK8\g o_VLc 2n:]UY
+C20 TANH omic8 2o^l@j mTekc l^SHA 2nd8cR n9853 2mn7O5 lo_HA 2n;R3o 2nZ\^0 2n=XEi
+C21 TANH ncK?U 2lc<XU 2mI<0< mBIRl 2mY7Vb mfJ[X 2mnOc\ 2nPUQ^ 2n:I^I nZn:Z 2nW?Tc
+C22 TANH om?@Z m;k8n 2neWWZ nSMlf 2oamb@ 2nm3C< n7KAR n>UHd nnELX 2o7@Mf m;m4;
+C23 TANH o`=:: 2oRP[3 2m8P<\ keZhA 2moZ;[ m=8IK 2l_fZH m[YAX 2lNM6V 2nd\Aj 2n@99j
+C24 TANH oIoo3 2oLmVU 2mP>HU kc;]? 2m;g>D kC\lM m_0cQ 2mW]5H 2lOlaT 2m?gj` n0GbP
+C25 TANH oRiko 2nXeQd o6MB7 2nOJB: 2o3<3o o4kUO 2mi:]: 2nV@gX 2nkkIT nP3Yg 2m[d8d
+C26 TANH 2oQ3WH n8]_l 2nnZ;A mVCLc ob?md 2o6Sab nBFQk n45LQ nVo`L 2n4o^J mhXc:
+##layer 2
+C27 RSLOG n6ekQ m4YfC k\DV2 l`=FE nge:b 2n9bo= mXkal 2mG0m_ 2liBl5 2nC@^\ n0_NQ maC^G nakj< mhm4o 2m<NEo nYACM 2nai@X

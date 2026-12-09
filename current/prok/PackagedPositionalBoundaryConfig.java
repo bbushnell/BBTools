@@ -15,8 +15,9 @@ import prok.NcrnaPositionalBoundaryRefiner.GatePolicy;
  * path construction. Disabled selection never opens tables or neural payloads.
  * An enabled factory copies its networks once per caller worker; tables remain
  * immutable and shared. This does not change verification, trim or path scores.
- * Full-error packages may set oormargin to a signed score gap or ignore; when
- * omitted, the extra head uses the effective ordinary margin, including CLI overrides.
+ * Full-error packages use the effective ordinary margin for the veto head when
+ * oormargin is omitted. The three-probe schema also allows signed gaps or ignore.
+ * The compact schema declares one decimal K9 table and the neural shape per end.
  * Optional modeloffsets names the ordered six-field training export with support
  * floor ten; it centers both ends before features. Only the separately declared
  * 35-input whole-move gate can accompany offsets; old 32-input gates cannot.
@@ -45,7 +46,8 @@ public final class PackagedPositionalBoundaryConfig{
 				switch(a){
 					case "schema":
 						require(b.equals("ncrna_positional_v1") || b.equals("ncrna_positional_v2")
-							|| b.equals("ncrna_positional_triple_v1") || b.equals("ncrna_positional_full_error_v1"),
+							|| b.equals("ncrna_positional_triple_v1") || b.equals("ncrna_positional_full_error_v1")
+							|| b.equals(COMPACT_FULL_SCHEMA),
 							"Unsupported positional configuration schema");
 						schema=b;
 						break;
@@ -69,6 +71,24 @@ public final class PackagedPositionalBoundaryConfig{
 						break;
 					case "radius":
 						radius=NcrnaNumbers.intKMG(a, b);
+						break;
+					case "startradius":
+						startRadius=NcrnaNumbers.intValue(a, b);
+						break;
+					case "stopradius":
+						stopRadius=NcrnaNumbers.intValue(a, b);
+						break;
+					case "startinputs":
+						startInputs=NcrnaNumbers.intValue(a, b);
+						break;
+					case "startoutputs":
+						startOutputs=NcrnaNumbers.intValue(a, b);
+						break;
+					case "stopinputs":
+						stopInputs=NcrnaNumbers.intValue(a, b);
+						break;
+					case "stopoutputs":
+						stopOutputs=NcrnaNumbers.intValue(a, b);
 						break;
 					case "margin":
 						margin=NcrnaNumbers.floatValue(a, b);
@@ -128,7 +148,12 @@ public final class PackagedPositionalBoundaryConfig{
 			}
 		}
 		for(final String key:REQUIRED){require(seen.contains(key), "Missing positional configuration key: "+key);}
-		fullErrors="ncrna_positional_full_error_v1".equals(schema);
+		compactFull=COMPACT_FULL_SCHEMA.equals(schema);
+		fullErrors=compactFull || "ncrna_positional_full_error_v1".equals(schema);
+		require(seen.contains("radius")!=compactFull, "Compact full-error resources declare separate radii, and legacy schemas declare one radius");
+		for(final String key:COMPACT_GEOMETRY){
+			require(seen.contains(key)==compactFull, "Compact full-error resources must declare both radii and network widths: "+key);
+		}
 		require(!deferReport || enabled && fullErrors && family!=null && family.startsWith("cobalamin_"),
 			"Deferred reporting is an explicit enabled cobalamin full-error experiment");
 		gated=false;
@@ -154,10 +179,12 @@ public final class PackagedPositionalBoundaryConfig{
 			}
 		}
 		require(!seen.contains("oormargin") || fullErrors, "Only the full-error schema has an out-of-range margin");
-		triple=fullErrors || "ncrna_positional_triple_v1".equals(schema);
+		require(!compactFull || !gated && modelOffsets==null && !deferReport && useOorHead && oorMargin>=0,
+			"Compact full-error resources require a nonnegative veto margin and no offsets, deferred reporting or gates");
+		triple=!compactFull && (fullErrors || "ncrna_positional_triple_v1".equals(schema));
 		require((triple ? TRIPLE_FEATURE_ORDER : FEATURE_ORDER).equals(featureOrder),
 			"Feature order must match the selected positional training and inference schema");
-		final boolean geometry=triple || "ncrna_positional_v2".equals(schema);
+		final boolean geometry=triple || compactFull || "ncrna_positional_v2".equals(schema);
 		for(final String key:GEOMETRY){
 			require(geometry==seen.contains(key), "Positional v2 declares all four geometry fields; v1 retains its fixed K9 geometry: "+key);
 		}
@@ -165,11 +192,20 @@ public final class PackagedPositionalBoundaryConfig{
 		NcrnaPositionalTables.wordLength(stopInside, stopOutside);
 		if(triple){NcrnaPositionalTables.tripleWordLength(startInside, startOutside, stopInside, stopOutside);}
 		for(final String key:TRIPLE_PAYLOAD){
-			require(seen.contains(key)==(triple && enabled), "Only an enabled triple schema declares each extra table and its training HBM witness: "+key);
+			require(seen.contains(key)==(triple && enabled), "Only an enabled triple schema declares each extra table: "+key);
 		}
-		require(radius>0 && radius<=(Integer.MAX_VALUE-4)/2 && Float.isFinite(margin) && margin>=0,
+		require(seen.contains("traininghbm")==((triple || compactFull) && enabled),
+			"Enabled triple and compact full-error resources require their training HBM witness");
+		require(validRadius(compactFull ? startRadius : radius) && validRadius(compactFull ? stopRadius : radius)
+			&& Float.isFinite(margin) && margin>=0,
 			"Positional radius must fit feature widths and confidence margin must be finite/nonnegative");
-		require(!fullErrors || radius==10, "Full-error v1 binds the reviewed 69-input/22-output radius-ten geometry");
+		require(!fullErrors || compactFull || radius==10, "Full-error v1 binds the reviewed 69-input/22-output radius-ten geometry");
+		if(compactFull){
+			require(startInside==9 && stopInside==9 && startOutside==0 && stopOutside==0
+				&& startInputs==2*startRadius+4 && stopInputs==2*stopRadius+4
+				&& startOutputs==2*startRadius+2 && stopOutputs==2*stopRadius+2,
+				"Compact full-error dimensions must match inside K9 features and a separate veto output per end");
+		}
 		final boolean complete=fiveNet!=null && threeNet!=null && fiveTable!=null && threeTable!=null && trainingLibrary!=null;
 		final boolean absent=fiveNet==null && threeNet==null && fiveTable==null && threeTable==null && trainingLibrary==null;
 		require(enabled ? complete : absent, "Enabled positional configuration requires both nets/tables and the training-library witness; disabled package omits all five");
@@ -183,9 +219,12 @@ public final class PackagedPositionalBoundaryConfig{
 		require(options!=null && family.equals(name), "Positional configuration must bind the selected caller member");
 		selected=options.boundaryOverride==null ? enabled : options.boundaryOverride;
 		if(selected){
+			final int fiveRadius=compactFull ? startRadius : radius;
+			final int threeRadius=compactFull ? stopRadius : radius;
 			require(fiveNet!=null && threeNet!=null && fiveTable!=null && threeTable!=null && trainingLibrary!=null,
 				"Cannot enable a positional package with absent payload bindings");
-			require(radius<=PackagedBoundaryConfig.upperMedianLength(library), "Positional radius exceeds the loaded library's upper-median length");
+			require(Math.max(fiveRadius, threeRadius)<=PackagedBoundaryConfig.upperMedianLength(library),
+				"Positional radius exceeds the loaded library's upper-median length");
 			require(options.resources.boundary==null && options.resources.boundary3==null
 				&& options.resources.boundaryStart==null && options.resources.boundaryStop==null,
 				"Positional configuration cannot also select scalar network/table overrides");
@@ -195,8 +234,8 @@ public final class PackagedPositionalBoundaryConfig{
 				"This positional package requires one finite nonnegative confidence margin at both ends");
 			margin=five;
 			require(!gated || margin==0, "A movement gate replaces margin selection; a nonzero CLI margin cannot be combined with it");
-			require((options.boundaryStartOffsets==null || NcrnaBoundaryScorer.centeredRadius(options.boundaryStartOffsets)==radius)
-				&& (options.boundaryStopOffsets==null || NcrnaBoundaryScorer.centeredRadius(options.boundaryStopOffsets)==radius),
+			require((options.boundaryStartOffsets==null || NcrnaBoundaryScorer.centeredRadius(options.boundaryStartOffsets)==fiveRadius)
+				&& (options.boundaryStopOffsets==null || NcrnaBoundaryScorer.centeredRadius(options.boundaryStopOffsets)==threeRadius),
 				"Explicit offsets cannot reinterpret the positional table/network radius");
 		}
 		// The custom post-trim factory replaces scalar refinement, including when OFF.
@@ -223,6 +262,10 @@ public final class PackagedPositionalBoundaryConfig{
 			require(trained.names[model].equals(NcrnaSupport.recordName(loaded.modelNames[model]))
 				&& Arrays.equals(trained.bases[model], loaded.library[model]),
 				"Positional network training library differs in ordered model ID or sequence at index "+model);
+		}
+		if(compactFull){
+			loadCompactFull(loaded, resolver, member);
+			return;
 		}
 		if(fullErrors){
 			loadFull(loaded, resolver, member);
@@ -253,6 +296,21 @@ public final class PackagedPositionalBoundaryConfig{
 				CellNetParser.load(resolver.configPayload(family, source, "positional_net5", fiveNet).path),
 				CellNetParser.load(resolver.configPayload(family, source, "positional_net3", threeNet).path), margin);
 		}
+	}
+
+	private void loadCompactFull(final NcrnaFamily loaded, final FamilyResourceResolver resolver, final String member){
+		final NcrnaWeightedEndpointTable five=NcrnaWeightedEndpointTable.loadLogScores(
+			resolver.configPayload(family, source, "positional_table5", fiveTable).path, member);
+		final NcrnaWeightedEndpointTable three=NcrnaWeightedEndpointTable.loadLogScores(
+			resolver.configPayload(family, source, "positional_table3", threeTable).path, member);
+		require(five.geometry.radius==startRadius && three.geometry.radius==stopRadius,
+			"Compact weighted tables must match their declared start and stop radii");
+		verifyModels(TrnaConsensusBuilder.loadModels(
+			resolver.configPayload(family, source, "positional_training_hbm", trainingModels).path), loaded);
+		loaded.boundaryRefinerFactory=NcrnaPositionalBoundaryRefiner.Resources.compactFull(loaded, five, three,
+			CellNetParser.load(resolver.configPayload(family, source, "positional_net5", fiveNet).path),
+			CellNetParser.load(resolver.configPayload(family, source, "positional_net3", threeNet).path),
+			margin, oorMarginSet ? oorMargin : margin);
 	}
 
 	/** Signed tables are selected only by the explicit full-error package schema. */
@@ -325,13 +383,14 @@ public final class PackagedPositionalBoundaryConfig{
 	private void require(final boolean condition, final String why){
 		if(!condition){throw new IllegalArgumentException(why+" in "+source);}
 	}
+	private static boolean validRadius(final int value){return value>0 && value<=(Integer.MAX_VALUE-4)/2;}
 
 	private final String source;
 	private String family, fiveNet, threeNet, fiveTable, threeTable, trainingLibrary;
 	private String fiveLeft, fiveRight, threeLeft, threeRight, trainingModels;
 	private String fiveGate, threeGate, gateFeatureOrder;
 	private String modelOffsets;
-	private boolean enabled, selected, configured, triple, fullErrors, gated;
+	private boolean enabled, selected, configured, triple, fullErrors, compactFull, gated;
 	/** Explicit experimental eligibility override; omission preserves the family default. */
 	private Boolean rawEndpoints;
 	/** False preserves every family's ordinary acceptance and reporting geometry. */
@@ -340,6 +399,7 @@ public final class PackagedPositionalBoundaryConfig{
 	private float fiveGateCutoff, threeGateCutoff;
 	private GatePolicy fiveGatePolicy=GatePolicy.THRESHOLD, threeGatePolicy=GatePolicy.THRESHOLD;
 	private int radius;
+	private int startRadius, stopRadius, startInputs, startOutputs, stopInputs, stopOutputs;
 	/** Legacy v1 defaults; v2 must explicitly bind all four semantic counts. */
 	private int startInside=9, startOutside=0, stopInside=9, stopOutside=0;
 	private float margin;
@@ -349,8 +409,10 @@ public final class PackagedPositionalBoundaryConfig{
 	private boolean useOorHead=true;
 	public static final String FEATURE_ORDER="positionalScores,lengthRatio,contigGC,candidateIdentity";
 	public static final String TRIPLE_FEATURE_ORDER="bestScores,leftScores,rightScores,lengthRatio,contigGC,candidateIdentity,hbmCoverageMinus,hbmCoverageAt,hbmCoveragePlus";
-	private static final String[] REQUIRED={"schema", "features", "family", "enabled", "radius", "margin"};
+	private static final String COMPACT_FULL_SCHEMA="ncrna_positional_compact_full_error_v1";
+	private static final String[] REQUIRED={"schema", "features", "family", "enabled", "margin"};
+	private static final String[] COMPACT_GEOMETRY={"startradius", "stopradius", "startinputs", "startoutputs", "stopinputs", "stopoutputs"};
 	private static final String[] GEOMETRY={"startinside", "startoutside", "stopinside", "stopoutside"};
-	private static final String[] TRIPLE_PAYLOAD={"table5left", "table5right", "table3left", "table3right", "traininghbm"};
+	private static final String[] TRIPLE_PAYLOAD={"table5left", "table5right", "table3left", "table3right"};
 	private static final String[] GATE_FIELDS={"gate5", "gate3", "gatecutoff5", "gatecutoff3", "gatefeatures"};
 }

@@ -4,6 +4,21 @@ BBTools prokaryotic package providing comprehensive tools for bacterial and arch
 
 ## ncRNA resource development
 
+CallGenes enables SAM-IV (RF00634) during ordinary ncRNA calling. Use
+samiv=f to disable it. samivroot= selects a complete manifest-backed
+SAM-IV package independently of a generic root for another family.
+The default package uses 47 model pairs, score multiplier 12 and
+trained endpoint networks. Its consensus mapper admits six matching
+bins with a relative fraction of 0.25, cap 32 and patience 4.
+
+Ordinary ncRNA calling enables msiK and ZMP-ZTP.
+Use `msik=f` or `zmpztp=f` to disable the respective packaged caller.
+`slow=t` adds cobalamin, and an explicit family switch takes precedence.
+The typed roots `msikroot=` and `zmpztproot=` select their respective
+manifest-backed packages independently. The installed packages contain
+11 msiK model pairs with sliding endpoint refinement and 196 ZMP-ZTP
+model pairs with positional endpoint refinement.
+
 `dev/buildncrnaddlprofiles.sh family=tmrna in=originals.fa ref=current_consensus.fa assignments=builder.assignments.tsv orderonly=t refit=t expectedinput=N expectedmembers=KEPT expectedmodels=M partitionbins=256 paddingblacklist=none seed=12345 out=profiles.tsv`
 builds registered-family ordering profiles from an authentic current-library
 builder ledger. Complete original FASTA headers join exactly once; only `kept`
@@ -446,8 +461,8 @@ words, a minimum of five shared words, at least 0.1875 of the best model's count
 and at most 361 models. The endpoint network was fitted against the 425-model
 library before this shortlist selection and evaluated with the selected policy.
 
-`callgenes.sh glycine=t` enables the packaged 329-model glycine riboswitch
-family. Its models represent individual aptamers, including separately
+Ordinary `callgenes.sh` runs enable the packaged 329-model glycine
+riboswitch family. Its models represent individual aptamers, including separately
 supported adjacent aptamers; there is no composite tandem model.
 Within the enabled family, the packaged nine-base endpoint network refines the
 reported coordinates. Original alignment bounds govern acceptance, neighboring
@@ -741,9 +756,10 @@ covariance-based acceptance. `cobalaminroot=` selects
 a complete alternate group. Missing or mixed policy resources and incompatible
 explicit endpoint choices fail before workers. Enabled RNA/CDS competition remains
 part of the final caller evaluation.
-Use `slow=t` to enable all prokaryotic ncRNA families, including cobalamin
-and glycine. Explicit family options such as `glycine=f` override it in
-either argument order. `ncrna=f` and single-family selectors still apply.
+Use `slow=t` to add cobalamin to ordinary prokaryotic ncRNA calling.
+Explicit family switches take precedence in
+either argument order. `rnasep=f` disables RNase P, and `srp=f` disables
+both SRP subtypes. `ncrna=f` and single-family selectors still apply.
 Use `euk=t` to select eukaryotic families separately.
 Mapping K, seed and resource selection, identity cutoffs, endpoint models and
 path scoring remain independent; the tRNA `patience=` flag keeps its meaning.

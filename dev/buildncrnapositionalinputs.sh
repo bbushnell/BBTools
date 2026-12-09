@@ -56,6 +56,16 @@ fullerrors=f    With interchange=t, use the COMPLETE signed histogram, including
                  error bands. Invalid spans and clipped/ambiguous words remain
                  counted limitations, never out-of-range training rows. These
                  experimental tables are not legacy caller resources.
+compactfullerrors=f startradius=8 stopradius=24
+                 Select full-error inputs with one fully-inside K9 table per end.
+                 Supply both radii. Split-trained runs require an exclude= file
+                 and three distinct draw seeds including evaluationseed=.
+                 Each end has 2R+4 inputs and 2R+2 outputs, with complete observed
+                 signed draws and a final out-of-range class. Training and monitor
+                 use exact locus LOO. Evaluation uses the full teaching tables.
+                 Writes rR.END.probe0.weighted.tsv.gz with decimal scores and
+                 tables.bytes.tsv before emitting vectors. Use no tripletables,
+                 legacy fullerrors, alternate placements or quantization.
 enrichmentbits=0 With fullerrors=t, enrichmentbits=12 applies unsigned 6+6
                  ratio quantization after exact whole-locus subtraction for
                  training/monitoring. Evaluation/serving use cached decoded
@@ -63,13 +73,13 @@ enrichmentbits=0 With fullerrors=t, enrichmentbits=12 applies unsigned 6+6
                  backgrounds. Writes dense native A48 tables as weighted.tsv.gz,
                  plus tables.bytes.tsv before vector generation. Omission keeps
                  existing score/vector bytes; no evidence pruning is performed.
-refit=f         Explicit all-data product mode, requiring fullerrors=t.
+refit=f         All-data product mode for fullerrors=t or compactfullerrors=t.
                  Omit exclude=, evaluationseed= and fixed evaluation-row/offset options.
                  Uses every complete eligible original locus, including former
                  held-outs. Writes only train and same-locus monitor matrices
-                 with the same LOO 69-input/22-output schema; no evaluation set
-                 or independence claim. Learned residual histograms must also
-                 come from the all-data population.
+                 with locus LOO. Compact matrices retain per-end dimensions.
+                 The 69-input/22-output schema applies to three-probe matrices.
+                 Use residual histograms from the all-data population.
 evaluationrows5=existing.5prime.rows.tsv
 evaluationrows3=existing.3prime.rows.tsv
 modeloffsets=training_supported.offsets.tsv

@@ -1,0 +1,10 @@
+#ncrna_family	1	msik
+role	model	end	path	format	bytes	sha80
+key_bounds	.	.	key_bounds.tsv.gz	tsv	3157	8a0fcb2541baddb530bc
+consensus	.	.	consensus.fa	fasta	908	87ab974d15a01fee84de
+models	.	.	models.hbmc	hbm	5749	a7dcdfbeb7c1313fcea6
+seeds	.	.	seeds.fa	fasta	1807	580d5f8783ad5193c565
+boundary	.	.	boundary.bbnet	bbnet	2470	d3b4ef5616447c58de9f
+boundary_start	.	.	tables/start.tsv.gz	tsv	10113	6d1e00f0cabab2d436de
+boundary_stop	.	.	tables/stop.tsv.gz	tsv	6993	2f6af0d809a02e096867
+boundary_config	.	.	boundary.config	config	275	4f425499c0680ef00a32

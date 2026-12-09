@@ -77,10 +77,22 @@ public final class NcrnaPositionalVectors{
 	public static NcrnaPositionalVectors writeRefit(final NcrnaLearningPopulation population, final String fasta,
 			final NcrnaFamily family, final NcrnaPositionalTables tables, final int samples,
 			final long trainSeed, final long monitorSeed, final int workers, final File directory){
-		if(tables==null || !tables.triple() || tables.fullErrors==null || tables.radii.length!=1 || tables.radii[0]!=10){
-			throw new IllegalArgumentException("All-data positional refit requires the full-error K9 three-table radius-ten schema");
+		if(tables==null || tables.fullErrors==null || tables.radii.length!=1
+				|| !(tables.compactFull() || (tables.triple() && tables.radii[0]==10))){
+			throw new IllegalArgumentException("All-data positional refit requires full-error compact or radius-ten three-probe tables");
 		}
 		return write(population, fasta, family, tables, null, samples, trainSeed, monitorSeed, -1, workers, directory, null, true);
+	}
+
+	/** Compact full-error vectors retain independent geometry for each held-out end. */
+	public static NcrnaPositionalVectors writeCompactFull(final NcrnaLearningPopulation population, final String fasta,
+			final NcrnaFamily family, final NcrnaPositionalTables tables, final int samples,
+			final long trainSeed, final long monitorSeed, final long evaluationSeed, final int workers, final File directory){
+		if(tables==null || !tables.compactFull() || tables.radii.length!=1
+				|| evaluationSeed<0 || evaluationSeed==trainSeed || evaluationSeed==monitorSeed){
+			throw new IllegalArgumentException("Compact full-error vectors require per-end tables and three distinct draw seeds");
+		}
+		return write(population, fasta, family, tables, null, samples, trainSeed, monitorSeed, evaluationSeed, workers, directory, null);
 	}
 
 	private static NcrnaPositionalVectors write(final NcrnaLearningPopulation population, final String fasta,
@@ -144,7 +156,7 @@ public final class NcrnaPositionalVectors{
 		if(!member.equals(tables.member)){throw new IllegalArgumentException("Positional matrices must use the registered member's own tables and population");}
 		samples=samples_;
 		interchange=refit || evaluationSeed>=0;
-		if(fullErrors!=null && !interchange){throw new IllegalArgumentException("Full-error vectors require the explicit 69-input/22-output interchange mode");}
+		if(fullErrors!=null && !interchange){throw new IllegalArgumentException("Full-error vectors require explicit interchange mode");}
 		seeds=interchange && !refit ? new long[]{trainSeed, monitorSeed, evaluationSeed} : new long[]{trainSeed, monitorSeed};
 		if(interchange){validateAssemblies();}
 		if(fullErrors==null){
@@ -182,7 +194,7 @@ public final class NcrnaPositionalVectors{
 			for(int set=0; set<seeds.length; set++){
 				for(int end=0; end<2; end++){
 					final int file=matrixIndex(r, set, end);
-					final String name="r"+tables.radii[r]+'.'+SETS[set]+'.'+ENDS[end];
+					final String name="r"+tables.table(r, end).radius+'.'+SETS[set]+'.'+ENDS[end];
 					paths[file]=new File(directory, name+(interchange ? ".tsv" : ".tsv.gz")).getPath();
 					if(interchange){sidecarPaths[file]=new File(directory, name+".rows.tsv").getPath();}
 				}
@@ -235,7 +247,8 @@ public final class NcrnaPositionalVectors{
 						final int file=matrixIndex(r, set, end);
 						writers[file]=outputs.open(FileFormat.testOutput(paths[file], FileFormat.TEXT, null, true, false, false, true));
 						if(interchange){
-							writers[file].add(new ByteBuilder().append("#dims\t69\t").append(classes(r)).append("\t0\n"), 0);
+							writers[file].add(new ByteBuilder().append("#dims\t").append(inputs(r, end)).tab()
+								.append(classes(r, end)).append("\t0\n"), 0);
 							writers[paths.length+file]=outputs.open(FileFormat.testOutput(sidecarPaths[file], FileFormat.TEXT, null, true, false, false, true));
 							writers[paths.length+file].add(new ByteBuilder("locus_id\tsource\tassembly\tsplit\tmodel_index\tmodel\tsample\traw_start0\traw_stop0\ttrue_start0\ttrue_stop0\n"), 0);
 							continue;
@@ -365,7 +378,7 @@ public final class NcrnaPositionalVectors{
 					for(int end=0; end<2; end++){
 						final int file=matrixIndex(r, set, end);
 						final boolean evaluation=set==2;
-						buffer.clear().append(tables.member).tab().append(tables.radii[r]).tab().append(SETS[set]).tab().append(ENDS[end])
+						buffer.clear().append(tables.member).tab().append(tables.table(r, end).radius).tab().append(SETS[set]).tab().append(ENDS[end])
 							.tab().append(evaluation ? evaluationLoci : records).tab().append(evaluation ? 0 : filtered)
 							.tab().append(evaluation ? evaluationUnavailable : unavailable).tab().append(evaluation ? evaluationNoModel : noModel)
 							.tab().append(evaluation ? evaluationProcessed : processed)
@@ -374,8 +387,10 @@ public final class NcrnaPositionalVectors{
 								: refit ? "ALL_DATA_REFIT_SAME_LOCUS_MONITOR_NOT_INDEPENDENT" : "SAME_ELIGIBLE_LOCI_NOT_INDEPENDENT");
 						if(interchange){
 							buffer.tab().append(clippedWord[file]).tab().append(missingWord[file]-clippedWord[file])
-								.tab().append(paths[file]).tab().append(sidecarPaths[file]).append("\t69\t").append(classes(r)).append("\t0\tRAW_NO_TRANSFORM\t")
-								.append(PackagedPositionalBoundaryConfig.TRIPLE_FEATURE_ORDER).tab()
+								.tab().append(paths[file]).tab().append(sidecarPaths[file]).tab().append(inputs(r, end)).tab()
+								.append(classes(r, end)).append("\t0\tRAW_NO_TRANSFORM\t")
+								.append(tables.compactFull() ? PackagedPositionalBoundaryConfig.FEATURE_ORDER
+									: PackagedPositionalBoundaryConfig.TRIPLE_FEATURE_ORDER).tab()
 								.append(fullErrors==null ? "TRUE_END_MINUS_RAW_END_PLUS_RADIUS" : "TRUE_END_MINUS_RAW_END_PLUS_RADIUS_OR_OUT_OF_RANGE");
 						}
 						if(fullErrors!=null){
@@ -405,6 +420,11 @@ public final class NcrnaPositionalVectors{
 			features=new NcrnaPositionalBoundaryFeatures[owner.tables.radii.length];
 			evaluationFeatures=owner.interchange ? new NcrnaPositionalBoundaryFeatures[features.length] : null;
 			for(int r=0; r<features.length; r++){
+				if(owner.tables.compactFull()){
+					features[r]=new NcrnaPositionalBoundaryFeatures(owner.tables.fiveWeighted[r][0], owner.tables.threeWeighted[r][0], true);
+					evaluationFeatures[r]=new NcrnaPositionalBoundaryFeatures(owner.tables.fiveWeighted[r][0], owner.tables.threeWeighted[r][0], false);
+					continue;
+				}
 				features[r]=owner.fullErrors!=null
 					? new NcrnaPositionalBoundaryFeatures(owner.tables.fiveProbes[r], owner.tables.threeProbes[r],
 						owner.tables.fiveWeighted[r], owner.tables.threeWeighted[r], true)
@@ -523,11 +543,11 @@ public final class NcrnaPositionalVectors{
 		}
 
 		private void emit(final int r, final int model, final boolean evaluation){
-			final int radius=owner.tables.radii[r];
 			final NcrnaPositionalBoundaryFeatures selected=evaluation ? evaluationFeatures[r] : features[r];
-			if(owner.tables.triple() && !evaluation){selected.setLeaveOneOut(context.read.bases, context.start, context.stop);}
+			final boolean compact=owner.tables.compactFull();
+			if((owner.tables.triple() || compact) && !evaluation){selected.setLeaveOneOut(context.read.bases, context.start, context.stop);}
 			for(int set=evaluation ? 2 : 0; set<(evaluation ? 3 : 2); set++){
-				final long seed=Tools.hash64shift(owner.seeds[set]^((long)context.gene<<32)^radius);
+				final long seed=Tools.hash64shift(owner.seeds[set]^((long)context.gene<<32)^owner.tables.radii[r]);
 				random[0].setSeed(seed);
 				random[1].setSeed(seed^0x5DEECE66DL);
 				for(int sample=0; sample<owner.samples; sample++){
@@ -540,6 +560,7 @@ public final class NcrnaPositionalVectors{
 						: selected.fill(context.read.bases, (int)start, (int)stop, owner.family.library[model], context.gc, 0)) : 0;
 					for(int end=0; end<2; end++){
 						final int file=owner.matrixIndex(r, set, end);
+						final int radius=selected.radius(end);
 						final long correction=end==0 ? context.start-start : context.stop-stop;
 						final boolean outsideCorrection=correction<-radius || correction>radius;
 						attempts[file]++;
@@ -563,7 +584,7 @@ public final class NcrnaPositionalVectors{
 								? 2*radius+1 : RrnaEndpointVector.labelIndex(truth, raw, radius);
 							final ByteBuilder buffer=buffers[file];
 							for(final float value:selected.values[end]){buffer.append(value, 18).tab();}
-							for(int site=0; site<owner.classes(r); site++){
+							for(int site=0; site<owner.classes(r, end); site++){
 								if(site>0){buffer.tab();}
 								buffer.append(site==label ? 1 : 0);
 							}
@@ -654,12 +675,17 @@ public final class NcrnaPositionalVectors{
 		 * When both occur, the trial is classified as clipped, never counted twice.
 		 */
 		private boolean clippedWord(final int r, final int end, final int rawEnd){
+			if(owner.tables.compactFull()){return clippedWord(owner.tables.table(r, end), rawEnd);}
 			final RrnaPositionalKmerTable.Table[] probes=end==0 ? owner.tables.fiveProbes[r] : owner.tables.threeProbes[r];
 			for(final RrnaPositionalKmerTable.Table table:probes){
-				final long anchor=(long)rawEnd+table.offset;
-				if(anchor-table.radius<0 || anchor+table.radius+table.k>context.read.length()){return true;}
+				if(clippedWord(table, rawEnd)){return true;}
 			}
 			return false;
+		}
+
+		private boolean clippedWord(final RrnaPositionalKmerTable.Table table, final int rawEnd){
+			final long anchor=(long)rawEnd+table.offset;
+			return anchor-table.radius<0 || anchor+table.radius+table.k>context.read.length();
 		}
 
 		private final Streamer input;
@@ -684,7 +710,8 @@ public final class NcrnaPositionalVectors{
 	public static int index(final int radiusIndex, final int set, final int end){return (radiusIndex<<2)|(set<<1)|end;}
 	/** Instance-specific matrix axis; the legacy static index remains two-set only. */
 	public int matrixIndex(final int radiusIndex, final int set, final int end){return 2*(radiusIndex*seeds.length+set)+end;}
-	private int classes(final int r){return tables.five[r].sites+(fullErrors==null ? 0 : 1);}
+	private int inputs(final int r, final int end){return tables.compactFull() ? tables.table(r, end).inputs : 69;}
+	private int classes(final int r, final int end){return tables.table(r, end).sites+(fullErrors==null ? 0 : 1);}
 	public final String[] paths;
 	/** One row-aligned identity file per plain matrix; null in legacy output mode. */
 	public final String[] sidecarPaths;

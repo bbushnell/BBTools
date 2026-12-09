@@ -1,5 +1,7 @@
 package prok;
 
+import java.io.File;
+
 import java.util.ArrayList;
 import consensus.BaseGraph;
 import fileIO.ByteFile;
@@ -22,6 +24,8 @@ public final class NcrnaFamilyLoader {
 		require(options.consensusDdlBins>0 || !options.consensusDdlQueryFilter && options.consensusDdlTopFraction==0,
 			"Consensus query filtering and relative admission require an explicitly selected consensus mapper");
 		final NcrnaFamilyRegistry.Entry p=NcrnaFamilyRegistry.get(familyId);
+		final NcrnaFamilyRegistry.OptIn selected=NcrnaFamilyRegistry.optIn(p.id);
+		if(selected!=null){validateOptInResources(selected, options, resolver);}
 		final boolean memberIdentity=NcrnaFamilyRegistry.isCobalamin(p.id);
 		final boolean storedDdl=options.seeds && p.boundary!=null && !p.boundary.trna
 			&& !memberIdentity && !options.nativeDdl;
@@ -124,7 +128,7 @@ public final class NcrnaFamilyLoader {
 		final float idPass=setNonnegative(options.idPass, "idPass") ? options.idPass : (member==null ? p.idPass : member.pass);
 		final float idBorderline=setNonnegative(options.idBorderline, "idBorderline") ?
 			options.idBorderline : (member==null ? p.idBorderline : member.borderline);
-		final int seedMinHits=options.seedMinHits<0 ? p.seedMinHits : options.seedMinHits;
+		final int seedMinHits=options.seedMinHits<0 ? (selected==null ? p.seedMinHits : selected.seedSupport) : options.seedMinHits;
 		require(Float.isFinite(idPass) && idPass>=0 && idPass<=1 && Float.isFinite(idBorderline)
 			&& idBorderline>=0 && idBorderline<=1 && seedMinHits>0, "Invalid identity or seed gate for "+p.id);
 		require(!memberIdentity || idBorderline<=idPass,
@@ -182,9 +186,10 @@ public final class NcrnaFamilyLoader {
 			options.boundaryMarginStart, options.boundaryMarginStop);
 		family.outputType=p.outputType;family.seedMinHits=seedMinHits;family.scavengePass2=p.pass2;
 		family.modelPatience=patience;
-		if("fmn".equals(p.id) || "sam1".equals(p.id) || "tpp".equals(p.id) || "glycine".equals(p.id)){
+		if(selected!=null || "fmn".equals(p.id) || "sam1".equals(p.id) || "tpp".equals(p.id) || "glycine".equals(p.id)){
 			family.seedDistinct=seedMinHits>1;//Direct loads preserve riboswitch distinct-key support.
 		}
+		if(selected!=null){family.quantumThresh=selected.quantumThreshold;}
 		family.rankedModelFallback=p.rankedFallback; family.strictIndexCutoff=p.strictIndexCutoff;
 		family.trimAlignmentExtent=p.boundary!=null;
 		family.reuseConsensusAlignment=p.boundary==null;family.voteSlack=p.voteSlack;
@@ -238,6 +243,15 @@ public final class NcrnaFamilyLoader {
 			}
 			family.keyBounds=caps;
 		}
+		if(selected!=null && options.seeds){
+			require(seedK==ConservedRnaSeedIndex.K && family.keyBounds!=null,
+				"Optional paired family requires K17 keys and the complete bound axis: "+p.id);
+			for(final String model:family.modelNames){
+				if(model==null || !model.startsWith(selected.modelPrefix)){
+					throw new IllegalArgumentException("Wrong model prefix for optional paired family "+p.id+": "+model);
+				}
+			}
+		}
 		// The legacy clan owns its required profiles and independent policy. Library-only
 		// readers and independent tRNA/rRNA adapters do not consume generic ranking data.
 		if(storedDdl){
@@ -262,6 +276,61 @@ public final class NcrnaFamilyLoader {
 				+" topN="+cap+" patience="+NcrnaPatience.format(budget)+" nativeIndexK="+family.indexK);
 		}
 		return family;
+	}
+
+	/** Optional packages have one manifest origin and explicit endpoint readiness. */
+	private static void validateOptInResources(final NcrnaFamilyRegistry.OptIn selected,
+			final Options options, final FamilyResourceResolver resolver){
+		final String id=selected.policy.id;
+		boolean trainedPackage=false;
+		if(options.seeds){
+			final boolean explicitRoot=options.resources.root!=null;
+			final FamilyResourceManifest manifest=resolver.exportManifest(id, options.resources.root);
+			manifest.get("consensus", ".", ".");
+			manifest.get("models", ".", ".");
+			manifest.get("seeds", ".", ".");
+			manifest.get("key_bounds", ".", ".");
+			if(!selected.endpointsReady && explicitRoot){
+				trainedPackage=validateExplicitBoundary(id, manifest, resolver);
+			}
+			options.resources.root=new File(manifest.source).getAbsoluteFile().getParent();
+		}
+		if(!selected.endpointsReady && !trainedPackage){
+			require(!options.boundary && !Boolean.TRUE.equals(options.boundaryOverride),
+				"No endpoint resources are registered for "+id);
+			options.boundaryOverride=Boolean.FALSE;
+			options.endpoints=false;
+		}
+	}
+
+	/** An explicitly selected trained directory can bind scalar or positional endpoints. */
+	private static boolean validateExplicitBoundary(final String id, final FamilyResourceManifest manifest,
+			final FamilyResourceResolver resolver){
+		final String[] roles={"boundary", "boundary_start", "boundary_stop"};
+		boolean any=false;
+		for(final String role:roles){any|=manifest.optional("", role, ".", ".")!=null;}
+		final FamilyResourceManifest.Entry positional=manifest.optional("", "positional_config", ".", ".");
+		if(positional!=null){
+			require(!any && manifest.optional("", "boundary_config", ".", ".")==null,
+				"Explicit positional endpoint resources cannot mix with scalar endpoint resources for "+id);
+			resolver.manifestPayload(id, manifest, positional);
+			return true;
+		}
+		if(!any){
+			final FamilyResourceManifest.Entry config=manifest.optional("", "boundary_config", ".", ".");
+			if(config!=null){
+				final String path=resolver.manifestPayload(id, manifest, config).path;
+				NcrnaFamilyExport.requirePortableConfiguration(path, new String[0]);
+			}
+			return false;
+		}
+		final String config=resolver.manifestPayload(id, manifest, manifest.get("boundary_config", ".", ".")).path;
+		final String[] products=new String[roles.length];
+		for(int i=0; i<roles.length; i++){
+			products[i]=resolver.manifestPayload(id, manifest, manifest.get(roles[i], ".", ".")).path;
+		}
+		NcrnaFamilyExport.requirePortableConfiguration(config, products);
+		return true;
 	}
 	/** Bind sibling observations once before workers share these read-only families.
 	 * Standalone families and the independent legacy cobalamin route stay unchanged. */

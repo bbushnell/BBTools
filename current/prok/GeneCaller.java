@@ -62,6 +62,13 @@ public class GeneCaller extends ProkObject {
 		minLen=minLen_;
 		maxOverlapSameStrand=maxOverlapSameStrand_;
 		maxOverlapOppositeStrand=maxOverlapOppositeStrand_;
+		cdsOverlapSameStrand=Orf.maxCdsCdsOverlapSameStrand;
+		cdsOverlapOppositeStrand=Orf.maxCdsCdsOverlapOppositeStrand;
+		cdsOverlapLengthPower=Orf.cdsCdsOverlapLengthPower;
+		cdsOverlapOffset=Orf.cdsCdsOverlapOffset;
+		cdsOverlapPenaltyPower=Orf.cdsCdsOverlapPenaltyPower;
+		customCdsOverlap=cdsOverlapSameStrand>=0 || cdsOverlapOppositeStrand>=0 ||
+			Orf.customOverlapScore(cdsOverlapLengthPower, cdsOverlapOffset, cdsOverlapPenaltyPower);
 		pgm=pgm_;
 
 		minStartScore=minStartScore_;
@@ -372,11 +379,15 @@ public class GeneCaller extends ProkObject {
 		return orf.tailCascadeOppositePenalty==0 ? score : score-orf.tailCascadeOppositePenalty;
 	}
 
-	/** Add conserved-family evidence once after overlap/minor-start terms, then the separate penalty. */
+	/** Scores an overlap with the published parameters when the predecessor is unspecified. */
 	public static float proteinAwareScore(final Orf orf, final int overlap){
 		assert(overlap>=0) : "DP overlap is a nonnegative number of bases";
 		if(overlap==0 || orf.type==ProkObject.RNA){return pathRootScore(orf);}
-		float score=orf.calcOrfScore(overlap);
+		return proteinAwareOverlapScore(orf, orf.calcOrfScore(overlap));
+	}
+
+	/** Add conserved-family evidence once after overlap/minor-start terms, then the separate penalty. */
+	private static float proteinAwareOverlapScore(final Orf orf, float score){
 		if(MINOR_START_MULTIPLIER!=1f && orf.type==CDS){
 			score=minorStartScore(score, orf.startCodon, orf.startTruncated, MINOR_START_MULTIPLIER);
 		}
@@ -1369,6 +1380,7 @@ public class GeneCaller extends ProkObject {
 	 */
 	private void calcPathScore(Orf orf, ArrayList<Orf>[] frameLists, int[] lastPositionScored, int[][] bestIndex){
 		final int myListNum=3*orf.strand+orf.frame;
+		final boolean useCdsControls=customCdsOverlap && orf.type==CDS;
 
 //		System.err.println("* "+orf);
 //		System.err.println("* "+Arrays.toString(lastPositionScored));
@@ -1380,10 +1392,14 @@ public class GeneCaller extends ProkObject {
 				ArrayList<Orf> list=frameLists[listNum];
 				int lastPos=lastPositionScored[listNum];
 				int bestPos=bestIndex[listStrand][listNum];
-				if(listStrand==0){
-					calcPathScorePlus(orf, list, listStrand, lastPos, bestPos, listNum);
+				if(useCdsControls){
+					final int cdsOverlap=(orf.strand==listStrand ? cdsOverlapSameStrand : cdsOverlapOppositeStrand);
+					calcPathScoreWithControls(orf, list, listStrand, lastPos, bestPos, listNum, cdsOverlap,
+						cdsOverlapLengthPower, cdsOverlapOffset, cdsOverlapPenaltyPower);
+				}else if(listStrand==0){
+					calcPathScorePlusDefault(orf, list, listStrand, lastPos, bestPos, listNum);
 				}else{
-					calcPathScoreMinus(orf, list, listStrand, lastPos, bestPos, listNum);
+					calcPathScoreMinusDefault(orf, list, listStrand, lastPos, bestPos, listNum);
 				}
 			}
 		}
@@ -1410,7 +1426,7 @@ public class GeneCaller extends ProkObject {
 	 * @param lastPos
 	 * @param bestPos
 	 */
-	private void calcPathScorePlus(final Orf orf, final ArrayList<Orf> list, final int listStrand,
+	private void calcPathScorePlusDefault(final Orf orf, final ArrayList<Orf> list, final int listStrand,
 			final int lastPos, final int bestPos, final int listNum){
 		assert(listStrand==0);
 		if(lastPos<0){
@@ -1418,6 +1434,7 @@ public class GeneCaller extends ProkObject {
 			if(orf.prevPlus==null){
 				orf.pathScorePlus=pathRootScore(orf);
 				orf.pathLengthPlus=1;
+				if(pathTrace!=null){pathTrace.root(0);}
 			}
 			return;
 		}
@@ -1427,6 +1444,7 @@ public class GeneCaller extends ProkObject {
 		boolean found=false;
 		final boolean sameStrand=(orf.strand==listStrand);
 		final int maxOverlap=(sameStrand ? maxOverlapSameStrand : maxOverlapOppositeStrand);
+		final long endLimit=orf.start+(long)maxOverlap;
 		final int min=Tools.max(0, bestPos-lookbackPlus);
 		int lastVisited=-1;
 		for(int i=lastPos; i>=min || (i>0 && !found); i--){
@@ -1434,7 +1452,7 @@ public class GeneCaller extends ProkObject {
 			Orf prev=list.get(i);
 			assert(prev!=orf) : prev;
 //			System.err.println("Comparing to \t"+prev);
-			if(orf.isValidPrev(prev, maxOverlap)){
+			if(orf.isValidPrevDefault(prev, endLimit)){
 				int overlap=Tools.max(0, prev.stop-orf.start+1);
 				//TODO: Probable bug - seeded rRNA uses r5S/r16S/r23S output types,
 				//not generic RNA, so positive overlap discards NcrnaScavenger's
@@ -1442,7 +1460,7 @@ public class GeneCaller extends ProkObject {
 				//unpopulated start/stop/kmer fields. Native5S trace (2026-10-13,
 				//Thermococcus celer) measured69.70996->4.5397615 at12bp overlap.
 				//Only annotated here: the current assignment is observation-only.
-				float orfScore=proteinAwareScore(orf, overlap);
+				final float orfScore=proteinAwareScore(orf, overlap);
 				
 				final float prevScore=prev.pathScore();
 				final int prevLength=prev.pathLength();
@@ -1488,7 +1506,7 @@ public class GeneCaller extends ProkObject {
 	 * @param lastPos
 	 * @param bestPos
 	 */
-	private void calcPathScoreMinus(final Orf orf, final ArrayList<Orf> list, final int listStrand,
+	private void calcPathScoreMinusDefault(final Orf orf, final ArrayList<Orf> list, final int listStrand,
 			final int lastPos, final int bestPos, final int listNum){
 		assert(listStrand==1);
 		if(lastPos<0){
@@ -1496,6 +1514,7 @@ public class GeneCaller extends ProkObject {
 			if(orf.prevMinus==null){
 				orf.pathScoreMinus=pathRootScore(orf);
 				orf.pathLengthMinus=1;
+				if(pathTrace!=null){pathTrace.root(1);}
 			}
 			return;
 		}
@@ -1505,6 +1524,7 @@ public class GeneCaller extends ProkObject {
 		boolean found=false;
 		final boolean sameStrand=(orf.strand==listStrand);
 		final int maxOverlap=(sameStrand ? maxOverlapSameStrand : maxOverlapOppositeStrand);
+		final long endLimit=orf.start+(long)maxOverlap;
 		final int min=Tools.max(0, bestPos-lookbackMinus);
 		int lastVisited=-1;
 		for(int i=lastPos; i>=min || (i>0 && !found); i--){
@@ -1512,11 +1532,11 @@ public class GeneCaller extends ProkObject {
 			Orf prev=list.get(i);
 			assert(prev!=orf) : prev;
 //			System.err.println("Comparing to \t"+prev);
-			if(orf.isValidPrev(prev, maxOverlap)){
+			if(orf.isValidPrevDefault(prev, endLimit)){
 				int overlap=Tools.max(0, prev.stop-orf.start+1);
 				//TODO: Same seeded-rRNA/CDS overlap-rescoring issue documented in
-				//calcPathScorePlus; the native12bp5S example reaches this branch.
-				float orfScore=proteinAwareScore(orf, overlap);
+				//calcPathScorePlusDefault; the native12bp5S example reaches this branch.
+				final float orfScore=proteinAwareScore(orf, overlap);
 				
 				final float prevScore=prev.pathScore();
 				final int prevLength=prev.pathLength();
@@ -1553,6 +1573,85 @@ public class GeneCaller extends ProkObject {
 		if(pathTrace!=null){pathTrace.window(listNum, lastPos, bestPos, min, lastVisited);}
 	}
 	
+	/** The parameter fixture calls this after configuring a live caller. */
+	private void calcPathScorePlus(final Orf orf, final ArrayList<Orf> list, final int listStrand,
+			final int lastPos, final int bestPos, final int listNum){
+		assert(listStrand==0);
+		calcPathScoreWithCurrentControls(orf, list, listStrand, lastPos, bestPos, listNum);
+	}
+
+	/** The parameter fixture calls this after configuring a live caller. */
+	private void calcPathScoreMinus(final Orf orf, final ArrayList<Orf> list, final int listStrand,
+			final int lastPos, final int bestPos, final int listNum){
+		assert(listStrand==1);
+		calcPathScoreWithCurrentControls(orf, list, listStrand, lastPos, bestPos, listNum);
+	}
+
+	private void calcPathScoreWithCurrentControls(final Orf orf, final ArrayList<Orf> list, final int listStrand,
+			final int lastPos, final int bestPos, final int listNum){
+		final int cdsOverlap=(orf.strand==listStrand ? Orf.maxCdsCdsOverlapSameStrand : Orf.maxCdsCdsOverlapOppositeStrand);
+		calcPathScoreWithControls(orf, list, listStrand, lastPos, bestPos, listNum, cdsOverlap,
+			Orf.cdsCdsOverlapLengthPower, Orf.cdsCdsOverlapOffset, Orf.cdsCdsOverlapPenaltyPower);
+	}
+
+	/** Traverse a CDS predecessor window with the resolved pair-specific controls. */
+	private void calcPathScoreWithControls(final Orf orf, final ArrayList<Orf> list, final int listStrand,
+			final int lastPos, final int bestPos, final int listNum, final int cdsOverlap,
+			final double lengthPower, final int offset, final double penaltyPower){
+		final boolean plus=(listStrand==0);
+		final boolean customScore=Orf.customOverlapScore(lengthPower, offset, penaltyPower);
+		if(lastPos<0 || orf.type!=CDS || (cdsOverlap<0 && !customScore)){
+			if(plus){calcPathScorePlusDefault(orf, list, listStrand, lastPos, bestPos, listNum);}
+			else{calcPathScoreMinusDefault(orf, list, listStrand, lastPos, bestPos, listNum);}
+			return;
+		}
+		if(list.isEmpty()){return;}
+		final boolean sameStrand=(orf.strand==listStrand);
+		final int maxOverlap=(sameStrand ? maxOverlapSameStrand : maxOverlapOppositeStrand);
+		final long endLimit=orf.start+(long)maxOverlap;
+		final long cdsEndLimit=(cdsOverlap<0 ? endLimit : orf.start+(long)cdsOverlap);
+		final int min=Tools.max(0, bestPos-(plus ? lookbackPlus : lookbackMinus));
+		boolean found=false;
+		int lastVisited=-1;
+		for(int i=lastPos; i>=min || (i>0 && !found); i--){
+			lastVisited=i;
+			final Orf prev=list.get(i);
+			assert(prev!=orf) : prev;
+			if(!orf.isValidPrevCds(prev, endLimit, cdsEndLimit)){continue;}
+			final int overlap=Tools.max(0, prev.stop-orf.start+1);
+			final float orfScore=(customScore && overlap>0 && prev.type==CDS ?
+				proteinAwareOverlapScore(orf, orf.calcCdsCdsOverlapScore(overlap, lengthPower, offset, penaltyPower)) :
+				proteinAwareScore(orf, overlap));
+			final float prevScore=prev.pathScore();
+			final int prevLength=prev.pathLength();
+			final int pathLength=(sameStrand ? prevLength+1 : 1);
+			float pathScore=prevScore+orfScore;
+			if(sameStrand){
+				pathScore+=p0+p1*Tools.mid(p5*(p2+pathLength), p6*(p3-pathLength), p4);
+				if(EUK5S_ARRAY_BONUS && euk5sArrayEdge(prev, orf, EUK5S_ARRAY_MAX_GAP)){pathScore+=30f;}
+			}else{
+				pathScore+=q1+Tools.mid(q2*prevLength, q3+q4*prevLength, q5);
+			}
+			if(overlap<1 && prevScore>0){found=true;}
+			final boolean better=pathScore>=orf.pathScore(listStrand);
+			if(pathTrace!=null){
+				pathTrace.edge(listNum, i, overlap, prevScore, prevLength, orfScore, pathScore, pathLength, better);
+			}
+			if(better){
+				if(plus){
+					orf.pathScorePlus=pathScore;
+					orf.prevPlus=prev;
+					orf.pathLengthPlus=pathLength;
+				}else{
+					orf.pathScoreMinus=pathScore;
+					orf.prevMinus=prev;
+					orf.pathLengthMinus=pathLength;
+				}
+			}
+		}
+		if(pathTrace!=null){pathTrace.window(listNum, lastPos, bestPos, min, lastVisited);}
+	}
+
 	/** Eligibility of this proposed immediate DP predecessor edge, not a search
 	 * for nearby RNA across other retained genes. Genomic inclusive coordinates
 	 * apply on both strands; overlapping calls never receive the diagnostic bonus. */
@@ -2412,6 +2511,7 @@ public class GeneCaller extends ProkObject {
 		if(fate!=null){proteinFates.add(fate);}
 		
 		ArrayList<Orf> broken=new ArrayList<Orf>();
+		final int startLimit=breakLimit;
 		int created=0;
 		
 		int codon=0;
@@ -2451,9 +2551,9 @@ public class GeneCaller extends ProkObject {
 				final boolean syntheticEdgeStart=(pos==start+2 && validSyntheticEdgeStart(codon, geneticCode));
 				if(fate!=null && (syntheticEdgeStart || isStartCodon(codon, geneticCode))){
 					if(pos>=max){fate.rejectedLength++;}
-					else if(created>=breakLimit){fate.rejectedLimit++;}
+					else if(created>=startLimit){fate.rejectedLimit++;}
 				}
-				if(pos<max && created<breakLimit && (syntheticEdgeStart || isStartCodon(codon, geneticCode))){
+				if(pos<max && created<startLimit && (syntheticEdgeStart || isStartCodon(codon, geneticCode))){
 //					outstream.println(x);
 					int glen=stop-pos+3;
 					assert(glen>=minLen) : "glen="+glen+", minLen="+minLen+", pos="+pos+", max="+max+", start="+start;
@@ -2467,7 +2567,7 @@ public class GeneCaller extends ProkObject {
 					stCds.lengthSum+=(stop-(pos-2)+1);
 					stCds.lengthCount++;
 					
-					final boolean nativeEligible=created<breakLimit && (startScore>=minStartScore || pos<6);
+					final boolean nativeEligible=created<startLimit && (startScore>=minStartScore || pos<6);
 					if(fate!=null && !nativeEligible){fate.rejectedStartScore++;}
 					if(nativeEligible){
 						Orf orf=new Orf(name, pos-2, stop, strand, longest.frame, bases, false, longest.type,
@@ -2532,7 +2632,12 @@ public class GeneCaller extends ProkObject {
 			stCds.geneInnerScoreCount++;
 		}
 		if(broken.isEmpty()){return broken;}
-		final int retained=broken.size(), sizeCutoff=Tools.max(5, retained/2);
+		final int retained=broken.size();
+		final int sizeCutoff=startRankCutoff(retained);
+		final float orfFraction=relativeOrfScoreFraction;
+		final float orfOffset=relativeOrfScoreOffset;
+		final float startCutoff=relativeStartCutoff(bestStart, relativeStartScoreMargin);
+		final float codingFactor=relativeStartCodingFactor;
 		if(tailCascade!=null){
 			// Snapshot/prune native scores before adding any evidence. The first
 			// sorted candidate wins score ties by the existing positional comparator.
@@ -2554,6 +2659,8 @@ public class GeneCaller extends ProkObject {
 			final float appliedBonus=assignment==null || tailCascadeFormula!=null ? 0 :
 				tailCascadeInformationMode ? assignment.informationBonus(tailCascadeBonus) :
 				assignment.stopBonus(targeted ? targetedTailBonus : tailCascadeBonus,tailCascadeMarginMode);
+			final float nativeOrfCutoff=relativeOrfCutoff(best, orfFraction, orfOffset);
+			final float nativeCodingCutoff=best.kmerScore*codingFactor;
 			for(int i=0; i<retained; i++){
 				final Orf orf=broken.get(i);
 				if(!Float.isFinite(orf.orfScore)){
@@ -2562,7 +2669,7 @@ public class GeneCaller extends ProkObject {
 				}
 				orf.tailCascadeNativeScore=orf.orfScore;
 				if(assignment!=null && assignment.assigned() && !(keepAtLeastOneOrf && i==0) &&
-					softPruned(orf, i, sizeCutoff, best, bestStart)){
+					softPruned(orf, i, sizeCutoff, best, nativeOrfCutoff, startCutoff, nativeCodingCutoff)){
 					tailCascadeStats.nativePruned++;
 				}
 			}
@@ -2584,12 +2691,15 @@ public class GeneCaller extends ProkObject {
 		//Sort to by score descending to eliminate low-scoring copies. 
 		if(broken.size()>1){Collections.sort(broken, PFeature.featureComparatorScore);}
 		if(tailCascade!=null && broken.get(0).orfScore>best.orfScore){best=broken.get(0);}
-		
+
+		final float orfCutoff=relativeOrfCutoff(best, orfFraction, orfOffset);
+		final float codingCutoff=best.kmerScore*codingFactor;
 		int removed=0;
 		for(int i=0; i<retained; i++){
 			Orf orf=broken.get(i);
 			if(tailCascade!=null && orf.tailCascadeAssignment!=null && orf.tailCascadeAssignment.assigned()
-					&& !(keepAtLeastOneOrf && i==0) && softPruned(orf, i, sizeCutoff, best, bestStart)){
+					&& !(keepAtLeastOneOrf && i==0) &&
+					softPruned(orf, i, sizeCutoff, best, orfCutoff, startCutoff, codingCutoff)){
 				tailCascadeStats.afterBonusPruned++;
 				if(orf.tailCascadeProtected){tailCascadeStats.guaranteeRetained++;}
 			}
@@ -2597,14 +2707,12 @@ public class GeneCaller extends ProkObject {
 				//skip
 			}else if(orf.averageKmerScore()<minInnerScore || orf.orfScore<minOrfScore || 
 					orf.orfScore/orf.length()<minAvgScore || 
-					orf.orfScore<0.5f*best.orfScore-10 ||
-					(orf.startScore<bestStart.startScore-0.55f && orf.kmerScore<best.kmerScore*1.1f &&
-					orf!=best)){
+					orf.orfScore<orfCutoff || lowRelativeStartScore(orf, best, startCutoff, codingCutoff)){
 				if(fate!=null){
 					final String reason=orf.averageKmerScore()<minInnerScore ? "middle_score"
 						: orf.orfScore<minOrfScore ? "orf_score"
 						: orf.orfScore/orf.length()<minAvgScore ? "average_score"
-						: orf.orfScore<0.5f*best.orfScore-10 ? "relative_orf_score" : "relative_start_score";
+						: orf.orfScore<orfCutoff ? "relative_orf_score" : "relative_start_score";
 					fate.rejected(orf, reason);
 				}
 				broken.set(i, null);
@@ -2684,13 +2792,42 @@ public class GeneCaller extends ProkObject {
 
 	/** The existing soft filters, evaluated separately from homology protection. */
 	private boolean softPruned(final Orf orf, final int rank, final int sizeCutoff, final Orf best,
-			final Orf bestStart){
-		assert(best!=null && bestStart!=null && rank>=0) :
+			final float orfCutoff, final float startCutoff, final float codingCutoff){
+		assert(best!=null && rank>=0) :
 			"Pruning comparisons require a nonempty native candidate group";
 		return orf.averageKmerScore()<minInnerScore || orf.orfScore<minOrfScore ||
-			orf.orfScore/orf.length()<minAvgScore || orf.orfScore<0.5f*best.orfScore-10 ||
-			(orf.startScore<bestStart.startScore-0.55f && orf.kmerScore<best.kmerScore*1.1f && orf!=best)
-			|| rank>sizeCutoff;
+			orf.orfScore/orf.length()<minAvgScore || orf.orfScore<orfCutoff ||
+			lowRelativeStartScore(orf, best, startCutoff, codingCutoff) || rank>sizeCutoff;
+	}
+
+	private static boolean lowRelativeOrfScore(final Orf orf, final Orf best){
+		return orf.orfScore<relativeOrfCutoff(best, relativeOrfScoreFraction, relativeOrfScoreOffset);
+	}
+
+	private static boolean lowRelativeStartScore(final Orf orf, final Orf best, final Orf bestStart){
+		return lowRelativeStartScore(orf, best, relativeStartCutoff(bestStart, relativeStartScoreMargin),
+			best.kmerScore*relativeStartCodingFactor);
+	}
+
+	private static boolean lowRelativeStartScore(final Orf orf, final Orf best, final float startCutoff,
+			final float codingCutoff){
+		return orf.startScore<startCutoff && orf.kmerScore<codingCutoff && orf!=best;
+	}
+
+	private static float relativeOrfCutoff(final Orf best, final float fraction, final float offset){
+		return fraction>=0 ? fraction*best.orfScore-offset : Float.NEGATIVE_INFINITY;
+	}
+
+	private static float relativeStartCutoff(final Orf bestStart, final float margin){
+		return margin>=0 ? bestStart.startScore-margin : Float.NEGATIVE_INFINITY;
+	}
+
+	private static int startRankCutoff(final int retained){
+		assert(retained>0) : "Candidate ranks exist only for a nonempty stop group";
+		final int divisor=startRankDivisor;
+		final int floor=startRankFloor;
+		if(divisor==2 && floor==5){return Tools.max(5, retained/2);}
+		return divisor==0 ? Integer.MAX_VALUE : Tools.max(floor, retained/divisor);
 	}
 
 	/** Original genomic left coordinate of the biological stop codon in either stored orientation.
@@ -3185,6 +3322,12 @@ public class GeneCaller extends ProkObject {
 	final int minLen;
 	/** Maximum overlap allowed between genes on the same strand */
 	final int maxOverlapSameStrand;
+	private final int cdsOverlapSameStrand;
+	private final int cdsOverlapOppositeStrand;
+	private final double cdsOverlapLengthPower;
+	private final int cdsOverlapOffset;
+	private final double cdsOverlapPenaltyPower;
+	private final boolean customCdsOverlap;
 	/** Maximum overlap allowed between genes on opposite strands */
 	final int maxOverlapOppositeStrand;
 	/** Minimum start codon score threshold */
@@ -3496,6 +3639,14 @@ public class GeneCaller extends ProkObject {
 	public static final int DEFAULT_START_LIMIT=36;
 	/** Maximum number of alternative starts to generate per stop codon. */
 	public static int breakLimit=DEFAULT_START_LIMIT;
+	/** Relative score filters on alternative starts sharing a stop. */
+	static float relativeOrfScoreFraction=0.5f;
+	static float relativeOrfScoreOffset=10f;
+	static float relativeStartScoreMargin=0.55f;
+	static float relativeStartCodingFactor=1.1f;
+	/** Inclusive cutoff on zero-based rank among the alternative starts. */
+	static int startRankFloor=5;
+	static int startRankDivisor=2;
 	/** Immutable experiment policy shared by all refinement/final callers in this JVM.
 	 * Default1.0 bypasses the hook; it changes no genetic-code permissions or model counts. */
 	private static final float MINOR_START_MULTIPLIER=parseMinorStartMultiplier(

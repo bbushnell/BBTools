@@ -1,0 +1,7 @@
+#ncrna_family	1	zmpztp
+role	model	end	path	format	bytes	sha80
+consensus	.	.	consensus.fa.gz	fasta	6160	4f684731be59c4f7aa49
+models	.	.	models.hbmc.gz	hbm	31517	7c15a27550d1e05cc2ac
+seeds	.	.	seeds.fa	fasta	14625	87e772267df576d04051
+key_bounds	.	.	key_bounds.tsv.gz	tsv	10389	f75bce52ad897d54f21d
+positional_config	.	.	positional.config	config	458	faafa568c12d005ca3cb

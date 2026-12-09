@@ -1,0 +1,10 @@
+#ncrna_family	1	samiv
+role	model	end	path	format	bytes	sha80
+key_bounds	.	.	key_bounds.tsv.gz	tsv	17445	48deba60b81327b83b75
+consensus	.	.	consensus.fa	fasta	6781	db4d61453fa630aa7854
+models	.	.	models.hbmc.gz	hbm	13360	6624a69c358da754d73d
+seeds	.	.	seeds.fa.gz	fasta	6657	42a8825f0f9b7c1cef6c
+boundary	.	.	boundary.bbnet	bbnet	2464	4cebd85666062d1cafea
+boundary_start	.	.	tables/start.tsv	tsv	2639	146f3c21f9cc27eefd5f
+boundary_stop	.	.	tables/stop.tsv	tsv	20330	3a5cf2d1044dd211eeb6
+boundary_config	.	.	boundary.config	config	273	d0834997c7a21426a241

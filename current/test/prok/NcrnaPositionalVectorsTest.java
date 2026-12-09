@@ -2,6 +2,7 @@ package test.prok;
 
 import java.io.File;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Locale;
 
@@ -13,8 +14,10 @@ import parse.Parse;
 import parse.Parser;
 import parse.PreParser;
 import prok.NcrnaBoundaryJitter;
+import prok.NcrnaEndpointConfidence;
 import prok.NcrnaSignedEndpointErrors;
 import prok.NcrnaFamily;
+import prok.NcrnaLearningContext;
 import prok.NcrnaLearningPopulation;
 import prok.NcrnaPositionalTables;
 import prok.NcrnaPositionalBoundaryFeatures;
@@ -23,6 +26,8 @@ import prok.NcrnaFixedEndpointTrials;
 import prok.RrnaPositionalKmerTable;
 import prok.NcrnaSupportIO;
 import prok.NcrnaTextIO.Input;
+import prok.NcrnaWeightedEndpointTable;
+import prok.TrnaConsensusBuilder;
 import shared.Shared;
 import structures.ByteBuilder;
 
@@ -272,9 +277,10 @@ public final class NcrnaPositionalVectorsTest{
 	private static void fullErrors(final File root, final NcrnaLearningPopulation population,
 			final String fasta, final NcrnaFamily family){
 		final String histogram=path(root, "full.errors.tsv");
-		NcrnaLearningPopulationTest.write(histogram, "family\tend\tmeasure\toffset_bp\tloci\n"
+		final String errorText="family\tend\tmeasure\toffset_bp\tloci\n"
 			+"RF00174\t5prime\tsigned\t-11\t1\nRF00174\t5prime\tsigned\t0\t1\nRF00174\t5prime\tsigned\t11\t1\n"
-			+"RF00174\t3prime\tsigned\t-11\t1\nRF00174\t3prime\tsigned\t0\t1\nRF00174\t3prime\tsigned\t11\t1\n");
+			+"RF00174\t3prime\tsigned\t-11\t1\nRF00174\t3prime\tsigned\t0\t1\nRF00174\t3prime\tsigned\t11\t1\n";
+		NcrnaLearningPopulationTest.write(histogram, errorText);
 		final NcrnaSignedEndpointErrors errors=NcrnaSignedEndpointErrors.load(histogram, "RF00174");
 		final NcrnaPositionalTables tables=NcrnaPositionalTables.buildFull(population, fasta, "RF00174",
 			new int[]{10}, 7, 2, 8, 1, 1, errors);
@@ -349,6 +355,131 @@ public final class NcrnaPositionalVectorsTest{
 		check(rejected, "The legacy caller loader must not silently accept experimental weighted resources");
 		fixedOuter(root, population, fasta, family, tables, one);
 		invalidFullSpans(root, family);
+		compactFull(root, population, fasta, family, errors, 8);
+		compactFull(root, population, fasta, family, errors, 24);
+		compactCliInputs(root, errorText.replace("RF00174", "sam1"));
+	}
+
+	/** Supply a literal, self-contained ordinary family root to the launcher fixture. */
+	private static void compactCliInputs(final File root, final String errorText){
+		final File cli=new File(root, "compact_cli_inputs");
+		check(cli.mkdir(), "The launcher fixture needs a fresh, self-contained family root");
+		final NcrnaFamily toy=family("sam1", true);
+		final ByteBuilder fasta=new ByteBuilder();
+		for(int model=0; model<toy.library.length; model++){
+			fasta.append('>').append(toy.modelNames[model]).nl().append(toy.library[model]).nl();
+		}
+		NcrnaLearningPopulationTest.write(path(cli, "consensus.fa"), fasta.toString());
+		TrnaConsensusBuilder.writeTextModels(new ArrayList<BaseGraph>(Arrays.asList(toy.models)), path(cli, "models.hbm"));
+		NcrnaLearningPopulationTest.write(path(cli, "seeds.fa"), ">a\nAAAAAAAAAAAAAAAAA\n>g\nGGGGGGGGGGGGGGGGG\n");
+		NcrnaLearningPopulationTest.write(path(cli, "original.fa"),
+			fasta.clear().append(">common\n").append(toy.library[0]).append("\n>rare\n").append(toy.library[1]).nl().toString());
+		NcrnaLearningPopulationTest.write(path(cli, "errors.tsv"), errorText);
+		NcrnaLearningPopulationTest.write(path(cli, "manifest.tsv"),
+			"#ncrna_family\t1\tsam1\nrole\tmodel\tend\tpath\tformat\tbytes\tsha80\n"
+			+"consensus\t.\t.\tconsensus.fa\tfasta\t-\t-\n"
+			+"models\t.\t.\tmodels.hbm\thbm\t-\t-\n"
+			+"seeds\t.\t.\tseeds.fa\tfasta\t-\t-\n");
+	}
+
+	/** Matrix dimensions and coordinates come from the literal toy oracle, not the producer's width fields. */
+	private static void compactFull(final File root, final NcrnaLearningPopulation population,
+			final String fasta, final NcrnaFamily family, final NcrnaSignedEndpointErrors errors, final int stopRadius){
+		final File out=new File(root, "compact_stop_"+stopRadius);
+		check(out.mkdir(), "Each compact geometry needs a fresh fixture root");
+		final int[] radii={8, stopRadius};
+		final NcrnaPositionalTables tables=NcrnaPositionalTables.buildCompactFull(population, fasta, "RF00174", 8, stopRadius, 1, errors);
+		check(tables.fiveWeighted[0].length==1 && tables.threeWeighted[0].length==1,
+			"Compact training must build only the two primary tables");
+		final String five=path(out, "five.tsv.gz"), three=path(out, "three.tsv.gz");
+		tables.fiveWeighted[0][0].writeScores(five);
+		tables.threeWeighted[0][0].writeScores(three);
+		final NcrnaPositionalBoundaryFeatures serving=new NcrnaPositionalBoundaryFeatures(
+			NcrnaWeightedEndpointTable.loadDecimalScores(five, "RF00174"),
+			NcrnaWeightedEndpointTable.loadDecimalScores(three, "RF00174"), false);
+		final NcrnaPositionalVectors vectors=NcrnaPositionalVectors.writeCompactFull(population, fasta, family, tables,
+			5, 74003, 74004, 74005, 1, out);
+		final LineParser1 data=new LineParser1('\t'), metadata=new LineParser1('\t');
+		for(int end=0; end<2; end++){
+			final int radius=radii[end], inputs=2*radius+4, outputs=2*radius+2;
+			final float[] scores=new float[outputs];
+			scores[radius+1]=1;
+			scores[outputs-1]=1;
+			check(NcrnaEndpointConfidence.selectFull(scores, radius, 0)==radius, "An equal out-of-range score must veto movement");
+			scores[outputs-1]=.5f;
+			check(NcrnaEndpointConfidence.selectFull(scores, radius, 0)==radius+1, "A unique reachable winner may move one base");
+			long distant=0, zero=0;
+			for(int set=0; set<3; set++){
+				final int file=vectors.matrixIndex(0, set, end);
+				long rows=0;
+				try(Input numbers=new Input(vectors.paths[file]); Input identities=new Input(vectors.sidecarPaths[file])){
+					final byte[] header=("#dims\t"+inputs+"\t"+outputs+"\t0").getBytes(StandardCharsets.US_ASCII);
+					check(Arrays.equals(numbers.reader.nextLine(), header), "Compact matrix header must match this end's exact geometry");
+					check(identities.reader.nextLine()!=null, "Compact matrices require a separate identity ledger");
+					for(byte[] line; (line=numbers.reader.nextLine())!=null;){
+						final byte[] row=identities.reader.nextLine();
+						check(row!=null, "Every compact matrix row has a source identity");
+						data.set(line);
+						metadata.set(row);
+						final int gene=population.index(metadata.parseString(0));
+						check(gene>=0 && population.excluded[gene]==(set==2) && !population.partial[gene],
+							"An original locus cannot cross the source split");
+						final int start=metadata.parseInt(7), stop=metadata.parseInt(8);
+						final int correction=end==0 ? 20-start : 119-stop;
+						check(metadata.parseInt(9)==20 && metadata.parseInt(10)==119 && data.terms()==inputs+outputs,
+							"Native rows must retain the original endpoints and exact numeric width");
+						check(correction==0 || Math.abs(correction)==11, "Compact draws must preserve the measured signed tail");
+						final int label=Math.abs(correction)>radius ? outputs-1 : radius+correction;
+						for(int target=0; target<outputs; target++){
+							check(data.parseInt(inputs+target)==(target==label ? 1 : 0), "Each retained row needs the correct one-hot output");
+						}
+						if(set==2 || set==0 && rows==0){
+							final NcrnaPositionalBoundaryFeatures expected=set==2 ? serving : rebuildWithout(population, errors, tables, gene);
+							final int model=metadata.parseInt(4);
+							final byte[] bases=contextBases(gene, true);
+							check((expected.fill(bases, start, stop, family.library[model], .5f, 0)&(1<<end))!=0,
+								"The emitted endpoint must have a usable independently bound feature window");
+							for(int feature=0; feature<inputs; feature++){
+								check(Float.floatToIntBits(data.parseFloat(feature))==Float.floatToIntBits(expected.values[end][feature]),
+									"Every native input must round-trip to its exact inference float, including leave-one-out");
+							}
+						}
+						if(correction==0){zero++;}
+						else{distant++;}
+						rows++;
+					}
+					check(identities.reader.nextLine()==null && rows==vectors.rows[file] && rows>0,
+						"Numeric rows, identities and accounting must end together with data in each split");
+				}
+				check(vectors.attempts[file]==vectors.rows[file]+vectors.missingWord[file]+vectors.invalidSpan[file],
+					"Every full-error draw must produce a row or retain its unavailability");
+			}
+			check(zero>0 && distant>0, "Each end needs both centered and distant measured draws");
+		}
+	}
+
+	/** Literal recount of the compact fixture with the supplied teaching locus omitted. */
+	private static NcrnaPositionalBoundaryFeatures rebuildWithout(final NcrnaLearningPopulation population,
+			final NcrnaSignedEndpointErrors errors, final NcrnaPositionalTables tables, final int omitted){
+		final RrnaPositionalKmerTable.Table[] originals={tables.five[0], tables.three[0]};
+		final NcrnaWeightedEndpointTable[] recounted=new NcrnaWeightedEndpointTable[2];
+		for(int end=0; end<2; end++){
+			final RrnaPositionalKmerTable.Table src=originals[end];
+			final RrnaPositionalKmerTable.Table counts=new RrnaPositionalKmerTable.Table(src.model, src.end, src.k, src.offset, src.alpha, src.radius);
+			recounted[end]=new NcrnaWeightedEndpointTable(counts, errors);
+			final int truth=end==0 ? 20 : 119;
+			for(int gene=0; gene<population.ids.length; gene++){
+				final int status=tables.statusByGene[gene];
+				if(gene==omitted || !population.eligible(gene)
+						|| status!=NcrnaLearningContext.AVAILABLE && status!=NcrnaLearningContext.NO_GC){continue;}
+				final byte[] bases=contextBases(gene, true);
+				counts.add(bases, truth);
+				recounted[end].add(bases, truth);
+			}
+			counts.finish();
+			recounted[end].finish();
+		}
+		return new NcrnaPositionalBoundaryFeatures(recounted[0], recounted[1], false);
 	}
 
 	/** Zero offsets reproduce original bytes; nonzero centers preserve original trials and explicit holds. */

@@ -37,6 +37,9 @@ public final class GeneCallerPathTrace{
 		void window(long node, int predecessorList, int lastPosition, int bestPosition, int nominalMinimum, int lastVisited);
 		void scored(long node, float plusScore, float minusScore, int plusLength, int minusLength,
 			long plusPrev, long minusPrev);
+		/** Actual assignment presence, independent of score sentinels, default path
+		 * lengths and null predecessors. Delivered immediately before scored(). */
+		default void statePresence(long id, boolean plusAssigned, boolean minusAssigned){}
 		void end(long bestNode, float bestScore, int selectedNodes);
 	}
 
@@ -98,12 +101,34 @@ public final class GeneCallerPathTrace{
 		require(index>=0 && index<frames[currentList].size() && frames[currentList].get(index)==orf,
 			"The observed current node must be the next actual scored entry in its frame list");
 		plusPrev=minusPrev=-1;
+		plusAssigned=false;
+		minusAssigned=false;
+	}
+	/** Only an actual caller root assignment makes a root state present. */
+	void root(int strand){
+		require(strand==0 || strand==1, "A root assignment identifies its predecessor strand");
+		if(strand==0){
+			plusAssigned=true;
+			plusPrev=-1;
+		}else{
+			minusAssigned=true;
+			minusPrev=-1;
+		}
 	}
 
 	void edge(int list, int index, int overlap, float predecessorScore, int predecessorLength,
 			float overlapScore, float proposedScore, int proposedLength, boolean replaces){
-		final long previous=id(list, index); final int strand=list/3;
-		if(replaces){if(strand==0){plusPrev=previous;}else{minusPrev=previous;}}
+		final long previous=id(list, index);
+		final int strand=list/3;
+		if(replaces){
+			if(strand==0){
+				plusPrev=previous;
+				plusAssigned=true;
+			}else{
+				minusPrev=previous;
+				minusAssigned=true;
+			}
+		}
 		if(!wanted[currentList][currentIndex] && !wanted[list][index]){return;}
 		require(overlap>=0 && Float.isFinite(predecessorScore) && Float.isFinite(overlapScore) &&
 			Float.isFinite(predecessorScore+overlapScore) && Float.isFinite(proposedScore),
@@ -123,6 +148,7 @@ public final class GeneCallerPathTrace{
 			"Recorded predecessor IDs must equal the caller's final predecessor objects for this node");
 		require(Float.isFinite(orf.pathScorePlus) && Float.isFinite(orf.pathScoreMinus),
 			"Observed predecessor-state scores must be finite");
+		observer.statePresence(id(currentList, currentIndex), plusAssigned, minusAssigned);
 		observer.scored(id(currentList, currentIndex), orf.pathScorePlus, orf.pathScoreMinus,
 			orf.pathLengthPlus, orf.pathLengthMinus, plusPrev, minusPrev);
 	}
@@ -146,4 +172,5 @@ public final class GeneCallerPathTrace{
 	private final boolean[] wantedFrame=new boolean[6];
 	private int currentList, currentIndex;
 	private long plusPrev=-1, minusPrev=-1;
+	private boolean plusAssigned, minusAssigned;
 }
