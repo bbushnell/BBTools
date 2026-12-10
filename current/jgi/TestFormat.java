@@ -1,6 +1,8 @@
 package jgi;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 
@@ -9,6 +11,7 @@ import align2.QualityTools;
 import barcode.Barcode;
 import barcode.BarcodeStats;
 import dna.AminoAcid;
+import dna.Data;
 import fileIO.ByteFile;
 import fileIO.ByteStreamWriter;
 import fileIO.FileFormat;
@@ -47,41 +50,63 @@ import var2.BedValidator;
 import var2.VCFValidator;
 
 /**
+ * Detects input file formats and reports optional full-file summaries.
+ * <p>Sequence inputs accumulate read, base, quality, barcode, ZMW, and
+ * configured optional merge, trim, sketch, and histogram statistics. GFF, BED,
+ * and VCF inputs use bounded validators; VAR inputs load record counts and
+ * selected header metadata. Default-enabled sketching can attempt a RefSeq
+ * lookup when a sketch is produced.</p>
+ *
  * @author Brian Bushnell
  * @date Jan 6, 2018
  *
  */
-public class TestFormat {
+public class TestFormat{
 
+	/**
+	 * Launcher entry point; constructs an instance, processes inputs, and closes
+	 * redirected output after processing returns normally.
+	 *
+	 * @param args command line arguments
+	 */
 	public static void main(String[] args){
 		//Start a timer immediately upon code entrance.
 		Timer t=new Timer();
-		
+
 		//Create an instance of this class
 		TestFormat x=new TestFormat(args);
-		
+
 		//Run the object
 		x.process(t);
-		
+
 		//Close the print stream if it was redirected
 		Shared.closeStream(x.outstream);
 	}
-	
+
+	/**
+	 * Applies shared read/I/O/sketch/statistics defaults, parses arguments,
+	 * records input paths, initializes requested sketch helpers, and checks
+	 * selected auxiliary paths, including expected barcode lists, for duplicates.
+	 * Enabled length-histogram output is also checked against existing named inputs.
+	 * Configured-input classification and scans are deferred to {@link #process(Timer)}.
+	 *
+	 * @param args command line arguments
+	 */
 	public TestFormat(String[] args){
-		
+
 		{//Preparse block for help, config files, and outstream
 			PreParser pp=new PreParser(args, null, false);
 			args=pp.args;
 			outstream=pp.outstream;
 		}
-		
+
 		Read.JUNK_MODE=Read.FLAG_JUNK;
 		Read.CHANGE_QUALITY=false;
 		Read.NULLIFY_BROKEN_QUALITY=true;
 		ReadWrite.USE_PIGZ=ReadWrite.USE_UNPIGZ=true;
 		SketchObject.defaultParams.minProb=0;
 		FileFormat.PRINT_WARNING=false;
-		
+
 		Parser parser=new Parser();
 		for(int i=0; i<args.length; i++){
 			String arg=args[i];
@@ -103,21 +128,13 @@ public class TestFormat {
 				in.add(b);
 			}else if(a.equals("sketchsize")){
 				sketchSize=Parse.parseIntKMG(b);
-			}
-			
-			else if(a.equalsIgnoreCase("parseZmw") || a.equals("zmw") || a.equals("zmws")){
+			}else if(a.equalsIgnoreCase("parseZmw") || a.equals("zmw") || a.equals("zmws")){
 				parseZmw=Parse.parseBoolean(b);
-			}
-			
-			else if(a.equals("barcodes") || a.equals("barcodefile") || a.equals("indexes") || a.equals("indices")){
+			}else if(a.equals("barcodes") || a.equals("barcodefile") || a.equals("indexes") || a.equals("indices")){
 				barcodeFile=b;
-			}
-			
-			else if(a.equals("expectedbarcodes") || a.equals("expectedindexes") || a.equals("expectedindices") || a.equals("barcodelist") || a.equals("indexlist")){
+			}else if(a.equals("expectedbarcodes") || a.equals("expectedindexes") || a.equals("expectedindices") || a.equals("barcodelist") || a.equals("indexlist")){
 				expectedCodeFile=b;
-			}
-			
-			else if(a.equals("hist") || a.equals("hists")){
+			}else if(a.equals("hist") || a.equals("hists")){
 				if(!Parse.parseBoolean(b)){
 					qhistFile=ihistFile=khistFile=bhistFile=lhistFile=gchistFile=zmwhistFile=null;
 				}
@@ -127,7 +144,9 @@ public class TestFormat {
 				ihistFile=b;
 			}else if(a.equals("khist") || a.equals("khistfile")){
 				khistFile=b;
-			}else if(a.equals("bhist") || a.equals("bhistFile")){
+			}else if(a.equals("bhist") || a.equals("bhistfile") ||
+					a.equals("basehist") || a.equals("basehistogram")){
+				//Jean: route all aliases through the same local filename and boolean handling.
 				if(b==null || b.equalsIgnoreCase("f") || b.equalsIgnoreCase("false")){
 					bhistFile=null;
 //					forceMakeBhist=false;
@@ -139,8 +158,10 @@ public class TestFormat {
 				}
 			}else if(a.equals("maxbhistlen") || a.equals("bhistlen")){
 				maxBhistLen=Parse.parseIntKMG(b);
-			}else if(a.equals("lhist") || a.equals("lhistfile")){
-				lhistFile=b;
+			}else if(a.equals("lhist") || a.equals("lhistfile") || a.equals("lengthhistogram")){
+				final boolean generic=a.equals("lengthhistogram");
+				lhistFile=(generic && "none".equalsIgnoreCase(b) ? null : b);
+				if(generic && lhistFile!=null){System.err.println("Set length histogram output to "+lhistFile);}
 			}else if(a.equals("zmwhist") || a.equals("zmwhistfile")){
 				zmwhistFile=b;
 			}else if(a.equals("gchist") || a.equals("gchistfile")){
@@ -171,21 +192,19 @@ public class TestFormat {
 				doTrim=Parse.parseBoolean(b);
 			}else if(a.equals("dimer") || a.equals("dimers") || a.equalsIgnoreCase("countdimers")){
 				countDimers=Parse.parseBoolean(b);
-			}
-			
-			else if(parser.parse(arg, a, b)){
+			}else if(parser.parse(arg, a, b)){
 				//do nothing
 			}else{
 				in.add(arg);
 			}
 		}
-		
+
 		{//Process parser fields
 			Parser.processQuality();
 
 //			assert(false) : FASTQ.DETECT_QUALITY+", "+FASTQ.IGNORE_BAD_QUALITY+", "+FASTQ.ASCII_OFFSET;
 //			System.err.println(FASTQ.DETECT_QUALITY+", "+FASTQ.IGNORE_BAD_QUALITY+", "+FASTQ.ASCII_OFFSET);
-			
+
 			maxReads=parser.maxReads;
 			makeSketch=(makeSketch || parser.loglog);
 			SketchObject.targetSketchSize=sketchSize;
@@ -204,20 +223,23 @@ public class TestFormat {
 			tool=null;
 			smm=null;
 		}
-		
+
 		makeBhist=bhistFile!=null;
-		makeLhist=lhistFile!=null;//TODO
+		makeLhist=lhistFile!=null;
 		makeGChist=gchistFile!=null;
 		ReadStats.COLLECT_BASE_STATS=makeBhist;
 		ReadStats.COLLECT_GC_STATS=makeGChist;
 		ReadStats.BASE_HIST_FILE=bhistFile;
 		ReadStats.GC_HIST_FILE=gchistFile;
+		//Lengths are already counted once per read in sll; shared collection is unnecessary.
+		ReadStats.COLLECT_LENGTH_STATS=false;
+		ReadStats.LENGTH_HIST_FILE=null;
 		ReadStats.GC_BINS=4000;
 		ReadStats.GC_BINS_AUTO=true;
-		
+
 		initialQin=FASTQ.ASCII_OFFSET;
 		initialDetectQuality=FASTQ.DETECT_QUALITY;
-		
+
 		if(barcodeFile!=null){
 			if(barcodeFile.indexOf('#')>0){
 //				barcodeFile1=barcodeFile.replace('#', '1');
@@ -225,17 +247,94 @@ public class TestFormat {
 				barcodeFile=barcodeFile.replace('#', 's');
 			}
 		}
-		
-		//TODO: in is not considered here.
-		if(!Tools.testForDuplicateFiles(true, qhistFile, ihistFile, khistFile, bhistFile, lhistFile, gchistFile, zmwhistFile, 
+
+		//TODO: Other auxiliary outputs are not checked against input files.
+		if(!Tools.testForDuplicateFiles(true, qhistFile, ihistFile, khistFile, bhistFile, lhistFile, gchistFile, zmwhistFile,
 				barcodeFile, /*barcodeFile1, barcodeFile2,*/ expectedCodeFile, junkFile)){
 			throw new RuntimeException("\nSome file names were specified multiple times.\n");
 		}
+		if(full && makeLhist){checkLengthHistogramOutput();}
 	}
-	
-	
-	
-	/** Scans inputs, prints summaries, and fails if a reader, writer, or check failed. */
+
+	/**
+	 * Checks the length destination against existing named inputs before processing.
+	 * Protects both raw-writer and process-codec filename spellings.
+	 * @throws IllegalArgumentException if the destination aliases an input file
+	 * @throws RuntimeException if the file-identity comparison reports an I/O error
+	 */
+	private void checkLengthHistogramOutput(){
+		assert(full && makeLhist && lhistFile!=null) :
+			"Constructor validates the enabled path used by printSequenceResults; full="+full+
+			", makeLhist="+makeLhist+", lhistFile="+lhistFile;
+		final String outputName=lhistFile.trim().replace('\\', '/');
+		if(lengthHistogramToStream(outputName)){return;}
+		checkLengthHistogramOutput(outputName);
+		//Raw output replaces pipes; process-backed output can retain the original spelling.
+		if(outputName.indexOf('|')>=0){checkLengthHistogramOutput(outputName.replace('|', '_'));}
+	}
+
+	/** Checks one possible physical output path, including the reader's bare-name fallback. */
+	private void checkLengthHistogramOutput(final String outputName){
+		assert(outputName!=null) : "The enabled length-output guard must supply a physical filename.";
+		final File output=new File(outputName);
+		if(!output.exists()){return;}
+		for(final String fname : in){
+			if(fname==null){continue;}
+			final String inputName=fname.trim().replace('\\', '/');
+			if(inputName.startsWith("jar:")){continue;}
+			File input=new File(inputName);
+			if(!input.exists() && inputName.indexOf('/')<0 &&
+				!inputName.equalsIgnoreCase("stdin") && !inputName.regionMatches(true, 0, "stdin.", 0, 6)){
+				input=new File(Data.ROOT_CURRENT+"/"+inputName);
+			}
+			if(!input.exists()){continue;}
+			try{
+				if(Files.isSameFile(input.toPath(), output.toPath())){
+					throw new IllegalArgumentException("Length histogram output must not overwrite an input file: "+
+						lhistFile+" matches "+fname);
+				}
+			}catch(IOException e){
+				throw new RuntimeException("Could not compare length histogram output and input: "+
+					lhistFile+" and "+fname, e);
+			}
+		}
+	}
+
+	/**
+	 * Waives file checks only for stream sinks whose writer route is known to use raw output.
+	 * Process codecs and BAM backends have different aliases, so ambiguous routes retain protection.
+	 * This conservative check does not probe codec availability or open any stream.
+	 * @param name Trimmed output name after slash normalization
+	 * @return Whether the destination is a proven stream sink
+	 */
+	private static boolean lengthHistogramToStream(final String name){
+		assert(name!=null) : "The enabled length-output guard must supply the writer's destination.";
+		final boolean sink=name.equals("stdout") || name.startsWith("stdout.") ||
+			name.equals("stderr") || name.startsWith("stderr.") || name.equals("/dev/null");
+		if(!sink){return false;}
+		//ByteStreamWriter infers BAM from FileFormat's lowercased extension before choosing a backend.
+		if(ReadWrite.rawExtension(name.toLowerCase()).equals("bam")){return false;}
+		if(name.endsWith(".bz2") || name.endsWith(".xz") || name.endsWith(".dsrc") ||
+			name.endsWith(".fqz") || name.endsWith(".ac") || name.endsWith(".zst")){return false;}
+		//FileFormat derives subprocess permission independently of the writer's requested flag.
+		if(name.endsWith(".gz") || name.endsWith(".gzip") || name.endsWith(".bgz") || name.endsWith(".bgzip")){
+			return false;
+		}
+		return true;
+	}
+
+
+	/**
+	 * Detects every configured path, dispatches full-file work for recognized
+	 * formats when {@code full=t}, prints at most one aggregate sequence or VAR
+	 * report, and throws if its accumulated validation or I/O error state is set.
+	 * <p>GFF, BED, and VCF validators each print bounded per-file validation
+	 * reports. Sequence inputs are streamed into read, base, quality, barcode,
+	 * ZMW, and configured optional merge, trim, sketch and histogram counters,
+	 * while VAR inputs load record counts and selected header metadata.</p>
+	 *
+	 * @param t caller-started timer stopped here for optional timing output
+	 */
 	void process(Timer t){
 		boolean sequence=false, variant=false, vcf=false;
 		long vcfRecords=0;
@@ -268,8 +367,8 @@ public class TestFormat {
 			}
 //			System.err.println(ff);
 		}
-		
-		
+
+
 		//TODO: Probable bug - mixed sequence/VAR inputs suppress the VAR summary
 		//and share last-file metadata; per-file reporting is needed before general mixed-format validation.
 		if(sequence){
@@ -277,7 +376,7 @@ public class TestFormat {
 		}else if(variant){
 			printVariantResults();
 		}
-		
+
 		t.stop();
 		if(printSpeed){
 			outstream.println("Time:                         \t"+t);
@@ -307,7 +406,11 @@ public class TestFormat {
 		if(result.readError){outstream.println("Read/decompression/close failure in "+ff.name());}
 		errorState|=!result.passedCoreChecks();
 	}
-	
+
+	/**
+	 * Prints accumulated VAR record totals and optional header metrics under the
+	 * stored report metadata; this is an aggregate summary, not per-file output.
+	 */
 	void printVariantResults(){
 		println("Format\t\t"+FileFormat.FORMAT_ARRAY[format]);
 		println("Compression\t"+(bgzip ? "bgzip" : FileFormat.COMPRESSION_ARRAY[compression]));
@@ -319,41 +422,55 @@ public class TestFormat {
 		if(totalQualityAvg>0){println("QualityAvg\t\t"+Tools.format("%.2f", totalQualityAvg));}
 		if(readLengthAvg>0){println("ReadLengthAvg\t"+Tools.format("%.2f", readLengthAvg));}
 	}
-	
+
+	/**
+	 * Prints stored metadata and aggregate length statistics, sorting the collected
+	 * lengths, plus quality-offset and negative-quality fields when applicable.
+	 * With {@code full=false}, returns after those basic summaries. Otherwise sets
+	 * {@code ReadStats.overwrite}, writes accumulated ReadStats outputs and the
+	 * configured per-read length histogram, selects
+	 * amino output when {@code acidsNotBasesProcessed*8>basesProcessed}, and emits
+	 * eligible extended and auxiliary summaries.
+	 */
 	void printSequenceResults(){
 
 		println("Format\t\t"+FileFormat.FORMAT_ARRAY[format]);
 		println("Compression\t"+(bgzip ? "bgzip" : FileFormat.COMPRESSION_ARRAY[compression]));
 		println("Interleaved\t"+interleaved);
-		if(sortOrder!=null) {println("SortOrder\t"+sortOrder);}
+		if(sortOrder!=null){println("SortOrder\t"+sortOrder);}
 		println("MaxLen\t\t"+maxLen);
 		println("MinLen\t\t"+(minLen<Integer.MAX_VALUE ? minLen : 0));
-		println("AvgLen\t\t"+Tools.format("%.2f",basesProcessed/Tools.max(1.0, readsProcessed)));
+		println("AvgLen\t\t"+Tools.format("%.2f", basesProcessed/Tools.max(1.0, readsProcessed)));
 		sll.sort();
-		println("StdevLen\t"+Tools.format("%.2f",sll.stdev()));
+		println("StdevLen\t"+Tools.format("%.2f", sll.stdev()));
 		println("ModeLen\t\t"+sll.mode());
-		
+
 		if(format!=FileFormat.FASTA && format!=FileFormat.UNKNOWN){
 			println("QualOffset\t"+offset);
 			long negatives=simd.Vector.sum(qhist, 0, 127);
 			println("NegativeQuals\t"+negatives);
 		}
 		if(differs){}
-		
+
 		if(!full){return;}
-		
+
 		amino=acidsNotBasesProcessed*8>basesProcessed;
 //		System.out.println(acidsProcessed+","+basesProcessed);
 		println("");
-		
+
 		ReadStats.overwrite=true;
 		errorState|=ReadStats.writeAll();
+		if(makeLhist){
+			final ReadStats stats=new ReadStats(false);
+			stats.writeHistogramToFile(lhistFile, "#Length\tCount\n", sll, false);
+			errorState|=stats.errorState;
+		}
 		if(amino){
 			printAminoTop();
 		}else{
 			printNucleotideTop();
 		}
-		
+
 		if(simd.Vector.sum(qhist)>0){
 			printQhist();
 		}
@@ -370,7 +487,8 @@ public class TestFormat {
 			printJunk();
 		}
 	}
-	
+
+	/** Prints first header plus aggregate amino-acid totals, case and symbol classes. */
 	void printAminoTop(){
 		println("Content\t\tAminoAcids");
 		println("FirstHeader\t"+firstHeader);
@@ -385,7 +503,14 @@ public class TestFormat {
 		println("-Gap\t\t"+AXEGO[3]);
 		println("-Invalid\t"+AXEGO[4]);
 	}
-	
+
+	/**
+	 * Prints aggregate nucleotide case, symbol-class, GC, configured dimer,
+	 * sketch/cardinality, barcode, ZMW and merge summaries. Configured sketch
+	 * output can create a kmer-depth histogram, attempt to delete an existing
+	 * non-stdio kmer histogram target when no sketch is produced, write or delete
+	 * a ZMW histogram, and request a RefSeq JSON top hit.
+	 */
 	void printNucleotideTop(){
 
 		long GC=ACGTUNIGO[1]+ACGTUNIGO[2];
@@ -396,7 +521,7 @@ public class TestFormat {
 		long I=ACGTUNIGO[6];
 		long G=ACGTUNIGO[7];
 		long O=ACGTUNIGO[8];
-		
+
 		println("Content\t\tNucleotides");
 		println("Type\t\t"+(U==0 ? "DNA" : T==0 ? "RNA" : "Mixed"));
 		println("FirstHeader\t"+firstHeader);
@@ -422,7 +547,7 @@ public class TestFormat {
 			println("-GCSTDev\t"+Tools.format("%.3f", ReadStats.GCSTDev));
 			println("");
 		}
-		if(countDimers) {
+		if(countDimers){
 			println("Strandedness\t"+Tools.format("%.3f", dimers.strandedness()));
 			println("AAATRatio\t"+Tools.format("%.3f", dimers.AAAT()));
 			println("CCCGRatio\t"+Tools.format("%.3f", dimers.CCCG()));
@@ -447,12 +572,11 @@ public class TestFormat {
 					}
 					errorState|=bsw.poisonAndWait();
 				}else{
-					try {
+					try{
 						if(!FileFormat.isStdio(khistFile) && new File(khistFile).exists()){
 							new File(khistFile).delete();
 						}
-					} catch (Exception e) {
-						// TODO Auto-generated catch block
+					}catch(Exception e){
 						e.printStackTrace();
 					}
 				}
@@ -476,7 +600,7 @@ public class TestFormat {
 						prev=key;
 					}
 					errorState|=bsw.poisonAndWait();
-					
+
 				}else{
 					ReadWrite.delete(zmwhistFile, false);
 				}
@@ -523,8 +647,15 @@ public class TestFormat {
 			}
 		}
 	}
-	
-	/** Prints quality statistics; means exclude nonpositive qualities, while histograms include all occupied quality bins. */
+
+	/**
+	 * Prints aggregate quality statistics; means exclude nonpositive qualities,
+	 * while the score range, optional inline histogram and optional file output
+	 * include every occupied {@code qhist} bin after subtracting {@link #qOffset}.
+	 * Trim percentages are emitted only under {@link #doTrim}; {@link #qhistFile}
+	 * is written only when it is configured and {@code sum(qhist)>0}.  File-write
+	 * failures caught here set this instance's accumulated error state.
+	 */
 	void printQhist(){
 		long qSum=0;
 		double errorSum=0;
@@ -548,7 +679,7 @@ public class TestFormat {
 		println("-qMinCalled\t"+qMinCalled);
 		println("-qMaxCalled\t"+qMaxCalled);
 		println("-qScoreRange\t"+qhistToRangeString(qhist));
-		
+
 		if(doTrim){
 			println("-TrimmedAtQ5\t"+Tools.format("%.2f%%", trimhist[5]*trimMult));
 			println("-TrimmedAtQ10\t"+Tools.format("%.2f%%", trimhist[10]*trimMult));
@@ -566,22 +697,29 @@ public class TestFormat {
 			}
 		}
 		if(qhistFile!=null && simd.Vector.sum(qhist)>0){
-			try {
+			try{
 				StringBuilder sb=new StringBuilder();
 				sb.append("#QErrorRate\t"+Tools.format("%.3f%%\n", 100*errorAvg));
 				sb.append("#QAvgLog\t"+Tools.format("%.2f\n", logAvg));
 				sb.append("#QAvgLinear\t"+Tools.format("%.2f", avg));
 				printToFileOffset(qhist, true, sb.toString(), qhistFile, qOffset);
-			} catch (Throwable e) {
+			}catch(Throwable e){
 				System.err.println("ERROR - Could not write qhist: "+e.toString());
 				errorState=true;
 			}
 		}
 	}
-	
-	static String qhistToRangeString(long[] qhist) {
+
+	/**
+	 * Renders contiguous runs of positive quality-histogram bins as a
+	 * comma-delimited range string, or an empty string when no bin is occupied.
+	 *
+	 * @param qhist non-null quality-bin counts stored with {@link #qOffset}
+	 * @return compact range description for positive bins
+	 */
+	static String qhistToRangeString(long[] qhist){
 		ArrayList<Range> list=qhistToRanges(qhist);
-		if(list.isEmpty()) {return "";}
+		if(list.isEmpty()){return "";}
 		ByteBuilder bb=new ByteBuilder();
 		for(Range r : list){
 			if(!bb.isEmpty()){bb.comma();}
@@ -589,7 +727,15 @@ public class TestFormat {
 		}
 		return bb.toString();
 	}
-	
+
+	/**
+	 * Allocates one {@link Range} for each contiguous positive-bin run, converting
+	 * each occupied array index to a quality value by subtracting the fixed
+	 * offset 128.
+	 *
+	 * @param qhist non-null quality-bin counts stored with {@link #qOffset}
+	 * @return ordered ranges covering all positive bins
+	 */
 	static ArrayList<Range> qhistToRanges(long[] qhist){
 		ArrayList<Range> list=new ArrayList<Range>();
 		Range current=null;
@@ -610,7 +756,14 @@ public class TestFormat {
 		}
 		return list;
 	}
-	
+
+	/**
+	 * Calculates insert and adapter statistics from accumulated merge counters.
+	 * {@link #printIhist} gates only standard-output rows for occupied insert
+	 * bins; a configured {@link #ihistFile} receives mean, mode, adapter-read and
+	 * adapter-base headers plus occupied insert bins.  File-write failures caught
+	 * here set this instance's accumulated error state.
+	 */
 	void printIhist(){
 
 		final long numMerged=simd.Vector.sum(ihist);
@@ -628,29 +781,41 @@ public class TestFormat {
 		}
 
 		if(ihistFile!=null){
-			try {
+			try{
 				StringBuilder sb=new StringBuilder();
 				sb.append("#InsertMean\t"+Tools.format("%.2f\n", insertAvg));
 				sb.append("#InsertMode\t"+insertMode+"\n");
 				sb.append("#AdapterReads\t"+Tools.format("%.2f%%\n", 100*adapterReadFraction));
 				sb.append("#AdapterBases\t"+Tools.format("%.2f%%\n", 100*adapterBaseFraction));
 				printToFile(ihist, true, sb.toString(), ihistFile);
-			} catch (Throwable e) {
+			}catch(Throwable e){
 				System.err.println("ERROR - Could not write ihist: "+e.toString());
 				errorState=true;
 			}
 		}
 	}
-	
+
+	/**
+	 * Writes optional barcode-file output, recalculates aggregate barcode
+	 * statistics, and prints aggregate barcode statistics in both single- and
+	 * paired-barcode modes.  Paired-barcode mode mutates
+	 * {@link BarcodeStats#leftStats} and {@link BarcodeStats#rightStats} before
+	 * adding Barcode1 and Barcode2 summaries; the optional barcode list is printed
+	 * only under {@link #printBarcodes}. After optional file output, the sticky
+	 * shared {@link BarcodeStats#errorState} flag is accumulated into this
+	 * instance's error state without resetting it. This does not provide per-call
+	 * error attribution for concurrent writers.
+	 */
 	void printBarcodes(){
 		final BarcodeStats bs=barcodeStats;
-		
+
 		if(barcodeFile!=null){
 			bs.printToFile(barcodeFile, true);
+			errorState|=BarcodeStats.errorState;//Jean: preserve delegated and earlier shared writer errors.
 		}
-		
+
 		println("");
-		if(barcodesPerRead>1) {
+		if(barcodesPerRead>1){
 			bs.leftStats=bs.makeLeft();
 			bs.rightStats=bs.makeRight();
 			bs.calcStats();
@@ -663,14 +828,22 @@ public class TestFormat {
 			bs.calcStats();
 			println(bs.toStats(""));
 		}
-		
+
 		if(printBarcodes){
 			ArrayList<Barcode> list=bs.toList();
 			println("\nBarcodeList:");
 			for(Barcode bc : list){println(bc);}
 		}
 	}
-	
+
+	/**
+	 * Emits the headers collected for the optional junk list.  Worker threads add
+	 * to that list only when {@link #printJunk} is enabled; the same flag gates
+	 * standard-output listing, while configured {@link #junkFile} output writes
+	 * the collected list independently of that flag.  The path is selected by the
+	 * earlier {@code junk}/{@code junkfile} parser branch.  File-write failures
+	 * caught here set this instance's accumulated error state.
+	 */
 	void printJunk(){
 		if(printJunk){
 			println("\nJunkList:");
@@ -678,34 +851,49 @@ public class TestFormat {
 				println(s);
 			}
 		}
-		
+
 		if(junkFile!=null){
-			try {
+			try{
 				TextStreamWriter tsw=new TextStreamWriter(junkFile, true, false, false);
 				tsw.start();
 				for(String s : invalidHeaders){
 					tsw.println(s);
 				}
 				errorState|=tsw.poisonAndWait();
-			} catch (Throwable e) {
+			}catch(Throwable e){
 				System.err.println("ERROR - Could not write junk file: "+e.toString());
 				errorState=true;
 			}
 		}
 	}
-	
+
+	/** Emits one report line to standard output. */
 	void println(Object o){System.out.println(o);}
-	
+
+	/**
+	 * Classifies one configured non-null input path. The name-based probe avoids
+	 * file reads; the second factory call requests subprocess permission, allows
+	 * file reads, and requests forced content probing subject to FileFormat's
+	 * conditions, using the first call's format hint. When that second request
+	 * returns a descriptor, this method selectively updates this instance's
+	 * format, compression, and format-specific state. FASTQ probing temporarily
+	 * forces {@code FASTQ.ASCII_OFFSET=33} and restores it only after
+	 * {@code testInterleavedAndQuality} returns normally; FASTA records
+	 * interleaving and SAM/BAM records sort order.
+	 *
+	 * @param fname non-null configured input path
+	 * @return metadata returned by the second probe request
+	 */
 	private FileFormat test(String fname){
 		FileFormat ffName=FileFormat.testInput(fname, FileFormat.FASTQ, null, false, false, false);
 		FileFormat ffContent=FileFormat.testInput(fname, ffName.format(), null, true, true, true);
 		FileFormat ff=ffContent;
-		
+
 //		offset=33;
 //		maxLen=0;
 //		minLen=Integer.MAX_VALUE;
 //		interleaved=false;
-		
+
 //		assert(false) : ffName+"\n"+ffContent;
 		if(ff==null){
 			System.out.println("null");
@@ -730,17 +918,29 @@ public class TestFormat {
 				sortOrder=ff.sortOrder();
 			}
 		}
-		
+
 		return ff;
 	}
-	
+
+	/**
+	 * Streams one sequence input through worker threads and accumulates their
+	 * per-input results. When {@link #initialQin} is nonnegative, its stored
+	 * FASTQ offset and detection state are restored before opening the reader.
+	 * The CRIS is started before per-input barcode statistics and any
+	 * expected-code list are initialized; after {@link #spawnThreads(FileFormat,
+	 * ConcurrentReadInputStream)} returns normally, this method calls
+	 * {@link ReadWrite#closeStream(stream.ConcurrentReadStreamInterface)} and accumulates
+	 * the returned error flag.
+	 *
+	 * @param ff non-null sequence format metadata selected by {@link #test(String)}
+	 */
 	void processReads(FileFormat ff){
-		
+
 		if(initialQin>=0){
 			FASTQ.ASCII_OFFSET=initialQin;
 			FASTQ.DETECT_QUALITY=initialDetectQuality;
 		}
-		
+
 		final ConcurrentReadInputStream cris;
 		{
 			cris=ConcurrentReadInputStream.getReadInputStream(maxReads, true, ff, null);
@@ -754,12 +954,23 @@ public class TestFormat {
 			barcodeStats.loadBarcodeList(expectedCodeFile, barcodeDelimiter, false, false);
 		}
 		spawnThreads(ff, cris);
-		
+
 		errorState|=ReadWrite.closeStream(cris);
 		if(verbose){outstream.println("Finished.");}
 	}
-	
-	/** Loads VAR summary metadata through EOF; blank lines are ignored, not treated as EOF. */
+
+	/**
+	 * Loads VAR summary metadata through EOF; blank lines are skipped, not
+	 * treated as EOF. Nonheader records increment only
+	 * {@link #variantsProcessed}. Header lines increment
+	 * {@link #headerLinesProcessed}, assert that a second tab-delimited field is
+	 * present, and selectively replace stored numeric metrics for recognized
+	 * keys; unknown keys with values are ignored after the split-field assertion.
+	 * Complete VAR records are not validated here, accumulated state is not
+	 * globally reset, and the input close result is ORed into this instance's
+	 * accumulated error state only after normal EOF parsing reaches the close
+	 * call.
+	 */
 	void loadVars(FileFormat ff){
 		final ByteFile bf=ByteFile.makeByteFile(ff);
 		final byte delimiter='\t';
@@ -790,10 +1001,16 @@ public class TestFormat {
 		}
 		errorState|=bf.close();
 	}
-	
-	
+
+
 	/*--------------------------------------------------------------*/
-	
+
+	/**
+	 * Builds the ASCII base classifier used for sequence-content bins.
+	 * A/C/G/T/U/N, IUPAC degenerate letters, dash, and other ASCII bytes map
+	 * to the ACGTUNIGO nucleotide buckets; negative bytes are handled by
+	 * {@link TestThread#processRead(Read)} before this table is indexed.
+	 */
 	private static final byte[] makeToNum(){
 		byte[] array=new byte[128];
 		Arrays.fill(array, (byte)8);
@@ -811,7 +1028,11 @@ public class TestFormat {
 		}
 		return array;
 	}
-	
+
+	/**
+	 * Builds the ASCII amino-acid classifier used for amino, no-call, stop,
+	 * gap, and invalid residue bins.
+	 */
 	private static final byte[] makeToAmino(){
 		byte[] array=new byte[128];
 		Arrays.fill(array, (byte)4);
@@ -824,7 +1045,11 @@ public class TestFormat {
 		array['-']=3;
 		return array;
 	}
-	
+
+	/**
+	 * Builds a lookup marking ASCII letters that are amino acids but not
+	 * recognized as nucleotide codes.
+	 */
 	private static final byte[] makeAminoOnly(){
 		byte[] array=new byte[128];
 		Arrays.fill(array, (byte)0);
@@ -833,7 +1058,10 @@ public class TestFormat {
 		}
 		return array;
 	}
-	
+
+	/**
+	 * Builds the ASCII lower/upper/symbol classifier used for case counts.
+	 */
 	private static final byte[] makeToLUS(){
 		byte[] array=new byte[128];
 		for(int i=0; i<128; i++){
@@ -847,34 +1075,42 @@ public class TestFormat {
 		}
 		return array;
 	}
-	
+
+	/** Returns {@code 7} for negative bytes, or the precomputed ASCII base bin. */
 	private static byte toNum(byte b){
 		return b<0 ? 7 : toNum[b];
 	}
-	
+
+	/** Returns the symbol bin for negative bytes, or the precomputed ASCII case bin. */
 	private static byte toLUS(byte b){
 		return b<0 ? 2 : toLUS[b];
 	}
-	
+
 	/*--------------------------------------------------------------*/
-	
-	/** Spawn process threads */
+
+	/**
+	 * Runs one worker inline or starts and joins multiple workers. After those
+	 * calls return, merges each worker's recorded state and sets errorState if
+	 * any worker reports unsuccessful completion. Unchecked worker failures
+	 * retain the separately tracked terminal-propagation and queue-release
+	 * limitations.
+	 */
 	private void spawnThreads(final FileFormat ff, final ConcurrentReadInputStream cris){
-		
+
 		//Do anything necessary prior to processing
-		
+
 		//Determine how many threads may be used
 		int threads=Shared.threads();
 		if(threads>=48){
 			threads=Tools.min(40, threads/2);
 		}
-		
+
 		//Fill a list with ProcessThreads
 		ArrayList<TestThread> alpt=new ArrayList<TestThread>(threads);
 		for(int i=0; i<threads; i++){
 			alpt.add(new TestThread(ff, cris));
 		}
-		
+
 		boolean success=true;
 		if(threads<2){
 			alpt.get(0).run();
@@ -890,17 +1126,17 @@ public class TestFormat {
 
 				//Wait until this thread has terminated
 				while(pt.getState()!=Thread.State.TERMINATED){
-					try {
+					try{
 						//Attempt a join operation
 						pt.join();
-					} catch (InterruptedException e) {
+					}catch(InterruptedException e){
 						//Potentially handle this, if it is expected to occur
 						e.printStackTrace();
 					}
 				}
 			}
 		}
-		
+
 		//Accumulate per-thread statistics
 		for(TestThread pt : alpt){
 			//Accumulate per-thread statistics
@@ -909,7 +1145,7 @@ public class TestFormat {
 			basesProcessed+=pt.basesProcessed_T;
 			mergeAttempts+=pt.mergeAttempts_T;
 			success&=pt.success_T;
-			
+
 			acidsNotBasesProcessed+=pt.acidsNotBasesProcessed_T;
 			junkProcessed+=pt.junkProcessed_T;
 			chastityFail+=pt.chastityFail_T;
@@ -930,7 +1166,7 @@ public class TestFormat {
 			qMaxUncalled=Tools.max(qMaxUncalled, pt.qMaxUncalledT);
 			qMinCalled=Tools.min(qMinCalled, pt.qMinCalledT);
 			qMaxCalled=Tools.max(qMaxCalled, pt.qMaxCalledT);
-			
+
 			add(ACGTUNIGO, pt.ACGTUNIGO_T);
 			add(AXEGO, pt.AXEGO_T);
 			add(lowerUpperSymbol, pt.lowerUpperSymbol_T);
@@ -938,26 +1174,45 @@ public class TestFormat {
 			add(ihist, pt.ihist_T);
 			add(trimhist, pt.trimhist_T);
 			dimers.add(pt.dimersT);
-			
+
 			barcodeStats.merge(pt.barcodeStats_T);
 			aTrack.merge(pt.aTrack_T);
 			invalidHeaders.addAll(pt.invalidHeaders_T);
-			
+
 			if(makeSketch){
 				smm.add(pt.smm_T);
 			}
 		}
-		
+
 		//Track whether any threads failed
 		if(!success){errorState=true;}
 
 		//Do anything necessary after processing
 	}
-	
+
+	/**
+	 * Writes a histogram with no index offset.
+	 *
+	 * @param hist bin counts indexed from zero
+	 * @param nzo when true, write only bins with counts greater than zero
+	 * @param header non-null text emitted before the tabular bins
+	 * @param fname destination file name
+	 */
 	private void printToFile(long[] hist, boolean nzo, String header, String fname){
 		printToFileOffset(hist, nzo, header, fname, 0);
 	}
-	
+
+	/**
+	 * Writes a header followed by histogram rows whose first column is
+	 * {@code i-offset}; only {@link ByteStreamWriter#poisonAndWait()} contributes
+	 * to this instance's accumulated error state here.
+	 *
+	 * @param hist bin counts indexed from zero
+	 * @param nzo when true, skip bins whose counts are not positive
+	 * @param header non-null text emitted before the tabular bins
+	 * @param fname destination file name
+	 * @param offset value subtracted from each emitted bin index
+	 */
 	private void printToFileOffset(long[] hist, boolean nzo, String header, String fname, int offset){
 		ByteStreamWriter bsw=new ByteStreamWriter(fname, true, false, false);
 		bsw.start();
@@ -973,15 +1228,17 @@ public class TestFormat {
 		}
 		errorState|=bsw.poisonAndWait();
 	}
-	
+
+	/** Adds source elements into a destination with at least source.length bins. */
 	private static void add(long[] dest, long[] source){
 		for(int i=0; i<source.length; i++){
 			dest[i]+=source[i];
 		}
 	}
-	
-	private final class TestThread extends Thread {
 
+	private final class TestThread extends Thread{
+
+		/** Captures shared input state and allocates an optional thread-local sketcher. */
 		TestThread(FileFormat ff_, ConcurrentReadInputStream cris_){
 			ff=ff_;
 			cris=cris_;
@@ -991,7 +1248,8 @@ public class TestFormat {
 				smm_T=null;
 			}
 		}
-		
+
+		/** Processes lists from the shared reader and marks success only after return. */
 		@Override
 		public void run(){
 			//TODO: Probable bug - an unchecked worker failure can strand upstream queue users;
@@ -999,23 +1257,27 @@ public class TestFormat {
 			processInThread();
 			success_T=true;
 		}
-		
+
+		/**
+		 * Pulls read lists to normal exhaustion, samples first-list metadata, and
+		 * returns each list reached along that path.
+		 */
 		void processInThread(){
-			
+
 			ListNum<Read> ln=cris.nextList();
 			ArrayList<Read> reads=(ln!=null ? ln.list : null);
-			
+
 			if(reads!=null && !reads.isEmpty()){
 				Read r=reads.get(0);
 				assert((ff==null || ff.samOrBam()) || (r.mate!=null)==cris.paired());
-				if(parseZmw) {
-					try {
+				if(parseZmw){
+					try{
 						int zmw=Parse.parseZmw(r.id);
 						parseZmwT=(zmw>=0 && zmw<=1000000000);
-					} catch (Exception e) {}
+					}catch(Exception e){}
 				}
 				if(r.numericID==0){
-					synchronized(cris) {
+					synchronized(cris){
 						assert(firstHeader==null);
 						firstHeader=r.id;
 					}
@@ -1024,13 +1286,13 @@ public class TestFormat {
 
 			while(ln!=null && reads!=null && reads.size()>0){//ln!=null prevents a compiler potential null access warning
 				if(verbose){outstream.println("Fetched "+reads.size()+" reads.");}
-				
+
 				for(int idx=0; idx<reads.size(); idx++){
 					final Read r1=reads.get(idx);
 					final Read r2=r1.mate;
 					processPair(r1, r2);
 				}
-				
+
 				cris.returnList(ln);
 				if(verbose){outstream.println("Returned a list.");}
 				ln=cris.nextList();
@@ -1040,19 +1302,20 @@ public class TestFormat {
 				cris.returnList(ln.id, ln.list==null || ln.list.isEmpty());
 			}
 		}
-		
+
+		/** Updates per-read counts and optional pair, merge, insert, and adapter counters. */
 		void processPair(Read r1, Read r2){
 			assert(r1!=null);
 			processRead(r1);
 			processRead(r2);
-			
+
 			if(r2!=null){
 				pairsProcessed_T++;
 				String s1=r1==null ? null : r1.id;
 				String s2=r2==null ? null : r2.id;
 				boolean b=FASTQ.testPairNames(s1, s2, true);
 				if(!b){badPairs_T++;}
-				
+
 				if(doMerge && r1.length()>10 && r1.mateLength()>10){
 					mergeAttempts_T++;
 					final int insert=BBMerge.findOverlapLoose(r1, r2, false);
@@ -1077,7 +1340,13 @@ public class TestFormat {
 				}
 			}
 		}
-		
+
+		/**
+		 * Treats a null read as a no-op; otherwise records each read's length
+		 * and enabled or available sketch, trim, base, quality, base-histogram,
+		 * and GC-histogram observations to thread-local state. ZMW and barcode
+		 * observations are limited to pairnum()==0.
+		 */
 		void processRead(Read r){
 			if(r==null){return;}
 			final byte[] bases=r.bases;
@@ -1088,13 +1357,12 @@ public class TestFormat {
 			maxLen_T=Tools.max(len, maxLen_T);
 			minLen_T=Tools.min(len, minLen_T);
 			sllT.add(len);
-			
+
 			if(parseZmwT && r.pairnum()==0){
 				int zmw=-1;
-				try {
+				try{
 					zmw=Parse.parseZmw(r.id);
-				} catch (Exception e) {
-					// TODO Auto-generated catch block
+				}catch(Exception e){
 					e.printStackTrace();
 				}
 				if(zmw>=0){
@@ -1103,30 +1371,30 @@ public class TestFormat {
 					parseZmwT=false;
 				}
 			}
-			
-			if(makeBhist) {
+
+			if(makeBhist){
 				if(maxBhistLen<1 || r.length()<=maxBhistLen){
 					readstatsT.addToBaseHistogram(r);
 				}
 			}
-//			if(makeLhist){readstatsT.addToLengthHistogram(r);}
+			//sllT already records each read's length; the ReadStats helper would count mates twice.
 			if(makeGChist){readstatsT.addToGCHistogram(r);}
-			
+
 			boolean cf=r.failsChastity(false);
 			if(r.junk() || cf){
 				if(r.junk()){junkProcessed_T++;}
 				if(cf){chastityFail_T++;}
 				if(printJunk){invalidHeaders_T.add(r.id);}
 			}
-			
+
 			if(r.pairnum()==0){addBarcode(r);}
-			
+
 			if(bases!=null){
-				
+
 				if(doTrim){
 					testTrim(bases, quals);
 				}
-				
+
 //				if(loglog!=null){loglog.hash(r);}
 				if(smm_T!=null){smm_T.processRead(r);}
 //				if(fast){
@@ -1150,14 +1418,14 @@ public class TestFormat {
 						}
 					}
 //				}
-				if(countDimers) {dimersT.add(bases);}
+				if(countDimers){dimersT.add(bases);}
 			}
 			if(quals!=null){
 				for(int i=0; i<quals.length; i++){
 					byte q=quals[i];
 					byte b=bases[i];
 					qhist_T[q+128]++;
-					
+
 					if(AminoAcid.isFullyDefined(b)){
 						qMinCalledT=Tools.min(q, qMinCalledT);
 						qMaxCalledT=Tools.max(q, qMaxCalledT);
@@ -1168,7 +1436,11 @@ public class TestFormat {
 				}
 			}
 		}
-		
+
+		/**
+		 * Records optimal trimming totals for Q5..Q20 when qualities are present,
+		 * or a Q5 fallback credited to Q10/Q15/Q20/Q25/Q30 otherwise.
+		 */
 		void testTrim(byte[] bases, byte[] quals){
 			if(quals!=null){
 				for(int trimq=5; trimq<=20; trimq++){
@@ -1188,16 +1460,18 @@ public class TestFormat {
 				trimhist_T[30]+=a0+b0;
 			}
 		}
-		
+
+		/** Adds a barcode when present; processRead calls this for pairnum()==0. */
 		void addBarcode(Read r){
 			String code=r.barcode(false);
 			if(code==null){return;}
 			barcodeStats_T.increment(code, 1);
 		}
-		
+
+		/* Thread-local status, reader handles, counters, histograms, and optional helpers. */
 		boolean parseZmwT=false;
 		private boolean success_T=false;
-		
+
 		private final FileFormat ff;
 		private final ConcurrentReadInputStream cris;
 
@@ -1211,7 +1485,7 @@ public class TestFormat {
 		private long badPairs_T=0;
 		private long adapterBases_T=0;
 		private long adapterReads_T=0;
-		
+
 		private int qMinUncalledT=999;
 		private int qMaxUncalledT=-999;
 		private int qMinCalledT=999;
@@ -1226,7 +1500,7 @@ public class TestFormat {
 		private KmerTracker dimersT=new KmerTracker(2, 0);
 		private int minLen_T=Integer.MAX_VALUE;
 		private int maxLen_T=0;
-		
+
 //		private HashMap<String, Barcode> barcodes_T=new HashMap<String, Barcode>();
 		private BarcodeStats barcodeStats_T=barcodeStats.copySpecial();
 		private AdapterTracker aTrack_T=new AdapterTracker();
@@ -1238,16 +1512,18 @@ public class TestFormat {
 
 //		private final BitSet zmwsT=new BitSet(8192);
 		private IntHashMapBinary zmwMapT=new IntHashMapBinary(2048);
-		
+
 		private final BandedAlignerConcrete bandy=(BarcodeStats.calcEdist ? new BandedAlignerConcrete(35) : null);
 	}
-	
-	/*--------------------------------------------------------------*/
-	
-	private ArrayList<String> in=new ArrayList<String>();
-	
+
 	/*--------------------------------------------------------------*/
 
+	/* Configured input paths collected during argument parsing. */
+	private ArrayList<String> in=new ArrayList<String>();
+
+	/*--------------------------------------------------------------*/
+
+	/* Aggregate VAR fields and sequence counters/histograms merged across inputs. */
 	private long variantsProcessed=0;
 	private long headerLinesProcessed=0;
 	private long readsProcessed=0;
@@ -1269,20 +1545,20 @@ public class TestFormat {
 	private long[] trimhist=new long[51];
 	private int minLen=Integer.MAX_VALUE;
 	private int maxLen=0;
-	
+
 	private KmerTracker dimers=new KmerTracker(2, 0);
-	
+
 	private int qMinUncalled=999;
 	private int qMaxUncalled=-999;
 	private int qMinCalled=999;
 	private int qMaxCalled=-999;
-	
+
 	private final int lengthLimit=100000;
 	private SuperLongList sll=new SuperLongList(lengthLimit);
 //	private BitSet zmws=new BitSet(8192);
 	private IntHashMapBinary zmwMap=new IntHashMapBinary(2048);
 	private boolean parseZmw=true;
-	
+
 	private ArrayList<String> invalidHeaders=new ArrayList<String>();
 	private final SketchTool tool;
 	private final SketchMakerMini smm;
@@ -1294,10 +1570,11 @@ public class TestFormat {
 //	private HashMap<String, Barcode> barcodes=new HashMap<String, Barcode>();
 	private int barcodesPerRead;
 	private byte barcodeDelimiter;
+	/** Barcode state recreated by processReads for each sequence input. */
 	private BarcodeStats barcodeStats;
-	
+
 	private AdapterTracker aTrack=new AdapterTracker();
-	
+
 	/*--------------------------------------------------------------*/
 
 	int ploidy=-1;
@@ -1305,9 +1582,10 @@ public class TestFormat {
 	double mapqAvg=-1;
 	double totalQualityAvg=-1;
 	double readLengthAvg=-1;
-	
+
 	/*--------------------------------------------------------------*/
 
+	/* Current sequence/VAR report metadata and optional read-processing controls. */
 	private int format=FileFormat.UNKNOWN;
 	private int compression=FileFormat.UNKNOWN;
 	private boolean bgzip=false;
@@ -1321,18 +1599,19 @@ public class TestFormat {
 	private boolean doTrim=true;
 	private int sketchSize=40000;
 	private boolean countDimers=true;
-	
+
 	/*--------------------------------------------------------------*/
 
+	/* Parser-controlled limits, output toggles, accumulated runtime error, and auxiliary output paths. */
 	private long maxReads=-1;
 	private boolean full=true;
 	/** Zero infers standard BED fields; a positive value declares a BEDn+ prefix. */
 	private int bedFields=0;
 	private boolean fast=true;
-	
+
 	private boolean printSpeed=false;
 	private boolean errorState=false;
-	
+
 	private boolean printBarcodes=false;
 	private boolean printQhist=false;
 	private boolean printIhist=false;
@@ -1342,7 +1621,7 @@ public class TestFormat {
 	private int maxBhistLen=10000;
 	private final boolean makeLhist;
 	private final boolean makeGChist;
-	
+
 	private String qhistFile="qhist.txt";
 	private String ihistFile="ihist.txt";
 	private String khistFile="khist.txt";
@@ -1350,26 +1629,27 @@ public class TestFormat {
 	private String lhistFile="lhist.txt";
 	private String gchistFile="gchist.txt";
 	private String zmwhistFile="zmwhist.txt";
-	
+
 	private String adapterFile="adapters.fa";
 
 	private String firstHeader=null;
-	
+
 	private String barcodeFile="barcode#.txt";
 	private String junkFile="junk.txt";
 	private String expectedCodeFile=null;//List of expected barcodes
-	
+
 	/*--------------------------------------------------------------*/
 
+	/* Static offsets and ASCII lookup tables for base, amino-acid, and case bins. */
 	private final static int qOffset=128;
 	private static final byte[] toNum=makeToNum();
 	private static final byte[] toLUS=makeToLUS();
 	private static final byte[] toAmino=makeToAmino();
 	private static final byte[] aminoOnly=makeAminoOnly();
-	
+
 	/*--------------------------------------------------------------*/
-	
+
 	private java.io.PrintStream outstream=System.err;
 	public static boolean verbose=false;
-	
+
 }

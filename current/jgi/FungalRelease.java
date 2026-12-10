@@ -55,11 +55,27 @@ public class FungalRelease{
 	}
 
 	/**
-	 * Constructor that parses command-line arguments, validates file paths, and
-	 * prepares file format descriptors. Configures processing parameters including
-	 * gap thresholds, length filters, and naming options.
+	 * Parses options, applies tool-specific defaults, and prepares file descriptors with FASTA fallbacks.
+	 * <p>
+	 * Pre-parsing may replace the argument array and redirect {@link #outstream}.
+	 * Before option parsing, FASTQ interleaving checks are disabled, FASTA output is
+	 * wrapped at 60 columns, shared buffers are capped at 4, pigz/unpigz are enabled,
+	 * zip threads are set through the shared setter, and input bases are uppercased by
+	 * default. Parser-owned arguments fill the primary input/output paths, quality
+	 * sidecar paths, extension overrides, overwrite/append flags, and {@code maxReads};
+	 * local arguments fill gap thresholds, scaffold and contig minimum lengths, contig
+	 * output, contig quality output, AGP and legend paths, starting numeric suffixes,
+	 * sorting flags, rename flags, and the {@link Read#containsNonACGTN()} rejection toggle. The constructor
+	 * then requires an input path, sets {@code ByteFile.FORCE_MODE_BF2} when neither
+	 * BF1 nor BF2 has been forced and more than two shared threads are active, validates
+	 * primary scaffold and contig output plus input paths, rejects duplicate names
+	 * detected by validation among primary input, scaffold output, and contig output
+	 * paths, and creates FileFormat records
+	 * with FASTA fallbacks.
 	 * @param args Command-line arguments containing file paths and parameters
-	 * @throws RuntimeException If required input files are missing or inaccessible
+	 * @throws RuntimeException If the primary input is absent, primary scaffold/contig
+	 * output paths are not writable, input paths are not readable, or validation detects
+	 * duplicate names among primary input, scaffold output, and contig output paths
 	 */
 	public FungalRelease(String[] args){
 		{// Preparse block for help, config files, and outstream
@@ -171,11 +187,18 @@ public class FungalRelease{
 	/*--------------------------------------------------------------*/
 
 	/**
-	 * Main processing method that creates input/output streams and processes all data.
-	 * Coordinates the complete workflow: reading scaffolds, optionally creating legend
-	 * files, generating contigs and AGP files, and writing all outputs.
+	 * Starts input and requested scaffold/contig output streams from their configured
+	 * descriptors, then runs the normal processing and reporting path.
+	 * <p>
+	 * Per-run scaffold counters are reset immediately before {@link #processInner};
+	 * {@link #errorState} is not reset here. After {@code processInner} returns normally,
+	 * accumulated ReadStats are written, the input/scaffold/contig streams are closed,
+	 * the caller-supplied timer is stopped, read/base timing is printed, optional metadata
+	 * writing is requested asynchronously with input and retained-scaffold counts, and an
+	 * {@code errorState} set after normal processing is converted to a terminal
+	 * RuntimeException.
 	 * @param t Timer for tracking execution performance
-	 * @throws RuntimeException If processing encounters errors or output is corrupted
+	 * @throws RuntimeException If {@code errorState} is set after normal processing
 	 */
 	void process(Timer t){
 		// Create a read input stream
@@ -230,8 +253,10 @@ public class FungalRelease{
 	 * When scaffold output is active, {@code sortScaffolds} is applied before
 	 * {@code renameScaffolds}; requested legend rows are emitted only inside those scaffold
 	 * renames, and {@code ros.add} queues the final scaffold list.  Contig and AGP
-	 * generation then iterate the same list.  {@link Read#breakAtGaps(boolean, int)}
-	 * records AGP rows before optional contig sorting or renaming, including rows
+	 * generation then iterate the same list. Errors reported by legend and AGP writer
+	 * finalization are accumulated into {@link #errorState}.
+	 * {@link Read#breakAtGaps(boolean, int)} records AGP rows before optional
+	 * contig sorting or renaming, including rows
 	 * for pieces excluded from emitted contig FASTA by {@code minContig}.
 	 * @param cris Input stream for reading scaffold sequences
 	 * @param ros Output stream for processed scaffolds (may be null)
@@ -257,7 +282,7 @@ public class FungalRelease{
 			}
 			ros.add(scaffolds, 0);
 		}
-		if(bswLegend!=null){bswLegend.poisonAndWait();}
+		if(bswLegend!=null){errorState|=bswLegend.poisonAndWait();}
 
 		final boolean makeAgp=(agpFile!=null);
 		ByteStreamWriter bswAgp=(makeAgp ? new ByteStreamWriter(agpFile, overwrite, append, false) : null);
@@ -283,7 +308,7 @@ public class FungalRelease{
 			if(rosc!=null){rosc.add(contigs, 0);}
 		}
 
-		if(bswAgp!=null){bswAgp.poisonAndWait();}
+		if(bswAgp!=null){errorState|=bswAgp.poisonAndWait();}
 	}
 
 	/**
@@ -360,7 +385,8 @@ public class FungalRelease{
 	/**
 	 * Validates one scaffold and extends qualifying uppercase-N runs in place.
 	 * <p>
-	 * When {@code banIupac} is true, any non-ACGTN base is fatal through
+	 * When {@code banIupac} is true, bases reported by
+	 * {@link Read#containsNonACGTN()} are fatal through
 	 * {@link KillSwitch#exceptionKill(Throwable)}.  The remaining path extends
 	 * uppercase-N runs of at least {@code minGapIn} to at least {@code minGapOut},
 	 * including terminal runs, then applies the post-extension {@code minScaf}
@@ -381,68 +407,101 @@ public class FungalRelease{
 	/*----------------            Fields            ----------------*/
 	/*--------------------------------------------------------------*/
 
+	/** Minimum input run of uppercase Ns eligible for gap expansion. */
 	private int minGapIn=1;
+	/** Minimum output length for an expanded uppercase-N gap. */
 	private int minGapOut=10;
+	/** Minimum post-expansion scaffold length to retain. */
 	private int minScaf=1;
+	/** Minimum split contig length requested from Read.breakAtGaps. */
 	private int minContig=1;
+	/** Next numeric suffix for scaffold renaming. */
 	private long scafNum=1;
+	/** Next numeric suffix for contig renaming. */
 	private long contigNum=1;
 
+	/** Sort retained scaffolds by length before optional scaffold renaming. */
 	private boolean sortScaffolds=true;
+	/** Sort generated contigs by length before optional contig renaming. */
 	private boolean sortContigs=false;
+	/** Terminate when {@link Read#containsNonACGTN()} reports a rejected input base. */
 	private boolean banIupac=true;
+	/** Rename retained scaffold ids with the {@code scaffold_} prefix. */
 	private boolean renameScaffolds=true;
+	/** Rename generated contig ids with the {@code contig_} prefix. */
 	private boolean renameContigs=false;
 
 	/*--------------------------------------------------------------*/
 	/*----------------          I/O Fields          ----------------*/
 	/*--------------------------------------------------------------*/
 
+	/** Primary assembly input path; FASTA is only the configured fallback format. */
 	private String in1=null;
 
+	/** Optional input quality sidecar path. */
 	private String qfin1=null;
 
+	/** Primary scaffold output path; FASTA is only the configured fallback format. */
 	private String out1=null;
+	/** Primary contig output path; FASTA is only the configured fallback format. */
 	private String outC=null;
 
+	/** Optional output scaffold quality sidecar path. */
 	private String qfout1=null;
+	/** Optional output contig quality sidecar path. */
 	private String qfoutC=null;
 
+	/** Optional AGP output path populated while splitting scaffolds. */
 	private String agpFile=null;
+	/** Optional scaffold rename legend output path. */
 	private String legendFile=null;
 
+	/** Input extension override forwarded to FileFormat. */
 	private String extin=null;
+	/** Output extension override forwarded to FileFormat. */
 	private String extout=null;
 
 	/*--------------------------------------------------------------*/
 
+	/** Number of input scaffolds processed in the current run. */
 	protected long readsProcessed=0;
+	/** Original bases in input scaffolds processed in the current run. */
 	protected long basesProcessed=0;
 
+	/** Number of retained scaffolds in the current run. */
 	protected long readsOut=0;
+	/** Original bases in retained scaffolds in the current run. */
 	protected long basesOut=0;
 
+	/** Maximum input scaffolds to read, or -1 for unlimited. */
 	private long maxReads=-1;
 
 	/*--------------------------------------------------------------*/
 	/*----------------         Final Fields         ----------------*/
 	/*--------------------------------------------------------------*/
 
+	/** Input descriptor created after argument validation with a FASTA fallback. */
 	private final FileFormat ffin1;
 
+	/** Scaffold output descriptor with a FASTA fallback, or null when disabled. */
 	private final FileFormat ffout1;
+	/** Contig output descriptor with a FASTA fallback, or null when disabled. */
 	private final FileFormat ffoutC;
 
 	/*--------------------------------------------------------------*/
 	/*----------------        Common Fields         ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** Output stream for status and error messages */
+	/** Output stream for status and error messages, possibly redirected by PreParser. */
 	private PrintStream outstream=System.err;
+	/** Print verbose stream lifecycle messages. */
 	public static boolean verbose=false;
-	/** Flag indicating whether processing encountered errors */
+	/** Accumulates worker, input, or output errors across processing. */
 	public boolean errorState=false;
+	/** Allow output files to be overwritten. */
 	private boolean overwrite=false;
+	/** Append to output files instead of replacing them. */
 	private boolean append=false;
+	/** Unused output-ordering placeholder retained from the template. */
 	private final boolean ordered=false;
 }

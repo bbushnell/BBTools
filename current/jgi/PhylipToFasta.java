@@ -27,10 +27,14 @@ import shared.Tools;
  * @author Brian Bushnell
  * @date Oct 3, 2014
  */
-public class PhylipToFasta {
-	
+public class PhylipToFasta{
 
-
+	/**
+	 * Runs conversion and finalizes diagnostics after normal or exceptional processing.
+	 * Shared.closeStream preserves System.out and System.err.
+	 * The constructor handles diagnostic cleanup if it does not return successfully.
+	 * @param args Command-line options and supported positional input/output names
+	 */
 	public static void main(String[] args){
 		Timer t=new Timer();
 		PhylipToFasta x=new PhylipToFasta(args);
@@ -41,7 +45,19 @@ public class PhylipToFasta {
 			Shared.closeStream(x.outstream);
 		}
 	}
-	
+
+	/*--------------------------------------------------------------*/
+	/*----------------        Initialization        ----------------*/
+	/*--------------------------------------------------------------*/
+
+	/**
+	 * Parses options, adopts diagnostics, and prepares input and output descriptors.
+	 * Enables external gzip support and applies shared quality settings. Copies parsed
+	 * input/output names and overwrite/append flags, requires an input name, and performs
+	 * output preflight before descriptor creation. On unsuccessful construction, calls
+	 * Shared.closeStream, preserving System.out and System.err.
+	 * @param args Command-line options and supported positional filenames
+	 */
 	public PhylipToFasta(String[] args){
 		boolean success=false;
 		try{
@@ -108,15 +124,30 @@ public class PhylipToFasta {
 		}
 	}
 
+	/*--------------------------------------------------------------*/
+	/*----------------           Methods            ----------------*/
+	/*--------------------------------------------------------------*/
+
+	/**
+	 * Converts the implemented legacy layout, buffering all records before output.
+	 * Skips one logical header line without validating its counts. Initial names end at
+	 * the first whitespace character; a line beginning with eight spaces starts the
+	 * continuation phase, whose lines are cycled across the accumulated records.
+	 * Only Character.isLetter characters are appended to sequence data. Managed input
+	 * resources are closed before output starts. Writes FASTA when an output descriptor
+	 * is present, waits for its writer, and reports record and retained-letter counts.
+	 * @param t Timer stopped when conversion reaches its final summary
+	 * @throws RuntimeException If input reading or closure fails, or the writer reports an error
+	 */
 	void process(Timer t){
-		
+
 		ArrayList<StringBuilder> data=new ArrayList<StringBuilder>();
 		long bases=0;
-		
+
 		//JGI-160: close owned input and decoder resources without closing borrowed System.in.
 		try(final InputStream input=ReadWrite.getManagedInputStream(ffin1.name(), true, ffin1.allowSubprocess());
 			final BufferedReader reader=new BufferedReader(new InputStreamReader(input), 32768)){
-			String s=nextLogicalLine(reader); //first line is some numbers
+			String s=nextLogicalLine(reader);//first line is some numbers
 
 			//TODO: Probable bug JGI-161 - standard ten-character names and unindented
 			//continuation blocks are not handled; count validation and gap/symbol policy remain open.
@@ -159,7 +190,7 @@ public class PhylipToFasta {
 			throw new RuntimeException("Error reading or closing "+ffin1.name(), e);
 		}
 		final long reads=data.size();
-		
+
 		if(ffout1!=null){
 			TextStreamWriter tsw=new TextStreamWriter(ffout1);
 			tsw.start();
@@ -171,16 +202,27 @@ public class PhylipToFasta {
 			tsw.poisonAndWait();
 			errorState|=tsw.errorState;
 		}
-		
+
 		t.stop();
 		outstream.println(Tools.timeReadsBasesProcessed(t, reads, bases, 8));
-		
+
 		if(errorState){
 			throw new RuntimeException(getClass().getName()+" terminated in an error state; the output may be corrupt.");
 		}
 	}
-	
-	/** Returns the next line using TextFile's blank-line policy, without trimming its contents. */
+
+	/*--------------------------------------------------------------*/
+	/*----------------        Static Methods        ----------------*/
+	/*--------------------------------------------------------------*/
+
+	/**
+	 * Returns the next retained line without trimming its contents.
+	 * Skips empty lines and lines with Character.isWhitespace endpoints whose
+	 * String.trim result is empty, preserving the existing blank-line predicate.
+	 * @param reader Reader to advance; this method does not close it
+	 * @return Untrimmed retained line, or null at end of input
+	 * @throws IOException If reading a line fails
+	 */
 	private static String nextLogicalLine(final BufferedReader reader) throws IOException{
 		String line;
 		while((line=reader.readLine())!=null){
@@ -191,24 +233,31 @@ public class PhylipToFasta {
 		}
 		return null;
 	}
-	
+
 	/*--------------------------------------------------------------*/
-	
+	/*----------------            Fields            ----------------*/
+	/*--------------------------------------------------------------*/
+
+	/** Input path retained from parsed options. */
 	private String in1=null;
 
+	/** Nullable output path used for preflight and descriptor creation. */
 	private String out1=null;
-	
-	/*--------------------------------------------------------------*/
-	
+
+	/** Input descriptor used to open the managed input stream. */
 	private final FileFormat ffin1;
+	/** Output descriptor; a null value suppresses writing. */
 	private final FileFormat ffout1;
-	
-	/*--------------------------------------------------------------*/
-	
+
+	/** Diagnostics passed to Shared.closeStream after processing or unsuccessful construction. */
 	private PrintStream outstream=System.err;
+	/** Shared verbose flag; parsing verbose also updates ReadWrite.verbose. */
 	public static boolean verbose=false;
+	/** Accumulated writer error flag, checked before process returns successfully. */
 	public boolean errorState=false;
+	/** Whether output preflight and descriptor creation allow replacement. */
 	private boolean overwrite=true;
+	/** Whether output preflight and the descriptor request appending. */
 	private boolean append=false;
-	
+
 }

@@ -333,7 +333,7 @@ public class RefRenamer{
 				processGffLine(line, bb.clear(), lp);
 				if(bsw!=null){bsw.print(bb);}
 			}
-		}else {throw new RuntimeException("Unsupported file type: "+in1);}
+		}else{throw new RuntimeException("Unsupported file type: "+in1);}
 	}
 
 	/**

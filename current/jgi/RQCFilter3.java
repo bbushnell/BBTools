@@ -2,6 +2,9 @@ package jgi;
 
 import java.io.File;
 import java.io.PrintStream;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
@@ -47,9 +50,9 @@ import tax.TaxTree;
 import tracker.ReadStats;
 
 /**
- * Wrapper for several other programs to implement Rolling QC's filter stage.
- * Calls SendSketch, Clumpify, KmerCountExact, BBNorm, BBDukS, BBMap, BBMerge, and SplitNexteraLMP.
- * Trims adapters, removes contaminants, and does quality-trimming.
+ * Runs the Rolling QC read-filtering pipeline, including adapter and quality trimming
+ * and contaminant removal. Optional stages include duplicate removal, quality recalibration,
+ * insert-size estimation, and k-mer frequency histogram generation.
  * @author Brian Bushnell
  * @date Nov 26, 2013
  *
@@ -72,15 +75,17 @@ public class RQCFilter3 {
 		//Create a filter instance
 		RQCFilter3 x=new RQCFilter3(args);
 		
-		//Execute filtering.
-		x.process();
-		
-		//Report time
-		t.stop();
-		outstream.println("\nOverall Time: \t"+t);
-		
-		//Close the print stream if it was redirected
-		Shared.closeStream(outstream);
+		try{
+			//Execute filtering.
+			x.process();
+			
+			//Report time
+			t.stop();
+			x.outstream.println("\nOverall Time: \t"+t);
+		}finally{
+			//Close the print stream if it was redirected
+			Shared.closeStream(x.outstream);
+		}
 	}
 	
 	/**
@@ -95,10 +100,11 @@ public class RQCFilter3 {
 			outstream=pp.outstream;
 		}
 		
-		//Parses some shared arguments
+		try{
+			//Parses some shared arguments
 		Parser parser=new Parser();
 		
-		//Symbols to insert in output filename to denote operations performed; may be overriden from command line
+		//Generated-filename symbol suffix; may be overridden from the command line.
 		String symbols_=null;
 		
 		boolean doNextera_=false;
@@ -116,12 +122,17 @@ public class RQCFilter3 {
 		//Parse argument list
 		for(int i=0; i<args.length; i++){
 			String arg=args[i];
-			String[] split=arg.split("="); //Expect key=value pairs
-			String a=split[0].toLowerCase(); //All keys are converted to lower case
-			String b=split.length>1 ? split[1] : null;
+			int equals=arg.indexOf('='); //Expect key=value pairs
+			String a=(equals<0 ? arg : arg.substring(0, equals)).toLowerCase(); //All keys are converted to lower case
+			String b=(equals<0 || equals==arg.length()-1) ? null : arg.substring(equals+1);
 			
 			if(Parser.parseCommonStatic(arg, a, b)){
-				if(a.equalsIgnoreCase("taxpath")) {
+				if(a.equals("entropyk") || a.equals("ek")){
+					entropyk=Integer.parseInt(b);
+				}else if(a.equals("entropywindow") || a.equals("ew")){
+					entropywindow=Integer.parseInt(b);
+				}
+				else if(a.equalsIgnoreCase("taxpath")) {
 					if(b==null) {
 						taxTreeFile=null;
 					}else {
@@ -322,7 +333,7 @@ public class RQCFilter3 {
 			}else if(a.equals("mink")){
 				mink=Integer.parseInt(b);
 			}else if(a.equals("k")){
-				assert(false) : "To specify kmer length, use filterk, trimk, mapk, or normalizek instead of just 'k'";
+				assert(false) : "To specify kmer length, use filterk, trimk, or mapk instead of just 'k'";
 				filter_k=Integer.parseInt(b);
 			}else if(a.equals("filterk")){
 				filter_k=Integer.parseInt(b);
@@ -363,9 +374,8 @@ public class RQCFilter3 {
 			}else if(a.equals("trimq")){
 				trimq=Byte.parseByte(b);
 			}else if(a.equals("qtrim")){
-				if(b==null){qtrim="r";}
+				if(b==null || b.equalsIgnoreCase("right") || b.equalsIgnoreCase("r")){qtrim="r";qtrimFlag=true;}
 				else if(b.equalsIgnoreCase("left") || b.equalsIgnoreCase("l")){qtrim="l";qtrimFlag=true;}
-				else if(b.equalsIgnoreCase("right") || b.equalsIgnoreCase("r")){qtrim="r";qtrimFlag=true;}
 				else if(b.equalsIgnoreCase("both") || b.equalsIgnoreCase("rl") || b.equalsIgnoreCase("lr")){qtrim="lr";qtrimFlag=true;}
 				else if(Tools.isDigit(b.charAt(0))){
 					trimq=Byte.parseByte(b);
@@ -383,6 +393,8 @@ public class RQCFilter3 {
 				}else{
 					TrimRead.optimalMode=Parse.parseBoolean(b);
 				}
+				optimalTrimArgList.add(arg);
+				primaryArgList.add(arg);
 			}else if(a.equals("maxns")){
 				maxNs=Integer.parseInt(b);
 			}else if(a.equals("usetmpdir")){
@@ -399,7 +411,7 @@ public class RQCFilter3 {
 			}else if(a.equals("dogpath")){
 				dogPath=b;
 			}else if(a.equals("mousepath")){
-				dogPath=b;
+				mousePath=b;
 			}else if(a.equalsIgnoreCase("mouseCatDogHumanPath")){
 				mouseCatDogHumanPath=b;
 			}else if(a.equals("mapref") || a.equals("maprefs")){
@@ -541,7 +553,7 @@ public class RQCFilter3 {
 				skipFilter=Parse.parseBoolean(b);
 			}
 			
-			//These no longer do anything
+			//Legacy dna and rna flags select the d and r symbols in generated filenames.
 			else if(a.equals("dna")){
 				dnaArtifactFlag=Parse.parseBoolean(b);
 			}else if(a.equals("rna")){
@@ -564,6 +576,9 @@ public class RQCFilter3 {
 		}
 		
 		if("auto".equalsIgnoreCase(taxTreeFile)){taxTreeFile=TaxTree.defaultTreeFile();}
+		if(loadGiTable && (giTable==null || "auto".equalsIgnoreCase(giTable))){
+			giTable=TaxTree.defaultTableFile();
+		}
 		
 		//Maintain clumpified order in later stages
 		if(doClump){ordered=true;}
@@ -609,6 +624,7 @@ public class RQCFilter3 {
 			synthOutFile2=appendOutDir(synthOutFile2);
 			microbeOutFile=appendOutDir(microbeOutFile);
 			microbeStatsFile=appendOutDir(microbeStatsFile);
+			microbeStats2File=appendOutDir(microbeStats2File);
 			microbesUsed=appendOutDir(microbesUsed);
 			chloroStatsFile=appendOutDir(chloroStatsFile);
 			sipStatsFile=appendOutDir(sipStatsFile);
@@ -696,8 +712,7 @@ public class RQCFilter3 {
 		if(!doMerge_){ihistName=null;}
 		doMerge=(ihistName!=null);
 		
-		//Set final field 'symbols'
-		//This is for those magic letters in the filename
+		//Set the generated-filename symbol suffix.
 		symbols=(symbols_==null ? abbreviation() : symbols_);
 		
 		assert(in1!=null) : "No input file specified.";
@@ -749,8 +764,12 @@ public class RQCFilter3 {
 			mappingPrefix=null;
 		}
 		
-		if(reproduceName!=null){
-			writeReproduceHeader(reproduceName, args, overwrite);
+			if(reproduceName!=null){
+				writeReproduceHeader(reproduceName, args, overwrite);
+			}
+		}catch(RuntimeException|Error e){
+			Shared.closeStream(outstream);
+			throw e;
 		}
 	}
 
@@ -780,11 +799,9 @@ public class RQCFilter3 {
 		if(doneFile!=null){
 			try {
 				File f=new File(doneFile);
-				if(f.exists()){
-					f.delete();
-				}
-			} catch (Exception e) {
-				e.printStackTrace();
+				Files.deleteIfExists(f.toPath());
+			} catch (IOException e) {
+				throw new RuntimeException("Could not delete previous completion marker "+doneFile, e);
 			}
 		}
 		
@@ -821,7 +838,7 @@ public class RQCFilter3 {
 			if(ihistName!=null){
 				sb.append("ihist="+removeOutDir(ihistName)).append('\n');
 			}
-			if(doKhist){
+			if(doKhist && !doNexteraLMP){
 				if(khistName!=null){
 					sb.append("khist="+removeOutDir(khistName)).append('\n');
 				}
@@ -832,22 +849,20 @@ public class RQCFilter3 {
 			if(scaffoldStatsNameSpikein!=null && doSpikein){
 				sb.append("spikeinstats="+removeOutDir(scaffoldStatsNameSpikein)).append('\n');
 			}
-			if(scaffoldStatsName1!=null){
-				sb.append("scafstats1="+removeOutDir(scaffoldStatsName1)).append('\n');
+			if(doFilter){
+				if(scaffoldStatsName1!=null){
+					sb.append("scafstats1="+removeOutDir(scaffoldStatsName1)).append('\n');
+				}
+				if(scaffoldStatsName2!=null){
+					sb.append("scafstats2="+removeOutDir(scaffoldStatsName2)).append('\n');
+				}
 			}
-			if(scaffoldStatsName2!=null){
-				sb.append("scafstats2="+removeOutDir(scaffoldStatsName2)).append('\n');
-			}
-			if(refStatsName!=null){
+			if(mouseCatDogHumanFlag && refStatsName!=null){
 				sb.append("refstats="+removeOutDir(refStatsName)).append('\n');
 			}
 			if(riboKmerFlag && riboOutFile!=null){
 				sb.append("ribo="+removeOutDir(riboOutFile)).append('\n');
 			}
-			if(doFilterByTile && fbtOutFile!=null){
-				sb.append("filteredByTile="+removeOutDir(fbtOutFile)).append('\n');
-			}
-			
 			if(sipFlag){
 				if(sipStatsFile!=null){
 					sb.append("sipSpikeinStats="+removeOutDir(sipStatsFile)).append('\n');
@@ -916,8 +931,8 @@ public class RQCFilter3 {
 			}
 		}
 		
-		Shared.GC_BEFORE_PRINT_MEMORY=true;
-		Shared.printMemory();
+		try(Shared.GcBeforePrintMemoryScope gcScope=Shared.forceGcBeforePrintMemory()){
+			Shared.printMemory();
 		
 		long lastReadsObserved=-1;
 		{
@@ -966,7 +981,7 @@ public class RQCFilter3 {
 				//out1z=bar.fq
 				//inPrefix=TEMP_SKETCH_123455y546
 				//outPrefix=TEMP_CLUMP_123455y546
-				clumpify(in1z, in2z, out1z, out2z, inPrefix, outPrefix, step);
+				clumpify(in1z, in2z, out1z, out2z, inPrefix, outPrefix);
 				lastReadsObserved=KmerSort.lastReadsOut;
 				
 				if(in2!=null && out2==null){
@@ -1005,7 +1020,7 @@ public class RQCFilter3 {
 				}
 				
 				calcTrueQuality(phixSam);
-				recalibrate(in1z, in2z, out1z, out2z, inPrefix, outPrefix, step);
+				recalibrate(in1z, in2z, out1z, out2z, inPrefix, outPrefix);
 				lastReadsObserved=BBDukS.lastReadsOut;
 				
 				//TODO: This junk can go in a function
@@ -1046,7 +1061,7 @@ public class RQCFilter3 {
 						out1z=stripDirs(out1); out2z=stripDirs(out2);
 					}
 
-					filterByTile(in1z, in2z, out1z, out2z, fbtOutFile, tiledump, inPrefix, outPrefix, step);
+					filterByTile(in1z, in2z, out1z, out2z, fbtOutFile, tiledump, inPrefix, outPrefix);
 					lastReadsObserved=AnalyzeFlowCell.lastReadsOut;
 					
 					if(in2!=null && out2==null){
@@ -1060,6 +1075,8 @@ public class RQCFilter3 {
 
 					FASTQ.ASCII_OFFSET=33;
 					FASTQ.DETECT_QUALITY=false;
+				}else if(step>=numSteps){
+					finalizeIntermediate(outPrefix, out1, out2);
 				}
 				Data.unloadAll();
 				Shared.printMemory();
@@ -1086,7 +1103,7 @@ public class RQCFilter3 {
 					out1z=stripDirs(out1); out2z=stripDirs(out2);
 				}
 				
-				ktrim(in1z, in2z, out1z, out2z, inPrefix, outPrefix, step);
+				ktrim(in1z, in2z, out1z, out2z, inPrefix, outPrefix);
 				lastReadsObserved=BBDukS.lastReadsOut;
 				ReadWrite.ZIPLEVEL=Tools.max(ReadWrite.ZIPLEVEL, 6);
 				
@@ -1128,7 +1145,7 @@ public class RQCFilter3 {
 					out1z=stripDirs(out1); out2z=stripDirs(out2);
 				}
 				
-				polyfilter(in1z, in2z, out1z, out2z, inPrefix, outPrefix, polyfilter, step);
+				polyfilter(in1z, in2z, out1z, out2z, inPrefix, outPrefix, polyfilter);
 				lastReadsObserved=PolyFilter.lastReadsOut;
 				ReadWrite.ZIPLEVEL=Tools.max(ReadWrite.ZIPLEVEL, 6);
 				
@@ -1168,7 +1185,7 @@ public class RQCFilter3 {
 					out1z=stripDirs(out1); out2z=stripDirs(out2);
 				}
 				
-				filterSpikein(in1z, in2z, out1z, out2z, spikeinOutFile, inPrefix, outPrefix, step);
+				filterSpikein(in1z, in2z, out1z, out2z, spikeinOutFile, inPrefix, outPrefix);
 				lastReadsObserved=Seal.lastReadsOut;
 				
 				if(in2!=null && out2==null){
@@ -1203,7 +1220,7 @@ public class RQCFilter3 {
 					out1z=stripDirs(out1); out2z=stripDirs(out2);
 				}
 				
-				filter1(in1z, in2z, out1z, out2z, synthOutFile1, inPrefix, outPrefix, step);
+				filter1(in1z, in2z, out1z, out2z, synthOutFile1, inPrefix, outPrefix);
 				lastReadsObserved=BBDukS.lastReadsOut;
 				
 				if(in2!=null && out2==null){
@@ -1238,7 +1255,7 @@ public class RQCFilter3 {
 					out1z=stripDirs(out1); out2z=stripDirs(out2);
 				}
 				
-				filter2(in1z, in2z, out1z, out2z, synthOutFile2, inPrefix, outPrefix, step);
+				filter2(in1z, in2z, out1z, out2z, synthOutFile2, inPrefix, outPrefix);
 				lastReadsObserved=BBDukS.lastReadsOut;
 				
 				if(in2!=null && out2==null){
@@ -1279,7 +1296,7 @@ public class RQCFilter3 {
 					ArrayList<String> args=new ArrayList<String>();
 					args.add("covstats="+sipStatsFile);
 					final boolean addToOtherStats=(sipStatsFile==null);
-					decontamByMapping(in1z, in2z, out1z, out2z, null, sipScafStats, inPrefix, outPrefix, ref, step, addToOtherStats, args);
+					decontamByMapping(in1z, in2z, out1z, out2z, null, sipScafStats, inPrefix, outPrefix, ref, addToOtherStats, args);
 					if(!addToOtherStats){
 						filterstats.parseSip(sipScafStats);
 						assert(filterstats.toString()!=null);
@@ -1318,7 +1335,7 @@ public class RQCFilter3 {
 					out1z=stripDirs(out1); out2z=stripDirs(out2);
 				}
 				
-				filterRibo(in1z, in2z, out1z, out2z, riboOutFile, inPrefix, outPrefix, step);
+				filterRibo(in1z, in2z, out1z, out2z, riboOutFile, inPrefix, outPrefix);
 				lastReadsObserved=BBDukS.lastReadsOut;
 				
 				if(in2!=null && out2==null){
@@ -1380,7 +1397,7 @@ public class RQCFilter3 {
 				{//Microbial removal uses a kmer length of 13 for seeding
 					int oldMapK=map_k;
 					map_k=13;
-					removeCommonMicrobes(in1z, in2z, out1z, out2z, microbeOutFile, microbeStatsFile, inPrefix, outPrefix, ref, step, aggressiveMicrobeFlag);
+					removeCommonMicrobes(in1z, in2z, out1z, out2z, microbeOutFile, microbeStatsFile, inPrefix, outPrefix, ref, aggressiveMicrobeFlag);
 					map_k=oldMapK;
 				}
 				
@@ -1490,7 +1507,7 @@ public class RQCFilter3 {
 				
 				{
 					final boolean addToOtherStats=(chloroStatsFile==null);
-					decontamByMapping(in1z, in2z, out1z, out2z, chloroOutFile, chloroStatsFile, inPrefix, outPrefix, ref, step, addToOtherStats, null);
+					decontamByMapping(in1z, in2z, out1z, out2z, chloroOutFile, chloroStatsFile, inPrefix, outPrefix, ref, addToOtherStats, null);
 					if(!addToOtherStats){
 						filterstats.parseChloro(chloroStatsFile);
 						assert(filterstats.toString()!=null); //Must be here due to an ordering issue with checking
@@ -1535,7 +1552,7 @@ public class RQCFilter3 {
 					out1z=stripDirs(out1); out2z=stripDirs(out2);
 				}
 				
-				dehumanize(in1z, in2z, out1z, out2z, humanOutFile, inPrefix, outPrefix, step, mouseCatDogHumanFlag, aggressiveHumanFlag, lastReadsObserved);
+				dehumanize(in1z, in2z, out1z, out2z, humanOutFile, inPrefix, outPrefix, mouseCatDogHumanFlag, aggressiveHumanFlag, lastReadsObserved);
 				
 				if(in2!=null && out2==null){
 					FASTQ.FORCE_INTERLEAVED=true;
@@ -1571,7 +1588,7 @@ public class RQCFilter3 {
 						out1z=stripDirs(out1); out2z=stripDirs(out2);
 					}
 					
-					decontamByMapping(in1z, in2z, out1z, out2z, null, null, inPrefix, outPrefix, mappingRefs.get(i), step, true, null);
+					decontamByMapping(in1z, in2z, out1z, out2z, null, null, inPrefix, outPrefix, mappingRefs.get(i), true, null);
 					
 					if(in2!=null && out2==null){
 						FASTQ.FORCE_INTERLEAVED=true;
@@ -1612,7 +1629,7 @@ public class RQCFilter3 {
 				//In this case it has to be done before SplitNextera
 				if(doMerge){merge(in1z, in2z, inPrefix);}
 				
-				splitNextera(in1z, in2z, inPrefix, outPrefix, step);
+				splitNextera(in1z, in2z, inPrefix, outPrefix);
 				
 				if(in2!=null && out2==null){
 					FASTQ.FORCE_INTERLEAVED=true;
@@ -1653,7 +1670,9 @@ public class RQCFilter3 {
 			tsw.start();
 			tsw.println(BBDukProcessor.rqcString());
 			tsw.println("gcPolymerRatio="+Tools.format("%.6f", filterstats.gcPolymerRatio));
-			tsw.poisonAndWait();
+			if(tsw.poisonAndWait()){
+				throw new RuntimeException("Error writing to "+rqcStatsName);
+			}
 		}
 		
 		//Write the new combined stats file
@@ -1662,19 +1681,12 @@ public class RQCFilter3 {
 			ReadWrite.writeString(s, rqcStatsName2, false);
 		}
 		
-		//Finish writing log file
-		if(logName!=null){
-			log("RQCFilter complete", true);
-			if(logName.endsWith(".tmp")){ //Remove .tmp extension
-				String old=logName;
-				logName=logName.substring(0, logName.length()-4);
-				new File(old).renameTo(new File(logName));
-			}
-		}
+		finalizeLog();
 		
 		if(doneFile!=null){
 			Date d=new Date();
 			ReadWrite.writeString(in1+"\n"+d+"\n"+d.getTime(), doneFile);
+		}
 		}
 	}
 	
@@ -1771,7 +1783,7 @@ public class RQCFilter3 {
 	 * @param inPrefix Append this prefix to input filenames
 	 * @param outPrefix Append this prefix to output filenames
 	 */
-	private void clumpify(String in1, String in2, String out1, String out2, String inPrefix, String outPrefix, int stepNum){
+	private void clumpify(String in1, String in2, String out1, String out2, String inPrefix, String outPrefix){
 		
 		log("clumpify start", true);
 		
@@ -1888,7 +1900,7 @@ public class RQCFilter3 {
 	 * @param outPrefix Append this prefix to output filenames
 	 */
 	private void recalibrate(String in1, String in2, String out1, String out2, 
-			String inPrefix, String outPrefix, int stepNum){
+			String inPrefix, String outPrefix){
 		log("recalibrate start", true);
 		
 		ArrayList<String> argList=new ArrayList<String>();
@@ -1939,12 +1951,13 @@ public class RQCFilter3 {
 	 * @param in2 Secondary input reads file
 	 * @param out1 Primary output reads file (required)
 	 * @param out2 Secondary output reads file
+	 * @param outbad Optional output file for reads rejected by the tile filter
 	 * @param tiledump Dump from full-lane FilterByTile run (optional)
 	 * @param inPrefix Append this prefix to input filenames
 	 * @param outPrefix Append this prefix to output filenames
 	 */
 	private void filterByTile(String in1, String in2, String out1, String out2, 
-			String outbad, String tiledump, String inPrefix, String outPrefix, int stepNum){
+			String outbad, String tiledump, String inPrefix, String outPrefix){
 		
 		log("filterByTile start", true);
 		
@@ -1995,7 +2008,9 @@ public class RQCFilter3 {
 			}
 		}
 		
-		//Optionally append files to file list here
+		if(fileListName!=null && outbad!=null){
+			ReadWrite.writeString("filteredByTile="+removeOutDir(outbad)+"\n", fileListName, true);
+		}
 		
 		log("filterByTile finish", true);
 	}
@@ -2012,11 +2027,9 @@ public class RQCFilter3 {
 	 * @param inPrefix Append this prefix to input filenames
 	 * @param outPrefix Append this prefix to output filenames
 	 */
-	private void ktrim(String in1, String in2, String out1, String out2, String inPrefix, String outPrefix, int stepNum){
+	private void ktrim(String in1, String in2, String out1, String out2, String inPrefix, String outPrefix){
 		
 		log("ktrim start", true);
-		ktrimFlag=true;
-		
 		ArrayList<String> argList=new ArrayList<String>();
 
 		final String inPre=(inPrefix==null ? "" : (tmpDir==null ? outDir : tmpDir)+inPrefix);
@@ -2167,7 +2180,7 @@ public class RQCFilter3 {
 	
 	
 	/**
-	 * Runs PolyFilter to remove poly-G reads.
+	 * Runs PolyFilter to remove reads dominated by the configured homopolymer symbols.
 	 * 
 	 * @param in1 Primary input reads file (required)
 	 * @param in2 Secondary input reads file
@@ -2175,9 +2188,10 @@ public class RQCFilter3 {
 	 * @param out2 Secondary output reads file
 	 * @param inPrefix Append this prefix to input filenames
 	 * @param outPrefix Append this prefix to output filenames
+	 * @param polymers Homopolymer symbols to remove
 	 */
 	private void polyfilter(String in1, String in2, String out1, String out2, 
-			String inPrefix, String outPrefix, String polymers, int stepNum){
+			String inPrefix, String outPrefix, String polymers){
 		log("polyfilter start", true);
 		
 		ArrayList<String> argList=new ArrayList<String>();
@@ -2237,11 +2251,11 @@ public class RQCFilter3 {
 	 * @param in2 Secondary input reads file
 	 * @param out1 Primary output reads file (required)
 	 * @param out2 Secondary output reads file
+	 * @param outbad Optional output file for reads matching spike-in references
 	 * @param inPrefix Append this prefix to input filenames
 	 * @param outPrefix Append this prefix to output filenames
 	 */
-	private void filterSpikein(String in1, String in2, String out1, String out2, String outbad, String inPrefix, String outPrefix,
-			int stepNum){
+	private void filterSpikein(String in1, String in2, String out1, String out2, String outbad, String inPrefix, String outPrefix){
 		
 		log("filterSpikein start", true);
 		
@@ -2344,11 +2358,11 @@ public class RQCFilter3 {
 	 * @param in2 Secondary input reads file
 	 * @param out1 Primary output reads file (required)
 	 * @param out2 Secondary output reads file
+	 * @param outbad Optional BBDuk output for reference matches and reads routed there by other filters
 	 * @param inPrefix Append this prefix to input filenames
 	 * @param outPrefix Append this prefix to output filenames
 	 */
-	private void filter1(String in1, String in2, String out1, String out2, String outbad, String inPrefix, String outPrefix,
-			int stepNum){
+	private void filter1(String in1, String in2, String out1, String out2, String outbad, String inPrefix, String outPrefix){
 		
 		log("filter start", true);
 		
@@ -2516,11 +2530,11 @@ public class RQCFilter3 {
 	 * @param in2 Secondary input reads file
 	 * @param out1 Primary output reads file (required)
 	 * @param out2 Secondary output reads file
+	 * @param outbad Optional BBDuk output for reference matches and reads routed there by other filters
 	 * @param inPrefix Append this prefix to input filenames
 	 * @param outPrefix Append this prefix to output filenames
 	 */
-	private void filter2(String in1, String in2, String out1, String out2, String outbad, String inPrefix, String outPrefix,
-			int stepNum){
+	private void filter2(String in1, String in2, String out1, String out2, String outbad, String inPrefix, String outPrefix){
 		
 		log("short filter start", true);
 		
@@ -2625,8 +2639,7 @@ public class RQCFilter3 {
 	 * @param inPrefix Append this prefix to input filenames
 	 * @param outPrefix Append this prefix to output filenames
 	 */
-	private void filterRibo(String in1, String in2, String out1, String out2, String outRibo, String inPrefix, String outPrefix,
-			int stepNum){
+	private void filterRibo(String in1, String in2, String out1, String out2, String outRibo, String inPrefix, String outPrefix){
 		
 		log("filter ribo start", true);
 		
@@ -2719,11 +2732,9 @@ public class RQCFilter3 {
 	 * @param inPrefix Append this prefix to input filenames
 	 * @param outPrefix Append this prefix to output filenames
 	 */
-	private void splitNextera(String in1, String in2, String inPrefix, String outPrefix, int stepNum){
+	private void splitNextera(String in1, String in2, String inPrefix, String outPrefix){
 		
 		log("splitNextera start", true);
-		splitNexteraFlag=true;
-		
 		ArrayList<String> argList=new ArrayList<String>();
 
 		final String inPre=(inPrefix==null ? "" : (tmpDir==null ? outDir : tmpDir)+inPrefix);
@@ -2774,11 +2785,6 @@ public class RQCFilter3 {
 			SplitNexteraLMP split=new SplitNexteraLMP(splitargs);
 			try {
 				split.process();
-				StringBuilder sb=new StringBuilder();
-				sb.append("LMP:\t"+split.readsLmp()+" reads\t"+split.basesLmp()+" bases\n");
-				sb.append("Frag:\t"+split.readsFrag()+" reads\t"+split.basesFrag()+" bases\n");
-				sb.append("Unknown:\t"+split.readsUnk()+" reads\t"+split.basesUnk()+" bases\n");
-				sb.append("Single:\t"+split.readsSingle()+" reads\t"+split.basesSingle()+" bases\n");
 			} catch (Exception e) {
 				e.printStackTrace();
 				log("failed", true);
@@ -2803,18 +2809,22 @@ public class RQCFilter3 {
 	}
 	
 	/**
-	 * Runs BBMap to perform:
-	 * Human contaminant removal.
+	 * Runs BBMap or BBSplitter to map reads to host contaminant references
+	 * and keep the unmapped reads for downstream stages.
 	 * 
 	 * @param in1 Primary input reads file (required)
 	 * @param in2 Secondary input reads file
 	 * @param out1 Primary output reads file (required)
 	 * @param out2 Secondary output reads file
+	 * @param outbad Optional output file for reads mapping to host references
 	 * @param inPrefix Append this prefix to input filenames
 	 * @param outPrefix Append this prefix to output filenames
+	 * @param mouseCatDogHuman Use the combined mouse/cat/dog/human BBSplit path
+	 * @param aggressive Use more sensitive BBMap host-alignment settings
+	 * @param lastReadsObserved Last observed read count for Bloom filter gating
 	 */
 	private void dehumanize(String in1, String in2, String out1, String out2, String outbad, String inPrefix, String outPrefix,
-			int stepNum, boolean mouseCatDogHuman, boolean aggressive, long lastReadsObserved){
+			boolean mouseCatDogHuman, boolean aggressive, long lastReadsObserved){
 		
 		log("dehumanize start", true);
 		
@@ -2836,6 +2846,7 @@ public class RQCFilter3 {
 				argList.add("qtrim=rl");
 				argList.add("trimq=10");
 				argList.add("untrim");
+				addOptimalTrimArgs(argList);
 			}
 			argList.add("kfilter=25");
 			argList.add("maxsites=1");
@@ -3003,6 +3014,11 @@ public class RQCFilter3 {
 	
 	/** Fasta only */
 	public static boolean printFileTaxonomy(String in, String results, String taxTreeFile, boolean ow, boolean app, boolean bestEffort){
+		return printFileTaxonomy(in, results, taxTreeFile, ow, app, bestEffort, System.err);
+	}
+	
+	/** Fasta only */
+	private static boolean printFileTaxonomy(String in, String results, String taxTreeFile, boolean ow, boolean app, boolean bestEffort, PrintStream outstream){
 		if(results==null){return false;}
 		TextFile tf=new TextFile(in);
 		TextStreamWriter tsw=new TextStreamWriter(results, ow, app, false);
@@ -3028,7 +3044,9 @@ public class RQCFilter3 {
 	 */
 	private String taxFilter(String in, String out, String results, String level, boolean include, boolean bestEffort, boolean log, boolean ow, boolean app){
 		if(taxList==null){
-			printFileTaxonomy(in, results, taxTreeFile, ow, app, true);
+			if(printFileTaxonomy(in, results, taxTreeFile, ow, app, true, outstream)){
+				throw new RuntimeException("Error writing to "+results);
+			}
 			return in;
 		}
 		if(log){log("taxFilter start", true);}
@@ -3122,6 +3140,7 @@ public class RQCFilter3 {
 				argList.add("qtrim=rl");
 				argList.add("trimq=10");
 				argList.add("untrim");
+				addOptimalTrimArgs(argList);
 			}
 			argList.add("ef=0.001");
 			if(cmPath!=null && cmRef.equals(ref) && cmRef.startsWith(cmPath)){
@@ -3191,11 +3210,24 @@ public class RQCFilter3 {
 	}
 	
 	/**
-	 * Runs BBMap to perform:
-	 * Microbial contaminant removal.
+	 * Runs BBMap to remove reads mapping to the common-microbe reference.
+	 * Logs start and finish, records #Input/#Remaining rows from BBMap counters
+	 * without timestamps, and deletes a filtered temporary reference when
+	 * {@code deleteTemp} is enabled after the successful mapping path.
+	 *
+	 * @param in1 Primary input reads filename, prefixed by inPrefix when present
+	 * @param in2 Secondary input reads filename, prefixed by inPrefix when present
+	 * @param out1 Primary unmapped output filename, prefixed by outPrefix
+	 * @param out2 Secondary unmapped output filename, prefixed by outPrefix
+	 * @param outbad Optional mapped microbial reads output filename
+	 * @param scafstats Optional BBMap scaffold-stats output filename
+	 * @param inPrefix Temporary input prefix, or null for a direct input path
+	 * @param outPrefix Temporary output prefix, or null for outDir output
+	 * @param ref Reference FASTA to map; null skips BBMap and moves inputs to outputs
+	 * @param aggressive True to use the lower-identity aggressive BBMap settings
 	 */
 	private void removeCommonMicrobes(String in1, String in2, String out1, String out2, String outbad, String scafstats, String inPrefix, String outPrefix,
-			final String ref, int stepNum, boolean aggressive){
+			final String ref, boolean aggressive){
 		
 		log("removeCommonMicrobes start", true);
 		
@@ -3211,19 +3243,13 @@ public class RQCFilter3 {
 				if(in1!=null){
 					File a=new File(inPre+in1);
 					File b=new File(outPre+out1);
-					outstream.println("Renaming "+a+" to "+b);
-					assert(a.exists()) : a;
-					assert(!b.exists() || overwrite) : b;
-					a.renameTo(b);
+					moveOrFail(a, b);
 					writeReproduceFile(reproduceName, "mv", new String[] {a.toString(), b.toString()});
 				}
 				if(in2!=null && out2!=null){
 					File a=new File(inPre+in2);
 					File b=new File(outPre+out2);
-					outstream.println("Renaming "+a+" to "+b);
-					assert(a.exists()) : a;
-					assert(!b.exists() || overwrite) : b;
-					a.renameTo(b);
+					moveOrFail(a, b);
 					writeReproduceFile(reproduceName, "mv", new String[] {a.toString(), b.toString()});
 				}
 			} catch (Throwable e) {
@@ -3249,6 +3275,7 @@ public class RQCFilter3 {
 				argList.add("qtrim=rl");
 				argList.add("trimq=10");
 				argList.add("untrim");
+				addOptimalTrimArgs(argList);
 			}
 			argList.add("ef=0.001");
 			if(commonMicrobesPath!=null && commonMicrobesRef.equals(ref) && commonMicrobesRef.startsWith(commonMicrobesPath)){
@@ -3325,8 +3352,8 @@ public class RQCFilter3 {
 				
 				outstream.println(format("Microbial Sequence Removed:", lastReadsIn, lastReadsOut,
 						lastBasesIn, lastBasesOut));
-				log("#Input:\t"+lastReadsIn+" reads\t"+lastReadsOut+" bases", true, false);
-				log("#Remaining:\t"+lastBasesIn+" reads\t"+lastBasesOut+" bases", true, false);
+				log("#Input:\t"+lastReadsIn+" reads\t"+lastBasesIn+" bases", true, false);
+				log("#Remaining:\t"+lastReadsOut+" reads\t"+lastBasesOut+" bases", true, false);
 			} catch (Exception e) {
 				e.printStackTrace();
 				log("failed", true);
@@ -3357,11 +3384,16 @@ public class RQCFilter3 {
 	 * @param in2 Secondary input reads file
 	 * @param out1 Primary output reads file (required)
 	 * @param out2 Secondary output reads file
+	 * @param outbad Matched contaminant output reads file
+	 * @param scafstats Scaffold statistics output file
 	 * @param inPrefix Append this prefix to input filenames
 	 * @param outPrefix Append this prefix to output filenames
+	 * @param ref Reference filename or {@code path=} argument
+	 * @param addToOtherStats Add mapped reads and bases to other-contaminant totals
+	 * @param otherArgs Additional BBMap arguments
 	 */
 	private void decontamByMapping(String in1, String in2, String out1, String out2, String outbad, String scafstats, String inPrefix, String outPrefix,
-			String ref, int stepNum, boolean addToOtherStats, ArrayList<String> otherArgs){
+			String ref, boolean addToOtherStats, ArrayList<String> otherArgs){
 		
 		log("decontamByMapping_"+ref+" start", true);
 		assert(ref!=null) : "Reference was null.";
@@ -3391,6 +3423,7 @@ public class RQCFilter3 {
 				argList.add("qtrim=rl");
 				argList.add("trimq=10");
 				argList.add("untrim");
+				addOptimalTrimArgs(argList);
 			}
 			argList.add("ef=0.03");
 			if(ref.startsWith("path=")){
@@ -3479,6 +3512,14 @@ public class RQCFilter3 {
 		
 		log("decontamByMapping_"+ref+" finish", true);
 	}
+
+	/**
+	 * Adds explicitly requested optimal-trimming settings to a child command
+	 * that performs RQCFilter3's built-in quality trim/untrim around mapping.
+	 */
+	private void addOptimalTrimArgs(ArrayList<String> argList){
+		for(String s : optimalTrimArgList){argList.add(s);}
+	}
 	
 	private boolean runSketch(String in1, String outFname, String outPrefix){
 		final String outPre=(outPrefix==null ? outDir : outDir+outPrefix);
@@ -3525,7 +3566,6 @@ public class RQCFilter3 {
 		argList.add("volume");
 		argList.add("sortbyvolume");
 		argList.add("contam2=genus");
-		argList.add("minprob=0.6");
 		argList.add("refhits");
 		argList.add(db);
 		
@@ -3717,6 +3757,12 @@ public class RQCFilter3 {
 		log("khist finish", true);
 	}
 	
+	/**
+	 * Estimates the JVM heap capacity for a k-mer table.
+	 * @param bytesPerKmer Assumed bytes per stored k-mer
+	 * @param prealloc True to use the preallocated-table occupancy factor
+	 * @return Estimated number of stored k-mers that fit in the maximum JVM heap
+	 */
 	private static long kmerCapacity(int bytesPerKmer, boolean prealloc){
 		System.gc();
 		long memory=Runtime.getRuntime().maxMemory();
@@ -3735,13 +3781,36 @@ public class RQCFilter3 {
 	private void log(String message, boolean append){log(message, append, true);}
 	
 	/**
-	 * Log a message in the log file
-	 * @param message Message to log
-	 * @param append True to append, false to overwrite
+	 * Writes a line to the configured log file, optionally appending a timestamp.
+	 * Does nothing when log output is disabled.
+	 * @param message Message prefix to write
+	 * @param append True to append to the log, false to overwrite it
+	 * @param printTime True to append the current time after the message
 	 */
 	private void log(String message, boolean append, boolean printTime){
 		if(logName!=null){
 			ReadWrite.writeString(message+(printTime ? ", "+timeString() : "")+"\n", logName, append);
+		}
+	}
+	
+	private void finalizeLog(){
+		if(logName==null){return;}
+		log("RQCFilter complete", true);
+		if(logName.endsWith(".tmp")){
+			final File tmp=new File(logName);
+			final String destName=logName.substring(0, logName.length()-4);
+			final File dest=new File(destName);
+			try {
+				if(dest.isDirectory()){throw new IOException("Destination is a directory: "+dest);}
+				if(overwrite){
+					Files.move(tmp.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING);
+				}else{
+					Files.move(tmp.toPath(), dest.toPath());
+				}
+				logName=destName;
+			} catch (IOException e) {
+				throw new RuntimeException("Could not finalize log "+tmp+" to "+dest, e);
+			}
 		}
 	}
 	
@@ -3762,17 +3831,100 @@ public class RQCFilter3 {
 					if(verbose){outstream.println("Trying to delete "+s);}
 					File f=new File(s);
 					if(f.exists() || dryrun){
-						if(!dryrun){f.delete();}
-						writeReproduceFile(reproduceName, "rm", new String[] {s});
+						if(!dryrun && !f.delete()){throw new RuntimeException("Could not delete "+f);}
+						if(reproduceName!=null){writeReproduceFile(reproduceName, "rm", new String[] {s});}
 					}
 				}
 			}
 		}
 		log("delete temp files finish", true);
 	}
+
+	/**
+	 * Moves a file, honoring overwrite and reporting both endpoints on failure.
+	 * @param source Source file to move
+	 * @param dest Destination file
+	 */
+	private void moveOrFail(final File source, final File dest){
+		outstream.println("Renaming "+source+" to "+dest);
+		try {
+			if(overwrite){
+				Files.move(source.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING);
+			}else{
+				Files.move(source.toPath(), dest.toPath());
+			}
+		} catch (IOException e) {
+			throw new RuntimeException("Could not move "+source+" to "+dest, e);
+		}
+	}
+
+	/**
+	 * Finalize the previous intermediate when a counted terminal stage is skipped.
+	 * @param prefix Append this prefix to filenames before promoting them
+	 * @param names Requested final filenames to promote
+	 */
+	private void finalizeIntermediate(String prefix, String...names){
+		log("finalize intermediate start", true);
+		final ArrayList<File> sources=new ArrayList<File>();
+		final ArrayList<File> dests=new ArrayList<File>();
+		if(names!=null){
+			final String pre=(prefix==null ? "" : (tmpDir==null ? outDir : tmpDir)+prefix);
+			for(String s : names){
+				if(s!=null){
+					sources.add(new File(pre+stripDirs(s)));
+					dests.add(new File(outDir+s));
+				}
+			}
+		}
+
+		try {
+			for(final File source : sources){
+				assert(source.exists()) : source;
+				if(!source.exists()){throw new RuntimeException("Missing intermediate file: "+source);}
+			}
+			for(final File dest : dests){
+				final boolean canWrite=Tools.canWrite(dest.toString(), overwrite);
+				assert(canWrite) : "Can't write to "+dest;
+				if(!canWrite){throw new RuntimeException("Can't write to "+dest);}
+			}
+			for(final File dest : dests){
+				final File parent=dest.getParentFile();
+				if(parent!=null){parent.mkdirs();}
+			}
+			for(int i=0; i<sources.size(); i++){
+				final File source=sources.get(i), dest=dests.get(i);
+				if(verbose){outstream.println("Finalizing "+source+" to "+dest);}
+				if(overwrite){
+					Files.copy(source.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING);
+				}else{
+					Files.copy(source.toPath(), dest.toPath());
+				}
+			}
+			if(deleteTemp){
+				for(int i=0; i<sources.size(); i++){
+					final File source=sources.get(i);
+					if(!source.delete()){throw new RuntimeException("Could not delete "+source);}
+					if(reproduceName!=null){
+						writeReproduceFile(reproduceName, "mv",
+							new String[] {source.toString(), dests.get(i).toString()});
+					}
+				}
+			}else if(reproduceName!=null){
+				for(int i=0; i<sources.size(); i++){
+					writeReproduceFile(reproduceName, "cp",
+						new String[] {sources.get(i).toString(), dests.get(i).toString()});
+				}
+			}
+		} catch (IOException e) {
+			throw new RuntimeException(e);
+		}
+		log("finalize intermediate finish", true);
+	}
 	
 	/**
-	 * @return String of symbols indicating which processes were applied to the input reads
+	 * Builds generated-filename symbols from current wrapper settings.
+	 * @return In-order letters for artifact, max-N, quality, artifact mode,
+	 *         library type, phiX, human, and trimming settings
 	 */
 	private String abbreviation(){
 		StringBuilder sb=new StringBuilder();
@@ -3793,11 +3945,6 @@ public class RQCFilter3 {
 		if(phixFlag){sb.append("p");}
 		if(humanFlag || mouseCatDogHumanFlag){sb.append("h");}
 
-//		if(ktrimFlag){sb.append("k");}
-		
-//		if(doTrim){sb.append("k");}
-//		if(qtrimFlag){sb.append("t");}
-		
 		if(doAdapterTrim || qtrimFlag){sb.append("t");}
 		
 		return sb.toString();
@@ -3808,8 +3955,8 @@ public class RQCFilter3 {
 	/*--------------------------------------------------------------*/
 	
 	/**
-	 * TODO:  Some machines are set to UTC rather than PST
-	 * @return Timestamp in RQC's format
+	 * Formats the current time in the JVM default time zone.
+	 * @return Timestamp formatted as {@code yyyy-MM-dd HH:mm:ss}
 	 */
 	public static String timeString(){
 		SimpleDateFormat sdf=new SimpleDateFormat("yyyy-MM-dd HH:mm:ss");
@@ -3818,21 +3965,13 @@ public class RQCFilter3 {
 		return sdf.format(new Date());
 	}
 	
+	/**
+	 * Returns the filename after the last slash or backslash, including any extension.
+	 * @param fname Path or bare filename, or {@code null}
+	 * @return Final path element, empty for a trailing separator, or {@code null} for null input
+	 */
 	public static String stripDirs(String fname){
 		return ReadWrite.stripPath(fname);
-	}
-	
-	/**
-	 * Set permissions on these files to 777
-	 * @param names List of filenames
-	 */
-	private static void setPermissions(String...names){
-		if(names==null){return;}
-		for(String name : names){
-			if(name!=null && name.trim().length()>0 && new File(name).exists()){
-				ReadWrite.setPermissions(name, true, true, true, false);
-			}
-		}
 	}
 	
 	/**
@@ -3855,11 +3994,10 @@ public class RQCFilter3 {
 	}
 	
 	/**
-	 * Writes the header for the reproduce file
-	 * @param fname Filename to write, including path
-	 * @param command Command to add to file
-	 * @param args Arguments to the command
-	 * @param overwrite Permission to overwrite
+	 * Writes the initial comments and wrapper invocation to the reproduce file.
+	 * @param fname Reproduce filename to write, including path
+	 * @param args Original wrapper arguments to append to the commented invocation
+	 * @param overwrite Permission to replace an existing reproduce file
 	 */
 	private static void writeReproduceHeader(String fname, String[] args, boolean overwrite){
 		StringBuilder sb=new StringBuilder();
@@ -3867,8 +4005,8 @@ public class RQCFilter3 {
 		assert(b) : "Can't write to "+fname;
 		sb.append("#!/bin/bash\n");
 		sb.append("#BBTools version "+Shared.BBTOOLS_VERSION_STRING+"\n");
-		sb.append("#The steps below recapitulate the output of RQCFilter2 when run like this:\n");
-		sb.append("#rqcfilter2.sh");
+		sb.append("#The steps below recapitulate the output of RQCFilter3 when run like this:\n");
+		sb.append("#rqcfilter.sh");
 		if(args!=null){
 			for(String s : args){
 				sb.append(' ').append(s);
@@ -3882,8 +4020,11 @@ public class RQCFilter3 {
 	}
 	
 	/**
-	 * @param s String representation of library type
-	 * @return Numeric code for library type
+	 * Parses a library type name, accepting lfpe, clip, clrs, frag, and fragment
+	 * after trimming and lowercasing.
+	 * @param s Library type name, or {@code null} for fragment mode
+	 * @return FRAG, LFPE, CLIP or CLRS code for the requested library type
+	 * @throws RuntimeException If s is a non-null unknown library type
 	 */
 	private static int toLibType(String s){
 		if(s==null){return FRAG;}
@@ -3900,7 +4041,7 @@ public class RQCFilter3 {
 	/*--------------------------------------------------------------*/
 	
 	/** Screen output */
-	private static PrintStream outstream=System.err;
+	private PrintStream outstream=System.err;
 
 	/** Synthetic contaminant filtering */
 	private final boolean doFilter;
@@ -3927,7 +4068,7 @@ public class RQCFilter3 {
 	/** Do NexteraLMP splitting */
 	private final boolean doNexteraLMP;
 	
-	/** Symbols to insert in output filename to denote operations performed */
+	/** Generated-filename suffix, either user-supplied or derived from constructor settings */
 	private final String symbols;
 	
 	/** Name of raw input file, minus directory and file extension */
@@ -4038,12 +4179,8 @@ public class RQCFilter3 {
 	/** Trim 1bp from right side after adapter-trimming/ */
 	private boolean bisulfite=false;
 
-	/** Performed quality-trimming on reads */
+	/** True when quality trimming is requested by parsed constructor settings */
 	private boolean qtrimFlag=false;
-	/** Performed kmer-trimming on reads */
-	private boolean ktrimFlag=false;
-	/** Performed nextera splitting on reads */
-	private boolean splitNexteraFlag=false;
 	
 	/*--------------------------------------------------------------*/
 	/*----------------        Mapping Fields        ----------------*/
@@ -4157,6 +4294,8 @@ public class RQCFilter3 {
 	
 	/** Arguments to pass to BBDukS */
 	private ArrayList<String> primaryArgList=new ArrayList<String>();
+	/** Explicit optimal quality trimming arguments needed by BBMap trim/untrim children */
+	private ArrayList<String> optimalTrimArgList=new ArrayList<String>();
 	/** References to pass to BBDukS for artifact removal */
 	private ArrayList<String> bbdukFilterRefs=new ArrayList<String>();
 	/** References to pass to Seal for spikein removal */
@@ -4173,7 +4312,7 @@ public class RQCFilter3 {
 	
 	/** Number of reads used for SendSketch */
 	private int sketchReads=2000000;
-	private String sketchMinProb="0.2";
+	private String sketchMinProb="0.6";
 	private String sketchSamplerate="1.0";
 	private boolean sketchMerge=true;
 	
@@ -4358,7 +4497,7 @@ public class RQCFilter3 {
 	
 	private String fixPath(String s){
 		if(s==null){return null;}
-		s=s.replaceAll("RQCFILTER_PATH", RQCFilterData);
+		s=s.replace("RQCFILTER_PATH", RQCFilterData);
 		File f=new File(s);
 		assert(f.exists() && f.canRead()) : 
 			"Cannot read file "+s+"\nPlease be sure RQCFilterData is set correctly.";

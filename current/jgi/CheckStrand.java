@@ -37,16 +37,18 @@ import structures.Feature;
 import structures.ListNum;
 
 /**
- * Checks the strandedness of RNA-seq reads.
+ * Estimates RNA-seq strandedness from the balance of canonical and forward
+ * sketch kmer counts, and can optionally compare reads to a reference-derived
+ * transcriptome.
  *  
  * @author Brian Bushnell
  * @date Aug 4, 2023
  *
  */
-public class CheckStrand {
+public class CheckStrand{
 
 	/**
-	 * Code entrance from the command line.
+	 * Entry point from the command line.
 	 * @param args Command line arguments
 	 */
 	public static void main(String[] args){
@@ -150,7 +152,7 @@ public class CheckStrand {
 		
 		outstream.println();
 		double[] results=calcStrandedness(canonSketch, fwdSketch);
-		if(normalize) {results=calcStrandednessNormalized(canonSketch, fwdSketch);}
+		if(normalize){results=calcStrandednessNormalized(canonSketch, fwdSketch);}
 		
 		outputResults(results, refResults);
 		
@@ -159,9 +161,11 @@ public class CheckStrand {
 		assert(!errorState) : "An error was encountered.";
 	}
 	
-	/** Configures static sketch parameters for k-mer analysis.
-	 * Sets k-mer length to 32, disables autosize, and configures sampling. */
-	private void setSketchStatics() {
+	/**
+	 * Configures process-wide sketch parameters for 32-mers, explicit target
+	 * sketch sizing, read-count tracking, and sampling.
+	 */
+	private void setSketchStatics(){
 		SketchObject.AUTOSIZE=false;
 		SketchObject.k=32;
 		SketchObject.k2=-1;//Otherwise the estimates are too high
@@ -180,7 +184,7 @@ public class CheckStrand {
 		SketchObject.postParse();
 	}
 	
-	//Old version
+	//Older monolithic version retained for reference.
 //	@Deprecated
 //	private double[] calcPMRatio_old(SketchTool canonTool, SketchTool fwdTool, 
 //			Sketch canonSketch, Sketch fwdSketch) {
@@ -216,17 +220,18 @@ public class CheckStrand {
 //	}
 	
 	/**
-	 * Calculate the Plus/Minus mapping ratio using transcriptome kmers.
+	 * Calculates the plus/minus mapping ratio from the optional reference.
 	 * @param canonTool SketchTool for canonical kmers.
 	 * @param fwdTool SketchTool for forward kmers.
 	 * @param canonSketch Read Sketch using canonical kmers.
 	 * @param fwdSketch Read Sketch using forward kmers.
-	 * @return Array of results (see calcPMRatio).
+	 * @return Results vector from {@link #calcPMRatioWithGeneSketches}, or null
+	 * if reference gene sequences are unavailable.
 	 */
 	private double[] calcPMRatioWithRef(SketchTool canonTool, SketchTool fwdTool, 
-			Sketch canonSketch, Sketch fwdSketch) {
+			Sketch canonSketch, Sketch fwdSketch){
 		ArrayList<Read> genes=grabGenes();
-		if(genes==null) {return null;}
+		if(genes==null){return null;}
 		outstream.println("Processing "+genes.size()+" genes.");
 		Sketch[] geneSketches=sketchGenes(genes, canonTool, fwdTool);
 		Sketch canonGeneSketch=geneSketches[0], plusSketch=geneSketches[1], minusSketch=geneSketches[2];
@@ -234,14 +239,16 @@ public class CheckStrand {
 	}
 	
 	/** 
-	 * Generate a list of gene sequences from the reference.
-	 * @return The list.
+	 * Generates gene sequences from the configured GFF/reference pair, or by
+	 * calling genes on the configured reference.
+	 * @return Nonempty list of gene sequences, or null when no reference genes
+	 * are available.
 	 */
 	private ArrayList<Read> grabGenes(){
-		if(fna==null) {return null;}
+		if(fna==null){return null;}
 
 		ArrayList<Read> genes=null;
-		if(gff!=null) {
+		if(gff!=null){
 			ArrayList<GffLine> lines=getGffLines(gff, types);
 			HashMap<String, Read> map=getSequenceMap(fna);
 			genes=CheckStrand.grabGenes(lines, map);
@@ -253,16 +260,18 @@ public class CheckStrand {
 	}
 	
 	/**
-	 * Calculate the Plus/Minus mapping ratio using transcriptome kmers.
+	 * Calculates the plus/minus mapping ratio using transcriptome kmers.
 	 * @param canonSketch Read Sketch using canonical kmers.
 	 * @param fwdSketch Read Sketch using forward kmers.
 	 * @param canonGeneSketch Transcriptome Sketch using canonical kmers.
 	 * @param plusSketch Transcriptome Sketch using plus-strand forward kmers.
 	 * @param minusSketch Transcriptome Sketch using minus-strand forward kmers.
-	 * @return Results vector: {ratio, abFractions[0], abFractions[1]}
+	 * @return Results vector: {plus/(plus+minus) shared-count ratio,
+	 * reference-gene coverage by read kmers, read-kmer coverage by reference
+	 * gene kmers}.
 	 */
 	static double[] calcPMRatioWithGeneSketches(Sketch canonSketch, Sketch fwdSketch, 
-			Sketch canonGeneSketch, Sketch plusSketch, Sketch minusSketch) {
+			Sketch canonGeneSketch, Sketch plusSketch, Sketch minusSketch){
 		double[] p=CheckStrand.countSharedSum(fwdSketch, plusSketch);
 		double[] m=CheckStrand.countSharedSum(fwdSketch, minusSketch);
 		
@@ -274,17 +283,19 @@ public class CheckStrand {
 	}
 	
 	/**
-	 * Create sketches of the transcriptome.
+	 * Creates canonical, plus-strand, and minus-strand transcriptome sketches.
+	 * This reverse-complements each supplied gene in place and leaves its strand
+	 * set to 0 after the plus-strand sketch has consumed it.
 	 * @param genes List of gene sequences (sense on plus strand).
 	 * @param canonTool SketchTool for canonical kmers.
 	 * @param fwdTool SketchTool for forward kmers.
 	 * @return Vector of: {canonGeneSketch, plusSketch, minusSketch}
 	 */
-	static Sketch[] sketchGenes(ArrayList<Read> genes, SketchTool canonTool, SketchTool fwdTool) {
+	static Sketch[] sketchGenes(ArrayList<Read> genes, SketchTool canonTool, SketchTool fwdTool){
 		SketchMakerMini smmPlus=new SketchMakerMini(fwdTool, SketchObject.ONE_SKETCH, SketchObject.defaultParams);
 		SketchMakerMini smmMinus=new SketchMakerMini(fwdTool, SketchObject.ONE_SKETCH, SketchObject.defaultParams);
 		SketchMakerMini smmCanon=new SketchMakerMini(canonTool, SketchObject.ONE_SKETCH, SketchObject.defaultParams);
-		for(Read r : genes) {
+		for(Read r : genes){
 			smmCanon.processRead(r);
 			smmPlus.processRead(r);
 			r.reverseComplementFast();
@@ -298,12 +309,12 @@ public class CheckStrand {
 	}
 	
 	/**
-	 * Print the final program results.
-	 * @param results Results from read kmer depth analysis
-	 * @param refResults Results based on transcriptome kmer comparison
+	 * Prints the final program results.
+	 * @param results Results from read kmer depth analysis.
+	 * @param refResults Results based on transcriptome kmer comparison, or null.
 	 */
 	private void outputResults(double[] results, double[] refResults){
-		if(ffout1==null) {return;}
+		if(ffout1==null){return;}
 		ByteStreamWriter bsw=new ByteStreamWriter(ffout1);
 		bsw.start();
 		
@@ -313,7 +324,7 @@ public class CheckStrand {
 		//Write stuff to the bsw
 		bsw.println(String.format("Strandedness:\t%.2f%%", strandedness*100));
 		bsw.println(String.format("AvgKmerDepth:\t%.2f", depth));
-		if(refResults!=null) {
+		if(refResults!=null){
 			double pmRatio=refResults[0];
 			double aFraction=refResults[1];
 			double bFraction=refResults[2];
@@ -334,9 +345,9 @@ public class CheckStrand {
 	 * @param saCanon Sketch of canonical kmers.
 	 * @param sbFwd Sketch of forward kmers.
 	 * @return Results vector: {totalSum, minSum, expectedMinSum, maxPossibleMinSum, 
-	 * strandedness, depth, matches, nonUniqueFraction}
+	 * strandedness, depth, matches, nonUniqueFraction}.
 	 */
-	static double[] calcStrandedness(Sketch saCanon, Sketch sbFwd) {
+	static double[] calcStrandedness(Sketch saCanon, Sketch sbFwd){
 		final long[] a=saCanon.keys, b=sbFwd.keys;
 		final int[] aCounts=saCanon.keyCounts, bCounts=sbFwd.keyCounts;
 		
@@ -392,7 +403,7 @@ public class CheckStrand {
 		//and 0.0 is preference for perfect balance between strands - as you would get
 		//if you treated paired reads as single-ended.
 		double strandedness;
-		if(minSum<=expectedMinSum) {//Normal case; strandedness between 0 and 50%
+		if(minSum<=expectedMinSum){//Normal case; strandedness between 0 and 50%
 //			strandedness=1-(minSum/(expectedMinSum+minSum));//Not sure about the proper formula; needs thought
 			strandedness=0.5+(1-(minSum/expectedMinSum))*0.5;
 		}else{//Odd case; distribution is more even than expected by chance
@@ -416,9 +427,9 @@ public class CheckStrand {
 	 * @param saCanon Sketch of canonical kmers.
 	 * @param sbFwd Sketch of forward kmers.
 	 * @return Results vector: {totalSum, minSum, expectedMinSum, maxPossibleMinSum, 
-	 * strandedness, depth, matches, nonUniqueFraction}
+	 * strandedness, depth, matches, nonUniqueFraction}.
 	 */
-	static double[] calcStrandednessNormalized(Sketch saCanon, Sketch sbFwd) {
+	static double[] calcStrandednessNormalized(Sketch saCanon, Sketch sbFwd){
 		final long[] a=saCanon.keys, b=sbFwd.keys;
 		final int[] aCounts=saCanon.keyCounts, bCounts=sbFwd.keyCounts;
 		
@@ -438,7 +449,7 @@ public class CheckStrand {
 			if(ka==kb){//Match
 				final int ca=aCounts[i];
 				final int cb=bCounts[j];
-				if(ca>1) {
+				if(ca>1){
 					matches++;
 					final int cmin=Tools.min(cb, ca-cb);
 					assert(cmin>=0) : ca+", "+cb;
@@ -458,7 +469,7 @@ public class CheckStrand {
 			}else if(ka<kb){//kb was missing; thus it had a minor count of 0
 				final int ca=aCounts[i];//TODO
 				final int cb=0;
-				if(ca>1) {
+				if(ca>1){
 					final int cmin=Tools.min(cb, ca-cb);//Should always be cb
 					assert(cmin>=0);//Should always be 0
 					nonUniqueCount+=(ca>1 ? 1 : 0);
@@ -484,7 +495,7 @@ public class CheckStrand {
 		//and 0.0 is preference for perfect balance between strands - as you would get
 		//if you treated paired reads as single-ended.
 		double strandedness;
-		if(minSum<=expectedMinSum) {//Normal case; strandedness between 0 and 50%
+		if(minSum<=expectedMinSum){//Normal case; strandedness between 0 and 50%
 //			strandedness=1-(minSum/(expectedMinSum+minSum));//Not sure about the proper formula; needs thought
 			strandedness=0.5+(1-(minSum/expectedMinSum))*0.5;
 		}else{//Odd case; distribution is more even than expected by chance
@@ -502,12 +513,12 @@ public class CheckStrand {
 	}
 	
 	/**
-	 * Calculate strandedness from plus and minus strand counts.
-	 * @param plus Plus strand count
-	 * @param minus Minus strand count
-	 * @return Strandedness value between 0.0 and 1.0
+	 * Calculates strandedness from plus- and minus-strand counts.
+	 * @param plus Plus-strand count.
+	 * @param minus Minus-strand count.
+	 * @return Strandedness value between 0.0 and 1.0.
 	 */
-	static float strandedness(long plus, long minus) {
+	static float strandedness(long plus, long minus){
 		long sum=plus+minus;
 		long maxPossibleMinor=sum/2;
 		float expectedMinor=(float)expectedMinorAlleleCount(sum);
@@ -517,20 +528,21 @@ public class CheckStrand {
 	}
 	
 	/**
-	 * Calculate strandedness from plus and minus strand counts with pre-computed values.
+	 * Calculates strandedness from plus- and minus-strand counts with
+	 * precomputed minor-allele thresholds.
 	 *
-	 * @param plus Plus strand count
-	 * @param minus Minus strand count
-	 * @param maxPossibleMinor Maximum possible minor allele count
-	 * @param expectedMinor Expected minor allele count
-	 * @return Strandedness value between 0.0 and 1.0
+	 * @param plus Plus-strand count.
+	 * @param minus Minus-strand count.
+	 * @param maxPossibleMinor Maximum possible minor allele count.
+	 * @param expectedMinor Expected minor allele count.
+	 * @return Strandedness value between 0.0 and 1.0.
 	 */
-	static float strandedness(long plus, long minus, long maxPossibleMinor, float expectedMinor) {
+	static float strandedness(long plus, long minus, long maxPossibleMinor, float expectedMinor){
 		long sum=plus+minus;
 		long min=Math.min(plus, minus);
 		assert(expectedMinor>0);
 		
-		if(min<=expectedMinor) {//Expected case
+		if(min<=expectedMinor){//Expected case
 			float strandedness=1-0.5f*(min/expectedMinor);//0.5-1
 			assert(strandedness>=0 && strandedness<=1.01) : strandedness+
 				", "+plus+", "+minus+", "+sum+", "+min+", "+expectedMinor;
@@ -546,12 +558,14 @@ public class CheckStrand {
 	}
 	
 	/**
-	 * Counts the fraction of total kmers shared between sketches, which includes their counts.
+	 * Counts shared read kmer depth in one transcriptome-strand sketch. The
+	 * totalSum field is the read-depth sum for read keys visited before either
+	 * sorted key array ends.
 	 * @param saFwd Forward sketch of reads.
 	 * @param sbTranscriptStrand Forward (or reverse) sketch of transcriptome.
-	 * @return Results vector: {totalSum, depth, matches, sharedSum}
+	 * @return Results vector: {totalSum, depth, matches, sharedSum}.
 	 */
-	static double[] countSharedSum(Sketch saFwd, Sketch sbTranscriptStrand) {
+	static double[] countSharedSum(Sketch saFwd, Sketch sbTranscriptStrand){
 		final long[] a=saFwd.keys, b=sbTranscriptStrand.keys;
 		final int[] aCounts=saFwd.keyCounts, bCounts=sbTranscriptStrand.keyCounts;
 		
@@ -586,10 +600,12 @@ public class CheckStrand {
 	
 	/**
 	 * Calculate each sketch's fractional coverage of the other sketch, ignoring counts.
+	 * @param sa First sketch.
+	 * @param sb Second sketch.
 	 * @return Results vector: {aFraction, bFraction},
 	 * where aFraction is sketch a's coverage of sketch b.
 	 */
-	static double[] calcCoverage(Sketch sa, Sketch sb) {
+	static double[] calcCoverage(Sketch sa, Sketch sb){
 		final long[] a=sa.keys, b=sb.keys;
 		final int[] aCounts=sa.keyCounts, bCounts=sb.keyCounts;
 		
@@ -621,10 +637,10 @@ public class CheckStrand {
 	 * This works for a diploid het allele, or a fair coin, or other things with 50/50 outcomes.
 	 * Returns the expected minor allele frequency for a given depth.
 	 * @param depth i.e., number of observations.
-	 * @return Expected number of observations of the minor allele.
+	 * @return Expected frequency of minor allele observations.
 	 */
-	public static final double expectedMinorAlleleFrequency(final long depth) {
-		if(depth<expectedMinorAlleleFreq.length) {return depth>1 ? expectedMinorAlleleFreq[(int)depth] : 0;}
+	public static final double expectedMinorAlleleFrequency(final long depth){
+		if(depth<expectedMinorAlleleFreq.length){return depth>1 ? expectedMinorAlleleFreq[(int)depth] : 0;}
 		long d=depth;
 		double mult=1.0;
 		
@@ -633,7 +649,7 @@ public class CheckStrand {
 		//like 2 and 4, or 8 and 64, where one is the square of the other.
 		//Or probably some formula using logs.
 		//TODO: Consider switching to a log-based formula instead of a loop
-		while(d>=expectedMinorAlleleFreq.length) {
+		while(d>=expectedMinorAlleleFreq.length){
 			d=d/100;
 			mult*=0.1;
 		}
@@ -644,18 +660,20 @@ public class CheckStrand {
 	
 	/**
 	 * Returns the expected minor allele count for a given depth.
-	 * @param depth Number of observations
-	 * @return Expected count of minor allele observations
+	 * @param depth Number of observations.
+	 * @return Expected count of minor allele observations.
 	 */
-	public static final double expectedMinorAlleleCount(final long depth) {
-		if(depth<expectedMinorAlleleCount.length) {return depth>1 ? expectedMinorAlleleCount[(int)depth] : 0;}
+	public static final double expectedMinorAlleleCount(final long depth){
+		if(depth<expectedMinorAlleleCount.length){return depth>1 ? expectedMinorAlleleCount[(int)depth] : 0;}
 		return depth*expectedMinorAlleleFrequency(depth);
 	}
 	
-	/** This is for generating the stats file for loading later; only needed once. */
-	private static void printMinorAlleleCount() {
+	/**
+	 * Prints expected minor allele counts for regenerating the resource table.
+	 */
+	private static void printMinorAlleleCount(){
 		System.out.println("#Expected minor allele count for N coin flips, starting at 0, 10m simulations.");
-		for(int i=0; i<expectedMinorAlleleCount.length; i++) {
+		for(int i=0; i<expectedMinorAlleleCount.length; i++){
 			double c=expectedMinorAlleleCount[i];
 			int decimals=Tools.max(1, 7-Integer.toString((int)c).length());
 			System.out.println(String.format("%."+decimals+"f", expectedMinorAlleleCount[i]));
@@ -670,17 +688,17 @@ public class CheckStrand {
 	 * @param trials Number of simulated series.
 	 * @return Array of average minor allele counts.
 	 */
-	public static final double[] makeExpectedMinorAlleleArray(final int maxDepth, final int trials) {
+	public static final double[] makeExpectedMinorAlleleArray(final int maxDepth, final int trials){
 		{
 			double[] d=loadExpectedMinorAlleleArray();
-			if(d!=null) {return d;}
+			if(d!=null){return d;}
 		}
 		final long[] minorSum=new long[maxDepth+1];
 		final Random randy=Shared.threadLocalRandom();
 		final int[] headsTails=new int[2];
-		for(int trial=0; trial<trials; trial++) {
+		for(int trial=0; trial<trials; trial++){
 			headsTails[0]=headsTails[1]=0;
-			for(int i=1; i<maxDepth+1; i++) {
+			for(int i=1; i<maxDepth+1; i++){
 				int bit=randy.nextInt()&1;
 				headsTails[bit]++;
 				minorSum[i]+=Tools.min(headsTails[0], headsTails[1]);
@@ -688,7 +706,7 @@ public class CheckStrand {
 		}
 		final double[] expected=new double[maxDepth+1];
 		final double mult=1.0/trials;
-		for(int i=0; i<maxDepth+1; i++) {
+		for(int i=0; i<maxDepth+1; i++){
 			expected[i]=minorSum[i]*mult;
 		}
 		return expected;
@@ -697,17 +715,19 @@ public class CheckStrand {
 	/** 
 	 * Load minor allele counts from a file.
 	 * It should be in bbmap/resources/minorAlleleCount.txt
-	 * */
-	public static double[] loadExpectedMinorAlleleArray() {
+	 * @return Expected minor allele counts, or null when the resource is missing
+	 * or unreadable.
+	 */
+	public static double[] loadExpectedMinorAlleleArray(){
 		String path=Data.findPath("?minorAlleleCount.txt", true);
-		if(path==null) {return null;}
+		if(path==null){return null;}
 		File f=new File(path);
-		if(!f.exists() || !f.canRead()) {return null;}
+		if(!f.exists() || !f.canRead()){return null;}
 		
 		DoubleList dl=new DoubleList();
 		String[] lines=TextFile.toStringLines(path);
-		for(String s : lines) {
-			if(!Tools.startsWith(s, '#')) {
+		for(String s : lines){
+			if(!Tools.startsWith(s, '#')){
 				double d=Parse.parseDouble(s, 0, s.length());
 				dl.add(d);
 			}
@@ -715,10 +735,14 @@ public class CheckStrand {
 		return dl.toArray();
 	}
 	
-	/** Make the frequency array from the count array */
-	private static double[] makeExpectedMinorAlleleFreq(double[] counts) {
+	/**
+	 * Converts an expected minor-allele count array to a frequency array.
+	 * @param counts Expected minor allele counts.
+	 * @return Expected minor allele frequencies.
+	 */
+	private static double[] makeExpectedMinorAlleleFreq(double[] counts){
 		double[] freq=new double[counts.length];
-		for(int i=1; i<counts.length; i++) {
+		for(int i=1; i<counts.length; i++){
 			freq[i]=counts[i]/i;
 		}
 		return freq;
@@ -730,7 +754,7 @@ public class CheckStrand {
 	 * Load a gff file.
 	 * @param gff The file path.
 	 * @param types Types of features to load, such as "CDS,rRNA".
-	 * @return
+	 * @return GFF features matching the requested types.
 	 */
 	static ArrayList<GffLine> getGffLines(String gff, String types){
 		return GffLine.loadGffFile(gff, types, false);
@@ -738,7 +762,7 @@ public class CheckStrand {
 
 	/**
 	 * Load a fasta file as a HashMap of names to sequences.
-	 * @param fna Fasta file.
+	 * @param fna Fasta file path.
 	 * @return Map of names to sequences.
 	 */
 	static HashMap<String, Read> getSequenceMap(String fna){
@@ -748,9 +772,9 @@ public class CheckStrand {
 	
 	/**
 	 * Generate a map of names to sequences from a list of sequences.
-	 * Also maps name prefix up to the first whitespace.
+	 * Also maps the prefix before the first whitespace character.
 	 * @param list List of sequences.
-	 * @return The map.
+	 * @return Map from full sequence names and their first-whitespace prefixes to reads.
 	 */
 	static HashMap<String, Read> getSequenceMap(ArrayList<Read> list){
 		HashMap<String, Read> map=new HashMap<String, Read>(1+list.size()*3);
@@ -759,7 +783,7 @@ public class CheckStrand {
 			map.put(r.id, r);
 			//Faster to use a lineparser but they don't support whitespaceplus
 			String id2=Tools.whitespacePlus.split(r.id)[0];
-			if(!id2.equals(r.id)) {map.put(id2, r);}
+			if(!id2.equals(r.id)){map.put(id2, r);}
 		}
 		return map;
 	}
@@ -770,7 +794,8 @@ public class CheckStrand {
 	 * @param <K> A Feature such as a GffLine.
 	 * @param lines List of features.
 	 * @param map Map of name to sequence (for the reference genome).
-	 * @return A list of sequences of the input features, named by the features.
+	 * @return A list of sequences of the input features, named by the features,
+	 * or null when no valid feature was added.
 	 */
 	static <K extends Feature> ArrayList<Read> grabGenes(ArrayList<? extends K> lines, HashMap<String, Read> map){
 		ArrayList<Read> list=null; 
@@ -826,7 +851,8 @@ public class CheckStrand {
 	}
 	
 	/**
-	 * Makes a read input stream for a file (assumed to be fasta).
+	 * Makes an already-started read input stream for a file, assumed to be fasta
+	 * and capped by maxReads.
 	 * @param fname File path.
 	 * @return The read input stream.
 	 */
@@ -857,22 +883,22 @@ public class CheckStrand {
 		//As long as there is a nonempty read list...
 		while(ln!=null && ln.size()>0){
 
-			for(Read r : ln) {
+			for(Read r : ln){
 				ArrayList<Orf> orfs=gCaller.callGenes(r);
-				if(orfs!=null) {
-					for(Orf orf : orfs) {
+				if(orfs!=null){
+					for(Orf orf : orfs){
 						Read gene=CallGenes.fetch(orf, r);
 						genes.add(gene);
 					}
 				}
 //				System.err.println(r.length()+", "+orfs.size()+", "+orfs);
 			}
-			//Fetch a new list
+			//Return the current nonempty list before fetching the next one.
 			cris.returnList(ln);
 			ln=cris.nextList();
 		}
 
-		//Notify the input stream that the final list was used
+		//Notify the input stream that the terminal empty list was used.
 		if(ln!=null){
 			cris.returnList(ln.id, ln.list==null || ln.list.isEmpty());
 		}
@@ -881,7 +907,7 @@ public class CheckStrand {
 	
 	/**
 	 * Call genes from a read stream and return the gene sequences.
-	 * @param cris Read stream.
+	 * @param st Read stream.
 	 * @param gCaller The gene caller.
 	 * @return Gene sequences.
 	 */
@@ -898,10 +924,10 @@ public class CheckStrand {
 		//As long as there is a nonempty read list...
 		while(ln!=null && ln.size()>0){
 
-			for(Read r : ln) {
+			for(Read r : ln){
 				ArrayList<Orf> orfs=gCaller.callGenes(r);
-				if(orfs!=null) {
-					for(Orf orf : orfs) {
+				if(orfs!=null){
+					for(Orf orf : orfs){
 						Read gene=CallGenes.fetch(orf, r);
 						genes.add(gene);
 					}

@@ -151,6 +151,8 @@ public class Shared{
 	public static boolean LOW_MEMORY=false;
 	/** True to run garbage collection before printing memory */
 	public static boolean GC_BEFORE_PRINT_MEMORY=false;
+	/** Per-thread scoped request to run garbage collection before printing memory */
+	private static final ThreadLocal<Integer> GC_BEFORE_PRINT_MEMORY_DEPTH=new ThreadLocal<Integer>();
 
 	// JNI and native libraries
 	/** True if JNI libraries should be used. */
@@ -585,7 +587,7 @@ public class Shared{
 	 */
 	public static final void printMemory(PrintStream outstream){
 		try{
-			if(GC_BEFORE_PRINT_MEMORY){
+			if(GC_BEFORE_PRINT_MEMORY || gcBeforePrintMemoryThreadLocal()){
 				System.gc();
 				System.gc();
 			}
@@ -597,6 +599,36 @@ public class Shared{
 			outstream.println("Memory: "+"max="+mmemory+"m, total="+tmemory+"m, "+
 				"free="+fmemory+"m, used="+umemory+"m");
 		}catch(Throwable t){}
+	}
+
+	public static final boolean gcBeforePrintMemoryThreadLocal(){
+		final Integer depth=GC_BEFORE_PRINT_MEMORY_DEPTH.get();
+		return depth!=null && depth.intValue()>0;
+	}
+
+	public static final GcBeforePrintMemoryScope forceGcBeforePrintMemory(){
+		return new GcBeforePrintMemoryScope();
+	}
+
+	public static final class GcBeforePrintMemoryScope implements AutoCloseable {
+
+		private GcBeforePrintMemoryScope(){
+			final Integer depth=GC_BEFORE_PRINT_MEMORY_DEPTH.get();
+			oldDepth=(depth==null ? 0 : depth.intValue());
+			GC_BEFORE_PRINT_MEMORY_DEPTH.set(Integer.valueOf(oldDepth+1));
+		}
+
+		@Override
+		public void close(){
+			assert(!closed) : "Scope closed twice.";
+			if(closed){return;}
+			closed=true;
+			if(oldDepth<1){GC_BEFORE_PRINT_MEMORY_DEPTH.remove();}
+			else{GC_BEFORE_PRINT_MEMORY_DEPTH.set(Integer.valueOf(oldDepth));}
+		}
+
+		private final int oldDepth;
+		private boolean closed=false;
 	}
 
 	/*--------------------------------------------------------------*/

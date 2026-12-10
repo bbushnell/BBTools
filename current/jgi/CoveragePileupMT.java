@@ -44,11 +44,15 @@ import template.ThreadWaiter;
 import tracker.ReadStats;
 
 /**
+ * Calculates per-scaffold coverage from one or more SAM/BAM inputs, optionally
+ * augmenting SAM header scaffolds with a reference FASTA and writing requested
+ * coverage and abundance reports.
+ *
  * @author Brian Bushnell
  * @date April 17, 2024
  *
  */
-public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread> {
+public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread>{
 	
 	/*--------------------------------------------------------------*/
 	/*----------------             Main             ----------------*/
@@ -112,8 +116,8 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 				ADD_FROM_REF=Parse.parseBoolean(b);
 			}else if(a.equals("in") || a.equals("in1")){
 				inputFiles.clear();
-				if(b!=null) {
-					for(String f : Tools.commaPattern.split(b)) {inputFiles.add(f);}
+				if(b!=null){
+					for(String f : Tools.commaPattern.split(b)){inputFiles.add(f);}
 				}
 			}else if(a.equals("out") || a.equals("coveragestats") || a.equals("covstats") || a.equals("stats")){
 				covstats=b;
@@ -229,9 +233,9 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 			}else if(a.equals("ignoredupes") || a.equals("ignoreduplicates")){
 				INCLUDE_DUPLICATES=!Parse.parseBoolean(b);
 			}else if(a.equals("normb") || a.equals("normalizebins")){
-				try {
+				try{
 					NORMALIZE_LENGTH_BINS=Integer.parseInt(b);
-				} catch (NumberFormatException e) {
+				}catch(NumberFormatException e){
 					boolean x=Parse.parseBoolean(b);
 					NORMALIZE_LENGTH_BINS=x ? 100 : -1;
 				}
@@ -309,7 +313,7 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 		if(!Tools.testInputFiles(true, true, inputFiles)){
 			throw new RuntimeException("\nCan't read some input files.\n");  
 		}
-		if(inputFiles.isEmpty()) {throw new RuntimeException("\nAt least one input file is required.\n");}
+		if(inputFiles.isEmpty()){throw new RuntimeException("\nAt least one input file is required.\n");}
 		
 		if(!Tools.testInputFiles(false, true, reference)){
 			throw new RuntimeException("\nCan't read some input files.\n");  
@@ -418,7 +422,7 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 	 * @param len Length of the coverage array to create
 	 * @return New CoverageArray instance with specified length
 	 */
-	final CoverageArray makeCA(int len) {
+	final CoverageArray makeCA(int len){
 		CoverageArray ca=CoverageArray.makeArray(1, len, caType);
 		assert(ca.length()==len);
 		return ca;
@@ -443,26 +447,26 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 //		processHeader(tf);
 //		errorState=tf.close()|errorState;
 		processHeader(inputFiles.get(0));
-		if(verboseTime) {t.stopAndStart("Process Header:");}
+		if(verboseTime){t.stopAndStart("Process Header:");}
 		
 		ReadWrite.USE_SAMBAMBA=true;
 		
-		if(reference!=null) {
+		if(reference!=null){
 			processReference();
-			if(verboseTime) {t.stopAndStart("Process Reference:");}
+			if(verboseTime){t.stopAndStart("Process Reference:");}
 		}
 		if(maxReads<0){maxReads=Long.MAX_VALUE;}
 		
 		spawnThreads();
-		if(verboseTime) {t.stopAndStart("Process Reads:");}
+		if(verboseTime){t.stopAndStart("Process Reads:");}
 
 		StandardDeviator sd=new StandardDeviator(STRANDED, 0);
-		if(USE_COVERAGE_ARRAYS && list.size()>1) {
+		if(USE_COVERAGE_ARRAYS && list.size()>1){
 			boolean calcStd=true, calcMedian=true, calcHist=(histogram!=null);
 			final int histmax=HISTMAX>0 ? HISTMAX : (bits32 ? 1000000 : Character.MAX_VALUE);
 			sd.calculateStuff(Shared.threads(), list, calcStd, calcMedian, calcHist, 
 					minDepthToBeCovered, histmax, USE_WINDOW ? LOW_COV_DEPTH : -1, LOW_COV_WINDOW);
-			if(verboseTime) {t.stopAndStart("MT Calculation:");}
+			if(verboseTime){t.stopAndStart("MT Calculation:");}
 		}
 		
 		printOutput(sd.hist0, sd.hist1);
@@ -470,7 +474,7 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 		
 		if(orffasta!=null){
 			processOrfsFasta(orffasta, outorf, table);
-			if(verboseTime) {t.stopAndStart("Process ORFs:");}
+			if(verboseTime){t.stopAndStart("Process ORFs:");}
 		}
 	}
 	
@@ -480,7 +484,7 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 		//Do anything necessary prior to processing
 		
 		//Determine how many threads may be used
-		if(streams<1) {streams=(Shared.threads()+1)/2;}
+		if(streams<1){streams=(Shared.threads()+1)/2;}
 		final int threads=Tools.mid(1, streams, inputFiles.size());
 		
 		//Fill a list with ProcessThreads
@@ -492,7 +496,7 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 		//Start the threads and wait for them to finish
 		ThreadWaiter.startThreads(alpt);
 		
-		for(String fname : inputFiles) {
+		for(String fname : inputFiles){
 			addToQueue(fname);
 		}
 		addToQueue(POISON);
@@ -507,9 +511,9 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 	/*--------------------------------------------------------------*/
 	
 	
-	/** Process all sam header lines from the tf.
-	 * Once a non-header line is encountered, return it.
-	 * If non-null, print all lines to the tsw. */
+	/** Consumes leading blank and SAM header lines from {@code tf}.
+	 * Each consumed line is forwarded to {@link #processHeaderLine(byte[])};
+	 * the first non-header line is pushed back for later read processing. */
 	@Deprecated
 	private void processHeader(ByteFile tf){
 		byte[] line=null;
@@ -520,10 +524,11 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 //		return line;
 	}
 	
-	private void processHeader(String fname) {
+	/** Loads {@code fname}'s shared SAM header and applies all scaffold records it contains. */
+	private void processHeader(String fname){
 		FileFormat ff=FileFormat.testInput(fname, FileFormat.SAM, null, true, false, false);
 		ArrayList<byte[]> lines=StreamerFactory.loadSharedHeader(ff);
-		for(byte[] line : lines) {processHeaderLine(line);}
+		for(byte[] line : lines){processHeaderLine(line);}
 	}
 	
 	/**
@@ -531,18 +536,18 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 	 * Handles @SQ lines for scaffolds and @PG lines for program information.
 	 * @param line Header line as byte array
 	 */
-	void processHeaderLine(byte[] line) {
-		if(line==null || line.length<3) {return;}
+	void processHeaderLine(byte[] line){
+		if(line==null || line.length<3){return;}
 		final byte a=line[1], b=line[2];
 
 		if(a=='S' && b=='Q'){
 			lp.set(line);
 			Scaffold scaf=new Scaffold(lp);
 			if(prealloc){
-				if(USE_COVERAGE_ARRAYS) {
+				if(USE_COVERAGE_ARRAYS){
 					scaf.obj0=makeCA(scaf.length);
 					if(STRANDED){scaf.obj1=makeCA(scaf.length);}
-				}else if(USE_BITSETS) {
+				}else if(USE_BITSETS){
 					scaf.obj0=new BitSet(scaf.length);
 					if(STRANDED){scaf.obj1=new BitSet(scaf.length);}
 				}
@@ -560,7 +565,7 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 			//				outstream.println("Made scaffold "+sc.name+" of length "+sc.length);
 		}else if(a=='P' && b=='G'){
 			lp.set(line);
-			for(int i=1, terms=lp.terms(); i<terms; i++) {
+			for(int i=1, terms=lp.terms(); i<terms; i++){
 				if(lp.termStartsWith("PN:", i)){
 					if(program==null){
 						lp.incrementA(3);
@@ -658,6 +663,10 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 		}
 	}
 
+	/**
+	 * Resolves a reference scaffold name, upgrading an unambiguous first-token SAM
+	 * header entry to {@code name} when the reference FASTA supplies the full name.
+	 */
 	private Scaffold lookupReferenceScaffold(String name){
 		Scaffold scaf=lookupExactScaffold(name);
 		String alias=Tools.trimToWhitespace(name);
@@ -675,6 +684,11 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 		return null;
 	}
 
+	/**
+	 * Stores {@code scaf} under its full name and, when safe, its first-token alias;
+	 * alias collisions are recorded as ambiguous, with conflicting alias-only
+	 * entries removed while exact-name entries are preserved.
+	 */
 	private void putScaffold(String fullName, Scaffold scaf){
 		Scaffold old=table.get(fullName);
 		if(old!=null && old!=scaf){
@@ -695,11 +709,17 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 		}
 	}
 
+	/** Returns the exact full-name scaffold match, excluding first-token alias entries. */
 	private Scaffold lookupExactScaffold(String name){
 		Scaffold scaf=table.get(name);
 		return scaf!=null && scaf.name.equals(name) ? scaf : null;
 	}
 
+	/**
+	 * Resolves a read's scaffold name by returning any stored table entry first,
+	 * then trying a guarded first-token fallback; ambiguous or inconsistent
+	 * short-name fallbacks terminate processing.
+	 */
 	private Scaffold lookupScaffold(String name){
 		if(name==null){return null;}
 		Scaffold scaf=table.get(name);
@@ -811,8 +831,8 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 				sb.append(orf.minDepth).append('\t');
 				sb.append(orf.maxDepth).append('\t');
 				sb.append(orf.medianDepth).append('\t');
-				sb.append(Tools.format("%.4f",orf.stdevDepth)).append('\t');
-				sb.append(Tools.format("%.4f",orf.fractionCovered()));
+				sb.append(Tools.format("%.4f", orf.stdevDepth)).append('\t');
+				sb.append(Tools.format("%.4f", orf.fractionCovered()));
 
 				sb.append('\n');
 				tsw.print(sb.toString());
@@ -899,7 +919,7 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 		String histogram2=(histogram==null || !STRANDED ? null : histogram.replaceFirst("#", "2"));
 		String stats2=(covstats==null || !STRANDED ? null : covstats.replaceFirst("#", "2"));
 		
-		if(basecov!=null) {
+		if(basecov!=null){
 			if(CONCISE){
 				writeCoveragePerBaseConcise(basecov1, list, 0, minscaf);
 				writeCoveragePerBaseConcise(basecov2, list, 1, minscaf);
@@ -907,9 +927,9 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 				writeCoveragePerBase(basecov1, list, DELTA_ONLY, 0, minscaf);
 				writeCoveragePerBase(basecov2, list, DELTA_ONLY, 1, minscaf);
 			}
-			if(verboseTime) {t.stopAndStart("Write Coverage:");}
+			if(verboseTime){t.stopAndStart("Write Coverage:");}
 		}
-		if(bincov!=null) {
+		if(bincov!=null){
 			if(KEEP_SHORT_BINS){
 				writeCoveragePerBaseBinned2(bincov1, list, binsize, 0, minscaf);
 				writeCoveragePerBaseBinned2(bincov2, list, binsize, 1, minscaf);
@@ -917,33 +937,33 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 				writeCoveragePerBaseBinned(bincov1, list, binsize, 0, minscaf);
 				writeCoveragePerBaseBinned(bincov2, list, binsize, 1, minscaf);
 			}
-			if(verboseTime) {t.stopAndStart("Write BinCov:");}
+			if(verboseTime){t.stopAndStart("Write BinCov:");}
 		}
 		if(normcov!=null){
 			writeCoveragePerBaseNormalized(normcov1, list, binsize, 0, minscaf);
 			writeCoveragePerBaseNormalized(normcov2, list, binsize, 1, minscaf);
-			if(verboseTime) {t.stopAndStart("Write NormCov:");}
+			if(verboseTime){t.stopAndStart("Write NormCov:");}
 		}
 		if(normcovOverall!=null){
 			writeCoveragePerBaseNormalizedOverall(normcovOverall1, list, binsize, 0, minscaf);
 			writeCoveragePerBaseNormalizedOverall(normcovOverall2, list, binsize, 1, minscaf);
-			if(verboseTime) {t.stopAndStart("Write NormCov2:");}
+			if(verboseTime){t.stopAndStart("Write NormCov2:");}
 		}
 		if(outrpkm!=null){
-			writeRPKM(outrpkm, inputFiles, readsProcessed, NONZERO_ONLY,list);
-			if(verboseTime) {t.stopAndStart("Write RPKM:");}
+			writeRPKM(outrpkm, inputFiles, readsProcessed, NONZERO_ONLY, list);
+			if(verboseTime){t.stopAndStart("Write RPKM:");}
 		}
 		
 		{
 			writeStats(stats1, 0);
 			if(STRANDED){writeStats(stats2, 1);}
-			if(verboseTime) {t.stopAndStart("Write Stats:");}
+			if(verboseTime){t.stopAndStart("Write Stats:");}
 		}
 		
-		if(histogram!=null) {
+		if(histogram!=null){
 			if(hist0!=null){writeHist(histogram1, hist0.array);}
 			if(STRANDED && hist1!=null){writeHist(histogram2, hist1.array);}
-			if(verboseTime) {t.stopAndStart("Write Histogram:");}
+			if(verboseTime){t.stopAndStart("Write Histogram:");}
 		}
 		
 		final double mult=1.0/refBases;
@@ -1006,7 +1026,7 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 				outstream.println(Tools.format("percentCoveredBases=%.2f", pctCovered));
 			}
 		}
-		if(verboseTime) {t.stopAndStart("Calc StdDev:");}
+		if(verboseTime){t.stopAndStart("Calc StdDev:");}
 	}
 	
 	/**
@@ -1029,7 +1049,7 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 					tsw.println(pound+"ID\tAvg_fold\tLength\tRef_GC\tCovered_percent\tCovered_bases\tPlus_reads\tMinus_reads"+
 							(COUNT_GC ? "\tRead_GC" : "")+
 							(USE_COVERAGE_ARRAYS ? ("\tMedian_fold\tStd_Dev") : "")+
-							(USE_WINDOW ? "\tUnder_"+Tools.format("%.0f",LOW_COV_DEPTH)+"/"+LOW_COV_WINDOW : ""));
+							(USE_WINDOW ? "\tUnder_"+Tools.format("%.0f", LOW_COV_DEPTH)+"/"+LOW_COV_WINDOW : ""));
 				}
 			}
 			//Maximally:
@@ -1039,7 +1059,7 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 		long coveredScafTemp=0;
 		long coveredBaseTemp=0;
 		for(Scaffold scaf : list){
-			synchronized(scaf) {
+			synchronized(scaf){
 				final long sum=scaf.basehits;
 				int covered=0;
 				int median=0;
@@ -1072,7 +1092,7 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 					if(TWOCOLUMN){
 //						tsw.print(Tools.format("%s\t%.4f\n", scaf.name, sum/(double)scaf.length));
 						tsw.print(scaf.name).tab().print(sum/(double)scaf.length, 4).nl();
-					}else {
+					}else{
 						//Variable portion:
 						//"\tRead_GC\tMedian_fold\tStd_Dev\tUnder_X\n"
 						//\t%.4f\t%d\t%.2f\t%d\n
@@ -1080,13 +1100,13 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 						tsw.print(scaf.name).tab().print(sum/(double)scaf.length, 4).tab().print(scaf.length).tab();
 						tsw.print(scaf.gc, 4).tab().print(covered*100d/scaf.length, 3).tab().print(covered).tab();
 						tsw.print(scaf.readhits-scaf.readhitsMinus).tab().print(scaf.readhitsMinus);
-						if(COUNT_GC) {
+						if(COUNT_GC){
 							long[] bc=scaf.basecount;
 							double gc=(bc[1]+bc[2])*1d/Data.max(1, bc[0]+bc[1]+bc[2]+bc[3]);
 							tsw.tab().print(gc, 4);
 						}
-						if(USE_COVERAGE_ARRAYS) {tsw.tab().print(median).tab().print(stdev, 2);}
-						if(USE_WINDOW) {tsw.tab().print(underWindowAverage);}
+						if(USE_COVERAGE_ARRAYS){tsw.tab().print(median).tab().print(stdev, 2);}
+						if(USE_WINDOW){tsw.tab().print(underWindowAverage);}
 						tsw.nl();
 					}
 				}
@@ -1139,6 +1159,7 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 	 * @param list List of reference scaffolds
 	 * @param deltaOnly Only write lines when coverage changes
 	 * @param strand Only use coverage from reads mapped to this strand (0=plus, 1=minus)
+	 * @param minscaf Minimum scaffold length to print
 	 */
 	public void writeCoveragePerBase(String fname, ArrayList<Scaffold> list, boolean deltaOnly, int strand, int minscaf){
 		if(fname==null || (!STRANDED && strand>0)){return;}
@@ -1185,6 +1206,7 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 	 * @param fname Output filename
 	 * @param list List of reference scaffolds
 	 * @param strand Only use coverage from reads mapped to this strand (0=plus, 1=minus)
+	 * @param minscaf Minimum scaffold length for printing coverage rows
 	 */
 	public void writeCoveragePerBaseConcise(String fname, ArrayList<Scaffold> list, int strand, int minscaf){
 		if(fname==null || (!STRANDED && strand>0)){return;}
@@ -1221,6 +1243,7 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 	 * @param list List of reference scaffolds
 	 * @param binsize Width of coverage bins in bp
 	 * @param strand Only use coverage from reads mapped to this strand (0=plus, 1=minus)
+	 * @param minscaf Minimum scaffold length to print
 	 */
 	public static void writeCoveragePerBaseBinned(String fname, ArrayList<Scaffold> list, int binsize, int strand, int minscaf){
 		if(fname==null || (!STRANDED && strand>0)){return;}
@@ -1273,6 +1296,7 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 	 * @param list List of reference scaffolds
 	 * @param binsize Width of coverage bins in bp
 	 * @param strand Only use coverage from reads mapped to this strand (0=plus, 1=minus)
+	 * @param minscaf Minimum scaffold length to print
 	 */
 	public static void writeCoveragePerBaseBinned2(String fname, ArrayList<Scaffold> list, int binsize, int strand, int minscaf){
 		if(fname==null || (!STRANDED && strand>0)){return;}
@@ -1323,10 +1347,14 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 	
 	
 	/**
+	 * Writes per-scaffold binned coverage, optionally normalizing each scaffold's
+	 * length to {@link #NORMALIZE_LENGTH_BINS} bins; {@link #NORMALIZE_COVERAGE}
+	 * divides each bin sum by max(highest bin sum, 1) rather than bin width.
 	 * @param fname Output filename
 	 * @param list List of reference scaffolds
-	 * @param binsize Width of coverage bins in bp
+	 * @param binsize Width of coverage bins in bp when length normalization is disabled
 	 * @param strand Only use coverage from reads mapped to this strand (0=plus, 1=minus)
+	 * @param minscaf Minimum scaffold length to print
 	 */
 	public static void writeCoveragePerBaseNormalized(String fname, ArrayList<Scaffold> list, double binsize, int strand, int minscaf){
 		if(fname==null || (!STRANDED && strand>0)){return;}
@@ -1398,10 +1426,14 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 
 	
 	/**
+	 * Writes one combined normalized coverage profile as {@code all}: absolute
+	 * coverage is averaged across eligible scaffolds, while per-scaffold normalized
+	 * coverage is summed and scaled by the maximum summed normalized bin.
 	 * @param fname Output filename
 	 * @param list List of reference scaffolds
-	 * @param binsize Width of coverage bins in bp
+	 * @param binsize Ignored in favor of {@link #NORMALIZE_LENGTH_BINS}
 	 * @param strand Only use coverage from reads mapped to this strand (0=plus, 1=minus)
+	 * @param minscaf Minimum scaffold length to include in the combined profile
 	 */
 	public static void writeCoveragePerBaseNormalizedOverall(String fname, ArrayList<Scaffold> list, double binsize, int strand, int minscaf){
 		if(fname==null || (!STRANDED && strand>0)){return;}
@@ -1510,9 +1542,9 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 		
 		/* Print header */
 		tsw.print("#File\t"+(in1==null ? "" : in1)+"\n");
-		tsw.print(Tools.format("#Reads\t%d\n",readsIn));
-		tsw.print(Tools.format("#Mapped\t%d\n",mappedReads));
-		tsw.print(Tools.format("#RefSequences\t%d\n",list.size()));
+		tsw.print(Tools.format("#Reads\t%d\n", readsIn));
+		tsw.print(Tools.format("#Mapped\t%d\n", mappedReads));
+		tsw.print(Tools.format("#RefSequences\t%d\n", list.size()));
 		tsw.print("#Name\tLength\tBases\tCoverage\tReads\tRPKM\tFrags\tFPKM\n");
 		
 		final float readMult=1000000000f/Tools.max(1, mappedReads);
@@ -1543,7 +1575,7 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 	/*----------------          Threading           ----------------*/
 	/*--------------------------------------------------------------*/
 	
-	class LoadThread extends Thread {
+	class LoadThread extends Thread{
 		
 		/** Constructs worker thread with specified thread ID.
 		 * @param tid_ Thread identifier for this worker */
@@ -1551,9 +1583,15 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 			tid=tid_;
 		}
 		
+		/**
+		 * Processes queued input files until the poison sentinel is received, then
+		 * requeues the sentinel for the next worker before normal completion.
+		 * Runtime exceptions are not caught here, so they terminate this worker
+		 * before poison is forwarded.
+		 */
 		@Override
-		public void run() {
-			synchronized(this) {
+		public void run(){
+			synchronized(this){
 				for(String next=getNext(); next!=POISON; next=getNext()){
 					processViaStreamer(next);
 				}
@@ -1563,7 +1601,8 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 		
 		/**
 		 * Processes SAM/BAM file using SamLineStreamer for efficient parsing.
-		 * Handles header processing and delegates read processing to processSamLine.
+		 * Delegates streamed alignments to {@link #processSamLine(SamLine)} with
+		 * the streamer-local header branch disabled.
 		 * @param fname Input filename to process
 		 */
 		private void processViaStreamer(String fname){
@@ -1581,7 +1620,7 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 //				System.err.println(ln.size());
 //				System.err.println(ss.header.size());
 //			}
-			if(processHeader) {
+			if(processHeader){
 				processHeader(SamReadInputStream.getSharedHeader(false));
 				SamReadInputStream.setSharedHeader(null);
 			}
@@ -1593,10 +1632,11 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 			}
 		}
 		
-		/** Processes collection of header lines from SAM file.
+		/** Helper for the disabled streamer-local header branch in
+		 * {@link #processViaStreamer(String)}.
 		 * @param lines List of header lines as byte arrays */
-		private void processHeader(ArrayList<byte[]> lines) {
-			for(byte[] line : lines) {processHeaderLine(line);}
+		private void processHeader(ArrayList<byte[]> lines){
+			for(byte[] line : lines){processHeaderLine(line);}
 		}
 		
 		/**
@@ -1724,7 +1764,7 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 			mappedReads++;
 			if(properPair){properPairs++;}
 
-			synchronized(scaf) {
+			synchronized(scaf){
 				scaf.readhits++;
 				scaf.fraghits+=incrementFrags;
 				if(strand==1){scaf.readhitsMinus++;}
@@ -1742,20 +1782,20 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 				return addCoverageIgnoringDeletions(scaf, seq, match, start, stop, readlen, strand, incrementFrags);
 			}
 			
-			synchronized(scaf) {
+			synchronized(scaf){
 				final int basehits=stop-start+1;
 				scaf.basehits+=basehits;
 			}
 			
 			if(USE_COVERAGE_ARRAYS){
-				if(atomic) {
+				if(atomic){
 					assert(scaf.obj0!=null) : "Preallocate this.";
 					CoverageArray ca=(CoverageArray)(STRANDED && strand==1 ? scaf.obj1 : scaf.obj0);
 					if(START_ONLY){ca.increment(start);}
 					else if(STOP_ONLY){ca.increment(stop);}
 					else{ca.incrementRange(start, stop);}
-				}else {
-					synchronized(scaf) {
+				}else{
+					synchronized(scaf){
 						if(scaf.obj0==null){
 							scaf.obj0=makeCA(scaf.length);
 							if(STRANDED){scaf.obj1=makeCA(scaf.length);}
@@ -1767,7 +1807,7 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 					}
 				}
 			}else if(USE_BITSETS){
-				synchronized(scaf) {
+				synchronized(scaf){
 					if(scaf.obj0==null){
 						scaf.obj0=new BitSet(scaf.length);
 						if(STRANDED){scaf.obj1=new BitSet(scaf.length);}
@@ -1784,7 +1824,10 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 		
 		/**
 		 * Adds coverage while excluding deleted positions from coverage calculation.
-		 * Uses match string to skip positions marked as deletions.
+		 * Converts short match strings to expanded long match strings before
+		 * delegating to the low-level coverage writer.
+		 * Uses match strings to count {@code m/S/N} positions, ignore {@code X/Y/C/I}
+		 * positions, and advance past {@code D} positions without counting coverage.
 		 *
 		 * @param scaf Target scaffold object
 		 * @param seq Read sequence bases
@@ -1805,17 +1848,17 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 			}
 			
 			int basehits=0;
-			synchronized(scaf) {
+			synchronized(scaf){
 				if(USE_COVERAGE_ARRAYS){
-					if(atomic) {
+					if(atomic){
 						if(scaf.obj0==null){
 							scaf.obj0=makeCA(scaf.length);
 							if(STRANDED){scaf.obj1=makeCA(scaf.length);}
 						}
 						CoverageArray ca=(CoverageArray)(STRANDED && strand==1 ? scaf.obj1 : scaf.obj0);
 						basehits=addCoverageIgnoringDeletions(start, stop, match, ca);
-					}else {
-						synchronized(scaf) {
+					}else{
+						synchronized(scaf){
 							if(scaf.obj0==null){
 								scaf.obj0=makeCA(scaf.length);
 								if(STRANDED){scaf.obj1=makeCA(scaf.length);}
@@ -1825,7 +1868,7 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 						}
 					}
 				}else if(USE_BITSETS){
-					synchronized(scaf) {
+					synchronized(scaf){
 						if(scaf.obj0==null){
 							scaf.obj0=new BitSet(scaf.length);
 							if(STRANDED){scaf.obj1=new BitSet(scaf.length);}
@@ -1842,15 +1885,16 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 		
 		/**
 		 * Adds coverage to CoverageArray while skipping deletion positions.
-		 * Parses match string to increment coverage only at aligned bases.
+		 * Increments {@code m/S/N} positions, ignores {@code X/Y/C/I}, and advances
+		 * past {@code D} without incrementing coverage.
 		 *
 		 * @param start Alignment start position
 		 * @param stop Alignment stop position
-		 * @param match Match string with alignment operations
+		 * @param match Expanded long match string with alignment operations
 		 * @param ca CoverageArray to update
 		 * @return Number of bases that received coverage
 		 */
-		int addCoverageIgnoringDeletions(int start, int stop, byte[] match, CoverageArray ca) {
+		int addCoverageIgnoringDeletions(int start, int stop, byte[] match, CoverageArray ca){
 			int basehits=0;
 			for(int rpos=start, mpos=0; mpos<match.length && rpos<=stop; mpos++){
 				byte m=match[mpos];
@@ -1871,15 +1915,16 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 		
 		/**
 		 * Adds coverage to BitSet while skipping deletion positions.
-		 * Parses match string to set bits only at aligned bases.
+		 * Sets {@code m/S/N} positions, ignores {@code X/Y/C/I}, and advances past
+		 * {@code D} without setting coverage.
 		 *
 		 * @param start Alignment start position
 		 * @param stop Alignment stop position
-		 * @param match Match string with alignment operations
+		 * @param match Expanded long match string with alignment operations
 		 * @param bs BitSet to update
-		 * @return Number of bases that received coverage
+		 * @return Number of eligible positions processed, including already set positions
 		 */
-		int addCoverageIgnoringDeletions(int start, int stop, byte[] match, BitSet bs) {
+		int addCoverageIgnoringDeletions(int start, int stop, byte[] match, BitSet bs){
 			int basehits=0;
 			for(int rpos=start, mpos=0; mpos<match.length && rpos<=stop; mpos++){
 				byte m=match[mpos];
@@ -1915,12 +1960,12 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 	
 	/** Gets next filename from processing queue, blocking until available.
 	 * @return Next filename to process or poison signal */
-	private String getNext() {
+	private String getNext(){
 		String next=null;
-		while(next==null) {
-			try {
+		while(next==null){
+			try{
 				next=queue.take();
-			} catch (InterruptedException e) {
+			}catch(InterruptedException e){
 				// TODO Auto-generated catch block
 				e.printStackTrace();
 			}
@@ -1930,21 +1975,22 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 	
 	/** Adds filename to processing queue, blocking if queue is full.
 	 * @param s Filename to add to queue */
-	private void addToQueue(String s) {
-		while(s!=null) {
-			try {
+	private void addToQueue(String s){
+		while(s!=null){
+			try{
 				queue.put(s);
 				s=null;
-			} catch (InterruptedException e) {
+			}catch(InterruptedException e){
 				// TODO Auto-generated catch block
 				e.printStackTrace();
 			}
 		}
 	}
 
+	/** Merges counters from a completed worker while holding that worker's monitor. */
 	@Override
-	public void accumulate(LoadThread t) {
-		synchronized(t) {
+	public void accumulate(LoadThread t){
+		synchronized(t){
 			mappedBases+=t.mappedBases;
 			mappedNonClippedBases+=t.mappedNonClippedBases;
 			mappedBasesWithDels+=t.mappedBasesWithDels;
@@ -1958,8 +2004,9 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 		}
 	}
 
+	/** Reports whether this instance's current error flag is clear. */
 	@Override
-	public boolean success() {
+	public boolean success(){
 		return !errorState;
 	}
 	
@@ -2013,7 +2060,7 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 	public String histogram=null;
 	/** Coverage with one line per base */
 	public String basecov=null;
-	/** Coverage with one file per scaffold */
+	/** Unused within this class */
 	public String basecov_ps=null;
 	/** Coverage with one line per bin */
 	public String bincov=null;
@@ -2024,7 +2071,7 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 	/** rpkm/fpkm output, similar to Seal */
 	public String outrpkm=null;
 	
-	/** Typically indicates that a header line was encountered in an unexpected place, e.g. with concatenated sam files. */
+	/** Whether the recoverable unknown-scaffold warning branch was taken */
 	private boolean error=false;
 	
 	/** Flag indicating warnings have been issued */
@@ -2106,8 +2153,9 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 	/** Tab-delimited line parser for header processing */
 	private final LineParser1 lp=new LineParser1('\t');
 	
+	/** Returns the existing lock object without acquiring it. */
 	@Override
-	public final ReadWriteLock rwlock() {return rwlock;}
+	public final ReadWriteLock rwlock(){return rwlock;}
 	/** Read-write lock for thread synchronization */
 	private final ReadWriteLock rwlock=new ReentrantReadWriteLock();
 	

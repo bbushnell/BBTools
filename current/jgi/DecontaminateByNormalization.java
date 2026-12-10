@@ -33,12 +33,26 @@ import structures.ListNum;
 import tracker.ReadStats;
 
 /**
+ * Coordinates a legacy decontamination pipeline by constructing argv arrays
+ * and invoking child Java main methods for raw mapping, read-library
+ * multiplexing, optional Tadpole correction, k-mer normalization,
+ * demultiplexing, post-normalization mapping and coverage filtering.
+ *
+ * <p>Per-library demux, coverage and filtered-reference names use stripped read
+ * cores retained after {@code onlyProcessFirstN}; the pooled
+ * {@code _merged.fq.gz}, {@code _corrected.fq.gz} and {@code _normalized.fq.gz}
+ * intermediate names are fixed under {@link #tempdir}.</p>
+ *
+ * <p>Child-main wrappers catch {@link Exception}, print its stack trace, log
+ * failure and call {@code System.exit(1)}. The RenameAndMux, Tadpole and Demux
+ * wrappers restore three compression settings after normal child returns;
+ * this does not restore all process-global state changed by child tools.</p>
+ *
  * @author Brian Bushnell
  * @date October 9, 2014
- *
  */
-public class DecontaminateByNormalization {
-	
+public class DecontaminateByNormalization{
+
 	/*--------------------------------------------------------------*/
 	/*----------------        Initialization        ----------------*/
 	/*--------------------------------------------------------------*/
@@ -49,47 +63,49 @@ public class DecontaminateByNormalization {
 		Timer t=new Timer();
 		DecontaminateByNormalization x=new DecontaminateByNormalization(args);
 		x.process(t);
-		
+
 		//Close the print stream if it was redirected
 		Shared.closeStream(x.outstream);
 	}
-	
+
 	/**
-	 * Constructs decontamination pipeline and parses command-line arguments.
-	 * Initializes all parameters for mapping, normalization, error correction,
-	 * and filtering steps. Sets up input/output file paths and temporary directories.
-	 * @param args Command-line arguments containing parameters and file paths
-	 * @throws IllegalArgumentException if retained read libraries have duplicate basenames
+	 * Constructs a decontamination pipeline, parses command-line arguments,
+	 * records direct read/reference names and name-list files, and normalizes
+	 * output/temp path-prefix strings.  This constructor appends separators to
+	 * nonempty prefixes but does not create directories.
+	 *
+	 * @param args command-line arguments containing parameters and file paths
+	 * @throws IllegalArgumentException if retained read libraries have duplicate stripped read cores
 	 */
 	public DecontaminateByNormalization(String[] args){
-		
+
 		{//Preparse block for help, config files, and outstream
 			PreParser pp=new PreParser(args, getClass(), false);
 			args=pp.args;
 			outstream=pp.outstream;
 		}
-		
+
 //		Shared.READ_BUFFER_NUM_BUFFERS=Shared.READ_BUFFER_NUM_BUFFERS;
 		ReadWrite.USE_PIGZ=ReadWrite.USE_UNPIGZ=true;
 		ReadWrite.setZipThreads(Shared.threads());
-		
+
 		CoveragePileup.USE_WINDOW=true;
 
 		final ArrayList<String> readNameFiles=new ArrayList<String>();
 		final ArrayList<String> refNameFiles=new ArrayList<String>();
 		int onlyProcessFirstN=-1;
-		
+
 		Parser parser=new Parser();
 		parser.overwrite=true;
-		//TODO: Probable bug [JGI-147]: the advertised interleaved option never reaches
-		//Parser.parseInterleaved. Trace raw-input phase forwarding before enabling it.
+		//TODO: Probable bug [JGI-147]: interleaved/int is currently unhandled;
+		//trace raw-input phase forwarding before enabling this unresolved option.
 		for(int i=0; i<args.length; i++){
 			String arg=args[i];
 			//[JGI-149] Preserve '=' within values without changing bare or trailing-empty options.
 			String[] split=Parse.splitOnFirst(arg, '=');
 			String a=split[0].toLowerCase();
 			String b=split.length>1 ? split[1] : null;
-			
+
 			if(Parser.parseQuality(arg, a, b)){
 				//do nothing
 			}else if(Parser.parseZip(arg, a, b)){
@@ -137,7 +153,7 @@ public class DecontaminateByNormalization {
 			}else if(a.equals("mapraw")){
 				mapRawReads=Parse.parseBoolean(b);
 			}
-			
+
 			/* Tadpole parameters */
 			else if(a.equals("tadpole") || a.equals("ecctadpole") || a.equals("ecct") || a.equals("ecc")){
 				ecct=Parse.parseBoolean(b);
@@ -152,7 +168,7 @@ public class DecontaminateByNormalization {
 			}else if(a.equals("tadpoleprefilter") || a.equals("tadpre")){
 				tadpolePrefilter=Integer.parseInt(b);
 			}
-			
+
 			else if(a.equals("k")){
 				normK=Integer.parseInt(b);
 			}else if(a.equals("target")){
@@ -166,7 +182,7 @@ public class DecontaminateByNormalization {
 			}else if(a.equals("ambig") || a.equals("ambiguous")){
 				ambigMode=b;
 			}
-			
+
 			//Deprecated
 //			else if(a.equals("ecc")){
 //				ecc=Parse.parseBoolean(b);
@@ -177,7 +193,7 @@ public class DecontaminateByNormalization {
 //				aecc=Parse.parseBoolean(b);
 //				if(aecc){ecc=true;cecc=false;}
 //			}
-			
+
 			else if(a.equals("prefilter")){
 				prefilter=Parse.parseBoolean(b);
 			}else if(a.equals("filterbits") || a.equals("fbits")){
@@ -222,29 +238,30 @@ public class DecontaminateByNormalization {
 				//				throw new RuntimeException("Unknown parameter "+args[i]);
 			}
 		}
-		
+
 		{//Process parser fields
 			Parser.processQuality();
-			
+
 			maxReads=parser.maxReads;
-			
+
 			overwrite=ReadStats.overwrite=parser.overwrite;
 		}
 
 		parseStringsFromFiles(readNameFiles);
 		parseStringsFromFiles(refNameFiles);
-		
+
+		// Direct names and expanded name-file lines become the final parallel lists.
 		readNames.addAll(readNameFiles);
 		refNames.addAll(refNameFiles);
-		
+
 		assert(readNames.size()==refNames.size()) : "Must have same number of read and assembly files. "+readNames.size()+"!="+refNames.size();
-		
+
 		while(onlyProcessFirstN>0 && onlyProcessFirstN<readNames.size()){ //For testing.
 			readNames.remove(readNames.size()-1);
 			refNames.remove(refNames.size()-1);
 		}
-		//Demux, coverage and filtered-reference outputs all use the read basename.
-		//Reject collisions before even the optional raw mapping stage can overwrite them.
+		// Per-library demux, coverage and filtered-reference outputs use stripped read cores
+		// retained after onlyProcessFirstN; reject literal core collisions before use.
 		final HashMap<String, String> coreToPath=new HashMap<String, String>();
 		for(final String path : readNames){
 			final String core=ReadWrite.stripToCore(path);
@@ -255,62 +272,66 @@ public class DecontaminateByNormalization {
 			}
 		}
 //		System.err.println("\n************ 5\n"+readNames+"\n\n"+refNames+"\n\n"+readNameFiles+"\n\n"+refNameFiles);
-		
+
+		// Normalize nonempty path prefixes for generated child arguments.
 		if(outdir!=null && outdir.length()>0 && !outdir.endsWith("/")){outdir=outdir+"/";}
 		if(tempdir!=null && tempdir.length()>0 && !tempdir.endsWith("/")){tempdir=tempdir+"/";}
-		
+
 		assert(FastaReadInputStream.settingsOK());
-		
+
 		if(!ByteFile.FORCE_MODE_BF1 && !ByteFile.FORCE_MODE_BF2 && Shared.threads()>2){
 			ByteFile.FORCE_MODE_BF2=true;
 		}
 	}
-	
+
 	/*--------------------------------------------------------------*/
 	/*----------------         Outer Methods        ----------------*/
 	/*--------------------------------------------------------------*/
-	
+
 	/**
-	 * Executes the complete decontamination pipeline in sequence.
-	 * Steps include: optional raw read mapping, read merging/renaming,
-	 * optional Tadpole error correction, k-mer normalization, read demultiplexing,
-	 * post-normalization mapping, and coverage-based filtering.
+	 * Constructs child argv arrays and invokes Java main methods in sequence:
+	 * optional raw mapping, RenameAndMux library multiplexing, optional Tadpole
+	 * correction, KmerNormalize, DemuxByName, normalized-read mapping and
+	 * FilterByCoverage.
 	 *
-	 * @param t Timer for tracking total execution time
+	 * @param t timer for total elapsed time
 	 */
 	void process(Timer t){
 		log("Decontaminate start", false);
 		String mergePath=tempdir+"_merged.fq.gz";
 		String tadpolePath=tempdir+"_corrected.fq.gz";
 		String normPath=tempdir+"_normalized.fq.gz";
-		
+
 		if(mapRawReads){
 			map(readNames, refNames, 0);
 		}
 		renameAndMux_MT(readNames, mergePath);
 		if(ecct){
 			eccTadpole(mergePath, tadpolePath);
+			// Attempt deletion after an enabled Tadpole call returns normally.
 			if(deleteFiles){ReadWrite.delete(mergePath, verbose);}
 			mergePath=tadpolePath;
 		}
 		normalize(mergePath, normPath, normK, minDepth, normTarget, normHashes, normPasses, ecc, prefilter, normalizeByLowerDepth);
+		// Attempt deletion of merged or corrected reads after normalization returns.
 		if(deleteFiles){ReadWrite.delete(mergePath, verbose);}
 		demux(normPath, readNames);
+		// Attempt deletion of normalized reads after demux returns.
 		if(deleteFiles){ReadWrite.delete(normPath, verbose);}
 		map(readNames, refNames, 1);
 		filter(readNames, refNames);
-		
+
 		t.stop();
-		
+
 		outstream.println("Time: \t"+t);
 		log("Decontaminate finish", true);
 	}
-	
+
 	/**
-	 * Processes a list that may contain filenames, expanding any files into
-	 * their constituent lines. If an entry is a file path, reads the file
-	 * and adds each line to the list. Otherwise adds the entry directly.
-	 * @param list List to process, modified in place
+	 * Expands existing regular files in a parsed name-list into their lines.
+	 * Non-file entries are retained literally.
+	 *
+	 * @param list list to modify in place
 	 */
 	public static void parseStringsFromFiles(ArrayList<String> list){
 		String[] x=list.toArray(new String[list.size()]);
@@ -328,30 +349,31 @@ public class DecontaminateByNormalization {
 			}
 		}
 	}
-	
+
 	/*--------------------------------------------------------------*/
 	/*----------------         Inner Methods        ----------------*/
 	/*--------------------------------------------------------------*/
-	
+
 	/**
-	 * Single-threaded version of read merging and renaming.
-	 * Combines multiple input files into a single interleaved output file,
-	 * renaming reads with file-specific prefixes for later demultiplexing.
+	 * Legacy single-threaded read-combination helper.
+	 * Adds {@code core_} read-ID prefixes compatible with DemuxByName and
+	 * latches close failures into {@link #errorState}; the active pipeline uses
+	 * the RenameAndMux wrapper instead.
 	 *
-	 * @param readPaths List of input read files to merge
-	 * @param fnameOut Output filename for merged reads
+	 * @param readPaths list of input read files to combine
+	 * @param fnameOut output filename for combined reads
 	 */
 	private void renameAndMux_ST(ArrayList<String> readPaths, String fnameOut){
 		log("renameAndMux start", true);
 		System.err.println("\nRename/Merge Phase Start");
 
 		FileFormat ffout=FileFormat.testOutput(fnameOut, FileFormat.FASTQ, null, true, true, false, false);
-		
+
 		long readsProcessed=0;
 		long basesProcessed=0;
-		
+
 		for(String in : readPaths){
-			
+
 			final FileFormat ffin=FileFormat.testInput(in, FileFormat.FASTQ, null, true, true);
 			final ConcurrentReadInputStream cris;
 			final String core=ReadWrite.stripToCore(in);
@@ -363,7 +385,7 @@ public class DecontaminateByNormalization {
 			boolean paired=cris.paired();
 			if(!ffin.samOrBam()){outstream.println("Input is being processed as "+(paired ? "paired" : "unpaired"));}
 			final ConcurrentReadOutputStream ros;
-			
+
 			final int buff=4;
 
 			if(cris.paired()){
@@ -374,26 +396,26 @@ public class DecontaminateByNormalization {
 
 			ros=ConcurrentReadOutputStream.getStream(ffout, null, buff, null, false);
 			ros.start();
-			
+
 			{
-				
+
 				ListNum<Read> ln=cris.nextList();
 				ArrayList<Read> reads=(ln!=null ? ln.list : null);
-				
+
 				if(reads!=null && !reads.isEmpty()){
 					Read r=reads.get(0);
 					assert((r.mate!=null)==cris.paired());
 				}
 
 				while(ln!=null && reads!=null && reads.size()>0){//ln!=null prevents a compiler potential null access warning
-					
+
 					for(int idx=0; idx<reads.size(); idx++){
 						final Read r1=reads.get(idx);
 						final Read r2=r1.mate;
-						
+
 						final int initialLength1=r1.length();
 						final int initialLength2=(r1.mateLength());
-						
+
 						{
 							readsProcessed++;
 							basesProcessed+=initialLength1;
@@ -404,12 +426,10 @@ public class DecontaminateByNormalization {
 							basesProcessed+=initialLength2;
 							r2.id=core+"_"+r1.numericID+" 2:";
 						}
-						
-						
 					}
-					
+
 					final ArrayList<Read> listOut=reads;
-					
+
 					if(ros!=null){ros.add(listOut, ln.id);}
 
 					cris.returnList(ln);
@@ -420,33 +440,32 @@ public class DecontaminateByNormalization {
 					cris.returnList(ln.id, ln.list==null || ln.list.isEmpty());
 				}
 			}
-			
+
 			errorState|=ReadWrite.closeStreams(cris, ros);
-			
+
 			ffout=FileFormat.testOutput(fnameOut, FileFormat.FASTQ, null, true, false, true, false);
 		}
 		log("renameAndMux finish", true);
 	}
-	
+
 	/**
-	 * Multi-threaded version of read merging and renaming using RenameAndMux.
-	 * Combines multiple input files into a single interleaved output file,
-	 * renaming reads with file-specific prefixes for later demultiplexing.
+	 * Constructs argv and invokes RenameAndMux to combine and multiplex raw
+	 * libraries into the first pooled intermediate stream.
 	 *
-	 * @param readPaths List of input read files to merge
-	 * @param fnameOut Output filename for merged reads
+	 * @param readPaths list of input read files to combine
+	 * @param fnameOut output filename for combined reads
 	 */
 	private void renameAndMux_MT(ArrayList<String> readPaths, String fnameOut){
 		log("renameAndMux start", true);
 		System.err.println("\nRename/Merge Phase Start");
-		
+
 //		String dir=ReadWrite.parseRoot(fnameIn);
-		
+
 		ArrayList<String> argList=new ArrayList<String>();
-		
+
 		{
 			argList.add("out="+fnameOut);
-			
+
 			StringBuilder sb=new StringBuilder("in=");
 			String comma="";
 			for(String s : readPaths){
@@ -456,20 +475,21 @@ public class DecontaminateByNormalization {
 			}
 			argList.add(sb.toString());
 		}
-		
+
 		String[] args=argList.toArray(new String[0]);
-		
-		{//Run Mux
+
+		{//Run RenameAndMux
 			int oldZT=ReadWrite.MAX_ZIP_THREADS();
 			boolean oldUP=ReadWrite.USE_PIGZ;
 			boolean oldUU=ReadWrite.USE_UNPIGZ;
-			try {
+			try{
 				RenameAndMux.main(args);
-			} catch (Exception e) {
+			}catch(Exception e){
 				e.printStackTrace();
 				log("failed", true);
 				System.exit(1);
 			}
+			// Normal returns restore these process-global compression settings.
 			ReadWrite.setZipThreads(oldZT);
 			ReadWrite.USE_PIGZ=oldUP;
 			ReadWrite.USE_UNPIGZ=oldUU;
@@ -477,23 +497,23 @@ public class DecontaminateByNormalization {
 
 		log("renameAndMux finish", true);
 	}
-	
+
 	/**
-	 * Performs error correction using Tadpole k-mer-based correction.
-	 * Corrects sequencing errors in reads using k-mer frequency analysis
-	 * and configurable aggressive or conservative correction modes.
+	 * Delegates optional read error correction to Tadpole's correction mode.
+	 * Aggressive, conservative, k-mer, prefilter and preallocation settings are
+	 * forwarded as Tadpole command-line arguments.
 	 *
-	 * @param fnameIn Input filename containing reads to correct
-	 * @param fnameOut Output filename for error-corrected reads
+	 * @param fnameIn input filename containing reads to correct
+	 * @param fnameOut output filename for corrected reads
 	 */
 	private void eccTadpole(String fnameIn, String fnameOut){
 		log("tadpole start", true);
 		System.err.println("\nTadpole Phase Start");
-		
+
 //		String dir=ReadWrite.parseRoot(fnameIn);
-		
+
 		ArrayList<String> argList=new ArrayList<String>();
-		
+
 		{
 			argList.add("in="+fnameIn);
 			argList.add("out="+fnameOut);
@@ -509,20 +529,21 @@ public class DecontaminateByNormalization {
 			}
 			argList.add("prealloc="+tadpolePrealloc);
 		}
-		
+
 		String[] args=argList.toArray(new String[0]);
-		
-		{//Run Mux
+
+		{//Run Tadpole
 			int oldZT=ReadWrite.MAX_ZIP_THREADS();
 			boolean oldUP=ReadWrite.USE_PIGZ;
 			boolean oldUU=ReadWrite.USE_UNPIGZ;
-			try {
+			try{
 				Tadpole.main(args);
-			} catch (Exception e) {
+			}catch(Exception e){
 				e.printStackTrace();
 				log("failed", true);
 				System.exit(1);
 			}
+			// Normal returns restore these process-global compression settings.
 			ReadWrite.setZipThreads(oldZT);
 			ReadWrite.USE_PIGZ=oldUP;
 			ReadWrite.USE_UNPIGZ=oldUU;
@@ -530,30 +551,29 @@ public class DecontaminateByNormalization {
 
 		log("tadpole finish", true);
 	}
-	
+
 	/**
-	 * Performs k-mer-based read normalization using KmerNormalize.
-	 * Reduces over-represented sequences to target coverage levels while
-	 * preserving diversity. Optionally includes additional error correction.
+	 * Delegates k-mer read normalization to KmerNormalize.
 	 *
-	 * @param fnameIn Input filename containing reads to normalize
-	 * @param fnameOut Output filename for normalized reads
-	 * @param k K-mer size for normalization
-	 * @param min Minimum depth threshold
-	 * @param target Target coverage depth
-	 * @param hashes Number of hash functions to use
-	 * @param passes Number of normalization passes
-	 * @param ecc Whether to perform error correction
-	 * @param prefilter Whether to use prefiltering
-	 * @param uselowerdepth Whether to normalize by lower depth
+	 * @param fnameIn input filename containing reads to normalize
+	 * @param fnameOut output filename for normalized reads
+	 * @param k k-mer size for normalization
+	 * @param min minimum depth threshold
+	 * @param target target coverage depth
+	 * @param hashes number of hash functions to use
+	 * @param passes number of normalization passes
+	 * @param ecc legacy KmerNormalize error-correction flag
+	 * @param prefilter whether to use a KmerNormalize prefilter
+	 * @param uselowerdepth whether to normalize by lower depth
 	 */
 	private void normalize(String fnameIn, String fnameOut, int k, int min, int target, int hashes, int passes, boolean ecc, boolean prefilter, boolean uselowerdepth){
 		log("normalization start", true);
 		System.err.println("\nNormalization/Error Correction Phase Start");
-		
+
 		ArrayList<String> argList=new ArrayList<String>();
-		
+
 		{
+			// Legacy KmerNormalize correction flags retain defaults; CLI ecc selects Tadpole.
 			argList.add("ecc="+ecc);
 			if(ecc && aecc){argList.add("aecc="+aecc);}
 			if(ecc && cecc){argList.add("cecc="+cecc);}
@@ -572,46 +592,48 @@ public class DecontaminateByNormalization {
 			argList.add("out="+fnameOut);
 			argList.add("uld="+uselowerdepth);
 		}
-		
+
 		String[] normargs=argList.toArray(new String[0]);
-		
-		{//Run BBNorm
-			try {
+
+		{//Run KmerNormalize
+			try{
 				KmerNormalize.main(normargs);
-			} catch (Exception e) {
+			}catch(Exception e){
 				e.printStackTrace();
 				log("failed", true);
 				System.exit(1);
 			}
 		}
-		
+
 		log("normalization finish", true);
 	}
-	
+
 	/**
-	 * Demultiplexes normalized reads back to original file groupings.
-	 * Uses read name prefixes added during merging to separate reads
-	 * back into individual files corresponding to original inputs.
+	 * Constructs argv and invokes DemuxByName with {@code tempdir+"%demuxed.fq.gz"},
+	 * {@code literalnames=t} and stripped {@code core_} names that route reads to
+	 * generated {@code core_demuxed.fq.gz} files.
+	 * Keys come from the supplied paths; RenameAndMux instead derives prefixes
+	 * from its {@code in1} path after any {@code #} expansion. Such expansion
+	 * can produce different cores and remains outside the validated naming scope.
 	 *
-	 * @param fnameIn Input filename containing merged normalized reads
-	 * @param readPaths List of original read paths for naming output files
+	 * @param fnameIn input filename containing multiplexed normalized reads
+	 * @param readPaths original read paths used to derive demux keys
 	 */
 	private void demux(String fnameIn, ArrayList<String> readPaths){
 		log("demux start", true);
 		System.err.println("\nDemux Phase Start");
-		
-//		String dir=ReadWrite.parseRoot(fnameIn);
-		
-		ArrayList<String> argList=new ArrayList<String>();
-		
-		{
 
+//		String dir=ReadWrite.parseRoot(fnameIn);
+
+		ArrayList<String> argList=new ArrayList<String>();
+
+		{
 			argList.add("in="+fnameIn);
 			argList.add("out="+tempdir+"%demuxed.fq.gz");
 			argList.add("literalnames=t");
-			
-			//Include RenameAndMux's separator so a read named a_1 cannot match library a_1_.
-			//The key supplies the underscore in the unchanged core_demuxed output filename.
+
+			// Include a trailing separator so a read named a_1 cannot match library a_1_.
+			// The key supplies the underscore in the unchanged core_demuxed output filename.
 			StringBuilder sb=new StringBuilder("names=");
 			String comma="";
 			for(String s : readPaths){
@@ -621,51 +643,52 @@ public class DecontaminateByNormalization {
 			}
 			argList.add(sb.toString());
 		}
-		
+
 		String[] args=argList.toArray(new String[0]);
-		
-		{//Run Demux
+
+		{//Run DemuxByName
 			int oldZT=ReadWrite.MAX_ZIP_THREADS();
 			boolean oldUP=ReadWrite.USE_PIGZ;
 			boolean oldUU=ReadWrite.USE_UNPIGZ;
 			ReadWrite.setZipThreads(Tools.mid(ReadWrite.MAX_ZIP_THREADS(), 2, 4));
-			try {
+			try{
 				DemuxByName.main(args);
-			} catch (Exception e) {
+			}catch(Exception e){
 				e.printStackTrace();
 				log("failed", true);
 				System.exit(1);
 			}
+			// Normal returns restore these process-global compression settings.
 			ReadWrite.setZipThreads(oldZT);
 			ReadWrite.USE_PIGZ=oldUP;
 			ReadWrite.USE_UNPIGZ=oldUU;
 		}
-		
+
 		log("demux finish", true);
 	}
-	
+
 	/**
-	 * Maps reads to reference assemblies using BBMap and generates coverage statistics.
-	 * Performs mapping with optimized parameters for decontamination analysis.
-	 * Can be run before normalization (pass 0) or after (pass 1).
+	 * Delegates read/reference pairs to BBMap and writes one covstats file per
+	 * library.  Pass {@code 0} maps raw reads; pass {@code 1} maps demuxed
+	 * normalized reads.
 	 *
-	 * @param readPaths List of read files to map
-	 * @param refnames List of corresponding reference assembly files
-	 * @param pass Mapping pass number (0 for raw reads, 1 for normalized reads)
+	 * @param readPaths list of read files to map
+	 * @param refnames list of corresponding reference assembly files
+	 * @param pass mapping pass number, {@code 0} for raw or {@code 1} for normalized
 	 */
 	private void map(ArrayList<String> readPaths, ArrayList<String> refnames, int pass){
 		log("map start", true);
 		System.err.println("\nMapping Phase Start");
-		
+
 		for(int i=0; i<readPaths.size(); i++){
 			final String path=readPaths.get(i);
 			final String ref=refnames.get(i);
 			final String core=ReadWrite.stripToCore(path);
 			final String demuxed=tempdir+core+"_demuxed.fq.gz";
 			final String dir=(outdir==null ? "" : outdir);
-			
+
 			final String infile=(pass==0 ? path : demuxed);
-			
+
 			ArrayList<String> argList=new ArrayList<String>();
 
 			{
@@ -684,33 +707,37 @@ public class DecontaminateByNormalization {
 			String[] args=argList.toArray(new String[0]);
 
 			{//Run BBMap
-				try {
+				try{
 					BBMap.main(args);
-				} catch (Exception e) {
+				}catch(Exception e){
 					e.printStackTrace();
 					log("failed", true);
 					System.exit(1);
 				}
 			}
+			// Only normal BBMap returns unload mapping state here.
 			Data.unloadAll();
 		}
-		
+
 		log("map finish", true);
 	}
-	
+
 	/**
-	 * Filters assembly sequences based on coverage statistics from mapping.
-	 * Removes sequences with insufficient coverage, low percent coverage,
-	 * or poor coverage ratios. Outputs clean and dirty sequence files.
+	 * Constructs argv and invokes FilterByCoverage for each reference.  Every
+	 * library passes cov1; raw mapping additionally supplies cov0 and minratio.
+	 * The first library requests a log header and no append, while later
+	 * libraries append without headers.  Null resultsName becomes an empty log
+	 * value. Values containing a slash or backslash pass unchanged; other
+	 * nonnull values are prefixed with outdir when it is set.
 	 *
-	 * @param readPaths List of read files used for coverage calculation
-	 * @param refnames List of assembly files to filter
+	 * @param readPaths list of read files used to derive coverage filenames
+	 * @param refnames list of assembly files to filter
 	 */
 	private void filter(ArrayList<String> readPaths, ArrayList<String> refnames){
 		//filterbycoverage.sh -Xmx2g in=PUCA.fasta cov=PUCA_stats.txt out=PUCA_clean.fa minc=5 minp=40
 		log("filter start", true);
 		System.err.println("\nFiltering Phase Start");
-		
+
 		for(int i=0; i<readPaths.size(); i++){
 			String path=readPaths.get(i);
 			String ref=refnames.get(i);
@@ -719,7 +746,7 @@ public class DecontaminateByNormalization {
 			String stats0=mapRawReads ? (outdir==null ? "" : outdir)+core+"_covstats0.txt" : null;
 			String stats1=(outdir==null ? "" : outdir)+core+"_covstats1.txt";
 			String results=(resultsName==null ? "" : (resultsName.contains("/") || resultsName.contains("\\") ? resultsName : (outdir==null ? "" : outdir)+resultsName));
-			
+
 			ArrayList<String> argList=new ArrayList<String>();
 
 			{
@@ -743,70 +770,69 @@ public class DecontaminateByNormalization {
 			String[] args=argList.toArray(new String[0]);
 
 			{//Run filtering
-				try {
+				try{
 					FilterByCoverage.main(args);
-				} catch (Exception e) {
+				}catch(Exception e){
 					e.printStackTrace();
 					log("failed", true);
 					System.exit(1);
 				}
 			}
 		}
-		
+
 		log("filter finish", true);
 	}
-	
+
 	/**
-	 * Log a message in the log file
-	 * @param message Message to log
-	 * @param append True to append, false to overwrite
+	 * Writes a timestamped message to the optional log file.
+	 *
+	 * @param message message to log
+	 * @param append true to append, false to overwrite
 	 */
 	private void log(String message, boolean append){
 		if(logName!=null){
 			ReadWrite.writeString(message+", "+timeString()+"\n", logName, append);
 		}
 	}
-	
+
 	/**
-	 * TODO:  Some machines are set to UTC rather than PST
-	 * @return Timestamp in RQC's format
+	 * TODO: Some machines are set to UTC rather than PST.
+	 *
+	 * @return yyyy-MM-dd HH:mm:ss timestamp in the JVM default timezone
 	 */
 	public static String timeString(){
-		SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss");
+		SimpleDateFormat sdf=new SimpleDateFormat("yyyy-MM-dd HH:mm:ss");
 //		sdf.setTimeZone(TimeZone.getTimeZone("PST"));
 		sdf.setTimeZone(TimeZone.getDefault());
 		return sdf.format(new Date());
 	}
-	
-	/*--------------------------------------------------------------*/
-	
+
 	/*--------------------------------------------------------------*/
 	/*----------------            Fields            ----------------*/
 	/*--------------------------------------------------------------*/
-	
+
 	/** List of input read file paths */
 	private final ArrayList<String> readNames=new ArrayList<String>();
 	/** List of reference assembly file paths corresponding to read files */
 	private final ArrayList<String> refNames=new ArrayList<String>();
-	
-	/** Filename for logging pipeline events */
-	private String logName=null;
-	/** Filename for summary results output */
-	private String resultsName="results.txt";
-	/** Directory path for temporary intermediate files */
-	private String tempdir=(Shared.tmpdir() == null ? "" : Shared.tmpdir());
-	/** Output directory path for final results */
-	private String outdir=null;
-	
-	/*--------------------------------------------------------------*/
 
+	/** Optional file for timestamped pipeline events. */
+	private String logName=null;
+	/** Summary log path, or bare filename resolved under outdir. */
+	private String resultsName="results.txt";
+	/** Path prefix for generated pooled and demuxed intermediate files. */
+	private String tempdir=(Shared.tmpdir()==null ? "" : Shared.tmpdir());
+	/** Path prefix for final generated results. */
+	private String outdir=null;
+
+	/*--------------------------------------------------------------*/
 
 	/** K-mer size for mapping pre-filtering */
 	private int kfilter=55;
 	/** Mode for handling ambiguous mappings during alignment */
 	private String ambigMode="random";
-	
-	/** Maximum number of reads to process (-1 for unlimited) */
+
+	/** Parser maxReads copied for the unused single-threaded helper. */
 	private long maxReads=-1;
 
 	/** Minimum average coverage required to retain sequences */
@@ -817,11 +843,12 @@ public class DecontaminateByNormalization {
 	private int minr=20;
 	/** Minimum sequence length required to retain sequences */
 	private int minl=500;
-	
-	/** Delete temp files after use */
+
+	/** Attempt to delete generated intermediates after their consuming calls return.
+	 * Defaults to true; the parent argument parser does not expose this setting. */
 	private boolean deleteFiles=true;
 
-	/** Error correct with Tadpole */
+	/** Error correct by inserting the Tadpole correction stage. */
 	private boolean ecct=false;
 	/** Whether to use aggressive mode for Tadpole error correction */
 	private boolean tadpoleAggressive=false;
@@ -833,10 +860,10 @@ public class DecontaminateByNormalization {
 	private int tadpoleK=42;
 	/** Prefilter setting for Tadpole error correction */
 	private int tadpolePrefilter=1;
-	
+
 	/** Scaffolds will be discarded if there are at least this many bases in windows below a coverage cutoff. */
 	private int basesUnderMin=-1;
-	
+
 	/** Percentile of depth distribution to use for coverage calculations */
 	private float depthPercentile=0.75f;
 	/** Minimum probability threshold for normalization decisions */
@@ -855,11 +882,11 @@ public class DecontaminateByNormalization {
 	private int filterBits=32;
 	/** Number of bits per k-mer for prefilter bloom filter */
 	private int prefilterBits=2;
-	/** Whether to perform error correction during normalization */
+	/** Legacy KmerNormalize error-correction flag; CLI ecc selects Tadpole. */
 	private boolean ecc=false;
-	/** Whether to use conservative error correction during normalization */
+	/** Legacy conservative KmerNormalize correction flag. */
 	private boolean cecc=false;
-	/** Whether to use aggressive error correction during normalization */
+	/** Legacy aggressive KmerNormalize correction flag. */
 	private boolean aecc=false;
 	/** Whether to use prefiltering during normalization */
 	private boolean prefilter=true;
@@ -870,18 +897,18 @@ public class DecontaminateByNormalization {
 	private double minRatio=1.2f;
 	/** Whether to map raw reads before normalization for comparison */
 	private boolean mapRawReads=true;
-	
+
 	/*--------------------------------------------------------------*/
 	/*----------------        Common Fields         ----------------*/
 	/*--------------------------------------------------------------*/
-	
+
 	/** Output stream for progress messages and results */
 	private PrintStream outstream=System.err;
-	/** Global flag controlling verbose output across all components */
+	/** Verbose flag forwarded to selected reader and file-I/O components. */
 	public static boolean verbose=false;
-	/** Flag indicating whether any errors occurred during processing */
+	/** Error latch used only by the unused single-threaded helper. */
 	public boolean errorState=false;
 	/** Whether to overwrite existing output files */
 	private boolean overwrite=true;
-	
+
 }

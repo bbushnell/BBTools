@@ -33,7 +33,7 @@ import tracker.ReadStats;
  * @date December 18, 2015
  *
  */
-public class FilterBySequence {
+public class FilterBySequence{
 	
 	/*--------------------------------------------------------------*/
 	/*----------------        Initialization        ----------------*/
@@ -361,10 +361,10 @@ public class FilterBySequence {
 			
 			//Wait until this thread has terminated
 			while(pt.getState()!=Thread.State.TERMINATED){
-				try {
+				try{
 					//Attempt a join operation
 					pt.join();
-				} catch (InterruptedException e) {
+				}catch(InterruptedException e){
 					//Potentially handle this, if it is expected to occur
 					e.printStackTrace();
 				}
@@ -403,10 +403,10 @@ public class FilterBySequence {
 			
 			//Wait until this thread has terminated
 			while(pt.getState()!=Thread.State.TERMINATED){
-				try {
+				try{
 					//Attempt a join operation
 					pt.join();
-				} catch (InterruptedException e) {
+				}catch(InterruptedException e){
 					//Potentially handle this, if it is expected to occur
 					e.printStackTrace();
 				}
@@ -432,9 +432,9 @@ public class FilterBySequence {
 	 * Adds buffered encoded sequences while holding the reference-set monitor.
 	 * @param codes Collection of encoded sequences to add to reference
 	 */
-	private void addToRef(Collection<Code> codes) {
-		synchronized(refSet) {
-			for(Code c : codes) {addToRef(c);}
+	private void addToRef(Collection<Code> codes){
+		synchronized(refSet){
+			for(Code c : codes){addToRef(c);}
 		}
 	}
 	
@@ -443,9 +443,9 @@ public class FilterBySequence {
 	 * adds its stored base array to the approximate-match list.
 	 * @param c Encoded sequence to add to the reference collection
 	 */
-	private void addToRef(Code c) {
+	private void addToRef(Code c){
 		boolean novel=refSet.add(c);
-		if(novel) {refList.add(c.bases);}
+		if(novel){refList.add(c.bases);}
 //		System.err.println(new String(c.bases)+": "+novel);
 	}
 	
@@ -453,7 +453,7 @@ public class FilterBySequence {
 	/*----------------         Inner Classes        ----------------*/
 	/*--------------------------------------------------------------*/
 	
-	private class ProcessThread extends Thread {
+	private class ProcessThread extends Thread{
 		
 		//Constructor
 		/**
@@ -563,7 +563,7 @@ public class FilterBySequence {
 		 */
 		boolean containsBoth(final Read r1, final Read r2){
 			boolean match1=contains(r1);
-			if(r2==null || !match1) {return match1;}
+			if(r2==null || !match1){return match1;}
 			boolean match2=contains(r2);
 			return match1 && match2;
 		}
@@ -577,12 +577,12 @@ public class FilterBySequence {
 		 */
 		boolean contains(final Read r){
 //			System.err.println(new String(r.bases)+": Query");
-			if(r==null || r.bases==null || r.bases.length<1) {return true;}//Empty string is always contained
+			if(r==null || r.bases==null || r.bases.length<1){return true;}//Empty string is always contained
 			final Code c=new Code(r.bases);
 //			System.err.println(refSet.contains(c)+", "+include);
 			if(refSet.contains(c)){return true;}
 //			System.err.println("b");
-			if(maxSubs<1 && maxLengthDif<1 && mismatchFraction<=0) {return false;}
+			if(maxSubs<1 && maxLengthDif<1 && mismatchFraction<=0){return false;}
 //			System.err.println("c");
 			return bruteForce(r.bases);
 		}
@@ -596,11 +596,11 @@ public class FilterBySequence {
 		 * @param bases Sequence bases to match
 		 * @return True if the sequence approximately matches any reference
 		 */
-		boolean bruteForce(byte[] bases) {
-			if(bases==null) {return false;}
+		boolean bruteForce(byte[] bases){
+			if(bases==null){return false;}
 			boolean match=compare(bases);
 //			System.err.println("g: "+match);
-			if(match || !rcomp) {return match;}
+			if(match || !rcomp){return match;}
 			Vector.reverseComplementInPlace(bases);
 			match=compare(bases);
 //			System.err.println("h: "+match);
@@ -616,22 +616,22 @@ public class FilterBySequence {
 		 * @param bases Query sequence to compare
 		 * @return True if the query matches any reference within tolerance
 		 */
-		boolean compare(byte[] bases) {
+		boolean compare(byte[] bases){
 			int minlen=bases.length-maxLengthDif, maxlen=bases.length+maxLengthDif;
 //			System.err.println("d: "+minlen+"-"+maxlen);
 //			System.err.println(new String(bases)+": Query2");
 			boolean match=false;
-			for(byte[] ref : refList) {
-				if(ref.length>=minlen && ref.length<=maxlen) {
+			for(byte[] ref : refList){
+				if(ref.length>=minlen && ref.length<=maxlen){
 //					System.err.println(new String(ref)+": Ref");
 					final byte[] longer, shorter;
-					if(bases.length<ref.length) {
+					if(bases.length<ref.length){
 						shorter=bases; longer=ref;
-					}else {
+					}else{
 						shorter=ref; longer=bases;
 					}
 					match=compare(longer, shorter);
-					if(match) {break;}
+					if(match){break;}
 				}
 			}
 //			System.err.println("compare returned "+match);
@@ -646,17 +646,17 @@ public class FilterBySequence {
 		 * @param b Second sequence to align against a
 		 * @return True if the sequences match within substitution tolerance
 		 */
-		boolean compare(byte[] a, byte[] b) {
+		boolean compare(byte[] a, byte[] b){
 			final int maxSubs0=Tools.max(maxSubs, 
 					(int)Math.round(Tools.min(a.length, b.length)*mismatchFraction));
 			final int aStartMax=a.length-b.length;
-			for(int aStart=0; aStart<=aStartMax; aStart++) {
+			for(int aStart=0; aStart<=aStartMax; aStart++){
 				int subs=0;
-				for(int apos=aStart, bpos=0; bpos<b.length && subs<=maxSubs0; apos++, bpos++) {
+				for(int apos=aStart, bpos=0; bpos<b.length && subs<=maxSubs0; apos++, bpos++){
 					subs+=(a[apos]==b[bpos] || (toUpperCase &&
 							Tools.toUpperCase(a[apos])==Tools.toUpperCase(b[bpos])) ? 0 : 1);
 				}
-				if(subs<=maxSubs0) {return true;}
+				if(subs<=maxSubs0){return true;}
 //				System.err.println("Subs="+subs+", maxSubs="+maxSubs);
 			}
 			return false;
@@ -683,7 +683,7 @@ public class FilterBySequence {
 		final int tid;
 	}
 	
-	private class LoadThread extends Thread {
+	private class LoadThread extends Thread{
 		
 		//Constructor
 		/**
@@ -790,7 +790,7 @@ public class FilterBySequence {
 		final int tid;
 	}
 	
-	private class Code {
+	private class Code{
 		
 		/**
 		 * Constructor for a hash-based sequence representation.  When rcomp is true,

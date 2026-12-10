@@ -86,10 +86,12 @@ public class CrisprFinder implements Accumulator<CrisprFinder.ProcessThread> {
 		CrisprFinder x=new CrisprFinder(args);
 		
 		//Run the object
-		x.process(t);
-		
-		//Close the print stream if it was redirected
-		Shared.closeStream(x.outstream);
+		try{
+			x.process(t);
+		}finally{
+			//Close the print stream if it was redirected
+			Shared.closeStream(x.outstream);
+		}
 	}
 	
 	/**
@@ -104,83 +106,88 @@ public class CrisprFinder implements Accumulator<CrisprFinder.ProcessThread> {
 			outstream=pp.outstream;
 		}
 		
-		//Set shared static variables prior to parsing
-		ReadWrite.USE_PIGZ=ReadWrite.USE_UNPIGZ=true;
-		ReadWrite.setZipThreads(Shared.threads());
-		
-		{//Parse the arguments
-			final Parser parser=parse(args);
-			Parser.processQuality();
-			
-			maxReads=parser.maxReads;
-			overwrite=ReadStats.overwrite=parser.overwrite;
-			append=ReadStats.append=parser.append;
-			setInterleaved=parser.setInterleaved;
-			
-			in1=parser.in1;
-			in2=parser.in2;
-			extin=parser.extin;
+		try{
+			//Set shared static variables prior to parsing
+			ReadWrite.USE_PIGZ=ReadWrite.USE_UNPIGZ=true;
+			ReadWrite.setZipThreads(Shared.threads());
 
-			out1=parser.out1;
-			out2=parser.out2;
-			extout=parser.extout;
+			{//Parse the arguments
+				final Parser parser=parse(args);
+				Parser.processQuality();
+
+				maxReads=parser.maxReads;
+				overwrite=ReadStats.overwrite=parser.overwrite;
+				append=ReadStats.append=parser.append;
+				setInterleaved=parser.setInterleaved;
+
+				in1=parser.in1;
+				in2=parser.in2;
+				extin=parser.extin;
+
+				out1=parser.out1;
+				out2=parser.out2;
+				extout=parser.extout;
+			}
+
+			validateParams();
+			doPoundReplacement(); //Replace # with 1 and 2
+			adjustInterleaving(); //Make sure interleaving agrees with number of input and output files
+			fixExtensions(); //Add or remove .gz or .bz2 as needed
+			checkFileExistence(); //Ensure files can be read and written
+			checkStatics(); //Adjust file-related static fields as needed for this program
+
+			//Create output FileFormat objects
+			ffout1=FileFormat.testOutput(out1, FileFormat.FASTQ, extout, true, overwrite, append, ordered);
+			ffout2=FileFormat.testOutput(out2, FileFormat.FASTQ, extout, true, overwrite, append, ordered);
+
+			ffoutu1=FileFormat.testOutput(outu1, FileFormat.FASTQ, extout, true, overwrite, append, ordered);
+			ffoutu2=FileFormat.testOutput(outu2, FileFormat.FASTQ, extout, true, overwrite, append, ordered);
+
+			//Create input FileFormat objects
+			ffin1=FileFormat.testInput(in1, FileFormat.FASTQ, extin, true, true);
+			ffin2=FileFormat.testInput(in2, FileFormat.FASTQ, extin, true, true);
+
+			long mask=0;
+	//		if(maskMiddle>0){
+	//			//This is clever but not needed here because only forward kmers are used.
+	//			if((kRepeat&1)!=(maskMiddle&1)) {
+	//				maskMiddle++;
+	//				System.err.println("Set middle mask to "+maskMiddle+" base"+
+	//						(maskMiddle==1 ? "" : "s")+".");
+	//			}
+	//			assert((kRepeat&1)==(maskMiddle&1));
+	//			assert(kRepeat>maskMiddle);
+	//			int bits=maskMiddle*2;
+	//			mask=~((-1L)<<bits);
+	//			mask<<=(kRepeat-maskMiddle);
+	//			mask=~mask;
+	//		}
+			if(maskMiddle>0){
+				assert(kRepeat>maskMiddle+1);
+				int bits=maskMiddle*2;
+				int shift=(kRepeat-maskMiddle)&(~1);//Equivalent to (x/2)*2
+				mask=~((-1L)<<bits);
+				mask<<=(shift);
+	//			mask=~mask;
+			}
+			minTailRepeat=Tools.min(minTailRepeat, minRepeat);
+			midmaskRepeat=mask;
+			repeatMap=(outRepeat==null && outRefAndRepeats==null && !forceMaps ? null
+					: new HashMap<SeqCount,SeqCountM>());
+			spacerMap=(outSpacer==null && !forceMaps ? null : new HashMap<SeqCount,SeqCountM>());
+			refUseSet=(ref==null || (outRef==null && outRefAndRepeats==null) ? null
+					: new HashMap<SeqCountM, AtomicLong>());
+			incrementRef=refUseSet!=null;
+			minPeriod=minSpacer+minRepeat;
+			minCrispr=minSpacer+2*minRepeat;
+			minTailPeriod=minSpacer+minTailRepeat;
+			minTailCrispr=minSpacer+minRepeat+minTailRepeat;
+			bruteForce=bruteForceLeft||bruteForceRight||bruteForceMiddle;
+			loadNet();
+		}catch(RuntimeException|Error e){
+			Shared.closeStream(outstream);
+			throw e;
 		}
-
-		validateParams();
-		doPoundReplacement(); //Replace # with 1 and 2
-		adjustInterleaving(); //Make sure interleaving agrees with number of input and output files
-		fixExtensions(); //Add or remove .gz or .bz2 as needed
-		checkFileExistence(); //Ensure files can be read and written
-		checkStatics(); //Adjust file-related static fields as needed for this program 
-		
-		//Create output FileFormat objects
-		ffout1=FileFormat.testOutput(out1, FileFormat.FASTQ, extout, true, overwrite, append, ordered);
-		ffout2=FileFormat.testOutput(out2, FileFormat.FASTQ, extout, true, overwrite, append, ordered);
-		
-		ffoutu1=FileFormat.testOutput(outu1, FileFormat.FASTQ, extout, true, overwrite, append, ordered);
-		ffoutu2=FileFormat.testOutput(outu2, FileFormat.FASTQ, extout, true, overwrite, append, ordered);
-
-		//Create input FileFormat objects
-		ffin1=FileFormat.testInput(in1, FileFormat.FASTQ, extin, true, true);
-		ffin2=FileFormat.testInput(in2, FileFormat.FASTQ, extin, true, true);
-		
-		long mask=0;
-//		if(maskMiddle>0){
-//			//This is clever but not needed here because only forward kmers are used.
-//			if((kRepeat&1)!=(maskMiddle&1)) {
-//				maskMiddle++;
-//				System.err.println("Set middle mask to "+maskMiddle+" base"+
-//						(maskMiddle==1 ? "" : "s")+".");
-//			}
-//			assert((kRepeat&1)==(maskMiddle&1));
-//			assert(kRepeat>maskMiddle);
-//			int bits=maskMiddle*2;
-//			mask=~((-1L)<<bits);
-//			mask<<=(kRepeat-maskMiddle);
-//			mask=~mask;
-//		}
-		if(maskMiddle>0){
-			assert(kRepeat>maskMiddle+1);
-			int bits=maskMiddle*2;
-			int shift=(kRepeat-maskMiddle)&(~1);//Equivalent to (x/2)*2
-			mask=~((-1L)<<bits);
-			mask<<=(shift);
-//			mask=~mask;
-		}
-		minTailRepeat=Tools.min(minTailRepeat, minRepeat);
-		midmaskRepeat=mask;
-		repeatMap=(outRepeat==null && outRefAndRepeats==null && !forceMaps ? null 
-				: new HashMap<SeqCount,SeqCountM>());
-		spacerMap=(outSpacer==null && !forceMaps ? null : new HashMap<SeqCount,SeqCountM>());
-		refUseSet=(ref==null || (outRef==null && outRefAndRepeats==null) ? null 
-				: new HashMap<SeqCountM, AtomicLong>());
-		incrementRef=refUseSet!=null;
-		minPeriod=minSpacer+minRepeat;
-		minCrispr=minSpacer+2*minRepeat;
-		minTailPeriod=minSpacer+minTailRepeat;
-		minTailCrispr=minSpacer+minRepeat+minTailRepeat;
-		bruteForce=bruteForceLeft||bruteForceRight||bruteForceMiddle;
-		loadNet();
 	}
 	
 	/*--------------------------------------------------------------*/
@@ -201,7 +208,8 @@ public class CrisprFinder implements Accumulator<CrisprFinder.ProcessThread> {
 			String arg=args[i];
 			
 			//Break arguments into their constituent parts, in the form of "a=b"
-			String[] split=arg.split("=");
+			//Split on the first '=' only so filenames and values may preserve later '='.
+			String[] split=Parse.splitOnFirst(arg, '=');
 			String a=split[0].toLowerCase();
 			String b=split.length>1 ? split[1] : null;
 			if(b!=null && b.equalsIgnoreCase("null")){b=null;}
@@ -242,6 +250,7 @@ public class CrisprFinder implements Accumulator<CrisprFinder.ProcessThread> {
 				maskMiddle=(b==null ? 1 : Tools.startsWithDigit(b) ? 
 					Integer.parseInt(b) : Parse.parseBoolean(b) ? 1 : 0);
 			}else if(a.equals("rqhdist") || a.equals("rhdist")){
+				//TODO JGI-408: Finish or reject nonzero Hamming search before it reaches fetchListWithHdist.
 				rqhdist=Integer.parseInt(b);
 			}else if(a.equals("minspacer")){
 				minSpacer=Integer.parseInt(b);
@@ -307,6 +316,7 @@ public class CrisprFinder implements Accumulator<CrisprFinder.ProcessThread> {
 			else if(a.equals("forcemaps")){
 				forceMaps=Parse.parseBoolean(b);
 			}else if(a.equals("queues") || a.equals("usequeues")){
+				//TODO JGI-409: Wire queues into repeat/spacer aggregation before enabling this map-disabling mode.
 				useQueues=Parse.parseBoolean(b);
 			}else if(a.equals("outcrispr") || a.equals("outc")){
 				outCrispr=b;

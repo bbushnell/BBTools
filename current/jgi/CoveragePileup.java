@@ -49,7 +49,7 @@ import tracker.ReadStats;
  * @date Jan 4, 2013
  *
  */
-public class CoveragePileup {
+public class CoveragePileup{
 	
 	/*--------------------------------------------------------------*/
 	/*----------------             Main             ----------------*/
@@ -115,8 +115,8 @@ public class CoveragePileup {
 				in2=b;
 			}else if(a.equals("covin") || a.equals("incov")){
 				covIn.clear();
-				if(b!=null) {
-					for(String cf : Tools.commaPattern.split(b)) {covIn.add(cf);}
+				if(b!=null){
+					for(String cf : Tools.commaPattern.split(b)){covIn.add(cf);}
 				}
 			}else if(a.equals("out") || a.equals("coveragestats") || a.equals("covstats") || a.equals("stats")){
 				covstats=b;
@@ -242,9 +242,9 @@ public class CoveragePileup {
 			}else if(a.equals("ignoredupes") || a.equals("ignoreduplicates")){
 				INCLUDE_DUPLICATES=!Parse.parseBoolean(b);
 			}else if(a.equals("normb") || a.equals("normalizebins")){
-				try {
+				try{
 					NORMALIZE_LENGTH_BINS=Integer.parseInt(b);
-				} catch (NumberFormatException e) {
+				}catch(NumberFormatException e){
 					boolean x=Parse.parseBoolean(b);
 					NORMALIZE_LENGTH_BINS=x ? 100 : -1;
 				}
@@ -467,8 +467,8 @@ public class CoveragePileup {
 //		System.err.println("E");
 		if(maxReads<0){maxReads=Long.MAX_VALUE;}
 		
-		if(covIn!=null && !covIn.isEmpty()) {
-			for(String s : covIn) {
+		if(covIn!=null && !covIn.isEmpty()){
+			for(String s : covIn){
 				loadCoverageFile(s);
 			}
 		}else if(useStreamer){
@@ -551,28 +551,28 @@ public class CoveragePileup {
 	 * Parses tab-delimited coverage format and populates coverage arrays or bitsets.
 	 * @param fname Path to coverage file
 	 */
-	private void loadCoverageFile(String fname) {
+	private void loadCoverageFile(String fname){
 		// TODO JGI-230: Close the coverage ByteFile on all paths and propagate close errors.
 		ByteFile bf=ByteFile.makeByteFile(fname, true);
 		
 		byte[] line=bf.nextLine();
-		for(; line!=null && Tools.startsWith(line, '#'); line=bf.nextLine()) {} //Skip header
-		if(line==null) {return;}
+		for(; line!=null && Tools.startsWith(line, '#'); line=bf.nextLine()){} //Skip header
+		if(line==null){return;}
 		lp.set(line);
 		String name=lp.parseString(0);
 		Scaffold scaf=lookupScaffold(name);
 		
-		for(; line!=null; line=bf.nextLine()) {
+		for(; line!=null; line=bf.nextLine()){
 			assert(!Tools.startsWith(line, '#'));
 			lp.set(line);
 			int len=lp.length(0);
-			if(len>0 && !lp.termEquals(name, 0)) {
+			if(len>0 && !lp.termEquals(name, 0)){
 				name=lp.parseString(0);
 				scaf=lookupScaffold(name);
 			}
 			int pos=lp.parseInt(1);
 			int cov=lp.parseInt(2);
-			if(cov>0) {
+			if(cov>0){
 				if(USE_COVERAGE_ARRAYS){
 					if(scaf.obj0==null){
 						scaf.obj0=(bits32 ? new CoverageArray3(list.size(), scaf.length) : new CoverageArray2(list.size(), scaf.length));
@@ -621,7 +621,7 @@ public class CoveragePileup {
 //					outstream.println("Made scaffold "+sc.name+" of length "+sc.length);
 				}else if(a=='P' && b=='G'){
 					lp.set(line);
-					for(int i=1, terms=lp.terms(); i<terms; i++) {
+					for(int i=1, terms=lp.terms(); i<terms; i++){
 						if(lp.termStartsWith("PN:", i)){
 							if(program==null){
 								lp.incrementA(3);
@@ -655,7 +655,7 @@ public class CoveragePileup {
 	 * If non-null, print all lines to the tsw. */
 	public void processSamHeader(ByteStreamWriter tsw){
 		ArrayList<byte[]> header=SamReadInputStream.getSharedHeader(true);
-		if(header==null) {return;}
+		if(header==null){return;}
 		for(byte[] line : header){
 //			System.err.println(new String(line));
 			if(tsw!=null){tsw.println(line);}
@@ -679,7 +679,7 @@ public class CoveragePileup {
 //					outstream.println("Made scaffold "+sc.name+" of length "+sc.length);
 				}else if(a=='P' && b=='G'){
 					lp.set(line);
-					for(int i=1, terms=lp.terms(); i<terms; i++) {
+					for(int i=1, terms=lp.terms(); i<terms; i++){
 						if(lp.termStartsWith("PN:", i)){
 							if(program==null){
 								lp.incrementA(3);
@@ -1505,7 +1505,7 @@ public class CoveragePileup {
 			writeCoveragePerBaseBinned(bincov1, list, binsize, 0, minscaf);
 			writeCoveragePerBaseBinned(bincov2, list, binsize, 1, minscaf);
 		}
-		if(rangecov!=null) {
+		if(rangecov!=null){
 			writeCoverageRanges(rangecov1, list, 0, minscaf);
 			writeCoverageRanges(rangecov2, list, 1, minscaf);
 		}
@@ -1989,7 +1989,7 @@ public class CoveragePileup {
 				for(int i=0; i<scaf.length; i++){
 					int x=(ca==null ? 0 : ca.get(i));
 					if(x>=minDepthToBeCovered){
-						if(prev<minDepthToBeCovered) {//open range
+						if(prev<minDepthToBeCovered){//open range
 							start=i;
 						}
 						sum+=x;
@@ -2166,7 +2166,7 @@ public class CoveragePileup {
 		double median=0.1*list.median();
 		double mode=0.1*list.mode();
 		double stdev=0.1*list.stdev();
-		return new double[] {mean, median, mode, stdev};
+		return new double[]{mean, median, mode, stdev};
 	}
 
 	/**
@@ -2205,7 +2205,7 @@ public class CoveragePileup {
 			}
 		}
 		
-		if(bins<1){return new double[] {0, 0};}
+		if(bins<1){return new double[]{0, 0};}
 		final double mean=totalSum/(double)bins;
 		double sumdev2=0;
 		
@@ -2232,7 +2232,7 @@ public class CoveragePileup {
 		}
 		
 		final double stdev=Math.sqrt(sumdev2/bins);
-		return new double[] {mean, stdev};
+		return new double[]{mean, stdev};
 	}
 
 	/**
@@ -2252,7 +2252,7 @@ public class CoveragePileup {
 				final CoverageArray ca=(CoverageArray)(STRANDED && strand==1 ? scaf.obj1 : scaf.obj0);
 				bins+=scaf.length;
 				scafsCounted++;
-				if(ca!=null) {
+				if(ca!=null){
 					for(int i=0; i<scaf.length; i++){
 						int depth=(ca==null ? 0 : ca.get(i));
 						totalSum+=depth;
@@ -2261,7 +2261,7 @@ public class CoveragePileup {
 			}
 		}
 		
-		if(bins<1){return new double[] {0, 0};}
+		if(bins<1){return new double[]{0, 0};}
 		final double mean=totalSum/(double)bins;
 		double sumdev2=0;
 //		System.err.println("sum="+totalSum+", bins="+bins+", mean="+mean+", scaffolds="+scafsCounted);
@@ -2269,7 +2269,7 @@ public class CoveragePileup {
 			if(scaf.length>=minscaf){
 				final CoverageArray ca=(CoverageArray)(STRANDED && strand==1 ? scaf.obj1 : scaf.obj0);
 				double sumTemp=0;
-				if(ca!=null) {
+				if(ca!=null){
 					for(int i=0; i<scaf.length; i++){
 						int depth=(ca==null ? 0 : ca.get(i));
 						double dev=mean-depth;
@@ -2284,7 +2284,7 @@ public class CoveragePileup {
 
 		final double stdev=Math.sqrt(sumdev2/bins);
 //		System.err.println("sumdev2="+sumdev2+", stdev="+stdev);
-		return new double[] {mean, stdev};
+		return new double[]{mean, stdev};
 	}
 	
 	

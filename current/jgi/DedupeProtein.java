@@ -11,7 +11,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.PriorityQueue;
-import shared.Random;
 import java.util.concurrent.atomic.AtomicIntegerArray;
 
 import align2.BandedAligner;
@@ -25,6 +24,7 @@ import fileIO.TextStreamWriter;
 import parse.Parse;
 import parse.Parser;
 import parse.PreParser;
+import shared.Random;
 import shared.Shared;
 import shared.Timer;
 import shared.Tools;
@@ -55,31 +55,35 @@ import tracker.ReadStats;
  * @date Nov 30, 2017
  *
  */
-public final class DedupeProtein {
-	
+public final class DedupeProtein{
+
 	/**
 	 * Program entry point for protein deduplication.
 	 * Sets buffer length, creates DedupeProtein instance, and executes processing.
 	 * @param args Command-line arguments for deduplication parameters
 	 */
 	public static void main(String[] args){
-		int rbl0=Shared.bufferLen();;
+		int rbl0=Shared.bufferLen();
 		Shared.setBufferLen(16);
-		
+
 		DedupeProtein dd=new DedupeProtein(args);
 		dd.process();
-		
+
 		Shared.setBufferLen(rbl0);
-		
+
 		//Close the print stream if it was redirected
 		Shared.closeStream(outstream);
 	}
-	
+
 	/**
-	 * Constructor that parses command-line arguments and initializes deduplication parameters.
-	 * Configures input/output files, processing modes, overlap thresholds, clustering options,
-	 * and multi-threading settings. Sets up hash maps for exact matching and affix storage.
-	 * @param args Command-line arguments containing input files, output options, and parameters
+	 * Parses protein dedupe arguments and initializes derived pipeline state.
+	 * This captures PreParser output, sets initial process-global uppercase and
+	 * compression defaults, records file, cluster, overlap, sorting, and comparison
+	 * options, derives overlap and cluster flags, validates required input and the
+	 * primary output precondition, allocates affix maps when containment or overlap
+	 * phases need them, and constructs the duplicate-read writer when outduplicate
+	 * is configured.
+	 * @param args command-line arguments containing input, output, and dedupe options
 	 */
 	public DedupeProtein(String[] args){
 
@@ -88,29 +92,35 @@ public final class DedupeProtein {
 			args=pp.args;
 			outstream=pp.outstream;
 		}
-		
+
 		ReadWrite.ZIPLEVEL=2;
 		ReadWrite.USE_UNPIGZ=ReadWrite.USE_PIGZ=true;
 		ReadWrite.setZipThreads(Shared.threads());
 		Read.TO_UPPER_CASE=true;
-		
+
 		boolean setMcsfs=false;
 		int bandwidth_=-1;
 		int k_=10;
 		int subset_=0, subsetCount_=1;
 		boolean ascending=false;
 		Parser parser=new Parser();
-		
+
 		for(int i=0; i<args.length; i++){
 
 			final String arg=args[i];
 			String[] split=arg.split("=");
 			String a=split[0].toLowerCase();
 			String b=split.length>1 ? split[1] : null;
-			
+			final int firstEquals=arg.indexOf('=');
+			String filename=(firstEquals<0 || firstEquals>=arg.length()-1) ? null :
+				arg.substring(firstEquals+1);
+
+			final String commonValue=(a.equals("taxpath") || a.equals("tmpdir") ||
+				a.equals("treefile") || a.equals("faketree")) ? filename : b;
+
 			if(Parser.parseZip(arg, a, b)){
 				//do nothing
-			}else if(Parser.parseCommonStatic(arg, a, b)){
+			}else if(Parser.parseCommonStatic(arg, a, commonValue)){
 				//do nothing
 			}else if(Parser.parseQuality(arg, a, b)){
 				//do nothing
@@ -121,34 +131,35 @@ public final class DedupeProtein {
 			}else if(parser.parseInterleaved(arg, a, b)){
 				//do nothing
 			}else if(a.equals("in") || a.equals("in1")){
-				assert(b!=null) : "Bad parameter: "+arg;
-				if(b.indexOf(',')>=0 && !new File(b).exists()){
-					in1=b.split(",");
+				assert(filename!=null) : "Bad parameter: "+arg;
+				if(filename.indexOf(',')>=0 && !new File(filename).exists()){
+					in1=filename.split(",");
 				}else{
-					in1=new String[] {b};
+					in1=new String[] {filename};
 				}
 			}else if(a.equals("in2")){
-				assert(b!=null) : "Bad parameter: "+arg;
-				if(b.indexOf(',')>=0 && !new File(b).exists()){
-					in2=b.split(",");
+				assert(filename!=null) : "Bad parameter: "+arg;
+				if(filename.indexOf(',')>=0 && !new File(filename).exists()){
+					in2=filename.split(",");
 				}else{
-					in2=new String[] {b};
+					in2=new String[] {filename};
 				}
-			}else if(a.equals("out") || a.equals("out")){
-				out=b;
+			}else if(a.equals("out")){
+				out=filename;
 			}else if(a.equals("out2")){
 				throw new RuntimeException("Dedupe does not allow 'out2'; for paired reads, output is interleaved.");
 			}else if(a.equals("clusterfilepattern") || a.equals("pattern")){
-				clusterFilePattern=b;
+				clusterFilePattern=filename;
 				assert(clusterFilePattern==null || clusterFilePattern.contains("%")) : "pattern must contain the % symbol.";
 			}else if(a.equals("outbest")){
-				outbest=b;
+				outbest=filename;
 			}else if(a.equals("outd") || a.equals("outduplicate")){
-				outdupe=b;
+				final int equals=arg.indexOf('=');
+				outdupe=(equals<0 || equals>=arg.length()-1) ? null : arg.substring(equals+1);
 			}else if(a.equals("csf") || a.equals("clusterstatsfile")){
-				outcsf=b;
+				outcsf=filename;
 			}else if(a.equals("dot") || a.equals("graph") || a.equals("outdot") || a.equals("outgraph")){
-				outgraph=b;
+				outgraph=filename;
 			}else if(a.equals("mcsfs") || a.equals("minclustersizeforstats")){
 				minClusterSizeForStats=Integer.parseInt(b);
 			}else if(a.equals("mcs") || a.equals("minclustersize")){
@@ -330,9 +341,9 @@ public final class DedupeProtein {
 				throw new RuntimeException("Unknown parameter "+args[i]);
 			}
 		}
-		
+
 		comparator=comparator.getComparator(ascending);
-		
+
 		{//Process parser fields
 			Parser.processQuality();
 			qTrimLeft=parser.qtrimLeft;
@@ -340,26 +351,29 @@ public final class DedupeProtein {
 			trimQ=parser.trimq;
 			trimE=parser.trimE();
 		}
-		
+
 		if(verbose){
 			ReadWrite.verbose=ConcurrentGenericReadInputStream.verbose=ConcurrentReadOutputStream.verbose=ByteFile1.verbose=ByteFile2.verbose=FastqReadInputStream.verbose=true;
 		}
-		
+
+		//Persist parsed hash and subset settings after the complete argument pass.
 		k=k_;
 		k2=k-1;
 		subset=subset_;
 		subsetCount=subsetCount_;
 		subsetMode=subsetCount>1;
 		assert(subset>=0 && subset<subsetCount) : "subset="+subset+", subsetCount="+subsetCount;
-		
+
 		BandedAligner.penalizeOffCenter=true;
 
+		//Promote phase flags implied by cluster and overlap requests.
 		if(maxSpanningTree){removeCycles=fixMultiJoins=false;}
 		if(absorbOverlap){processClusters=true;}
 		if(processClusters || renameClusters || maxSpanningTree){makeClusters=true;}
 		if(makeClusters){findOverlaps=true;}
 		if(renameClusters){uniqueNames=/*storeName=*/false;}
-		
+
+		//Derive the final alignment width, substitution allowance, and suffix storage.
 		if(bandwidth_>-1){
 			bandwidth=Tools.min(bandwidth_, 2*maxEdits+1);
 			customBandwidth=(bandwidth<2*maxEdits+1);
@@ -369,17 +383,18 @@ public final class DedupeProtein {
 		}
 		maxSubs=Tools.max(maxSubs, maxEdits);
 		if(maxSubs>0 || minIdentity<100 || findOverlaps){storeSuffix=true;}
-		
+
+		//Validate input/output setup and normalize stdin before creating writers.
 		assert(FastaReadInputStream.settingsOK());
-		
+
 		if(in1==null){throw new RuntimeException("Error - at least one input file is required.");}
-		
+
 		for(int i=0; i<in1.length; i++){
 			if(in1[i].equalsIgnoreCase("stdin") && !new File(in1[i]).exists()){in1[i]="stdin.fa";}
 		}
-		
+
 //		assert(false) : Arrays.toString(in);
-		
+
 //		if(!setOut && clusterFilePattern==null){out="stdout.fa";}
 //		else
 //			if("stdout".equalsIgnoreCase(out) || "standarddout".equalsIgnoreCase(out)){
@@ -387,13 +402,14 @@ public final class DedupeProtein {
 //			outstream=System.err;
 //		}
 		if(!Tools.canWrite(out, overwrite)){throw new RuntimeException("Output file "+out+" already exists, and overwrite="+overwrite);}
-		
+
 		for(int i=0; i<in1.length; i++){
 			assert(!in1[i].equalsIgnoreCase(out));
 		}
 //		assert(false) : "\nabsorbContainment="+absorbContainment+", findOverlaps="+findOverlaps+", absorbOverlap="+absorbOverlap+"\n"+
 //			"processClusters="+processClusters+", renameClusters="+renameClusters+", makeClusters="+makeClusters+", uniqueNames="+uniqueNames+"\n"+
 //			"storeName="+storeName+", DISPLAY_PROGRESS="+DISPLAY_PROGRESS+", removeCycles="+removeCycles;
+		//Allocate affix maps when containment or overlap detection is enabled.
 		if(absorbContainment || findOverlaps){
 //			assert(false);
 			affixMaps=new HashMap[numAffixMaps];
@@ -404,7 +420,8 @@ public final class DedupeProtein {
 			if(affixMaps.length>1){affixMap2=affixMaps[1];}
 		}
 //		assert(false) : absorbContainment+", "+(affixMap==null);
-		
+
+		//Construct the duplicate-read writer; processing starts it later.
 		if(outdupe==null){
 			dupeWriter=null;
 		}else{
@@ -412,74 +429,80 @@ public final class DedupeProtein {
 			dupeWriter=new ByteStreamWriter(ff);
 		}
 	}
-	
+
 	/**
-	 * Main processing method that executes the deduplication pipeline.
-	 * Saves and restores FASTQ detection settings, calls process2() for actual work,
-	 * and reports timing statistics if showSpeed is enabled.
+	 * Runs process2() with FASTQ quality and interleaving auto-detection saved.
+	 * After process2() returns normally, restores those FASTQ globals, stops the timer,
+	 * optionally reports speed, and throws if the accumulated errorState is set.
 	 */
 	public void process(){
-		
+
 		Timer t=new Timer();
-		
+
 		boolean dq0=FASTQ.DETECT_QUALITY;
 		boolean ti0=FASTQ.TEST_INTERLEAVED;
-		
+
 		process2();
-		
+
 		FASTQ.DETECT_QUALITY=dq0;
 		FASTQ.TEST_INTERLEAVED=ti0;
-		
+
 		t.stop();
-		
+
 		if(showSpeed){
 			outstream.println(Tools.timeReadsBasesProcessed(t, readsProcessed, basesProcessed, 8));
 		}
-		
+
 		if(errorState){
 			throw new RuntimeException("Dedupe terminated in an error state; the output may be corrupt.");
 		}
 	}
-	
+
 	/**
-	 * Core deduplication processing pipeline.
-	 * Executes exact matching, containment detection, overlap finding, clustering,
-	 * and output generation in sequence. Handles progress reporting and memory monitoring.
+	 * Runs the guarded top-level pipeline phases in their literal order.
+	 * This starts the duplicate writer when present, performs the exact-match pass,
+	 * clears forced trimming and q-trim flags, optionally absorbs containments, closes
+	 * the duplicate writer when present, and only inside the findOverlaps branch finds
+	 * overlaps, drops affix maps, may drop codeMap, then optionally runs MST and
+	 * cluster processing.
+	 * It always prints input and result summaries; duplicate, containment, and overlap
+	 * summaries are printed behind their individual guards. The final writeOutput call
+	 * is gated by out, clusterFilePattern, outbest, outgraph, or outcsf.
 	 */
 	public void process2(){
 		if(dupeWriter!=null){dupeWriter.start();}
 //		assert(false) : out;
 		Timer t=new Timer();
-		
+
 		if(DISPLAY_PROGRESS){
 			outstream.println("Initial:");
 			Shared.printMemory();
 			outstream.println();
 		}
-		
+
 		processMatches(t);
-		
+
 		forceTrimLeft=forceTrimRight=-1;
 		qTrimLeft=qTrimRight=false;
-		
-		
+
+
 		if(absorbContainment){
 			processContainments(t);
 		}
-		
+
 		if(dupeWriter!=null){dupeWriter.poisonAndWait();}
-		
+
 		if(findOverlaps){
 			findOverlaps(t);
-			
+
 			killAffixMaps();
-			
+
 			if(processClusters || renameClusters || maxSpanningTree){codeMap=null;}
-			
+
 			if(maxSpanningTree){
 				processMst(t);
 			}
-			
+
 			if(processClusters){
 				processClusters(t, absorbOverlap);
 			}
@@ -488,7 +511,7 @@ public final class DedupeProtein {
 //			}
 //			assert(false) : (codeMap==null)+", "+(affixMap1==null)+", "+processedClusters;
 		}
-		
+
 		outstream.println("Input:                  \t"+readsProcessed+" reads \t\t"+basesProcessed+" bases.");
 
 		if(absorbMatch){
@@ -504,22 +527,26 @@ public final class DedupeProtein {
 					baseOverlaps+" bases ("+Tools.format("%.2f",baseOverlaps*100.0/basesProcessed)+"%)    \t"+overlapCollisions+" collisions.");
 		}
 //		outstream.println("Result:                 \t"+(addedToMain-containments)+" reads \t\t"+(basesProcessed-baseMatches-baseContainments)+" bases.");
-		
+
 		long outReads=(addedToMain-containments);
 		if(UNIQUE_ONLY){outReads=readsProcessed-matches-containments;}
 		long outBases=(basesProcessed-baseMatches-baseContainments);
 		outstream.println("Result:                 \t"+outReads+" reads ("+Tools.format("%.2f",outReads*100.0/readsProcessed)+"%) \t"+
 				outBases+" bases ("+Tools.format("%.2f",outBases*100.0/basesProcessed)+"%)");
-		
+
 		outstream.println("");
-		
+
 		if(out!=null || clusterFilePattern!=null || outbest!=null || outgraph!=null || outcsf!=null){
 			writeOutput(outcsf, t);
 		}
-		
+
 	}
-	
-	/** Clears and nullifies affix hash maps to free memory */
+
+	/**
+	 * Drops affix lookup structures after the overlap branch has finished using them.
+	 * This is safe before affix maps are allocated; otherwise, it clears each allocated
+	 * affix map, nulls each affix map slot, and clears the affix aliases and array.
+	 */
 	private void killAffixMaps(){
 		if(affixMaps==null){return;}
 		for(int i=0; i<numAffixMaps; i++){
@@ -530,16 +557,20 @@ public final class DedupeProtein {
 		affixMap2=null;
 		affixMaps=null;
 	}
-	
+
 	/**
-	 * Creates array of concurrent read input streams from either file list or read collection.
-	 * Handles multiple input files and configures stream parameters for parallel processing.
-	 * @param list Optional read collection to create stream from; if null, uses input files
-	 * @return Array of configured concurrent read input streams
+	 * Creates and starts read input streams from either a supplied list or configured files.
+	 * Supplied-list mode starts one ConcurrentCollectionReadInputStream and does not
+	 * update file-branch pairing state. File mode updates multipleInputFiles, builds one
+	 * input stream per in1 slot with FileFormat.FASTA as the input-format default,
+	 * starts each stream, and only there clamps THREADS to 1 and disables
+	 * absorbContainment when a stream reports paired input.
+	 * @param list optional reads for supplied-list mode; null selects configured files
+	 * @return started concurrent read input streams
 	 */
 	private ConcurrentReadInputStream[] makeCrisArray(ArrayList<Read> list){
 		final ConcurrentReadInputStream[] array;
-		
+
 		if(list!=null){
 			array=new ConcurrentReadInputStream[] {new ConcurrentCollectionReadInputStream(list, null, -1)};
 			array[0].start(); //This deadlocks if ConcurrentReadInputStream extends Thread rather than spawning a new thread.
@@ -568,7 +599,7 @@ public final class DedupeProtein {
 		}
 		return array;
 	}
-	
+
 	/**
 	 * Finds exact sequence matches using hash-based comparison.
 	 * Creates hash threads to process reads in parallel, accumulates statistics,
@@ -577,16 +608,15 @@ public final class DedupeProtein {
 	 */
 	private void processMatches(Timer t){
 		crisa=makeCrisArray(null);
-		
+
 		ArrayList<HashThread> alht=new ArrayList<HashThread>(THREADS);
 		for(int i=0; i<THREADS; i++){alht.add(new HashThread(true, (absorbContainment|findOverlaps), absorbMatch, false, false));}
 		for(HashThread ht : alht){ht.start();}
 		for(HashThread ht : alht){
 			while(ht.getState()!=Thread.State.TERMINATED){
-				try {
+				try{
 					ht.join();
-				} catch (InterruptedException e) {
-					// TODO Auto-generated catch block
+				}catch(InterruptedException e){
 					e.printStackTrace();
 				}
 			}
@@ -601,13 +631,13 @@ public final class DedupeProtein {
 			basesProcessed+=ht.basesProcessedT;
 		}
 		alht.clear();
-		
+
 		if(verbose){System.err.println("Attempting to close input streams (1).");}
 		for(ConcurrentReadInputStream cris : crisa){
 			errorState|=ReadWrite.closeStream(cris);
 		}
 		crisa=null;
-		
+
 		if(DISPLAY_PROGRESS){
 			t.stop();
 			outstream.println("Found "+matches+" duplicates.");
@@ -618,7 +648,7 @@ public final class DedupeProtein {
 			t.start();
 		}
 	}
-	
+
 	/**
 	 * Finds sequences contained within other sequences.
 	 * Creates read list from valid units, processes with hash threads to detect
@@ -641,7 +671,7 @@ public final class DedupeProtein {
 		//		assert(list.isEmpty() || list.get(0).length()<=list.get(list.size()-1).length()) :
 		//			list.get(0).length()+", "+list.get(list.size()-1).length();
 		//	}
-		
+
 		crisa=makeCrisArray(subsetMode ? null : list);
 
 		ArrayList<HashThread> alht=new ArrayList<HashThread>(THREADS);
@@ -650,10 +680,9 @@ public final class DedupeProtein {
 		for(HashThread ht : alht){ht.start();}
 		for(HashThread ht : alht){
 			while(ht.getState()!=Thread.State.TERMINATED){
-				try {
+				try{
 					ht.join();
-				} catch (InterruptedException e) {
-					// TODO Auto-generated catch block
+				}catch(InterruptedException e){
 					e.printStackTrace();
 				}
 			}
@@ -704,7 +733,7 @@ public final class DedupeProtein {
 			t.start();
 		}
 	}
-	
+
 	/**
 	 * Identifies overlaps between sequences for clustering.
 	 * Assigns unit IDs, optionally initializes cluster tracking, processes overlaps
@@ -712,7 +741,7 @@ public final class DedupeProtein {
 	 * @param t Timer for tracking processing time
 	 */
 	private void findOverlaps(Timer t){
-		
+
 		ArrayList<Read> list=new ArrayList<Read>((int)addedToMain);
 		for(ArrayList<Unit> alu : codeMap.values()){
 			for(Unit u : alu){
@@ -728,26 +757,25 @@ public final class DedupeProtein {
 				}
 			}
 		}
-		
+
 		if(preventTransitiveOverlaps){
 			clusterNumbers=new AtomicIntegerArray(list.size());
 			for(int i=0; i<clusterNumbers.length(); i++){
 				clusterNumbers.set(i, i);
 			}
 		}
-		
+
 		crisa=makeCrisArray(subsetMode ? null : list);
-		
+
 		ArrayList<HashThread> alht=new ArrayList<HashThread>(THREADS);
 		for(int i=0; i<THREADS; i++){alht.add(new HashThread(false, false, false, false, true));}
-		
+
 		for(HashThread ht : alht){ht.start();}
 		for(HashThread ht : alht){
 			while(ht.getState()!=Thread.State.TERMINATED){
-				try {
+				try{
 					ht.join();
-				} catch (InterruptedException e) {
-					// TODO Auto-generated catch block
+				}catch(InterruptedException e){
 					e.printStackTrace();
 				}
 			}
@@ -755,7 +783,7 @@ public final class DedupeProtein {
 			assert(ht.collisionsT==0);
 			assert(ht.baseMatchesT==0);
 			assert(ht.addedToMainT==0);
-			
+
 			overlaps+=ht.overlapsT;
 			baseOverlaps+=ht.baseOverlapsT;
 			overlapCollisions+=ht.overlapCollisionsT;
@@ -765,7 +793,7 @@ public final class DedupeProtein {
 		for(ConcurrentReadInputStream cris : crisa){
 			errorState|=ReadWrite.closeStream(cris);
 		}
-		
+
 		if(DISPLAY_PROGRESS){
 			t.stop();
 			outstream.println("Found "+overlaps+" overlaps.");
@@ -774,9 +802,9 @@ public final class DedupeProtein {
 			outstream.println();
 			t.start();
 		}
-		
+
 		crisa=null;
-		
+
 		if(makeClusters){
 			int intransitive=0, redundant=0;
 			assert((intransitive=countIntransitive(t, list, rigorousTransitive))==0);
@@ -793,10 +821,10 @@ public final class DedupeProtein {
 			}
 			makeClusters(t, list);
 		}
-		
+
 		list.clear();
 	}
-	
+
 	/**
 	 * Makes overlap relationships transitive (no longer used).
 	 * Previously ensured that if A overlaps B and B overlaps C, then A overlaps C.
@@ -842,14 +870,14 @@ public final class DedupeProtein {
 				}
 			}
 		}
-		
+
 		for(Read r : list){
 			Unit u=(Unit) r.obj;
 			if(u.valid()){
 				assert(u.isTransitive());
 			}
 		}
-		
+
 		if(DISPLAY_PROGRESS){
 			t.stop();
 			outstream.println("Added overlaps: "+added);
@@ -860,7 +888,7 @@ public final class DedupeProtein {
 		}
 		return added;
 	}
-	
+
 	/**
 	 * Counts units with non-transitive overlap relationships.
 	 * Validates that overlap graphs maintain transitive properties if enabled.
@@ -887,7 +915,7 @@ public final class DedupeProtein {
 				}
 			}
 		}
-		
+
 		if(DISPLAY_PROGRESS){
 			t.stop();
 			outstream.println("Intransitive:   "+intransitive+", \ttransitive: "+transitive);
@@ -896,10 +924,10 @@ public final class DedupeProtein {
 			outstream.println();
 			t.start();
 		}
-		
+
 		return intransitive;
 	}
-	
+
 	/**
 	 * Counts units with redundant overlap information.
 	 * Identifies units that have overlaps that could be simplified without losing connectivity.
@@ -925,7 +953,7 @@ public final class DedupeProtein {
 				}
 			}
 		}
-		
+
 		if(DISPLAY_PROGRESS){
 			t.stop();
 			outstream.println("Redundant:      "+redundant+",  \tnonredundant: "+nonredundant);
@@ -936,7 +964,7 @@ public final class DedupeProtein {
 		}
 		return redundant;
 	}
-	
+
 	/**
 	 * Counts total number of overlaps and their combined length.
 	 * Used for statistics reporting and validation of overlap detection.
@@ -946,7 +974,7 @@ public final class DedupeProtein {
 	 * @return Total number of overlaps found
 	 */
 	private long countOverlaps(Timer t, ArrayList<Read> list){
-		
+
 		long overlaps=0, length=0;
 		for(Read r : list){
 			assert(r!=null);
@@ -961,7 +989,7 @@ public final class DedupeProtein {
 				}
 			}
 		}
-		
+
 		if(DISPLAY_PROGRESS){
 			t.stop();
 			outstream.println("Overlaps:       "+overlaps+",  \tlength: "+length);
@@ -972,7 +1000,7 @@ public final class DedupeProtein {
 		}
 		return overlaps;
 	}
-	
+
 	/**
 	 * Populates cluster size distribution matrix for statistics.
 	 * Counts clusters by size, total reads, and total bases in each size category.
@@ -984,7 +1012,7 @@ public final class DedupeProtein {
 	private long fillClusterSizeMatrix(ArrayList<ArrayList<Unit>> clusters, long[][] clusterSize){
 		int max=0;
 		for(ArrayList<Unit> cluster : clusters){
-			final int cs=Tools.min(clusterSize.length-1, cluster.size());
+			final int cs=Tools.min(clusterSize[0].length-1, cluster.size());
 			{
 				long reads=0, bases=0;
 				for(Unit u2 : cluster){
@@ -999,7 +1027,7 @@ public final class DedupeProtein {
 		}
 		return max;
 	}
-	
+
 	/**
 	 * Groups sequences into clusters based on overlap relationships.
 	 * Creates connected components from overlap graph, queues large clusters
@@ -1009,7 +1037,7 @@ public final class DedupeProtein {
 	 * @param list List of reads with overlap information
 	 */
 	private void makeClusters(Timer t, ArrayList<Read> list){
-		
+
 		final int clusterlen=70000;
 		long[][] clusterSize=new long[3][clusterlen];
 		int max=0;
@@ -1035,7 +1063,7 @@ public final class DedupeProtein {
 				max=Tools.max(max, cluster.size());
 			}
 		}
-		
+
 		if(DISPLAY_PROGRESS){
 			t.stop();
 			outstream.println(toClusterSizeString(clusterSize));
@@ -1045,10 +1073,10 @@ public final class DedupeProtein {
 			outstream.println();
 			t.start();
 		}
-		
-		
+
+
 		long x=removeInvalid(list);
-		
+
 		if(DISPLAY_PROGRESS){
 			t.stop();
 			outstream.println("Removed "+x+" invalid entries.");
@@ -1058,7 +1086,7 @@ public final class DedupeProtein {
 			t.start();
 		}
 	}
-	
+
 	/**
 	 * Formats cluster size distribution into readable string.
 	 * Creates formatted table showing cluster count, reads, and bases by size range.
@@ -1066,18 +1094,18 @@ public final class DedupeProtein {
 	 * @return Formatted string representation of cluster size distribution
 	 */
 	private String toClusterSizeString(long[][] clusterSizeMatrix){
-		
+
 		long[] clusterSize=clusterSizeMatrix[0];
 		long[] clusterReads=clusterSizeMatrix[1];
 		long[] clusterBases=clusterSizeMatrix[2];
-		
+
 		long totalClusters=simd.Vector.sum(clusterSize);
-		
+
 		long bigClusters=0;
 		for(int i=minClusterSize; i<clusterSize.length; i++){
 			bigClusters+=clusterSize[i];
 		}
-		
+
 		final int spaces=18;
 		final int spaces2=spaces*2, spaces3=spaces*3;
 
@@ -1085,7 +1113,7 @@ public final class DedupeProtein {
 		sb2.append("Clusters:");
 		while(sb2.length()<spaces){sb2.append(' ');}
 		sb2.append(totalClusters+(minClusterSize<2 ? "" : " ("+bigClusters+" of at least size "+minClusterSize+")")+"\n");
-		
+
 		sb.append("Size Range");
 		while(sb.length()<spaces){sb.append(' ');}
 		sb.append("Clusters");
@@ -1093,11 +1121,11 @@ public final class DedupeProtein {
 		sb.append("Reads");
 		while(sb.length()<spaces3){sb.append(' ');}
 		sb.append("Bases");
-		
+
 		sb2.append('\n');
 		sb2.append(sb);
 		sb.setLength(0);
-		
+
 		for(int i=0; i<clusterSize.length-1; i=Tools.max(i+1, i*2)){
 			int a=i+1, b=i*2;
 			if(i<2){
@@ -1143,7 +1171,7 @@ public final class DedupeProtein {
 		}
 		return sb2.toString();
 	}
-	
+
 	/**
 	 * Renames sequences with cluster and position information (unused).
 	 * Previously renamed reads to include cluster number and position within cluster.
@@ -1169,7 +1197,7 @@ public final class DedupeProtein {
 				sb.setLength(0);
 			}
 		}
-		
+
 		if(DISPLAY_PROGRESS){
 			t.stop();
 			outstream.println("Finished cluster renaming. Time: "+t);
@@ -1178,7 +1206,7 @@ public final class DedupeProtein {
 			t.start();
 		}
 	}
-	
+
 	/**
 	 * Converts overlap graphs to maximum spanning trees.
 	 * Reduces complex overlap networks to tree structures while preserving
@@ -1186,29 +1214,29 @@ public final class DedupeProtein {
 	 * @param t Timer for tracking processing time
 	 */
 	private void processMst(Timer t){
-		
+
 		if(DISPLAY_PROGRESS){outstream.println("Converting to Maximum Spanning Tree.");}
-		
+
 		ArrayList<MstThread> alct=new ArrayList<MstThread>(THREADS);
 		for(int i=0; i<THREADS; i++){
 			alct.add(new MstThread());
 		}
-		
+
 		long overlapsRemoved=0;
 		long overlapBasesRemoved=0;
 		long overlapsRetained=0;
 		long overlapBasesRetained=0;
-		
+
 		for(MstThread ct : alct){ct.start();}
 		for(MstThread ct : alct){
 			while(ct.getState()!=Thread.State.TERMINATED){
-				try {
+				try{
 					ct.join();
-				} catch (InterruptedException e) {
+				}catch(InterruptedException e){
 					e.printStackTrace();
 				}
 			}
-			
+
 			overlapsRemoved+=ct.overlapsRemovedT;
 			overlapBasesRemoved+=ct.overlapBasesRemovedT;
 			overlapsRetained+=ct.overlapsRetainedT;
@@ -1230,16 +1258,16 @@ public final class DedupeProtein {
 			clusterQueue=null;
 		}
 		alct.clear();
-		
+
 		assert(affixMaps==null);
 		killAffixMaps();
-		
-		
+
+
 		if(DISPLAY_PROGRESS){
 			t.stop();
 			outstream.println("Removed "+(overlapsRemoved)+" edges ("+overlapBasesRemoved+" bases).");
 			outstream.println("Retained "+(overlapsRetained)+" edges ("+overlapBasesRetained+" bases).");
-			
+
 //			outstream.println("\nAfter conversion to Maximum Spanning Tree:");
 //			final int[] clusterSize=new int[8200];
 //			int max=0;
@@ -1256,7 +1284,7 @@ public final class DedupeProtein {
 			t.start();
 		}
 	}
-	
+
 	/**
 	 * Processes clusters to fix graph issues and optionally merge sequences.
 	 * Handles multi-joins, cycles, offset contradictions, and sequence merging
@@ -1266,18 +1294,18 @@ public final class DedupeProtein {
 	 * @param mergeClusters Whether to merge overlapping sequences within clusters
 	 */
 	private void processClusters(Timer t, boolean mergeClusters){
-		
+
 		ArrayList<ClusterThread> alct=new ArrayList<ClusterThread>(THREADS);
 		for(int i=0; i<THREADS; i++){
 			alct.add(new ClusterThread(fixMultiJoins, removeCycles, fixOffsetContradictions,
 					mergeClusters, mergeClusters, mergeClusters));
 		}
-		
+
 		long leafMerges=0;
 		long innerMerges=0;
 		long leafBaseMerges=0;
 		long innerBaseMerges=0;
-		
+
 		long multiJoinFailures=0;
 		long multiJoinsFound=0;
 		long multiJoinBasesFound=0;
@@ -1287,22 +1315,22 @@ public final class DedupeProtein {
 		long offsetContradictoryClusters=0;
 		long cycleOverlaps=0;
 		long cycleClusters=0;
-		
+
 		for(ClusterThread ct : alct){ct.start();}
 		for(ClusterThread ct : alct){
 			while(ct.getState()!=Thread.State.TERMINATED){
-				try {
+				try{
 					ct.join();
-				} catch (InterruptedException e) {
+				}catch(InterruptedException e){
 					e.printStackTrace();
 				}
 			}
-			
+
 			leafMerges+=ct.leafMergesT;
 			innerMerges+=ct.innerMergesT;
 			leafBaseMerges+=ct.leafBaseMergesT;
 			innerBaseMerges+=ct.innerBaseMergesT;
-			
+
 			multiJoinFailures+=ct.multiJoinFailuresT;
 			multiJoinsFound+=ct.multiJoinsFoundT;
 			multiJoinBasesFound+=ct.multiJoinBasesFoundT;
@@ -1314,13 +1342,13 @@ public final class DedupeProtein {
 			cycleClusters+=ct.cycleClustersT;
 		}
 		alct.clear();
-		
+
 		assert(affixMaps==null || affixMap1==null);
 		killAffixMaps();
-		
+
 		assert(clusterQueue.isEmpty());
 		clusterQueue=null;
-		
+
 		if(DISPLAY_PROGRESS){
 			t.stop();
 			if(fixMultiJoins){
@@ -1335,7 +1363,7 @@ public final class DedupeProtein {
 				outstream.println("Merged "+(leafMerges)+" leaves ("+leafBaseMerges+" bases).");
 				outstream.println("Merged "+(innerMerges)+" nonleaves ("+innerBaseMerges+" bases).");
 			}
-			
+
 			outstream.println("\nAfter processing clusters:");
 			final long[][] clusterSize=new long[3][70000];
 			final long max=fillClusterSizeMatrix(processedClusters, clusterSize);
@@ -1348,7 +1376,7 @@ public final class DedupeProtein {
 			t.start();
 		}
 	}
-	
+
 	/**
 	 * Removes invalid units from data structures and read list.
 	 * Cleans up code maps and affix maps by removing references to invalid units,
@@ -1360,15 +1388,15 @@ public final class DedupeProtein {
 	private long removeInvalid(ArrayList<Read> list){
 		final LongM keym=new LongM();
 		long removedC=0, removedP=0, removedS=0, invalid=0;
-		
+
 		for(int j=0, lim=list.size(); j<lim; j++){
 			final Read r=list.get(j);
 			final Unit u=(Unit)r.obj;
-			
+
 			if(!u.valid()){
-				
+
 				invalid++;
-				
+
 				if(codeMap!=null && !codeMap.isEmpty()){
 					Long key=u.code1;
 					ArrayList<Unit> alu=codeMap.get(key);
@@ -1385,7 +1413,7 @@ public final class DedupeProtein {
 						if(valid==0){codeMap.remove(key);}
 					}
 				}
-				
+
 				if(affixMap1!=null && !affixMap1.isEmpty()){
 					{
 						keym.set(u.prefix1);
@@ -1453,13 +1481,13 @@ public final class DedupeProtein {
 							if(valid==0){affixMap2.remove(keym);}
 						}
 					}
-					
+
 				}
-				
+
 				list.set(j, null);
 			}
 		}
-		
+
 		if(invalid>0){
 			Tools.condenseStrict(list);
 		}
@@ -1468,8 +1496,8 @@ public final class DedupeProtein {
 		}
 		return invalid;
 	}
-	
-	
+
+
 	/**
 	 * Converts code map to sorted array list of reads.
 	 * Extracts valid reads from hash map, optionally sorts them, and clears map if requested.
@@ -1492,7 +1520,7 @@ public final class DedupeProtein {
 			if(clear){alu.clear();}
 		}
 		if(clear){codeMap.clear();}
-		
+
 		if(sort){
 			if(verbose){System.err.println("Sorting.");}
 			Shared.sort(list, comparator);
@@ -1508,7 +1536,7 @@ public final class DedupeProtein {
 		assert(list.size()==outNum || list.size()*2L==outNum || UNIQUE_ONLY) : list.size()+", "+outNum;
 		return list;
 	}
-	
+
 	/**
 	 * Coordinates output writing based on processing results.
 	 * Writes either simple read output or cluster-based output depending on
@@ -1521,7 +1549,7 @@ public final class DedupeProtein {
 //		verbose=true;
 //		assert(false) : (processedClusters==null)+", "+(processedClusters.isEmpty())+", "+outgraph+", "+out+", "+clusterFilePattern;
 		if(processedClusters==null){
-			
+
 			if(out!=null || clusterFilePattern!=null){
 
 				ArrayList<Read> list=addToArray(codeMap, sort, true, addedToMain-containments);
@@ -1556,35 +1584,35 @@ public final class DedupeProtein {
 			t.start();
 		}
 	}
-	
 
-	
+
+
 	/**
 	 * Writes deduplicated reads to output file.
 	 * Handles unique name generation if required and writes reads in FASTA format.
 	 * @param list List of deduplicated reads to output
 	 */
 	private void writeOutput(ArrayList<Read> list){
-		
+
 		final ByteStreamWriter tsw=(out==null ? null : new ByteStreamWriter(out, overwrite, append, true));
-		
+
 		if(verbose){System.err.println("Writing from array.");}
 		tsw.start();
-		
+
 		HashSet<String> names=((uniqueNames && storeName) ?
 				new HashSet<String>(Tools.min(Integer.MAX_VALUE, Tools.max((int)addedToMain, (int)(addedToMain*1.35)))) : null);
 		long rid=0;
 		for(int x=0; x<list.size(); x++){
 			Read r=list.get(x);
 			list.set(x, null);
-			
+
 			if(r.mate!=null && r.pairnum()!=0){r=r.mate;}
-			
+
 			assert(r.mate==null || r.mate.discarded()==r.discarded());
-			
+
 			if(!r.discarded()){
 				rid++;
-				
+
 				for(int i=0; r!=null && i<2; i++){
 					if(multipleInputFiles){r.numericID=rid;}
 					if(names!=null){
@@ -1612,7 +1640,7 @@ public final class DedupeProtein {
 		if(verbose){System.err.println("Shutting down tsw "+tsw.fname);}
 		tsw.poisonAndWait();
 	}
-	
+
 
 	/**
 	 * Writes clustered sequences to output files.
@@ -1626,37 +1654,37 @@ public final class DedupeProtein {
 
 //		Shared.sort(clist, CLUSTER_LENGTH_COMPARATOR); //Causes a crash: java.lang.System.arraycopy(Native Method)
 		clist.sort(CLUSTER_LENGTH_COMPARATOR);
-		
+
 		if(verbose){System.err.println("Writing clusters.");}
-		
+
 		final ByteStreamWriter tswAll=(out==null ? null : new ByteStreamWriter(out, overwrite, append, true));
 		if(tswAll!=null){tswAll.start();}
 		ByteStreamWriter tswCluster=null;
 		ByteStreamWriter tswBest=null;
-		
+
 		if(outbest!=null){
 			tswBest=new ByteStreamWriter(outbest, overwrite, append, true);
 			tswBest.start();
 		}
-		
+
 		TextStreamWriter csf=null;
 		if(clusterStatsFile!=null){
 			csf=new TextStreamWriter(clusterStatsFile, overwrite, false, false);
 			csf.start();
 			csf.print("#Name\tsize\t"+nmerLength+"-mer frequencies\n");
 		}
-		
+
 		HashSet<String> names=((uniqueNames && storeName) ?
 				new HashSet<String>(Tools.min(Integer.MAX_VALUE, Tools.max((int)addedToMain, (int)(addedToMain*1.35)))) : null);
 		long rid=0;
 		final long[] nmerCounts=new long[maxNmer+1];
-		
+
 		final StringBuilder sb=new StringBuilder(64);
-		
+
 		for(int cnum=0; cnum<clist.size(); cnum++){
 			final ArrayList<Unit> alu=clist.get(cnum);
 //			clist.set(cnum, null); //This breaks subsequent output processing
-			
+
 			if(alu.size()<minClusterSize){
 				if(verbose){System.err.println("Ignoring small cluster "+cnum+", size "+alu.size());}
 
@@ -1676,7 +1704,7 @@ public final class DedupeProtein {
 				}
 			}else{
 				if(verbose){System.err.println("Writing cluster "+cnum+", size "+alu.size());}
-				
+
 				if(clusterFilePattern!=null){
 					if(tswCluster!=null){
 						if(verbose){System.err.println("Shutting down tswCluster "+tswCluster.fname);}
@@ -1702,11 +1730,11 @@ public final class DedupeProtein {
 					csf.print(sb.toString());
 					sb.setLength(0);
 				}
-				
+
 				if(pickBestRepresentativePerCluster){
 					pickBestRepresenative(alu, true);
 				}
-				
+
 				if(outbest!=null){
 					Unit u=pickBestRepresenative((ArrayList<Unit>)alu.clone(), false);
 					tswBest.println(u.r);
@@ -1780,7 +1808,7 @@ public final class DedupeProtein {
 			tswCluster.poisonAndWait();
 		}
 	}
-	
+
 
 	/**
 	 * Writes overlap graph in DOT format for visualization.
@@ -1789,21 +1817,19 @@ public final class DedupeProtein {
 	 * @param clist List of clusters containing overlap information
 	 */
 	private void writeGraph(String graphFile, ArrayList<ArrayList<Unit>> clist){
-//		Shared.sort(clist, CLUSTER_LENGTH_COMPARATOR);
 		clist.sort(CLUSTER_LENGTH_COMPARATOR);
-		
+
 		if(verbose){System.err.println("Writing overlap graph.");}
-		
+
 		final TextStreamWriter tsw=(graphFile==null ? null : new TextStreamWriter(graphFile, overwrite, append, true));
 		if(tsw!=null){
 			tsw.start();
 			tsw.print("digraph G {\n");
 		}
-		
+
 		for(int cnum=0; cnum<clist.size(); cnum++){
 			final ArrayList<Unit> alu=clist.get(cnum);
 //			clist.set(cnum, null); //This breaks subsequent output processing
-//			Shared.sort(alu); //TODO: Remove
 
 			if(alu.size()<minClusterSize){
 				if(verbose){System.err.println("Ignoring small cluster "+cnum+", size "+alu.size());}
@@ -1815,13 +1841,13 @@ public final class DedupeProtein {
 //					alu.set(contig, null); //This breaks subsequent output processing
 					Read r=u0.r;
 					if(r.mate!=null && r.pairnum()!=0){r=r.mate;}
-					
+
 					{
 						for(int i=0; r!=null && i<2; i++){
 							assert(r.pairnum()==i) : i+", "+r.pairnum()+", "+(r.mate==null ? 9 : r.mate.pairnum());
 							Unit u=(Unit)r.obj;
 							if(verbose){System.err.println("Writing read "+r.id);}
-							
+
 							if(tsw!=null){
 								tsw.print("\t"+toGraphName(r)+"\n");
 								if(r.mate!=null && r.pairnum()==0){
@@ -1843,14 +1869,14 @@ public final class DedupeProtein {
 				}
 			}
 		}
-		
+
 		if(tsw!=null){
 			tsw.print("}\n");
 			if(verbose){System.err.println("Shutting down tswAll "+tsw.fname);}
 			tsw.poisonAndWait();
 		}
 	}
-	
+
 	/**
 	 * Converts read to graph node name for DOT output.
 	 * Uses numeric ID or sequence name depending on configuration.
@@ -1864,7 +1890,7 @@ public final class DedupeProtein {
 			return r.id.replace(' ','_').replace('\t','_');
 		}
 	}
-	
+
 	/**
 	 * Selects best representative sequence from cluster.
 	 * Uses median length and quality scores to identify highest-quality sequence
@@ -1888,7 +1914,7 @@ public final class DedupeProtein {
 		Arrays.sort(lengths);
 		int medianLength=lengths[lengths.length/2];
 		float bestQuality=quality[0];
-		
+
 		float currentBestQuality=9999999;
 		Unit best=null;
 		for(int i=0; i<alu.size(); i++){
@@ -1910,7 +1936,7 @@ public final class DedupeProtein {
 		}
 		return best;
 	}
-	
+
 	/**
 	 * Computes rolling hash code for amino acid sequence.
 	 * Uses position-dependent hash codes with left rotation for sequence hashing.
@@ -1928,8 +1954,8 @@ public final class DedupeProtein {
 		}
 		return code;
 	}
-	
-	
+
+
 	/**
 	 * Computes rolling hash code for reversed amino acid sequence.
 	 * Processes sequence from right to left using complement hash codes.
@@ -1947,7 +1973,7 @@ public final class DedupeProtein {
 		}
 		return code;
 	}
-	
+
 	/**
 	 * Generates random hash codes for sequence hashing.
 	 * Creates matrix of random long values for position-dependent hashing.
@@ -1967,18 +1993,18 @@ public final class DedupeProtein {
 		}
 		return r;
 	}
-	
+
 	/** Handles IUPAC codes and invalid symbols */
 	private static synchronized long[][] makeCodes2(int modes, long seed){
 		long[][] r=makeCodes(128, modes, seed);
-		
+
 		for(int i=0; i<26; i++){
 			char c=(char)('A'+i);
 			r[Tools.toLowerCase(c)]=r[c];
 		}
 		return r;
 	}
-	
+
 	/**
 	 * Writes duplicate read to duplicate output file if configured.
 	 * Thread-safe method to record duplicates for separate output.
@@ -1995,23 +2021,40 @@ public final class DedupeProtein {
 			}
 		}
 	}
-	
-	
+
+
+	/**
+	 * Reduces queued clusters to edges polled from this worker's
+	 * java.util.PriorityQueue. The queue uses Overlap.compareTo: overlap score
+	 * first, then overlap length and further endpoint tie-breakers. A retained
+	 * edge reaches exactly one previously unvisited endpoint; when that endpoint
+	 * is expanded, adjacent non-MST edges whose endpoints are already both
+	 * visited are invalidated for later removal from endpoint lists.
+	 */
 	private final class MstThread extends Thread{
 
 		public MstThread(){}
-		
+
+		/**
+		 * Drains clusters, applies makeMst, and records completed clusters only in
+		 * this worker's processedT list; processMst later merges that list.
+		 */
 		@Override
 		public void run(){
-			
+
 			ArrayList<Unit> cluster=null;
 			while((cluster=nextCluster())!=null){
 				makeMst(cluster);
 				processedT.add(cluster);
 			}
-				
+
 		}
-		
+
+		/**
+		 * Polls queued Overlaps, marks edges that first reach an unvisited Unit,
+		 * marks newly closed adjacent non-MST edges invalid while expanding that
+		 * Unit's overlap list, and finally removes every invalid edge from Unit lists.
+		 */
 		public void makeMst(ArrayList<Unit> cluster){
 			assert(heap.isEmpty());
 			unvisit(cluster);
@@ -2074,7 +2117,12 @@ public final class DedupeProtein {
 				}
 			}
 		}
-		
+
+		/**
+		 * Rebuilds an oversized PriorityQueue from edges not already invalidated;
+		 * the assertion documents that each retained edge still reaches at least
+		 * one unvisited Unit.
+		 */
 		private void removeInvalid(PriorityQueue<Overlap> heap){
 			ArrayList<Overlap> valid=new ArrayList<Overlap>(heap.size());
 			for(Overlap o : heap){
@@ -2092,20 +2140,28 @@ public final class DedupeProtein {
 		public long overlapBasesRemovedT=0;
 		public long overlapsRetainedT=0;
 		public long overlapBasesRetainedT=0;
-		
+
 		private final PriorityQueue<Overlap> heap=new PriorityQueue<Overlap>((1<<16)-1);
 		private ArrayList<ArrayList<Unit>> processedT=new ArrayList<ArrayList<Unit>>();
 	}
-	
-	
+
+
 	/**
-	 * Processes clustered sets of reads.
+	 * Applies post-overlap cluster repair and optional merge steps. Each worker
+	 * normalizes traversal order, checks multi-join and cycle state, optionally
+	 * assigns and repairs offsets, optionally absorbs overlaps, and batches each
+	 * normally returned cluster for synchronized publication.
 	 * @author Brian Bushnell
 	 * @date Aug 9, 2013
-	 *
 	 */
 	private final class ClusterThread extends Thread{
-		
+
+		/**
+		 * Captures this worker's multi-join, offset, and merge-stub flags and
+		 * prepares a banded aligner whenever maxEdits is positive. The removeCycles_
+		 * parameter is ignored; run() reads the outer removeCycles.
+		 * mergeClustersT is stored, but run() gates mergeCluster on absorbOverlap.
+		 */
 		public ClusterThread(boolean fixMultiJoins_, boolean removeCycles_,
 				boolean fixOffsetContradictions_, boolean mergeClusters_, boolean mergeLeaves_, boolean mergeInner_){
 			fixMultiJoinsT=fixMultiJoins_;
@@ -2113,34 +2169,45 @@ public final class DedupeProtein {
 			mergeClustersT=mergeClusters_;
 			mergeLeavesT=mergeLeaves_;
 			mergeInnerT=mergeInner_;
-			
+
 //			assert(false) : fixMultiJoinsT+", "+canonicizeT+", "+fixCanonContradictionsT+", "+mergeLeavesT+", "+mergeInnerT;
 			bandy=(maxEdits>0 ? BandedAligner.makeBandedAligner(bandwidth) : null);
 //			assert(false) : fixMultiJoinsT+", "+canonicizeT+", "+fixCanonContradictionsT+", "+fixOffsetContradictionsT+", "+mergeClustersT+", "+removeCycles_;
 		}
-		
+
+		/**
+		 * Runs the normal-return cluster repair pipeline. Only a positive
+		 * multi-join count with repair disabled increments failure counters.
+		 * Assertion failures inside detection do not return here for accounting.
+		 */
 		@Override
 		public void run(){
-			
+
 			final ArrayList<Unit> temp=new ArrayList<Unit>(1000);
-			
+
 			ArrayList<Unit> cluster=null;
 			while((cluster=nextCluster())!=null){
-				
+
 				if(EA){
 					for(Unit u : cluster){assert(u.r.mate==null) : "Cluster processing/merging is not supported for paired reads, only cluster generation.";}
 				}
-				
+
 //				for(Unit u : cluster){assert(!u.visited());}
 				unvisit(cluster);
-				
+
+				/*
+				 * Reordering rebuilds the cluster by breadth-first traversal and
+				 * leaves Unit.visited flags clear. Multi-join detection can repair
+				 * when fixMultiJoinsT is true; otherwise a normal positive return
+				 * prevents later repair and merge steps for this cluster.
+				 */
 				reorderClusterBreadthFirst(cluster);
 				int multiJoinCount=findMultiJoinsInCluster(cluster, fixMultiJoinsT);
-				
+
 				if(EA){
 					for(Unit u : cluster){assert(!u.visited());}
 				}
-				
+
 				boolean ok=true;
 				if(multiJoinCount!=0){
 					assert(multiJoinCount>0);
@@ -2150,7 +2217,12 @@ public final class DedupeProtein {
 						ok=false;
 					}
 				}
-				
+
+				/*
+				 * Cycle handling runs only after multi-joins permit the cluster to
+				 * continue. Overlaps are marked cyclic either way; the outer removeCycles
+				 * flag only decides whether marked cycle edges are deleted from lists.
+				 */
 				int cycleOverlaps=0;
 				if(ok){
 					cycleOverlaps=findCycles(cluster, removeCycles);
@@ -2160,7 +2232,14 @@ public final class DedupeProtein {
 						cycleClustersT++;
 					}
 				}
-				
+
+				/*
+				 * Offset assignment, contradiction pruning, and offset sorting all run
+				 * inside ok && fixOffsetContradictionsT. A positive contradiction count
+				 * adds to offsetContradictoryOverlapsT and increments
+				 * offsetContradictoryClustersT once before fullyPruneCluster is asked to
+				 * prune the cluster.
+				 */
 				int offsetContradictions=0;
 				if(ok && fixOffsetContradictionsT){
 					if(EA){
@@ -2208,11 +2287,17 @@ public final class DedupeProtein {
 					}
 					if(ok){Shared.sort(cluster, UNIT_OFFSET_COMPARATOR);}
 				}
-				
+
+				/*
+				 * The constructor stores mergeClustersT, but this handoff uses the
+				 * outer absorbOverlap flag together with ok. Every normally returned
+				 * cluster reaches processedClustersT, including ok=false clusters;
+				 * normal control flow flushes that buffer under the shared monitor.
+				 */
 				if(ok && absorbOverlap){
 					mergeCluster(cluster);
 				}
-				
+
 				processedClustersT.add(cluster);
 				if(processedClustersT.size()>=threadMaxReadsToBuffer){
 					synchronized(processedClusters){
@@ -2226,7 +2311,15 @@ public final class DedupeProtein {
 				processedClustersT.clear();
 			}
 		}
-		
+
+		/**
+		 * Repeatedly splits contradiction-disconnected remnants away from the
+		 * root-reachable cluster; singleton remnants are accepted locally and
+		 * larger remnants are queued for later cluster processing.
+		 * <p>The caller-owned scratch list must arrive empty. Each pruneCluster
+		 * call clears it before returning; a null return means no residue
+		 * disconnected from the root component.</p>
+		 */
 		private void fullyPruneCluster(ArrayList<Unit> cluster, ArrayList<Unit> temp){
 			assert(cluster.size()>1) : cluster.size();
 			ArrayList<Unit> pruned=pruneCluster(cluster, true, true, temp);
@@ -2257,11 +2350,9 @@ public final class DedupeProtein {
 				}
 			}
 		}
-		
-		/**
-		 * @param cluster
-		 */
-		private void mergeCluster(ArrayList<Unit> cluster) {
+
+		/** Returns on singletons; otherwise dispatches enabled flags to TODO stubs. */
+		private void mergeCluster(ArrayList<Unit> cluster){
 			if(cluster.size()==1){return;}
 			if(mergeLeavesT){
 				mergeLeaves(cluster);
@@ -2270,13 +2361,15 @@ public final class DedupeProtein {
 				mergeInner(cluster);
 			}
 		}
-		
+
 		/**
-		 * Finds places in the cluster where two Units are joined by multiple different Overlaps.
-		 * Returns number of multijoins found.
-		 * @param cluster
+		 * Counts duplicate Overlaps from one Unit to the same neighbor.
+		 * <p>With resolveProblems set, duplicate adjacency entries are nulled and
+		 * removed. Without it, retained duplicates stay marked as multi-joins and
+		 * share the same neighbor's single visited bit during cleanup.</p>
+		 * @return number of duplicate adjacency entries encountered
 		 */
-		private int findMultiJoinsInCluster(ArrayList<Unit> cluster, boolean resolveProblems) {
+		private int findMultiJoinsInCluster(ArrayList<Unit> cluster, boolean resolveProblems){
 			if(cluster.size()<2){return 0;}
 			int totalMultiJoins=0;
 			for(Unit ua : cluster){
@@ -2284,7 +2377,7 @@ public final class DedupeProtein {
 				assert(list!=null);
 				if(list.size()>1){
 					Shared.sort(list);
-					
+
 					int multiJoins=0;
 					for(int i=0; i<list.size(); i++){
 						Overlap o=list.get(i);
@@ -2300,52 +2393,63 @@ public final class DedupeProtein {
 							ub.setVisited(true);
 						}
 					}
-					
+
 					if(multiJoins>0){
 						totalMultiJoins+=multiJoins;
 						if(resolveProblems){Tools.condenseStrict(list);}
 					}
-					
+
 					for(int i=0; i<list.size(); i++){
 						Overlap o=list.get(i);
 						Unit ub=(o.u1==ua ? o.u2 : o.u1);
 						assert(ua!=ub);
 						assert(ua==o.u1 || ua==o.u2);
-						assert(ub.visited());
-						ub.setVisited(false);
+						assert(ub.visited() || (!resolveProblems && o.multiJoin())) :
+							"Retained duplicate multi-join edges share one Unit visited bit "+
+							"(DedupeProtein.findMultiJoinsInCluster); repair="+resolveProblems+
+							" visited="+ub.visited()+" multiJoin="+o.multiJoin();
+						if(ub.visited()){ub.setVisited(false);}
 					}
 				}
-				
+
 			}
-			
+
 			return totalMultiJoins;
 		}
-		
+
+		/**
+		 * Keeps the first Unit's reachable component after removing requested
+		 * contradiction edges and returns the disconnected residue, if any.
+		 * <p>The scratch list must arrive empty, and the first Unit must not already
+		 * be contradictory. Node pruning implies overlap pruning. Edges that cross
+		 * a pruned boundary are marked invalid before both sides are compacted. The
+		 * supplied visited list is scratch storage and is empty on return.</p>
+		 */
 		private ArrayList<Unit> pruneCluster(ArrayList<Unit> cluster, boolean pruneContradictoryNodes, boolean pruneContradictoryOverlaps, ArrayList<Unit> visited){
 			if(verbose){System.err.println("pruneCluster(size="+cluster.size()+", "+pruneContradictoryNodes+", "+pruneContradictoryOverlaps+")");}
-			
+
 			//pruneContradictoryOverlaps is less strict than pruneContradictoryNodes
 			assert(pruneContradictoryOverlaps || !pruneContradictoryNodes);
-			
+
 			for(Unit ua : cluster){
 				assert(!ua.visited());
 				assert(ua.isPerfectlyTransitive()) : ua;
 				if(ua.visited()){ua.setVisited(false);}
 			}
-			
+
 			int prunedOverlaps=0;
 			int visits=1;
-			
+
 			{
 				final Unit root=cluster.get(0);
 				assert(!root.contradiction());
 				root.setVisited(true);
 				visited.add(root);
 			}
-			
+
 			for(int i=0; i<visited.size(); i++){
 				Unit ua=visited.get(i);
-				
+
 				if(ua.visited() && (!ua.contradiction() || !pruneContradictoryNodes)){
 					ArrayList<Overlap> list=ua.overlapList;
 					if(list!=null){
@@ -2385,14 +2489,14 @@ public final class DedupeProtein {
 					}
 				}
 			}
-			
+
 			if(verbose){System.err.println("cluster.size()="+cluster.size()+", visits="+visits+", visited.size()="+visited.size());}
-			
+
 			final int numUnvisited=cluster.size()-visits;
 			ArrayList<Unit> pruned=(numUnvisited==0 ? null : new ArrayList<Unit>(numUnvisited));
 			assert(visits==visited.size());
 			assert(visits>=1 && visits<=cluster.size());
-			
+
 			if(visits<cluster.size()){
 				pruned=new ArrayList<Unit>(cluster.size()-visits);
 				for(Unit ua : cluster){
@@ -2434,7 +2538,7 @@ public final class DedupeProtein {
 			cluster.clear();
 			cluster.addAll(visited);
 			cluster.trimToSize();
-			
+
 //			for(Unit u : cluster){
 ////				assert(u.canonicized());
 //				for(Overlap o : u.overlapList){
@@ -2454,25 +2558,29 @@ public final class DedupeProtein {
 //					}
 //				}
 //			}
-			
+
 			visited.clear();
 			return pruned;
 		}
-		
+
 		/**
-		 * Cluster should already be ordered breadth-first
-		 * This may fail because removing cycles could change breadth-first traversal, but if it fails, an assertion will be thrown
-		 * @param cluster
+		 * Marks cyclic Overlaps in a cluster that should already be ordered
+		 * breadth-first; cycle removal can break that ordering and assert.
+		 * <p>An edge is marked cyclic when its first unvisited-edge examination
+		 * reaches a Unit that is already visited. With remove=true, any cyclic edge
+		 * still in a list is dropped. All cluster Unit visited bits and the
+		 * remaining reachable Overlap visited bits are cleared on return.</p>
+		 * @return number of newly marked cyclic Overlaps
 		 */
 		private int findCycles(ArrayList<Unit> cluster, boolean remove){
-			
+
 			{
 				final Unit root=cluster.get(0);
 				assert(root.length()>=cluster.get(cluster.size()-1).length());
 				root.setVisited(true);
 			}
 			int cycles=0;
-			
+
 			for(Unit ua : cluster){
 				assert(ua.visited());
 				ArrayList<Overlap> list=ua.overlapList;
@@ -2504,7 +2612,7 @@ public final class DedupeProtein {
 					if(removed>0){Tools.condenseStrict(list);}
 				}
 			}
-			
+
 			for(Unit u : cluster){
 				if(u.visited()){u.setVisited(false);}
 				if(u.overlapList!=null){
@@ -2513,13 +2621,17 @@ public final class DedupeProtein {
 					}
 				}
 			}
-			
+
 			return cycles;
 		}
-		
+
 		/**
-		 * Cluster should already be ordered breadth-first
-		 * @param cluster
+		 * Assigns root-relative offsets by walking a breadth-first cluster.
+		 * <p>The scratch list must arrive empty and is left populated with Units
+		 * reached from the root. New offset contradictions are counted, traversal
+		 * bits are cleared, and one minimum, initialized to zero, is collected
+		 * from offset-valid, noncontradictory Units before it is subtracted from
+		 * every offset-valid Unit in temp, including contradictory Units.</p>
 		 */
 		private int generateOffsetsBreadthFirst(ArrayList<Unit> cluster, ArrayList<Unit> temp){
 
@@ -2532,7 +2644,7 @@ public final class DedupeProtein {
 				root.setOffset(0);
 				temp.add(root);
 			}
-			
+
 			int contradictions=0;
 			for(int i=0; i<temp.size(); i++){
 				Unit u=temp.get(i);
@@ -2543,7 +2655,7 @@ public final class DedupeProtein {
 					assert(contradictions==0 || (i>0 && temp.size()>2));
 				}
 			}
-			
+
 			int min=0;
 			for(Unit u : temp){
 				if(u.visited()){u.setVisited(false);}
@@ -2556,26 +2668,30 @@ public final class DedupeProtein {
 					min=Tools.min(min, u.offset());
 				}
 			}
-			
+
 			if(verbose){
 				System.err.println("min offset = "+min);
 			}
-			
+
 			for(Unit u : temp){
 				if(u.offsetValid()){
 					if(verbose){System.err.println("Set "+u.name()+" offset from "+u.offset+" to "+(u.offset-min));}
 					u.offset=u.offset-min;
 				}
 			}
-			
-			
+
+
 			return contradictions;
 		}
-		
+
 		/**
-		 * @param root
+		 * Visits root's outgoing edges and assigns offsets to unplaced neighbors.
+		 * <p>Root must be valid, unvisited, offset-valid and not offset-
+		 * contradictory. Offset-conflicting edges are counted before neighbor
+		 * expansion; nonconflicting unvisited edges enqueue Units whose offsets are
+		 * first assigned here.</p>
 		 */
-		private int setOffsetsNeighbors(final Unit root, final ArrayList<Unit> temp) {
+		private int setOffsetsNeighbors(final Unit root, final ArrayList<Unit> temp){
 			if(verbose){System.err.println("\nsetOffsetsNeighbors("+root.name()+")\nroot.code1="+root.code1+"\n");}
 			assert(root.valid());
 			assert(!root.visited());
@@ -2590,7 +2706,7 @@ public final class DedupeProtein {
 				assert(o.u1==root || o.u2==root);
 				assert(root!=u);
 				assert(u.valid());
-				
+
 				if(verbose){System.err.println("\nProcessing Overlap "+o);}
 				if(!o.visited() && !o.offsetContradiction()){
 					o.setVisited(true);
@@ -2599,7 +2715,7 @@ public final class DedupeProtein {
 						if(!u.offsetValid()){temp.add(u);}
 						boolean b=setOffset(root, u, o);
 						if(verbose){System.err.println("Finished setOffset: "+o);}
-						
+
 //						if(x>0){
 //							if(verbose){System.err.println("\n*********************************************");}
 //							if(verbose){System.err.println("Problem detected with contig "+u.name());}
@@ -2608,7 +2724,7 @@ public final class DedupeProtein {
 //							int y2=countOffsetContradictions(root, false);
 //							assert(contradictions==y2);
 //						}
-						
+
 						assert(b) : "\n"+contradictions+", "+o.offsetContradiction()+", "+root.offsetContradiction()+", "+u.offsetContradiction()+"\n"
 							+root.offsetValid()+", "+u.offsetValid()+", "+OVERLAP_TYPE_NAMES[o.type]+"\n"+b
 							+fixMultiJoins; //This assertion can fail if a multijoin is present
@@ -2618,7 +2734,16 @@ public final class DedupeProtein {
 			}
 			return contradictions;
 		}
-		
+
+		/**
+		 * Marks offset-contradiction flags where a known neighbor offset disagrees
+		 * with the edge-implied offset.
+		 * <p>Root must be valid, visited and offset-valid. Qualifying conflicts
+		 * increment the returned count when includeKnown is set or the neighbor was
+		 * not already flagged; the root flag is set on the same predicate. Edge
+		 * and neighbor flags are set for every detected conflict. The count is not
+		 * a count of unique undirected graph edges.</p>
+		 */
 		private int countOffsetContradictions(Unit root, boolean includeKnown){
 			if(verbose){System.err.println("\ncountContradictions("+root.name()+", "+includeKnown+")\nroot.code1="+root.code1+"\n");}
 			assert(root.valid());
@@ -2634,7 +2759,7 @@ public final class DedupeProtein {
 				assert(u.valid());
 
 				if(verbose){System.err.println("\nOverlap "+o+"\nu="+u.name()+", offsetValid="+u.offsetValid());}
-				
+
 				boolean contradictory=(u.offsetValid() && u.offset()!=calcOffset(root, u, o));
 				if(verbose){System.err.println("contradictory=            \t"+contradictory);}
 				if(contradictory){
@@ -2656,7 +2781,11 @@ public final class DedupeProtein {
 			if(verbose){System.err.println("Final contradictions="+contradictions+"\n");}
 			return contradictions;
 		}
-		
+
+		/**
+		 * Renders full sequences and adjacency names after replacing read IDs in
+		 * list order, so the supplied Units are renumbered as a side effect.
+		 */
 		private String toString(ArrayList<Unit> cluster){
 			for(int i=0; i<cluster.size(); i++){
 				Unit u=cluster.get(i);
@@ -2681,7 +2810,10 @@ public final class DedupeProtein {
 			sb.append("\n");
 			return sb.toString();
 		}
-		
+
+		/**
+		 * Renders adjacency names after replacing read IDs in list order.
+		 */
 		private String toShortString(ArrayList<Unit> cluster){
 			for(int i=0; i<cluster.size(); i++){
 				Unit u=cluster.get(i);
@@ -2700,13 +2832,13 @@ public final class DedupeProtein {
 			sb.append("\n");
 			return sb.toString();
 		}
-		
-		
+
+
 		/**
-		 * @param root
-		 * @param u2
-		 * @param o
-		 * @return Number of contradictions
+		 * Normalizes an overlap to FORWARD direction for offset calculation.
+		 * <p>FORWARD edges return immediately. REVERSE edges are flipped in place
+		 * with reverseDirection() before asserting that the normalized edge is
+		 * FORWARD and still tests successfully.</p>
 		 */
 		private int canonicize(final Unit root, final Unit u2, final Overlap o){
 			if(o.type==FORWARD){return 0;}
@@ -2715,33 +2847,35 @@ public final class DedupeProtein {
 			assert(o.test(bandy, o.edits+maxEdits));
 			return 0;
 		}
-		
-		
+
+
 		/**
-		 * @param root
-		 * @param u2
-		 * @param o
-		 * @return true if no contradictions
+		 * Applies the edge-implied offset for u2.
+		 * @return true if u2 was unset or already had the same offset
 		 */
 		private boolean setOffset(final Unit root, final Unit u2, final Overlap o){
 			assert(root.offsetValid());
 			assert(!root.offsetContradiction());
 			int offset=calcOffset(root, u2, o);
-			
+
 			if(u2.offsetValid()){return u2.offset()==offset;}
 			u2.setOffset(offset);
-			
+
 			if(verbose){
 				System.err.println("\nroot = "+(root.name()==null ? root.r.numericID+"" : root.name())+", u2 = "+(u2.name()==null ? u2.r.numericID+"" : u2.name())
 						+"\no = "+o
 						+"\nroot.offset = "+root.offset()
 						+"\nu2.offset = "+u2.offset());
 			}
-			
+
 			return true;
 		}
-		
-		
+
+
+		/**
+		 * Returns ub's root-relative left coordinate implied by a FORWARD edge;
+		 * non-FORWARD edge types assert and throw.
+		 */
 		private int calcOffset(final Unit root, final Unit ub, final Overlap o){
 			assert(root.offsetValid());
 			if(o.type==FORWARD){
@@ -2759,25 +2893,25 @@ public final class DedupeProtein {
 				throw new RuntimeException("TODO");
 			}
 		}
-		
-		
+
+
 		/**
 		 * @param cluster
 		 */
-		private void mergeLeaves(ArrayList<Unit> cluster) {
+		private void mergeLeaves(ArrayList<Unit> cluster){
 			assert(false) : "TODO";
 			for(Unit u : cluster){
-				
+
 			}
 		}
-		
+
 		/**
 		 * @param cluster
 		 */
-		private void mergeInner(ArrayList<Unit> cluster) {
+		private void mergeInner(ArrayList<Unit> cluster){
 			assert(false) : "TODO";
 			for(Unit u : cluster){
-				
+
 			}
 		}
 
@@ -2787,7 +2921,7 @@ public final class DedupeProtein {
 		long innerMergesT=0;
 		long leafBaseMergesT=0;
 		long innerBaseMergesT=0;
-		
+
 		long multiJoinFailuresT=0;
 		long multiJoinsFoundT=0;
 		long multiJoinBasesFoundT=0;
@@ -2797,7 +2931,7 @@ public final class DedupeProtein {
 		long offsetContradictoryClustersT=0;
 		long cycleOverlapsT=0;
 		long cycleClustersT=0;
-		
+
 		private final boolean fixMultiJoinsT;
 		private final boolean fixOffsetContradictionsT;
 		private final boolean mergeClustersT;
@@ -2806,27 +2940,30 @@ public final class DedupeProtein {
 		private final BandedAligner bandy;
 	}
 
-	
-	/**
-	 * @param cluster
-	 */
-	private void unvisit(ArrayList<Unit> cluster) {
+
+	/** Clears the Unit visited flag on every visited Unit in cluster. */
+	private void unvisit(ArrayList<Unit> cluster){
 		for(Unit u : cluster){
 			if(u.visited()){u.setVisited(false);}
 		}
 	}
-	
+
 	/**
-	 * @param cluster
+	 * Rebuilds a nonempty connected cluster by breadth-first traversal.
+	 * <p>The incoming Units must have clear Unit visited flags. The method
+	 * first sorts the list by natural Unit order, uses the first Unit as the
+	 * root, sorts each reached overlap list by Overlap.compareTo before
+	 * walking both endpoints, and on normal completion clears the original
+	 * Unit visited flags before replacing the list with traversal order.</p>
 	 */
-	private void reorderClusterBreadthFirst(ArrayList<Unit> cluster) {
+	private void reorderClusterBreadthFirst(ArrayList<Unit> cluster){
 		if(verbose){System.err.println("reorderClusterBreadthFirst");}
-		
+
 		final int size=cluster.size();
 		Shared.sort(cluster); //Now it is in descending length
 		final Unit root=cluster.get(0);
 		assert(root.length()>=cluster.get(size-1).length()) : root.length()+", "+cluster.get(size-1).length()+", "+root.compareTo(cluster.get(size-1));
-		
+
 		ArrayList<Unit> breadthFirst=new ArrayList<Unit>(cluster.size());
 		root.setVisited(true);
 //		System.err.println("root="+root.name());
@@ -2867,11 +3004,16 @@ public final class DedupeProtein {
 		cluster.clear();
 		cluster.addAll(breadthFirst);
 	}
-	
 
-	
-	/** Returns next cluster larger than 1 element.
-	 * Singleton clusters are added directly to 'processed'. */
+
+
+	/**
+	 * Polls one queued cluster under the clusterQueue monitor.
+	 * <p>Returns null when the queue is empty and otherwise asserts the
+	 * polled cluster has more than one Unit. Singleton routing happens before
+	 * enqueueing in makeClusters and fullyPruneCluster, and this method does
+	 * not skip or route singleton clusters.</p>
+	 */
 	private ArrayList<Unit> nextCluster(){
 		synchronized(clusterQueue){
 			ArrayList<Unit> cluster=clusterQueue.poll();
@@ -2884,19 +3026,30 @@ public final class DedupeProtein {
 			return cluster;
 		}
 	}
-	
-	
+
+
 	/**
 	 * Creates Unit objects or uses ones already attached to reads.
 	 * Places them in local storage and percolates them to shared storage (codeMap), removing exact duplicates.
 	 * Also hashes tips and places these in shared affixMap.
 	 * Looks for containments in the affix map.
+	 * <p>The five constructor booleans select the active phase:
+	 * processMatches() buffers in-set Units by full-read code, optionally indexes
+	 * their first and second tip hashes for later phases, and can collapse exact
+	 * matches; processContainments() replays retained reads through eligible
+	 * affix-map windows to invalidate contained Units; findOverlaps() replays
+	 * retained reads through eligible affix-map windows to create Overlap edges.</p>
 	 * @author Brian Bushnell
 	 * @date Jul 24, 2013
 	 *
 	 */
 	private final class HashThread extends Thread{
-		
+
+		/**
+		 * Captures phase switches, assigns this thread a monotonically increasing
+		 * id used to rotate the current input-stream order, and creates a banded
+		 * aligner only for inexact containment or overlap scans.
+		 */
 		public HashThread(boolean addToCodeMap_, boolean addToAffixMap_, boolean findMatches_, boolean findContainments_, boolean findOverlaps_){
 			addToCodeMapT=addToCodeMap_;
 			addToAffixMapT=addToAffixMap_;
@@ -2910,35 +3063,40 @@ public final class DedupeProtein {
 				crisq.add(crisa[(i+tid)%crisa.length]);
 			}
 			bandy=(maxEdits>0 && (findOverlapsT || findContainmentsT) ? BandedAligner.makeBandedAligner(bandwidth) : null);
-			
+
 //			assert(addToCodeMapT) : "addToCodeMapT="+addToCodeMapT+", addToAffixMapT="+addToAffixMapT+", findContainmentsT="+findContainmentsT+
 //			", findOverlapsT="+findOverlapsT+", findMatchesT="+findMatchesT+", convertToUpperCaseT="+convertToUpperCaseT+", numAffixMaps="+numAffixMaps;
 		}
-		
+
+		/**
+		 * Drains each assigned stream, returns each list, flushes any buffered
+		 * thread-local map into shared maps after large batches and at stream end,
+		 * and releases local merge lists after normal completion.
+		 */
 		@Override
 		public void run(){
-			
+
 			ConcurrentReadInputStream cris=crisq.poll();
-			
+
 //			String lastName=null;
-			
+
 			while(cris!=null){
 				ListNum<Read> ln=cris.nextList();
 				ArrayList<Read> reads=(ln!=null ? ln.list : null);
-				
+
 				while(ln!=null && reads!=null && reads.size()>0){//ln!=null prevents a compiler potential null access warning
-					
+
 					for(Read r : reads){
 //						lastName=r.id;
 						processReadOuter(r);
 					}
-					
+
 					if(codeMapT!=null && (codeMapT.size()>threadMaxReadsToBuffer || basesStoredT>threadMaxBasesToBuffer)){
 						assert(addToCodeMapT);
 						long added=mergeMaps();
 						addedToMainT+=added;
 					}
-					
+
 					cris.returnList(ln);
 					ln=cris.nextList();
 					reads=(ln!=null ? ln.list : null);
@@ -2950,22 +3108,31 @@ public final class DedupeProtein {
 				}
 				cris=crisq.poll();
 			}
-			
+
 //			System.err.println("Thread finished; last name = "+lastName);
-			
+
 			codeMapT=null;
 			localConflictList=null;
 			sharedConflictList=null;
 		}
-		
-		/** Return true if this read was a member of this subset. */
+
+		/**
+		 * Handles a first mate and its optional second mate.
+		 * <p>This can return false before processRead() when the first read is too
+		 * short or when a subset-mode containment or overlap replay cannot find an
+		 * existing shared Unit with both equal sequence content and the same numeric
+		 * ID. Otherwise, the return value is processRead(r1)'s result: it can still
+		 * be false when trimming leaves the first read shorter than MINSCAF before
+		 * Unit processing. When Unit processing is reached, the result reports first
+		 * mate subset membership, independent of retention and mate processing.</p>
+		 */
 		private boolean processReadOuter(Read r1){
 			if(r1.length()<MINSCAF){return false;}
 			Read r2=r1.mate;
-			
+
 			assert(r1.pairnum()==0);
 			assert(r2==null || r2.pairnum()==1);
-			
+
 			if(!addToCodeMapT && r1.obj==null){
 				if(r1.bases!=null && r1.length()>=MINSCAF){
 					final Unit u=(r1.obj!=null ? (Unit)r1.obj : new Unit(r1));
@@ -2974,7 +3141,7 @@ public final class DedupeProtein {
 					r1.obj=u;
 					assert(u.r==r1 && r1.obj==u);
 					if(r2!=null && r2.obj==null){r2.obj=new Unit(r2);}
-					
+
 					//Check for subset membership
 					final boolean inSet=u.inSet();
 					if(inSet){
@@ -3001,8 +3168,17 @@ public final class DedupeProtein {
 			if(r2!=null){processRead(r2);}
 			return b;
 		}
-		
-		/** Return true if this read was a member of this subset. */
+
+		/**
+		 * Normalizes one read for the selected phase.
+		 * <p>Name and quality storage options are applied before forced or
+		 * quality-based trimming, and trimming can trigger a second length rejection.
+		 * The method may reuse an existing Unit, attaches mate Units when needed,
+		 * inserts or matches Units while building the shared code map, and dispatches
+		 * containment or overlap scans for replay phases. A true return reports
+		 * subset membership, not whether the Unit remained valid, was retained in a
+		 * map, or produced a match, containment, or edge.</p>
+		 */
 		private boolean processRead(Read r){
 			if(r.length()<MINSCAF){return false;}
 
@@ -3124,7 +3300,15 @@ public final class DedupeProtein {
 
 			return inSet;
 		}
-		
+
+		/**
+		 * Scans eligible k-mer windows in a Unit against configured affix maps,
+		 * using HASH_NS to decide whether ambiguous residues can extend a window.
+		 * <p>The method returns 0 for its initial invalid/exact guard, -1 for null
+		 * or short bases, and otherwise the number of valid candidate table hits
+		 * considered. A passing containment invalidates the stored candidate and,
+		 * with UNIQUE_ONLY, can also invalidate the query Unit.</p>
+		 */
 		private int findContainments(final Unit u){
 			if(minLengthPercent<=0 && maxSubs<=0 && minIdentity>=100 && !u.valid()){return 0;}
 			final byte[] bases=u.bases();
@@ -3135,10 +3319,10 @@ public final class DedupeProtein {
 			int hits=0;
 			int currentContainments=0;
 			int len=0;
-			
+
 			if(bases==null || bases.length<k){return -1;}
 			final LongM key=new LongM();
-			
+
 			for(int i=0; i<bases.length; i++){
 				byte b=bases[i];
 				long x=acidToNumber[b];
@@ -3190,13 +3374,21 @@ public final class DedupeProtein {
 				}
 			}
 //			assert(false) : hits+", "+currentContainments+", "+baseContainments+"\n"+containmentMapT+"\n";
-			
+
 			containmentCollisionsT+=(hits-currentContainments);
 //			outstream.println("hits="+hits+", currentContainments="+currentContainments);
 			containmentsT+=currentContainments;
 			return hits;
 		}
-		
+
+		/**
+		 * Scans eligible k-mer windows in a Unit against configured affix maps,
+		 * using HASH_NS to decide whether ambiguous residues can extend a window.
+		 * <p>The scan can stop early when the edge-limit branch sets quit. The
+		 * method returns -1 for null or short bases, otherwise candidate-hit
+		 * accounting after duplicate edge detections have been subtracted, not an
+		 * accepted-edge total.</p>
+		 */
 		private int findOverlaps(final Unit u){
 //			if(minLengthPercent<=0 && maxSubs<=0 && minIdentity>=100 && !u.valid()){return 0;}
 //			if(u.overlapList!=null){u.overlapList.clear();}
@@ -3208,12 +3400,12 @@ public final class DedupeProtein {
 			int hits=0;
 			int currentOverlaps=0;
 			int len=0;
-			
+
 			if(bases==null || bases.length<k){return -1;}
 			final LongM key=new LongM();
-			
+
 			boolean quit=false;
-			
+
 			for(int i=0; i<bases.length && !quit; i++){
 				byte b=bases[i];
 				long x=acidToNumber[b];
@@ -3236,7 +3428,7 @@ public final class DedupeProtein {
 								if(u1cluster!=u2cluster && u!=u2 && !u.equals(u2) && u2.r!=u.r.mate){//TODO:  Not sure why identical things are banned...  possibly relates to avoiding inter-pair edges?
 									if(u2.valid()){
 										hits++;
-										
+
 //										boolean flag=(u.code1==-3676200394282040623L && u2.code1==-7034423913727372751L) ||
 //												(u2.code1==-3676200394282040623L && u.code1==-7034423913727372751L);
 										final boolean flag=false;
@@ -3245,7 +3437,7 @@ public final class DedupeProtein {
 													", pre1="+u2.prefix1+", pre2="+u2.prefix2+
 													", suf1="+u2.suffix1+", suf2="+u2.suffix2+", bases="+new String(bases, Tools.max(0, i-k2), Tools.min(i, k)));
 										}
-										
+
 										final Overlap o;
 										if(maxEdges>1000000000 || u.overlapList==null || u2.overlapList==null ||
 												(u.overlapList.size()<maxEdges && u2.overlapList.size()<maxEdges2)){
@@ -3256,11 +3448,11 @@ public final class DedupeProtein {
 											if(u.overlapList.size()>maxEdges){quit=true;}
 										}
 										if(o!=null){
-											
+
 											if(preventTransitiveOverlaps){
 												 mergeClusterIds(u1cluster, u2cluster);
 											}
-											
+
 											assert(o.test(bandy, o.edits+maxEdits)) : o;
 											if(verbose || flag){System.err.println("Created overlap "+o);}
 
@@ -3286,11 +3478,11 @@ public final class DedupeProtein {
 												System.err.println("ua.list="+ua.overlapList);
 												System.err.println("ub.list="+ub.overlapList);
 											}
-											
+
 //											assert(ua.alreadyHas(o)==ub.alreadyHas(o));
-											
+
 											final boolean uaContainedOverlap;
-											
+
 											synchronized(ua){
 												if(ua.overlapList==null){ua.overlapList=new ArrayList<Overlap>(2);}
 												if(!ua.overlapList.contains(o)){
@@ -3312,7 +3504,7 @@ public final class DedupeProtein {
 													uaContainedOverlap=true;
 												}
 											}
-											
+
 											if(!uaContainedOverlap){
 												synchronized(ub){
 													if(ub.overlapList==null){ub.overlapList=new ArrayList<Overlap>(2);}
@@ -3323,7 +3515,7 @@ public final class DedupeProtein {
 											}else{
 												if(verbose || flag){System.err.println("Already contained overlap "+o);}
 											}
-											
+
 
 //											assert(ua.alreadyHas(o));
 //											assert(ub.alreadyHas(o));
@@ -3352,17 +3544,25 @@ public final class DedupeProtein {
 				}
 			}
 //			assert(false) : hits+", "+currentOverlaps+", "+baseOverlaps+"\n"+overlapMapT+"\n";
-			
+
 //			assert(hits==currentOverlaps) : hits+", "+currentOverlaps;
-			
+
 			overlapCollisionsT+=(hits-currentOverlaps);
 //			outstream.println("hits="+hits+", currentOverlaps="+currentOverlaps);
 			overlapsT+=currentOverlaps;
 			return hits;
 		}
-		
-		/** Insert reads processed by a thread into the shared code and affix maps.
-		 * If operating in subset mode, only store reads with code equal to subset mod subsetCount. */
+
+		/**
+		 * Moves this thread's buffered code-map entries into shared indexes.
+		 * <p>The method first locks the shared code map only long enough to split
+		 * novel keys from same-code conflicts. It then resolves conflict lists under
+		 * their per-list locks, clears the thread-local code map and conflict lists,
+		 * and, when addToAffixMapT is enabled, offers newly shared Units in
+		 * addedList to the selected affix maps subject to tip predicates and
+		 * maxAffixCopies limits. The return value is novelReads plus collisionReads
+		 * for caller progress accounting.</p>
+		 */
 		private long mergeMaps(){
 			if(verbose){System.err.println("Merging maps.");}
 			long novelReads=0, novelKeys=0;
@@ -3371,7 +3571,7 @@ public final class DedupeProtein {
 
 			assert(localConflictList.isEmpty());
 			assert(sharedConflictList.isEmpty());
-			
+
 			synchronized(codeMap){
 				for(Long key : codeMapT.keySet()){
 					if(codeMap.containsKey(key)){
@@ -3386,9 +3586,9 @@ public final class DedupeProtein {
 					}
 				}
 			}
-			
+
 			if(verbose){System.err.println("Novel reads = "+novelReads+", conflicts = "+localConflictList.size());}
-			
+
 			for(int i=0; i<localConflictList.size(); i++){
 				ArrayList<Unit> listT=localConflictList.get(i);
 				ArrayList<Unit> list=sharedConflictList.get(i);
@@ -3434,11 +3634,11 @@ public final class DedupeProtein {
 			collisionsT+=collisionReads;
 			if(verbose){System.err.println("Done Merging.");}
 			if(verbose){System.err.println("mapT.size="+codeMapT.size()+", basesStoredT="+basesStoredT);}
-			
+
 			codeMapT.clear();
 			localConflictList.clear();
 			sharedConflictList.clear();
-			
+
 			if(!addedList.isEmpty()){
 				if(addToAffixMapT){
 					final LongM p=new LongM(-1, true);
@@ -3506,12 +3706,13 @@ public final class DedupeProtein {
 					}
 				}
 			}
-			
+
 			addedList.clear();
 			basesStoredT=0;
 			return collisionReads+novelReads;
 		}
-		
+
+		/** Returns the next thread ID used to rotate input-stream order. */
 		private int getTid(){
 			synchronized(HashThread.class){
 				int x=tcount;
@@ -3519,49 +3720,82 @@ public final class DedupeProtein {
 				return x;
 			}
 		}
-		
+
+		/** Units buffered by full-read code before they are merged into codeMap. */
 		private LinkedHashMap<Long, ArrayList<Unit>> codeMapT=new LinkedHashMap<Long, ArrayList<Unit>>(threadMaxReadsToBuffer*8);
+		/** Units newly published to codeMap and waiting for optional affix insertion. */
 		private ArrayList<Unit> addedList=new ArrayList<Unit>(threadMaxReadsToBuffer);
+		/** Per-thread same-code buckets that collided with existing shared buckets. */
 		private ArrayList<ArrayList<Unit>> localConflictList=new ArrayList<ArrayList<Unit>>(threadMaxReadsToBuffer);
+		/** Shared same-code buckets paired with localConflictList entries. */
 		private ArrayList<ArrayList<Unit>> sharedConflictList=new ArrayList<ArrayList<Unit>>(threadMaxReadsToBuffer);
-		
+
+		/** Exact duplicate reads, plus UNIQUE_ONLY representatives invalidated. */
 		long matchesT=0;
+		/** Bases represented by duplicate reads counted in matchesT. */
 		long baseMatchesT=0;
+		/** Bases represented by reads invalidated as containments. */
 		long baseContainmentsT=0;
+		/** Full-read code collisions that did not collapse as exact matches. */
 		long collisionsT=0;
+		/** Reads invalidated as containments. */
 		long containmentsT=0;
+		/** Difference between containment affix hits and accepted containments. */
 		long containmentCollisionsT=0;
+		/** Bases buffered in codeMapT since the last merge. */
 		long basesStoredT=0;
+		/** Reads reported by mergeMaps() during this phase. */
 		long addedToMainT=0;
+		/** Reads reaching Unit processing after trimming and length checks. */
 		long readsProcessedT=0;
+		/** Bases in readsProcessedT after trimming. */
 		long basesProcessedT=0;
+		/** New overlap entries accepted by this thread. */
 		long overlapsT=0;
+		/** Overlapping bases represented by accepted overlaps. */
 		long baseOverlapsT=0;
+		/** Difference between overlap candidate hits and new overlap entries. */
 		long overlapCollisionsT=0;
-		
+
+		/** Whether processRead() records inSet Units in the thread-local code map. */
 		private final boolean addToCodeMapT;
+		/** Whether mergeMaps() also publishes newly shared Units to affix maps. */
 		private final boolean addToAffixMapT;
+		/** Whether processRead() scans affix maps for contained Units. */
 		private final boolean findContainmentsT;
+		/** Whether processRead() scans affix maps for overlap edges. */
 		private final boolean findOverlapsT;
+		/** Whether same-code Units are compared and collapsed as exact matches. */
 		private final boolean findMatchesT;
 //		private final boolean convertToUpperCaseT;
+		/** Monotonic thread id used modulo stream count for stream rotation. */
 		private final int tid;
+		/** Remaining input streams in rotated order for this thread to drain. */
 		private final ArrayDeque<ConcurrentReadInputStream> crisq;
+		/** Optional edit-distance aligner for inexact containment or overlap checks. */
 		private final BandedAligner bandy;
 	}
-	
+
+	/**
+	 * Returns true when both arrays hold the same residue bytes in the same
+	 * order; this helper does not reverse either operand.
+	 */
 	public static boolean equalsRC(byte[] a, byte[] b){
 		if(a==b){return true;}
 		if(a==null || b==null){return false;}
 		if(a.length!=b.length){return false;}
-		
+
 		for(int i=0; i<a.length; i++){
 			final byte aa=a[i], bb=b[i];
 			if(aa!=bb){return false;}
 		}
 		return true;
 	}
-	
+
+	/**
+	 * Returns true when two primary Units compare equal and, for paired reads,
+	 * the primary pair numbers and same-order mate bases also match.
+	 */
 	public static boolean pairedEqualsRC(Unit ua, Unit ub){
 		if(verbose){System.err.println("pairedEqualsRC("+ua.name()+", "+ub.name()+")");}
 		if(verbose){System.err.println("ea");}
@@ -3569,7 +3803,7 @@ public final class DedupeProtein {
 		if(verbose){System.err.println("eb");}
 		if(!b){return false;}
 		if(verbose){System.err.println("ec");}
-		
+
 		if(ua.r!=null && ub.r!=null){
 			if(verbose){System.err.println("ed");}
 			assert((ua.r.mate==null)==(ub.r.mate==null));
@@ -3583,26 +3817,37 @@ public final class DedupeProtein {
 		if(verbose){System.err.println("eh");}
 		return true;
 	}
-	
+
+	/**
+	 * Tests canonical whole-read codes, first tip codes and the complete Unit
+	 * ordering; no protein reverse-complement transform is applied.
+	 */
 	private static boolean equalsRC(Unit ua, Unit ub){
 		if(verbose){System.err.println("equalsRC("+ua.name()+", "+ub.name()+")");}
 		return ua.code1==ub.code1 && ua.code2==ub.code2 && (ua.prefix1==ub.prefix1 && ua.suffix1==ub.suffix1) && compareRC(ua, ub)==0;
 	}
-	
+
+	/**
+	 * Orders Units by the primary read comparison and then, for paired reads
+	 * with present mates, by pair number and the mate Unit comparison.
+	 */
 	public static int comparePairedRC(Unit ua, Unit ub){
 		if(verbose){System.err.println("comparePairedRC("+ua.name()+", "+ub.name()+")");}
 		int x=compareRC(ua, ub);
 		if(x!=0){return x;}
-		
+
 		if(ua.r!=null && ub.r!=null && ua.r.mate!=null && ub.r.mate!=null){
 			if(ua.r.pairnum()!=ub.r.pairnum()){return ua.r.pairnum()-ub.r.pairnum();}
 			return compareRC((Unit)ua.r.mate.obj, (Unit)ub.r.mate.obj);
 		}
 		return 0;
 	}
-	
-	//TODO
+
 	//This is really for sorting by length.
+	/**
+	 * Orders longer Units first, then optional names, array identity/null/direct
+	 * bases when present, or prefix/suffix and full codes before pair number.
+	 */
 	private static int compareRC(Unit ua, Unit ub){
 		if(verbose){System.err.println("compareRC("+ua.name()+", "+ub.name()+")");}
 		if(ua==ub){return 0;}
@@ -3610,7 +3855,7 @@ public final class DedupeProtein {
 		if(verbose){System.err.println("a1");}
 		if(ua.length()!=ub.length()){return ub.length()-ua.length();}
 		if(verbose){System.err.println("a2");}
-		
+
 		if(REQUIRE_MATCHING_NAMES){
 			if(ua.name()!=null && ub.name()!=null){
 				int x=ua.name().compareTo(ub.name());
@@ -3618,7 +3863,7 @@ public final class DedupeProtein {
 			}
 		}
 		if(verbose){System.err.println("a3");}
-		
+
 		if(ua.r==null || ub.r==null){
 			if(verbose){System.err.println("b");}
 			if(verbose){System.err.println("b1");}
@@ -3628,7 +3873,7 @@ public final class DedupeProtein {
 			if(verbose){System.err.println("e");}
 			if(ua.code1!=ub.code1){return ua.code1>ub.code1 ? 1 : -1;}
 			if(ua.code2!=ub.code2){return ua.code2>ub.code2 ? 1 : -1;}
-			
+
 			return ua.pairnum()-ub.pairnum();
 		}
 		if(verbose){System.err.println("f");}
@@ -3636,17 +3881,21 @@ public final class DedupeProtein {
 		if(a==b){return 0;}
 		if(a==null || b==null){return a==null ? -1 : 1;}
 		if(verbose){System.err.println("g");}
-		
+
 		if(verbose){System.err.println("h");}
 		for(int i=0; i<a.length; i++){
 			final byte aa=a[i], bb=b[i];
 			if(aa!=bb){return aa-bb;}
 		}
-		
+
 		if(verbose){System.err.println("j");}
 		return ua.pairnum()-ub.pairnum();
 	}
-	
+
+	/**
+	 * Packs k residues from a caller-selected end window, returning -1 for a
+	 * null or short read; the caller owns skipped-window bounds and residues.
+	 */
 	private long hashTip(byte[] bases, boolean prefix, int k, int skipInitialBases){
 		if(bases==null || bases.length<k){return -1;}
 
@@ -3655,7 +3904,7 @@ public final class DedupeProtein {
 		final long mask=(shift>63 ? -1L : ~((-1L)<<shift));
 		long kmer=0;
 		int len=0;
-		
+
 		final int start=(prefix ? 0+skipInitialBases : bases.length-k-skipInitialBases);
 		final int stop=start+k;
 
@@ -3675,14 +3924,23 @@ public final class DedupeProtein {
 		assert(len==k) : len+","+k;
 		return kmer;
 	}
-	
+
+	/** Returns the configured absolute edit cap or the larger identity-scaled cap. */
 	private static final int calcMaxEdits(int maxEdits, float minIdentityMult, int len){
 		return minIdentityMult==0 ? maxEdits : Tools.max(maxEdits, (int)Math.round(len*minIdentityMult));
 	}
-	
-	
+
+
+	/**
+	 * Accepted edge between two Units with endpoint ownership and orientation
+	 * normalized by the constructor's swap and reverseDirection mutations.
+	 */
 	private class Overlap implements Comparable<Overlap>{
-		
+
+		/**
+		 * Stores Unit references and coordinates, validates the candidate, swaps
+		 * endpoint ownership when needed and rewrites REVERSE input as FORWARD.
+		 */
 		public Overlap(Unit u1_, Unit u2_, int type_, int start1_, int start2_, int stop1_, int stop2_, int len_, int mismatches_, int edits_, BandedAligner bandy){
 			assert(u1_!=u2_);
 			if(verbose){System.err.println("\nCreating an overlap.");}
@@ -3700,39 +3958,39 @@ public final class DedupeProtein {
 			assert(Tools.absdif(Tools.absdif(start1, stop1), Tools.absdif(start2, stop2))<=maxEdits) : "\n"+this+"\n>1\n"+new String(u1.r.bases)+"\n>2\n"+new String(u2.r.bases)
 				+"\n>1a\n"+new String(u1.r.bases, Tools.min(start1, stop1), Tools.max(start1, stop1)-Tools.min(start1, stop1)+1)
 				+"\n>2a\n"+new String(u2.r.bases, Tools.min(start2, stop2), Tools.max(start2, stop2)-Tools.min(start2, stop2)+1);
-			
+
 			assert(start1>=0 && start1<=u1.length()) : "type "+type+": "+start1+", "+stop1+", "+u1.length()+", "+start2+", "+stop2+", "+u2.length();
 			assert(stop1>=0 && stop1<=u1.length()) :   "type "+type+": "+start1+", "+stop1+", "+u1.length()+", "+start2+", "+stop2+", "+u2.length();
 			assert(start2>=0 && start2<=u2.length()) : "type "+type+": "+start1+", "+stop1+", "+u1.length()+", "+start2+", "+stop2+", "+u2.length();
 			assert(stop2>=0 && stop2<=u2.length()) :   "type "+type+": "+start1+", "+stop1+", "+u1.length()+", "+start2+", "+stop2+", "+u2.length();
-			
+
 			assert(type==FORWARD || type==REVERSE);
-			
+
 			if(verbose){System.err.println(this);}
-			
+
 			assert(Tools.absdif(Tools.absdif(start1, stop1), Tools.absdif(start1, stop1))<=maxEdits);
-			
+
 			assert(test(bandy, edits+maxEdits)) : "\n"+this+"\n>1\n"+new String(u1.r.bases)+"\n>2\n"+new String(u2.r.bases)
 				+"\n>1a\n"+new String(u1.r.bases, Tools.min(start1, stop1), Tools.max(start1, stop1)-Tools.min(start1, stop1)+1)
 				+"\n>2a\n"+new String(u2.r.bases, Tools.min(start2, stop2), Tools.max(start2, stop2)-Tools.min(start2, stop2)+1);
 			if(verbose){System.err.println("Passed test 1.");}
-			
+
 //			bandy.verbose=true;
 //			test(bandy);
 //			assert(false);
-			
+
 			assert(u1!=u2);
 			u1.firstInOverlap(u2);
 			u2.firstInOverlap(u1);
 			assert(u1.length()!=u2.length() || u1.code1!=u2.code1 || u1.code2!=u2.code2 || (u1.r!=null && u1.r.mate!=null)) : "Collision? \n"+this+"\n"+u1+"\n"+u2;
 			assert(u1.firstInOverlap(u2)!=u2.firstInOverlap(u1)) :
 				"\nu1.firstInOverlap(u2)="+u1.firstInOverlap(u2)+"\nu2.firstInOverlap(u1)="+u2.firstInOverlap(u1)+"\nu1="+u1+"\nu2="+u2;
-			
+
 			if(!u1.firstInOverlap(u2)){
 				if(verbose){System.err.println("\nSwapping.");}
 				swap();
 				if(verbose){System.err.println(this);}
-				
+
 				if(EA && !customBandwidth && !test(bandy, edits+maxEdits)){
 					System.err.println("\n"+this);
 					swap();
@@ -3746,18 +4004,18 @@ public final class DedupeProtein {
 						+"\n>2a\n"+new String(u2.r.bases, Tools.min(start2, stop2), Tools.max(start2, stop2)-Tools.min(start2, stop2)+1);
 					System.err.println("Passed test 2b, "+bandy.lastEdits+" edits.\n");
 				}
-				
+
 				assert(customBandwidth || test(bandy, edits+maxEdits)) : "\n"+this+"\n>1\n"+new String(u1.r.bases)+"\n>2\n"+new String(u2.r.bases)
 					+"\n>1a\n"+new String(u1.r.bases, Tools.min(start1, stop1), Tools.max(start1, stop1)-Tools.min(start1, stop1)+1)
 					+"\n>2a\n"+new String(u2.r.bases, Tools.min(start2, stop2), Tools.max(start2, stop2)-Tools.min(start2, stop2)+1);
 				if(verbose){System.err.println("Passed test 2.");}
 			}
-			
+
 			if(type==REVERSE){
 				if(verbose){System.err.println("\nReversing.");}
 				reverseDirection();
 				if(verbose){System.err.println(this);}
-				
+
 				if(EA && !Shared.anomaly && !customBandwidth && bandy!=null && !test(bandy, edits+maxEdits)){
 					Shared.anomaly=true;
 					BandedAligner.verbose=true;
@@ -3775,7 +4033,7 @@ public final class DedupeProtein {
 					BandedAligner.verbose=false;
 					assert(false);
 				}
-				
+
 				assert(customBandwidth || test(bandy, edits+maxEdits)) : "\n"+this+"\n>1\n"+new String(u1.r.bases)+"\n>2\n"+new String(u2.r.bases)+"\n";
 				if(verbose){System.err.println("Passed test 3.");}
 			}
@@ -3787,6 +4045,7 @@ public final class DedupeProtein {
 			if(verbose){System.err.println("Finished overlap initialization.");}
 		}
 
+		/** Replays this edge's saved orientation and coordinates against a banded aligner. */
 		public boolean test(BandedAligner bandy, int editLimit){
 			final int last1=u1.length()-1, last2=u2.length()-1;
 			if(verbose){System.err.println("Testing "+OVERLAP_TYPE_NAMES[type]+", "+start1+", "+start2);}
@@ -3806,12 +4065,17 @@ public final class DedupeProtein {
 			}
 			throw new RuntimeException();
 		}
-		
+
+		/** Casts to Overlap and delegates; wrong types may throw. */
 		@Override
 		public boolean equals(Object o){
 			return equals((Overlap)o);
 		}
-		
+
+		/**
+		 * Compares ordered endpoints, type and four coordinates; reverse endpoint
+		 * order is asserted against, and length/counters are ignored.
+		 */
 		public boolean equals(Overlap o){
 			if(this==o){return true;}
 			assert(o!=null) : "*A*\n"+this+"\n"+o+"\n"+u1+"\n"+u2;
@@ -3820,7 +4084,7 @@ public final class DedupeProtein {
 			return (u1==o.u1 && u2==o.u2 && type==o.type && start1==o.start1 && start2==o.start2 && stop1==o.stop1 && stop2==o.stop2)
 					;//|| (u1==o.u2 && u2==o.u1 && type==reverseType(o.type) && start1==o.start2 && start2==o.start1);
 		}
-		
+
 //		public int compareTo(Overlap o){
 //			int a=compareTo2(o);
 //			int b=o.compareTo2(this);
@@ -3829,7 +4093,11 @@ public final class DedupeProtein {
 //				+"\nu2.compareTo(o.u2)="+u2.compareTo(o.u2)+"\no.u2.compareTo(u2)="+o.u2.compareTo(u2);
 //			return a;
 //		}
-		
+
+		/**
+		 * Orders stronger overlaps first by score and length before using endpoint
+		 * Unit order, orientation, coordinates and unit IDs as stable tie-breakers.
+		 */
 		@Override
 		public int compareTo(Overlap o){
 			int score1=overlapLen-50*(mismatches+edits);
@@ -3874,18 +4142,20 @@ public final class DedupeProtein {
 			}else{
 				//TODO: ensure this assumption is valid.
 				assert(!absorbContainment || !absorbMatch || subsetMode) : "\n"+this+"\n"+o+"\n>"+u1.name()+"\n"+new String(u1.bases())+"\n>"+u2.name()+"\n"+new String(u2.bases())+"\n";
-				
+
 				if(u1.unitID!=o.u1.unitID){return u1.unitID-o.u1.unitID;}
 				if(u2.unitID!=o.u2.unitID){return u2.unitID-o.u2.unitID;}
 			}
 			return 0;
 		}
-		
+
+		/** Hashes the normalized endpoint pair and overlap length. */
 		@Override
 		public int hashCode(){
 			return u1.hashCode()^u2.hashCode()^overlapLen;
 		}
-		
+
+		/** Swaps endpoints and their saved coordinate pairs without changing orientation. */
 		public void swap(){
 			Unit tempu=u1;
 			u1=u2;
@@ -3900,7 +4170,8 @@ public final class DedupeProtein {
 //			else if(type==REVERSERC){type=FORWARDRC;}
 			//What about forward and reverse?
 		}
-		
+
+		/** Reverses both coordinate pairs and flips the saved orientation type. */
 		public void reverseDirection(){
 			type=reverseType(type);
 			int temp=start1;
@@ -3910,7 +4181,8 @@ public final class DedupeProtein {
 			start2=stop2;
 			stop2=temp;
 		}
-		
+
+		/** Formats type, length, counters, endpoint names, coordinates and optional lengths. */
 		@Override
 		public String toString(){
 			StringBuilder sb=new StringBuilder(80);
@@ -3922,7 +4194,7 @@ public final class DedupeProtein {
 			sb.append(mismatches);
 			sb.append(", edits=");
 			sb.append(edits);
-			
+
 			sb.append(" (");
 			sb.append(u1.name()==null ? u1.r.numericID+"" : u1.name());
 			if(printLengthInEdges){
@@ -3933,7 +4205,7 @@ public final class DedupeProtein {
 			sb.append(start1);
 			sb.append(", stop1=");
 			sb.append(stop1);
-			
+
 			sb.append(") (");
 			sb.append(u2.name()==null ? u2.r.numericID+"" : u2.name());
 			if(printLengthInEdges){
@@ -3947,7 +4219,8 @@ public final class DedupeProtein {
 			sb.append(")");
 			return sb.toString();
 		}
-		
+
+		/** Formats a compact graph label from the overlap length and type abbreviation. */
 		public String toLabel(){
 			StringBuilder sb=new StringBuilder(80);
 			sb.append(OVERLAP_TYPE_ABBREVIATIONS[type]);
@@ -3957,7 +4230,7 @@ public final class DedupeProtein {
 			sb.append(mismatches);
 			sb.append(',');
 			sb.append(edits);
-			
+
 			if(printLengthInEdges){
 				sb.append(',');
 				sb.append(u1.length());
@@ -3975,38 +4248,43 @@ public final class DedupeProtein {
 			sb.append(start2);
 			sb.append(',');
 			sb.append(stop2);
-			
+
 			return sb.toString();
 		}
-		
+
+		/** Strictly toggles this edge's offset-contradiction bit. */
 		private void setOffsetContradiction(boolean b){
 			assert(b!=offsetContradiction()) : b+", "+offsetContradiction();
 			if(b){flags|=OFFSET_CONTRADICTION_MASK;}
 			else{flags&=~OFFSET_CONTRADICTION_MASK;}
 			assert(b==offsetContradiction()) : b+", "+offsetContradiction();
 		}
-		
+
+		/** Strictly toggles this edge's multi-join bit. */
 		private void setMultiJoin(boolean b){
 			assert(b!=multiJoin()) : b+", "+multiJoin();
 			if(b){flags|=MULTIJOIN_MASK;}
 			else{flags&=~MULTIJOIN_MASK;}
 			assert(b==multiJoin()) : b+", "+multiJoin();
 		}
-		
+
+		/** Strictly toggles this edge's traversal bit. */
 		private void setVisited(boolean b){
 			assert(b!=visited()) : b+", "+visited();
 			if(b){flags|=VISITED_MASK;}
 			else{flags&=~VISITED_MASK;}
 			assert(b==visited()) : b+", "+visited();
 		}
-		
+
+		/** Strictly toggles this edge's cyclic bit. */
 		private void setCyclic(boolean b){
 			assert(b!=cyclic()) : b+", "+cyclic();
 			if(b){flags|=CYCLIC_MASK;}
 			else{flags&=~CYCLIC_MASK;}
 			assert(b==cyclic()) : b+", "+cyclic();
 		}
-		
+
+		/** Strictly toggles invalid and asserts the MST bit has the opposite state. */
 		private void setInvalid(boolean b){
 			assert(b!=invalid()) : b+", "+invalid();
 			assert(b!=mst()) : b+", "+mst()+", "+invalid();
@@ -4014,7 +4292,8 @@ public final class DedupeProtein {
 			else{flags&=~INVALID_MASK;}
 			assert(b==invalid()) : b+", "+invalid();
 		}
-		
+
+		/** Strictly toggles MST and asserts the invalid bit has the opposite state. */
 		private void setMst(boolean b){
 			assert(b!=mst()) : b+", "+mst();
 			assert(b!=invalid()) : b+", "+mst()+", "+invalid();
@@ -4022,7 +4301,8 @@ public final class DedupeProtein {
 			else{flags&=~MST_MASK;}
 			assert(b==mst()) : b+", "+mst();
 		}
-		
+
+		/** Clears all packed overlap flags, including invalid and MST state. */
 		public void clearVolatileFlags(){
 			flags=0;
 //			flags=flags&~(MULTIJOIN_MASK|VISITED_MASK|CANON_CONTRADICTION_MASK|CYCLIC_MASK|OFFSET_CONTRADICTION_MASK|INVALID_MASK);
@@ -4033,7 +4313,7 @@ public final class DedupeProtein {
 //			assert(!cyclic());
 //			assert(!invalid());
 		}
-		
+
 		public boolean offsetContradiction(){return (OFFSET_CONTRADICTION_MASK&flags)==OFFSET_CONTRADICTION_MASK;}
 		public boolean multiJoin(){return (MULTIJOIN_MASK&flags)==MULTIJOIN_MASK;}
 		public boolean visited(){return (VISITED_MASK&flags)==VISITED_MASK;}
@@ -4049,7 +4329,7 @@ public final class DedupeProtein {
 		private static final long OFFSET_CONTRADICTION_MASK=(1L<<4);
 		private static final long INVALID_MASK=(1L<<5);
 		private static final long MST_MASK=(1L<<6);
-		
+
 		Unit u1;
 		Unit u2;
 		int type;
@@ -4057,18 +4337,19 @@ public final class DedupeProtein {
 		int start2;
 		int stop1;
 		int stop2;
-		
+
 		long flags=0;
-		
+
 		final int overlapLen;
 		final int mismatches;
 		final int edits;
 	}
 
 	/**
-	 * @return
+	 * Follows Unit cluster links toward lower IDs and opportunistically CASes
+	 * the queried Unit's parent link to a lower observed cluster ID.
 	 */
-	private int determineCluster2(final int uid) {
+	private int determineCluster2(final int uid){
 		assert(clusterNumbers!=null);
 		boolean stable=false;
 		int cluster=uid;
@@ -4082,13 +4363,17 @@ public final class DedupeProtein {
 		}
 		return cluster;
 	}
-	
 
-	private int mergeClusterIds(int cluster1, int cluster2) {
+
+	/**
+	 * Merges two union-find representatives by repeatedly pointing the larger
+	 * representative at the smaller one with atomic compare-and-set updates.
+	 */
+	private int mergeClusterIds(int cluster1, int cluster2){
 		assert(clusterNumbers!=null);
-		
+
 //		System.err.println("Merging clusters "+cluster1+" and "+cluster2);
-		
+
 		while(cluster1!=cluster2){
 			int min=Tools.min(cluster1, cluster2);
 			if(cluster1!=min){
@@ -4111,19 +4396,28 @@ public final class DedupeProtein {
 //		System.err.println("Returning "+cluster1);
 		return cluster1;
 	}
-	
-	private class Unit implements Comparable<Unit>, Serializable {
-		
+
+	/**
+	 * Per-read node carrying canonical whole-read hashes, tip hashes, overlap
+	 * ownership, cluster links and packed flags.
+	 */
+	private class Unit implements Comparable<Unit>, Serializable{
+
 		/**
 		 * 
 		 */
-		private static final long serialVersionUID = 5232407003873807738L;
+		private static final long serialVersionUID=5232407003873807738L;
 
+		/** Computes forward and reversed whole-read hash codes for a read. */
 		public Unit(Read r_){
 //			this(r_, canonical_, canonical_ ? hash(r_.bases) : hashReversed(r_.bases));
 			this(r_, hash(r_.bases), hashReversed(r_.bases));
 		}
-		
+
+		/**
+		 * Stores canonical full-read codes, first tip hashes, read length, pair
+		 * number, optional second tips and optional depth parsed from the name.
+		 */
 		public Unit(Read r_, long codeF_, long codeR_){
 			r=r_;
 			code1=Tools.min(codeF_, codeR_);
@@ -4145,26 +4439,30 @@ public final class DedupeProtein {
 				if(quad!=null){depth=quad[r.pairnum()];}
 			}
 		}
-		
-		int determineCluster() {
+
+		int determineCluster(){
 			return determineCluster2(unitID);
 		}
-		
+
+		/**
+		 * Discards a duplicate Unit and recurses to its mate before copying
+		 * defined residues and higher qualities when both quality arrays exist.
+		 */
 		public void absorbMatch(Unit u){
-			
+
 			assert(code1==u.code1 && code2==u.code2 && length()==u.length());
 			if(r==null || u.r==null){return;}
 			u.r.setDiscarded(true);
 			final byte[] bases1=r.bases, bases2=u.r.bases;
 			final byte[] quals1=r.quality, quals2=u.r.quality;
-			
+
 			assert((r.mate==null) == (u.r.mate==null));
-			
+
 			if(r.mate!=null && !u.r.mate.discarded()){
 				((Unit)r.mate.obj).absorbMatch((Unit)u.r.mate.obj);
 			}
 			if(quals1==null || quals2==null){return;}
-			
+
 			for(int i=0; i<bases1.length; i++){
 				byte b1=bases1[i], b2=bases2[i];
 				if(!isFullyDefined(b1) && isFullyDefined(b2)){bases1[i]=b2;}
@@ -4174,7 +4472,8 @@ public final class DedupeProtein {
 				}
 			}
 		}
-		
+
+		/** Returns true when this Unit already owns an equal overlap edge. */
 		public boolean alreadyHas(Overlap o){
 			if(overlapList==null){return false;}
 			for(int i=0; i<overlapList.size(); i++){
@@ -4188,8 +4487,12 @@ public final class DedupeProtein {
 			assert(!overlapList.contains(o));
 			return false;
 		}
-		
-		public ArrayList<Unit> makeCluster() {
+
+		/**
+		 * Collects the asserted-valid connected component reachable through mate
+		 * links and stored overlap edges, marking Units clustered as appended.
+		 */
+		public ArrayList<Unit> makeCluster(){
 			assert(!visited());
 			assert(!clustered());
 			assert(valid());
@@ -4197,25 +4500,26 @@ public final class DedupeProtein {
 			ArrayList<Unit> cluster=new ArrayList<Unit>(overlapList==null ? 1 : overlapList.size()+1);
 			cluster.add(this);
 			setClustered(true);
-			
+
 			int added=1;
 			for(int i=0; i<cluster.size(); i++){
 				Unit u=cluster.get(i);
 				added+=u.visit(cluster);
 			}
-			
+
 			assert(added==cluster.size());
 			return cluster;
 		}
-		
-		public int visit(ArrayList<Unit> cluster) {
+
+		/** Appends asserted-valid unclustered mate and overlap neighbors. */
+		public int visit(ArrayList<Unit> cluster){
 			assert(!visited());
 			assert(clustered());
 			assert(valid());
 //			assert(cluster.contains(this));
 			setVisited(true);
 			int added=0;
-			
+
 			if(r!=null && r.mate!=null){
 				Unit u2=(Unit)r.mate.obj;
 				assert(u2!=this);
@@ -4226,7 +4530,7 @@ public final class DedupeProtein {
 					added++;
 				}
 			}
-			
+
 			if(overlapList!=null){
 				for(Overlap o : overlapList){
 					Unit u2=(o.u1==this ? o.u2 : o.u1);
@@ -4242,7 +4546,11 @@ public final class DedupeProtein {
 			}
 			return added;
 		}
-		
+
+		/**
+		 * Verifies every neighbor has some overlap edge that points back to this
+		 * Unit, without requiring the exact same Overlap object.
+		 */
 		public boolean isTransitive(){
 			assert(valid());
 			if(overlapList==null || overlapList.size()==0){return true;}
@@ -4264,7 +4572,8 @@ public final class DedupeProtein {
 			}
 			return true;
 		}
-		
+
+		/** Verifies every neighbor stores the same Overlap object in its own list. */
 		public boolean isPerfectlyTransitive(){
 			assert(valid());
 			if(overlapList==null || overlapList.size()==0){return true;}
@@ -4286,7 +4595,8 @@ public final class DedupeProtein {
 			}
 			return true;
 		}
-		
+
+		/** Returns false when two equal overlap entries occupy different list positions. */
 		public boolean isNonRedundant(){
 			assert(valid());
 			if(overlapList==null || overlapList.size()==0){return true;}
@@ -4301,8 +4611,12 @@ public final class DedupeProtein {
 			}
 			return true;
 		}
-		
-		public boolean contains(Unit u2, int loc, LongM key, BandedAligner bandy, int tableNum) {
+
+		/**
+		 * Applies containment length/tie-break filters and dispatches from the
+		 * matching affix table entry to a forward or reverse coordinate scan.
+		 */
+		public boolean contains(Unit u2, int loc, LongM key, BandedAligner bandy, int tableNum){
 			if(verbose){System.err.println("contains: Considering key "+key+", unit "+u2);}
 			if(u2.length()>this.length()){return false;} //Smaller things cannot contain larger things
 			if(u2.length()==this.length()){//For equal size, only one can contain the other the other
@@ -4315,11 +4629,11 @@ public final class DedupeProtein {
 			}
 			if(minLengthPercent>0 && (u2.length()*100f/length())<minLengthPercent){return false;}
 			if(verbose){System.err.println("passed tests for "+u2.length()+", "+this.length()+", "+u2.unitID+", "+this.unitID);}
-			
+
 			assert(u2.code1!=code1 || u2.code2!=code2 || u2.length()!=length() || (r!=null && r.mate!=null) || //REQUIRE_MATCHING_NAMES ||
 					(u2.prefix1!=prefix1 && u2.suffix1!=suffix1)) :
 						"Collision? \n"+this+"\n"+u2+"\n"+r+"\n"+u2.r;
-			
+
 			if(tableNum==0){
 				if(key.value()==u2.prefix1){
 					if(verbose){System.err.println("Containment A1");}
@@ -4341,14 +4655,15 @@ public final class DedupeProtein {
 			}
 			return false;
 		}
-		
-		private boolean containsForward(Unit u2, int start, BandedAligner bandy, boolean earlyExit) {
+
+		/** Tests same-direction containment; the banded fallback, when used, requires {@code edits<=maxEdits} and {@code score>4*edits}. */
+		private boolean containsForward(Unit u2, int start, BandedAligner bandy, boolean earlyExit){
 			if(start+u2.length()>length() || start<0 || start>=length()){return false;}
 //			if(true){return false;}
 			if(u2.r!=null){
 				final byte[] a=bases(), b=u2.bases();
 				int mismatches=0, maxMismatches=calcMaxEdits(maxSubs, minIdentityMult, b.length);
-				
+
 				for(int i=start, j=0; j<b.length; i++, j++){
 					byte aa=a[i];
 					byte bb=b[j];
@@ -4370,8 +4685,9 @@ public final class DedupeProtein {
 				return false;
 			}
 		}
-		
-		private boolean containsReverse(Unit u2, int start, BandedAligner bandy, boolean earlyExit) {
+
+		/** Tests containment by scanning both sequences right-to-left with no RC transform; the banded fallback, when used, requires {@code edits<=maxEdits} and {@code score>4*edits}. */
+		private boolean containsReverse(Unit u2, int start, BandedAligner bandy, boolean earlyExit){
 			if(start+1<u2.length() || start<0 || start>=length()){return false;}
 //			if(true){return false;}
 			if(u2.r!=null){
@@ -4399,18 +4715,23 @@ public final class DedupeProtein {
 				return false;
 			}
 		}
-		
-		
+
+
+		/** Applies the parsed-depth ratio gate, treating two small depths as congruent. */
 		public boolean depthCongruent(int aa, int bb){
 			if(aa<5 && bb<5){return true;}
 			final int a=Tools.max(1, Tools.min(aa, bb));
 			final int b=Tools.max(aa, bb);
 			return a*depthRatio>=b;
 		}
-		
-		public boolean overlaps(Unit u2, int loc, LongM key, BandedAligner bandy, int tableNum, int editLimit) {
+
+		/**
+		 * Returns whether this affix hit can form an overlap after depth, length
+		 * and orientation-specific forward or reverse coordinate checks.
+		 */
+		public boolean overlaps(Unit u2, int loc, LongM key, BandedAligner bandy, int tableNum, int editLimit){
 //			return makeOverlap(u2, loc, key, bandy, earlyExit)!=null;
-			
+
 //			assert(false) : "TODO";
 			if(verbose){System.err.println("overlaps: Considering key "+key+", unit "+u2);}
 			if(parseDepth && !depthCongruent(depth, u2.depth)){return false;}
@@ -4421,8 +4742,8 @@ public final class DedupeProtein {
 			assert(u2.code1!=code1 || u2.code2!=code2 || u2.length()!=length() ||
 					(u2.prefix1!=prefix1 && u2.suffix1!=suffix1)) :
 						"Collision? \n"+this+"\n"+u2+"\n"+r+"\n"+u2.r;
-			
-			
+
+
 			if(tableNum==0){
 				if(key.value()==u2.prefix1){
 					if(verbose){System.err.println("Testing overlaps A1");}
@@ -4459,17 +4780,15 @@ public final class DedupeProtein {
 					if(verbose){System.err.println("No Overlap.");}
 				}
 			}
-			
+
 			return false;
 		}
-		
+
 		/**
-		 * @param u2
-		 * @param loc
-		 * @param key
-		 * @return
+		 * Builds an Overlap for an accepted affix hit by mapping the selected
+		 * prefix or suffix table to its forward or reverse start coordinate.
 		 */
-		protected Overlap makeOverlap(Unit u2, int loc, LongM key, BandedAligner bandy, int tableNum) {
+		protected Overlap makeOverlap(Unit u2, int loc, LongM key, BandedAligner bandy, int tableNum){
 			if(verbose){System.err.println("makeOverlap: Considering key "+key+", unit "+u2);}
 			if(parseDepth && !depthCongruent(depth, u2.depth)){return null;}
 			if(minLengthPercent>0){
@@ -4479,8 +4798,8 @@ public final class DedupeProtein {
 			assert(u2.code1!=code1 || u2.code2!=code2 || u2.length()!=length() || (r!=null && r.mate!=null) ||
 					(u2.prefix1!=prefix1 && u2.suffix1!=suffix1)) :
 						"Collision? \n"+this+"\n"+u2+"\n"+r+"\n"+u2.r;
-			
-			
+
+
 			Overlap o=null;
 			if(tableNum==0){
 				if(key.value()==u2.prefix1){
@@ -4520,7 +4839,11 @@ public final class DedupeProtein {
 			return o;
 		}
 
-		private boolean overlapsForward(Unit u2, int start1, int start2, BandedAligner bandy, boolean earlyExit, int maxEdits) {
+		/**
+		 * Boolean same-direction overlap check using the larger available tail for
+		 * length thresholds and alignment score > 2*edits when banding runs.
+		 */
+		private boolean overlapsForward(Unit u2, int start1, int start2, BandedAligner bandy, boolean earlyExit, int maxEdits){
 			if(verbose){System.err.println("overlapsForward(u1="+this.name()+", u2="+u2.name()+", start1="+start1+", start2="+start2+", earlyExit="+earlyExit+")");}
 
 			final int len1=length(), len2=u2.length();
@@ -4552,7 +4875,7 @@ public final class DedupeProtein {
 				System.err.println("start1="+start1+", stop1="+stop1+", len1="+len1+", start2="+start2+", stop2="+stop2+", len2="+len2+
 						", overlapLen="+overlapLength+", maxMismatches="+maxMismatches+", maxEdits="+maxEdits);
 			}
-			
+
 			for(int i=start1, j=start2; j<=stop2; i++, j++){
 				byte aa=a[i];
 				byte bb=b[j];
@@ -4576,7 +4899,11 @@ public final class DedupeProtein {
 			return true;
 		}
 
-		private boolean overlapsReverse(Unit u2, int start1, int start2, BandedAligner bandy, boolean earlyExit, int maxEdits) {
+		/**
+		 * Boolean right-to-left overlap check using descending cursors, the larger
+		 * available tail and score > 2*edits when reverse banding runs.
+		 */
+		private boolean overlapsReverse(Unit u2, int start1, int start2, BandedAligner bandy, boolean earlyExit, int maxEdits){
 			if(verbose){System.err.println("overlapsReverse(u1="+this.name()+", u2="+u2.name()+", start1="+start1+", start2="+start2+", earlyExit="+earlyExit+")");}
 
 			final int len1=length(), len2=u2.length();
@@ -4598,12 +4925,12 @@ public final class DedupeProtein {
 			final byte[] a=bases(), b=u2.bases();
 			assert(a!=null && b!=null) : "Null bases for "+code1+" or "+u2.code1;
 			int mismatches=0, maxMismatches=calcMaxEdits(maxSubs, minIdentityMult, b.length);
-			
+
 			if(verbose){
 				System.err.println("start1="+start1+", stop1="+stop1+", len1="+len1+", start2="+start2+", stop2="+stop2+", len2="+len2+
 						", overlapLen="+overlapLength+", maxMismatches="+maxMismatches+", maxEdits="+maxEdits);
 			}
-			
+
 			for(int i=start1, j=start2, iprefix=start1-k2; i>=stop1; i--, j--){
 				byte aa=a[i];
 				byte bb=b[j];
@@ -4627,7 +4954,11 @@ public final class DedupeProtein {
 			return true;
 		}
 
-		private Overlap makeOverlapForward(Unit u2, int start1, BandedAligner bandy, boolean earlyExit) {
+		/**
+		 * Builds a same-direction edge; if bandy exists, >1 counted mismatch
+		 * enters banding with score > 4*edits and nominal overlapLen retained.
+		 */
+		private Overlap makeOverlapForward(Unit u2, int start1, BandedAligner bandy, boolean earlyExit){
 			if(verbose){System.err.println("makeOverlapForward(u1="+this.name()+", u2="+u2.name()+", start="+start1+", earlyExit="+earlyExit+")");}
 			final int len1=length(), len2=u2.length();
 			int start2=0;
@@ -4692,7 +5023,11 @@ public final class DedupeProtein {
 			return new Overlap(this, u2, FORWARD, start1, start2, stop1, stop2, overlapLength, mismatches, 0, bandy);
 		}
 
-		private Overlap makeOverlapReverse(Unit u2, int start1, BandedAligner bandy, boolean earlyExit) {
+		/**
+		 * Builds an edge by scanning both sequences right-to-left; if bandy exists,
+		 * >1 counted mismatch bands with score > 4*edits and keeps overlapLen.
+		 */
+		private Overlap makeOverlapReverse(Unit u2, int start1, BandedAligner bandy, boolean earlyExit){
 			if(verbose){System.err.println("makeOverlapReverse(u1="+this.name()+", u2="+u2.name()+", start="+start1+", earlyExit="+earlyExit+")");}
 
 			final int len1=length(), len2=u2.length();
@@ -4757,25 +5092,30 @@ public final class DedupeProtein {
 			}
 			return new Overlap(this, u2, REVERSE, start1, start2, stop1, stop2, overlapLength, mismatches, 0, bandy);
 		}
-		
+
+		/** Delegates natural Unit ordering to the paired canonical comparison. */
 		@Override
-		public int compareTo(Unit b) {
+		public int compareTo(Unit b){
 			int x=comparePairedRC(this, b);
 			return x;
 		}
-		
+
+		/** Casts to Unit and delegates; non-Unit objects may throw. */
 		@Override
 		public boolean equals(Object b){return equals((Unit)b);}
+		/** Returns true when this Unit and b compare equal as paired Units. */
 		public boolean equals(Unit b){
 			boolean x=pairedEqualsRC(this, b);
 			return x;
 		}
-		
+
+		/** Hashes the first canonical full-read code. */
 		@Override
 		public int hashCode(){
 			return (int)((code1^(code1>>>32))&0xFFFFFFFFL);
 		}
-		
+
+		/** Changes Unit validity via INVALID_MASK with an asserted validity change. */
 		private synchronized void setValid(boolean b){
 			assert(b!=valid());
 //			if(!b){System.err.println("Setting invalid "+name());}
@@ -4783,33 +5123,38 @@ public final class DedupeProtein {
 			else{flags|=INVALID_MASK;}
 			assert(b==valid());
 		}
-		
+
+		/** Strictly toggles the packed clustered bit. */
 		private synchronized void setClustered(boolean b){
 			assert(b!=clustered());
 			if(b){flags|=CLUSTER_MASK;}
 			else{flags&=~CLUSTER_MASK;}
 			assert(b==clustered());
 		}
-		
+
+		/** Strictly toggles the packed Unit traversal bit. */
 		private void setVisited(boolean b){
 			assert(b!=visited());
 			if(b){flags|=VISIT_MASK;}
 			else{flags&=~VISIT_MASK;}
 			assert(b==visited());
 		}
-		
+
+		/** Stores this Unit's root-relative offset and marks the offset valid. */
 		private synchronized void setOffset(int x){
 			offset=x;
 			setOffsetValid(true);
 		}
-		
+
+		/** Updates offset-valid only while asserting it was clear. */
 		private synchronized void setOffsetValid(boolean b){
 			assert(!offsetValid());
 			if(b){flags|=OFFSET_VALID_MASK;}
 			else{flags&=~OFFSET_VALID_MASK;}
 			assert(b==offsetValid());
 		}
-		
+
+		/** Updates the packed bit marking a contradiction in the offset graph. */
 		private synchronized void setOffsetContradiction(boolean b){
 //			assert(b!=offsetContradiction());
 			assert(offsetValid());
@@ -4817,8 +5162,11 @@ public final class DedupeProtein {
 			else{flags&=~OFFSET_CONTRADICTION_MASK;}
 			assert(b==offsetContradiction());
 		}
-		
-		/** Return true if 'this' should be the first Unit in the overlap object */
+
+		/**
+		 * Returns true when this Unit wins the normalized overlap-endpoint
+		 * ordering by length, canonical codes, paired comparison or numeric ID.
+		 */
 		public boolean firstInOverlap(Unit u2){
 			assert(this!=u2) : "\n"+this.r+"\n"+u2.r;
 			if(u2.length()!=length()){return u2.length()<length();}
@@ -4829,20 +5177,24 @@ public final class DedupeProtein {
 			if(x!=0){return x>=0;}
 			return r.numericID>=u2.r.numericID;
 		}
-		
+
+		/**
+		 * Returns whether this Unit belongs to the active subset; mate reads defer
+		 * to their first-in-pair Unit so pairs stay in the same subset.
+		 */
 		public final boolean inSet(){
 			if(subsetCount<2){return true;}
 			if(r.pairnum()>0){return ((Unit)r.mate.obj).inSet();}
 			return ((code1&Long.MAX_VALUE)%subsetCount)==subset;
 		}
-		
+
 		public byte[] bases(){return r==null ? null : r.bases;}
 
 		public String name(){return r!=null ? r.id : null /*code+""*/;}
 		@Override
 		public String toString(){return "("+name()+","+code1+","+code2+","+length()+","+prefix1+","+suffix1+","+"c"+",d="+depth+")";}
-		
-		
+
+
 		public final Read r;
 		public final long code1;
 		public final long code2;
@@ -4859,7 +5211,7 @@ public final class DedupeProtein {
 		public int unitID;
 
 		public ArrayList<Overlap> overlapList;
-		
+
 		private long flags;
 		/** True if this contig should be output, false if not */
 		public final boolean valid(){return (INVALID_MASK&flags)==0;}
@@ -4871,14 +5223,18 @@ public final class DedupeProtein {
 			return offset;
 		}
 		public int pairnum(){return (PAIRNUM_MASK&flags)==PAIRNUM_MASK ? 1 : 0;}
-		
+
+		/**
+		 * Clears visit, offset-valid and offset-contradiction bits while leaving
+		 * length, valid, clustered, pair number and numeric offset intact.
+		 */
 		public void clearVolatileFlags(){
 			flags=flags&~(VISIT_MASK|OFFSET_VALID_MASK|OFFSET_CONTRADICTION_MASK);
 			assert(!visited());
 			assert(!offsetValid());
 			assert(!offsetContradiction());
 		}
-		
+
 		public boolean visited(){return (VISIT_MASK&flags)==VISIT_MASK;}
 		public boolean clustered(){return (CLUSTER_MASK&flags)==CLUSTER_MASK;}
 		public boolean offsetValid(){return (OFFSET_VALID_MASK&flags)==OFFSET_VALID_MASK;}
@@ -4896,16 +5252,18 @@ public final class DedupeProtein {
 		private static final long OFFSET_CONTRADICTION_MASK=(1L<<40);
 		private static final long PAIRNUM_MASK=(1L<<41);
 	}
-	
-	private static final class UnitOffsetComparator implements Comparator<Unit> {
-		
+
+	/** Orders Units by valid offset first and natural Unit order second. */
+	private static final class UnitOffsetComparator implements Comparator<Unit>{
+
 		UnitOffsetComparator(){}
-		
-		/* (non-Javadoc)
-		 * @see java.util.Comparator#compare(java.lang.Object, java.lang.Object)
+
+		/**
+		 * Places Units with known offsets before unknown offsets, sorts known
+		 * offsets ascending and breaks ties with Unit.compareTo.
 		 */
 		@Override
-		public int compare(Unit a, Unit b) {
+		public int compare(Unit a, Unit b){
 			if(a.offsetValid() && b.offsetValid()){
 				int x=a.offset()-b.offset();
 				if(x!=0){return x;}
@@ -4915,44 +5273,63 @@ public final class DedupeProtein {
 			}
 			return a.compareTo(b);
 		}
-		
+
 	}
-	
-	private static final class ClusterLengthComparator implements Comparator<ArrayList<Unit>> {
-		
+
+	/** Orders clusters by descending size and then by their first Unit. */
+	private static final class ClusterLengthComparator implements Comparator<ArrayList<Unit>>{
+
 		ClusterLengthComparator(){}
-		
-		/* (non-Javadoc)
-		 * @see java.util.Comparator#compare(java.lang.Object, java.lang.Object)
+
+		/**
+		 * Places larger clusters first and breaks equal non-empty clusters by the
+		 * natural order of their first Units.
 		 */
 		@Override
-		public int compare(ArrayList<Unit> a, ArrayList<Unit> b) {
+		public int compare(ArrayList<Unit> a, ArrayList<Unit> b){
 			if(a.size()!=b.size()){return b.size()-a.size();}
 			if(a.isEmpty() && b.isEmpty()){return 0;}
 			return a.get(0).compareTo(b.get(0));
 		}
-		
+
 	}
-	
-	/** Makes a nmer (e.g., tetramer) profile of a cluster */
+
+	/**
+	 * Builds a normalized canonical 20-residue nmer count vector for
+	 * cluster-stat rows.
+	 * <p>Keys are packed in base 20 using AminoAcid.acidToNumberNoStops, so
+	 * the 20^4 stats array only receives canonical four-residue protein
+	 * windows. Stop or undefined bytes reset the rolling window, read
+	 * boundaries reset the rolling key, and caller scratch is still reused
+	 * and cleared before return.</p>
+	 */
 	private final float[] makeNmerProfile(ArrayList<Unit> alu, long[] array_){
-		final int nbits=bitsPerBase*nmerLength;
 		final long[] array=(array_==null ? new long[maxNmer+1] : array_);
-		final int mask=~((-1)<<(nbits));
-		
+		assert(array.length>maxNmer) : "canonical four-residue keys can reach maxNmer="+
+				maxNmer+", scratch length="+array.length;
+		final int keySpace=maxNmer+1;
+		final int highDigitWeight=keySpace/20;
+
 		long keysCounted=0;
-		
+
 		for(Unit u : alu){
 			byte[] bases=u.r.bases;
 			int len=0;
 			int kmer=0;
-			for(byte b : bases){
-				int x=AminoAcid.baseToNumber[b];
+			for(int i=0; i<bases.length; i++){
+				byte b=bases[i];
+				int x=AminoAcid.acidToNumberNoStops[b];
 				if(x<0){
 					len=0;
 					kmer=0;
 				}else{
-					kmer=((kmer<<bitsPerBase)|x)&mask;
+					if(len>=nmerLength){
+						// The byte nmerLength positions back is inside the current
+						// valid run, so it has a non-negative canonical digit.
+						kmer-=AminoAcid.acidToNumberNoStops[bases[i-nmerLength]]*
+								highDigitWeight;
+					}
+					kmer=kmer*20+x;
 					len++;
 					if(len>=nmerLength){
 						keysCounted++;
@@ -4961,10 +5338,10 @@ public final class DedupeProtein {
 				}
 			}
 		}
-		
+
 		if(keysCounted==0){keysCounted=1;}
 		final float mult=1f/keysCounted;
-		
+
 		float[] r=new float[array.length];
 		for(int i=0; i<array.length; i++){
 			r[i]=array[i]*mult;
@@ -4972,13 +5349,15 @@ public final class DedupeProtein {
 		}
 		return r;
 	}
-	
+
+	/** Returns whether an amino-acid byte has a defined acidToNumber code. */
 	private static boolean isFullyDefined(byte b){
 		return AminoAcid.acidToNumber[b]>=0;
 	}
-	
+
+	/** Active read input streams for the phase currently reading input; closed and nulled after normal phase completion. */
 	private ConcurrentReadInputStream crisa[];
-	
+
 	/** Writer for duplicate sequences output file */
 	private final ByteStreamWriter dupeWriter;
 
@@ -4998,159 +5377,251 @@ public final class DedupeProtein {
 	private String outcsf=null;
 	/** Graph output file path for DOT format */
 	private String outgraph=null;
+	/** Parsed contigbreak/max-N-run threshold; no DedupeProtein consumer reads it after argument parsing. */
 	private int maxNs=-1;
+	/** Limit forwarded to each file-backed ConcurrentReadInputStream; supplied-list phases use -1. */
 	private long maxReads=-1;
+	/** Sticky input-stream-close failure flag checked after process2() returns normally. */
 	public boolean errorState=false;
+	/** Sorts unclustered all-output through the selected ReadComparator. */
 	boolean sort=false;
 //	boolean ascending=true;
+	/** Requests containment detection and absorption after the initial match/index phase; paired file input can disable it. */
 	boolean absorbContainment=true;
+	/** Lets HashThread collapse exact same-code matches and enables duplicate summary output. */
 	boolean absorbMatch=true;
+	/** Runs the overlap-discovery phase; cluster and MST requests enable this in the constructor. */
 	boolean findOverlaps=false;
+	/** Builds overlap-connected clusters after overlap discovery. */
 	boolean makeClusters=false;
+	/** Runs ClusterThread graph cleanup after clusters are built. */
 	boolean processClusters=false;
+	/** Requests output-time cluster/contig names and suppresses original-name uniqueness. */
 	boolean renameClusters=false;
+	/** Requests the post-cleanup overlap-merge branch; this also enables cluster processing. */
 	boolean absorbOverlap=false;
+	/** Publishes and removes suffix affix-map entries; auto-enabled for scan budgets or overlap discovery. */
 	boolean storeSuffix=false;
+	/** Retains read names; renameclusters=t clears this when parsed, and later storename=t can restore it. */
 	boolean storeName=true;
+	/** Retains read quality arrays through initial trimming; false drops them before trimming and Unit hashing. */
 	boolean storeQuality=true;
+	/** Counts every unequal residue as a mismatch when testing containments and overlaps. */
 	boolean exact=true;
+	/** Enforces unique emitted read names when original names are retained. */
 	boolean uniqueNames=true;
+	/** Converts overlap clusters to maximum spanning trees and disables cycle/multijoin cleanup. */
 	boolean maxSpanningTree=false;
-	
+
+	/** Lets ClusterThread remove detected cycles unless maximum spanning tree mode disables it. */
 	boolean removeCycles=true;
+	/** Lets ClusterThread attempt duplicate-neighbor cleanup unless MST mode disables it. */
 	boolean fixMultiJoins=true;
+	/** Lets ClusterThread try to repair clusters with contradictory offset cycles. */
 	boolean fixOffsetContradictions=false;
+	/** Default-off gate for the pre-cluster intransitive-overlap assertion diagnostic. */
 	boolean countTransitive=false;
+	/** Default-off gate for the pre-cluster redundant-overlap assertion diagnostic. */
 	boolean countRedundant=false;
-	
+
+	/** True only for file-backed runs with more than one primary input path. */
 	private boolean multipleInputFiles=false;
+	/** Selects exact overlap-object membership while counting intransitive pre-cluster edges. */
 	private boolean rigorousTransitive=false;
+	/** Number of affix hash maps allocated for containment and overlap candidate lookup. */
 	private int numAffixMaps=1;
+	/** Maximum Units retained for one affix-map key while HashThread publishes candidates. */
 	private int maxAffixCopies=2000000000;
+	/** Query-side edge cap, bypassed above 1e9 or while either overlap list is null. */
 	private int maxEdges=2000000000;
+	/** Candidate-side edge cap; maxedges parsing doubles the request and clamps results below 1 to MAX_VALUE-1. */
 	private int maxEdges2=2000000000;
+	/** Lets fully contained overlap candidates bypass the cluster-overlap length floors. */
 	private boolean allowAllContainedOverlaps=false;
 //	private boolean toUpperCase=false;
-	
+
 	/** Trim left bases of the read to this position (exclusive, 0-based) */
 	private int forceTrimLeft=-1;
 	/** Trim right bases of the read after this position (exclusive, 0-based) */
 	private int forceTrimRight=-1;
-	
+
+	/** Enables left quality trimming during the initial exact-match ingest phase. */
 	private boolean qTrimLeft=false;
+	/** Enables right quality trimming during the initial exact-match ingest phase. */
 	private boolean qTrimRight=false;
+	/** Quality threshold passed to trimFast during the initial exact-match ingest phase. */
 	private float trimQ=6;
 	/** Error rate for trimming (derived from trimq) */
 	private final float trimE;
 
+	/** Maximum edit distance passed to optional banded containment and overlap alignment. */
 	int maxEdits=0;
+	/** Configured mismatch-budget floor; constructor raises it to at least maxEdits, and identity can enlarge scan budgets. */
 	int maxSubs=0;
+	/** Effective BandedAligner width, derived from maxEdits or a clamped bandwidth request. */
 	int bandwidth=9;
+	/** True when the effective bandwidth is narrower than the 2*maxEdits+1 default. */
 	final boolean customBandwidth;
+	/** Requested minimum identity percentage converted into minIdentityMult. */
 	float minIdentity=100;
+	/** Fractional identity-derived edit budget used with maxSubs in calcMaxEdits. */
 	float minIdentityMult=0;
+	/** Minimum shorter/longer Unit length percentage for containment and overlap tests. */
 	float minLengthPercent=0;
+	/** Minimum cluster-edge overlap length unless allowAllContainedOverlaps bypasses contained edges. */
 	int minOverlapCluster=100;
+	/** Parsed merge-overlap length floor; reserved while merge stubs stay disabled. */
 	int minOverlapMerge=1;
+	/** Minimum cluster-edge overlap percentage of the shorter Unit, bypassed for allowed contained edges. */
 	float minOverlapPercentCluster=0;
+	/** Parsed merge-overlap percentage floor; reserved while merge stubs stay disabled. */
 	float minOverlapPercentMerge=0;
 
+	/** Minimum processed-cluster size required for FASTA/DOT output. */
 	private int minClusterSize=1;
+	/** Minimum processed-cluster size required for cluster-stat profile output. */
 	private int minClusterSizeForStats=1;
+	/** Chooses one representative per emitted cluster before writing cluster members. */
 	private boolean pickBestRepresentativePerCluster=false;
 
+	/** Reads surviving initial-ingest length checks after trimming, counted before subset membership. */
 	long readsProcessed=0;
+	/** Trimmed bases in readsProcessed, counted before subset membership. */
 	long basesProcessed=0;
+	/** Same-code ingest entries not collapsed as exact matches. */
 	long collisions=0;
+	/** Reads invalidated by containment scans, including containing queries under UNIQUE_ONLY. */
 	long containments=0;
+	/** Bases represented by reads invalidated by containment scans, including UNIQUE_ONLY queries. */
 	long baseContainments=0;
+	/** Containment affix hits minus containment invalidations in each HashThread. */
 	long containmentCollisions=0;
+	/** Duplicate reads absorbed by exact-match ingest. */
 	long matches=0;
+	/** Bases represented by duplicate reads absorbed by exact-match ingest. */
 	long baseMatches=0;
+	/** Accepted overlap edges found during the overlap replay phase. */
 	long overlaps=0;
+	/** Total accepted overlap length across overlap replay edges. */
 	long baseOverlaps=0;
+	/** Overlap affix hits remaining after duplicate deductions minus accepted overlaps. */
 	long overlapCollisions=0;
+	/** Reads first published into the primary exact-code map during ingest. */
 	long addedToMain=0;
 
+	/** Zero-based subset ordinal accepted by Unit.inSet(). */
 	private final int subset;
+	/** Number of modulo partitions used by Unit.inSet(). */
 	private final int subsetCount;
+	/** Replays file inputs instead of in-memory read lists when subsetCount is greater than one. */
 	private final boolean subsetMode;
-	
+
 	/** K-mer length for sequence hashing and comparison */
 	private final int k;
 	/** K-mer length minus one for indexing calculations */
 	private final int k2;
+	/** Snapshot of JVM assertion state used by optional internal checks. */
 	private final boolean EA=Shared.EA();
-	
+
 //	static final boolean amino=true;
+	/** Bit width used by protein hash packing. */
 	static final int bitsPerBase=5; //amino
 //	static final boolean ignoreReverseComplement=true;
-	
+
 	/*--------------------------------------------------------------*/
 	/*----------------         Static Fields        ----------------*/
 	/*--------------------------------------------------------------*/
-	
+
+	/** Comparator selected by sort/ordered parameters for unclustered all-output sorting. */
 	private static ReadComparator comparator=ReadLengthComparator.comparator;
-	
+
+	/** Serial source for HashThread input-stream rotation IDs; incremented during HashThread construction. */
 	private static int tcount=0;
-	
+
+	/** Primary exact-code buckets populated during ingest and consumed by later phases and output. */
 	private LinkedHashMap<Long, ArrayList<Unit>> codeMap=new LinkedHashMap<Long, ArrayList<Unit>>(4000000);
+	/** First affix lookup map, populated from prefix/suffix hashes for candidate scans. */
 	private HashMap<LongM, ArrayList<Unit>> affixMap1=null;
+	/** Optional second affix lookup map for second-prefix/second-suffix candidates. */
 	private HashMap<LongM, ArrayList<Unit>> affixMap2=null;
+	/** All allocated affix maps, retained so killAffixMaps can clear every shard. */
 	private HashMap<LongM, ArrayList<Unit>>[] affixMaps=null;
+	/** Shared work queue of overlap-connected clusters for MST and ClusterThread cleanup. */
 	private ArrayDeque<ArrayList<Unit>> clusterQueue=null;
+	/** Clusters ready for graph, statistics, and sequence output. */
 	private ArrayList<ArrayList<Unit>> processedClusters=null;
+	/** Union-find parent table for preventTransitiveOverlaps cluster IDs. */
 	private AtomicIntegerArray clusterNumbers=null;
 
 	private static final UnitOffsetComparator UNIT_OFFSET_COMPARATOR=new UnitOffsetComparator();
 	private static final ClusterLengthComparator CLUSTER_LENGTH_COMPARATOR=new ClusterLengthComparator();
 	private static final long[][] hashcodes=makeCodes2(32, 1);
 	private static final long[][] hashcodesR=makeCodes2(32, 2);
-	
+
 	/** Lookup table converting amino acid bytes to numeric codes */
 	public static final byte[] acidToNumber=new byte[128];
-	
+
 	/** Length of n-mers used for cluster statistics */
 	public static final int nmerLength=4;
 	/** Maximum n-mer value for statistics arrays */
 	public static final int maxNmer=((int) Math.pow(20, nmerLength))-1;
+	/** Progress and summary stream selected by the pre-parser. */
 	private static PrintStream outstream=System.err;
 	/** Permission to overwrite existing files */
 	public static boolean overwrite=true;
 	/** Permission to append to existing files */
 	public static boolean append=false;
+	/** Prints final throughput after process2() returns. */
 	public static boolean showSpeed=true;
+	/** Enables detailed stderr diagnostics and propagates verbosity to I/O helpers. */
 	public static boolean verbose=false;
+	/** Uses a union-find table to avoid accepting overlaps inside one connected component. */
 	public static boolean preventTransitiveOverlaps=false;
+	/** Skips affixMap1 publication; affixMap2 publication remains independent. */
 	public static boolean ignoreAffix1=false;
+	/** Parses per-read depth from read IDs for depth-ratio overlap filtering. */
 	public static boolean parseDepth=false;
+	/** Adds full endpoint read lengths to overlap labels and string forms. */
 	public static boolean printLengthInEdges=false;
+	/** Maximum/minimum depth multiplier accepted by depthCongruent. */
 	public static float depthRatio=2;
+	/** Minimum post-trim read length accepted into Unit processing. */
 	public static int MINSCAF=0;
 	/** Number of processing threads to use */
 	public static int THREADS=Shared.threads();
+	/** HashThread bucket flush threshold and ClusterThread completed-cluster batch size/capacity. */
 	public static int threadMaxReadsToBuffer=4000;
+	/** Per-HashThread base-count flush threshold for shared map publication. */
 	public static int threadMaxBasesToBuffer=32000000;
+	/** Prints phase-level progress and memory reports. */
 	public static boolean DISPLAY_PROGRESS=true;
+	/** Invalidates the retained representative as well as duplicate matches. */
 	public static boolean UNIQUE_ONLY=false;
+	/** Requires current read names to match when both same-sequence Units retain names. */
 	public static boolean REQUIRE_MATCHING_NAMES=false;
+	/** Uses numeric IDs rather than read names for DOT graph node labels. */
 	public static boolean NUMBER_GRAPH_NODES=true;
+	/** Appends pair numbers to numeric graph labels for unpaired reads; paired reads are always suffixed. */
 	public static boolean ADD_PAIRNUM_TO_NAME=true;
+	/** Lets ambiguous residues extend protein-hash windows instead of resetting them. */
 	public static boolean HASH_NS=false;
-	
+
+	/** Rotates the four overlap orientation constants by half a turn. */
 	private static int reverseType(int type){return (type+2)%4;}
 	/** Constant for forward overlap direction */
 	public static final int FORWARD=0;
 	/** Constant for reverse overlap direction */
 	public static final int REVERSE=2;
+	/** Long labels for overlap orientation constants in diagnostics. */
 	public static final String[] OVERLAP_TYPE_NAMES=new String[] {"FORWARD", "FORWARDRC", "REVERSE", "REVERSERC"};
+	/** Short labels for overlap orientation constants in DOT edges. */
 	public static final String[] OVERLAP_TYPE_ABBREVIATIONS=new String[] {"F", "FRC", "R", "RRC"};
-	
+
 	static{//All others are 0
 		for(int i=0; i<acidToNumber.length; i++){
 			byte b=AminoAcid.acidToNumber[i];
 			acidToNumber[i]=(b<0 ? 21 : b);
 		}
 	}
-	
+
 }

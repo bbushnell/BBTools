@@ -104,8 +104,8 @@ public class GatherKapaStats{
 	/**
 	 * Parses {@code lines}, {@code verbose}, {@code raw}, and {@code printraw},
 	 * delegating shared options such as {@code in}, {@code out}, {@code ow}, and
-	 * {@code append} to {@link Parser}. A negative {@code lines} value restores
-	 * the default limit. Argument values retain equals signs after the first one.
+	 * {@code append} to {@link Parser}. Nonpositive {@code lines} values are unlimited;
+	 * positive limits count nonempty lines, including comments. Values retain later equals signs.
 	 * @param args Arguments after shared preprocessing
 	 * @return Parser holding the shared input, output, and file-writing options
 	 */
@@ -157,7 +157,7 @@ public class GatherKapaStats{
 		
 		//Ensure input files can be read
 		if(!Tools.testInputFiles(false, true, in1)){
-			throw new RuntimeException("\nCan't read some input files.\n");  
+			throw new RuntimeException("\nCan't read some input files.\n");
 		}
 		
 		//Ensure that no file was specified multiple times
@@ -266,9 +266,9 @@ public class GatherKapaStats{
 	}
 	
 	/**
-	 * Analyzes contamination patterns across all plates and wells.
-	 * Calculates parts-per-million contamination rates between different
-	 * Kapa tags and builds statistical data for reporting.
+	 * Aggregates every measured Kapa entry, including each well's correct tag.
+	 * Wells with positive total Kapa reads contribute per-tag PPM values and
+	 * plate names, grouped by the expected tag, for later reporting.
 	 * @param plates List of plates with well data to analyze
 	 */
 	private void analyzePlates(ArrayList<Plate> plates){
@@ -358,9 +358,9 @@ public class GatherKapaStats{
 	}
 	
 	/**
-	 * Prints raw contamination data in comma-separated format.
-	 * Alternative raw output format showing all individual measurements
-	 * for each tag pair.
+	 * Unused alternative to the detailed output selected by {@code raw=t}.
+	 * Writes tab-delimited tag, other-tag and total fields followed by a
+	 * comma-separated list of sorted, zero-padded PPM values for each tag pair.
 	 * @param bsw ByteStreamWriter for output
 	 */
 	private void printRawResults0(ByteStreamWriter bsw){
@@ -418,9 +418,9 @@ public class GatherKapaStats{
 		Collections.sort(list);
 		ByteBuilder bb=new ByteBuilder();
 		bb.append("#Plate\tSinkWell\tSinkCorrectTag\tSinkReads\tSinkCorrectKapaReads\tSinkTotalKapaReads\t"
-				+ "SourceWell\tMeasuredTag\tSourceReads\tSourceCorrectKapaReads\tSourceKapaReadsInSink\t"
-				+ "KPPM (SourceKapa/SinkKapa)\tGReads (InferredContamGenomicReads)\t"
-				+ "GPPM (InferredContamGenomicPPM)\n");
+				+"SourceWell\tMeasuredTag\tSourceReads\tSourceCorrectKapaReads\tSourceKapaReadsInSink\t"
+				+"KPPM (SourceKapa/SinkKapa)\tGReads (InferredContamGenomicReads)\t"
+				+"GPPM (InferredContamGenomicPPM)\n");
 		for(TagData td : list){
 			ArrayList<String> keys=new ArrayList<String>();
 			keys.addAll(td.ppmMap.keySet());
@@ -632,10 +632,10 @@ public class GatherKapaStats{
 //        "pct":0.9698492462311559
 		
 		/**
-		 * Loads Kapa spike-in contamination data from JSON object.
-		 * Parses correct and incorrect Kapa reads, contamination rates,
-		 * and cross-contamination data from other wells.
-		 * @param kapa JsonObject containing Kapa contamination statistics
+		 * Loads name, hit, offhit, converted_offtarget_reads_ppm and offwells.
+		 * Seeds the correct-tag entry before adding four-element offwell tuples;
+		 * repeated tag names replace earlier entries. Values must have the expected types.
+		 * @param kapa Required Kapa object with numeric counts and an offwells array
 		 */
 		void loadKapa(JsonObject kapa){
 			correctKapaTag=kapa.getString("name");
@@ -819,10 +819,10 @@ public class GatherKapaStats{
 		}
 		
 		/**
-		 * Gets array of parts-per-million values for a specific tag.
+		 * Returns PPM values, padded with zero to {@link #timesSeen} and optionally sorted.
 		 * @param key Tag identifier to retrieve values for
-		 * @param sort Whether to sort values in ascending order
-		 * @return Array of PPM contamination values
+		 * @param sort Sort PPM independently; leave false to retain pairing with plate names
+		 * @return New observation array, or null if the measured tag is absent
 		 */
 		double[] getPpmArray(String key, boolean sort){
 			ArrayList<Double> list=ppmMap.get(key);
@@ -830,10 +830,10 @@ public class GatherKapaStats{
 		}
 		
 		/**
-		 * Gets array of plate names associated with contamination measurements.
+		 * Returns plate names paired with unsorted PPM observations when sort is false.
 		 * @param key Tag identifier to retrieve plate names for
-		 * @param sort Whether to sort plate names alphabetically
-		 * @return Array of plate names where contamination was observed
+		 * @param sort Sort names independently; requires all padded entries to be nonnull
+		 * @return timesSeen-length array padded with null, or null when this tag is absent
 		 */
 		String[] getPlateNameArray(String key, boolean sort){
 			ArrayList<String> list=plateNameMap.get(key);
@@ -917,16 +917,16 @@ public class GatherKapaStats{
 	
 	/*--------------------------------------------------------------*/
 	
-	/** Number of input lines processed */
+	/** Counted nonempty input lines, including comments. */
 	private long linesProcessed=0;
-	/** Number of output lines written */
+	/** Output-block count, including empty blocks; not a detailed-output row count. */
 	private long linesOut=0;
-	/** Number of input bytes processed */
+	/** Counted line lengths plus one assumed terminator byte per counted line. */
 	private long bytesProcessed=0;
-	/** Number of output bytes written */
+	/** Bytes in counted output blocks, including headers, before compression. */
 	private long bytesOut=0;
 	
-	/** Maximum number of input lines to process */
+	/** Limit on counted nonempty input lines; nonpositive values impose no limit. */
 	private long maxLines=Long.MAX_VALUE;
 	
 	/*--------------------------------------------------------------*/

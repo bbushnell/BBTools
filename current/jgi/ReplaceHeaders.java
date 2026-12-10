@@ -191,7 +191,7 @@ public class ReplaceHeaders{
 		
 		//Ensure input files can be read
 		if(!Tools.testInputFiles(false, true, in1, in2, hin1, hin2)){
-			throw new RuntimeException("\nCan't read some input files.\n");  
+			throw new RuntimeException("\nCan't read some input files.\n");
 		}
 		
 		//Ensure that no file was specified multiple times
@@ -325,7 +325,7 @@ public class ReplaceHeaders{
 				Read r=reads.get(0);
 				Read h=hreads.get(0);
 				assert((ffin1==null || ffin1.samOrBam()) || (r.mate!=null)==cris.paired());
-				assert((r.mate!=null) == (h.mate!=null));
+				assert((r.mate!=null)==(h.mate!=null));
 			}
 			
 			//As long as there is a nonempty read list...

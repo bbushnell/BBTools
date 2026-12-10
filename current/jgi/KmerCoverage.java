@@ -39,7 +39,7 @@ import tracker.ReadStats;
  * @author Brian Bushnell
  * @date Oct 11, 2012
  */
-public class KmerCoverage {
+public class KmerCoverage{
 
 	/**
 	 * Program entry point for k-mer coverage analysis.
@@ -49,7 +49,7 @@ public class KmerCoverage {
 	public static void main(String[] args){
 
 		{//Preparse block for help, config files, and outstream
-			PreParser pp=new PreParser(args, new Object() { }.getClass().getEnclosingClass(), false);
+			PreParser pp=new PreParser(args, new Object(){}.getClass().getEnclosingClass(), false);
 			args=pp.args;
 			outstream=pp.outstream;
 		}
@@ -424,11 +424,11 @@ public class KmerCoverage {
 		double dfl=mult*fl;
 		
 		System.err.println("\nDepth Topology\t");
-		System.err.println("Spikes:     \t\t\t"+(dsp<10 ? " " : "")+Tools.format("%.3f%%  \t%d",dsp,sp));
-		System.err.println("Peaks:      \t\t\t"+(dpe<10 ? " " : "")+Tools.format("%.3f%%  \t%d",dpe,pe));
-		System.err.println("Valleys:    \t\t\t"+(dva<10 ? " " : "")+Tools.format("%.3f%%  \t%d",dva,va));
-		System.err.println("Slopes:     \t\t\t"+(dsl<10 ? " " : "")+Tools.format("%.3f%%  \t%d",dsl,sl));
-		System.err.println("Flats:      \t\t\t"+(dfl<10 ? " " : "")+Tools.format("%.3f%%  \t%d",dfl,fl));
+		System.err.println("Spikes:     \t\t\t"+(dsp<10 ? " " : "")+Tools.format("%.3f%%  \t%d", dsp, sp));
+		System.err.println("Peaks:      \t\t\t"+(dpe<10 ? " " : "")+Tools.format("%.3f%%  \t%d", dpe, pe));
+		System.err.println("Valleys:    \t\t\t"+(dva<10 ? " " : "")+Tools.format("%.3f%%  \t%d", dva, va));
+		System.err.println("Slopes:     \t\t\t"+(dsl<10 ? " " : "")+Tools.format("%.3f%%  \t%d", dsl, sl));
+		System.err.println("Flats:      \t\t\t"+(dfl<10 ? " " : "")+Tools.format("%.3f%%  \t%d", dfl, fl));
 	}
 
 
@@ -449,7 +449,7 @@ public class KmerCoverage {
 	 * @return Total number of bases processed
 	 */
 	public static long count(String reads1, String reads2, KCountArray kca, int k, long maxReads,
-			String output, boolean ordered, boolean overwrite, String histFile, long estUnique) {
+			String output, boolean ordered, boolean overwrite, String histFile, long estUnique){
 		final ConcurrentReadInputStream cris;
 		{
 			FileFormat ff1=FileFormat.testInput(reads1, FileFormat.FASTQ, null, true, true);
@@ -521,7 +521,7 @@ public class KmerCoverage {
 	 * @return Total number of bases processed across all files
 	 */
 	public static long count(String[] list1, String[] list2, KCountArray kca, int k, long maxReads,
-			String output, boolean ordered, boolean overwrite, String histFile, long estUnique) {
+			String output, boolean ordered, boolean overwrite, String histFile, long estUnique){
 		
 		ConcurrentReadOutputStream ros=null;
 		String[] out1=null, out2=null;
@@ -532,7 +532,7 @@ public class KmerCoverage {
 			if(!new File(output).exists()){
 				out1=output.split(",");
 			}else{
-				out1=new String[] {output};
+				out1=new String[]{output};
 			}
 			out2=new String[out1.length];
 			for(int i=0; i<out1.length; i++){
@@ -610,7 +610,7 @@ public class KmerCoverage {
 	 * @return Total number of bases processed
 	 */
 	public static long calcCoverage(ConcurrentReadInputStream cris, KCountArray kca, int k, long maxReads, ConcurrentReadOutputStream ros,
-			String histFile, boolean overwrite, long estUnique) {
+			String histFile, boolean overwrite, long estUnique){
 		Timer tdetect=new Timer();
 		tdetect.start();
 		
@@ -628,9 +628,9 @@ public class KmerCoverage {
 			ProcessThread ct=pta[i];
 			synchronized(ct){
 				while(ct.getState()!=State.TERMINATED){
-					try {
+					try{
 						ct.join(1000);
-					} catch (InterruptedException e) {
+					}catch(InterruptedException e){
 						// Preserve the historical retry loop and expose the interruption.
 						e.printStackTrace();
 					}
@@ -884,9 +884,9 @@ public class KmerCoverage {
 	 * @param k K-mer length
 	 * @return Coverage array, or a one-element array containing zero for a null, baseless, or too-short read
 	 */
-	public static int[] generateCoverage(Read r, KCountArray kca, int k) {
+	public static int[] generateCoverage(Read r, KCountArray kca, int k){
 		if(k>31){return generateCoverageLong(r, kca, k);}
-		if(r==null || r.bases==null || r.length()<k){return new int[] {0};}
+		if(r==null || r.bases==null || r.length()<k){return new int[]{0};}
 		
 		final int kbits=2*k;
 		final long mask=(kbits>63 ? -1L : ~((-1L)<<kbits));
@@ -958,8 +958,8 @@ public class KmerCoverage {
 	 * @param k K-mer length (must be > 31)
 	 * @return Coverage array, or a one-element array containing zero for a null, baseless, or too-short read
 	 */
-	public static int[] generateCoverageLong(Read r, KCountArray kca, int k) {
-		if(r==null || r.bases==null || r.length()<k){return new int[] {0};}
+	public static int[] generateCoverageLong(Read r, KCountArray kca, int k){
+		if(r==null || r.bases==null || r.length()<k){return new int[]{0};}
 		
 		if(r.bases==null || r.length()<k){return null;} //Read is too short to detect errors
 		
@@ -1052,7 +1052,7 @@ public class KmerCoverage {
 		
 		/** Processes reads in a worker thread.
 		 * Reads sequence data, calculates coverage, applies filters, and writes output. */
-		void countInThread() {
+		void countInThread(){
 			
 			ListNum<Read> ln=cris.nextList();
 			ArrayList<Read> reads=(ln!=null ? ln.list : null);

@@ -12,29 +12,44 @@ Performs quality-trimming, artifact removal, linker-trimming, adapter trimming, 
 Performs human/cat/dog/mouse/microbe removal using BBMap.
 It requires 40 GB RAM for mousecatdoghuman, but only 1GB or so without them.
 
-Usage:  rqcfilter2.sh in=<input file> path=<output directory> rqcfilterdata=<path to RQCFilterData directory>
+Usage:  rqcfilter.sh in=<input file> path=<output directory> rqcfilterdata=<path to RQCFilterData directory>
 
 Primary I/O parameters:
 in=<file>           Input reads.
 in2=<file>          Use this if 2nd read of pairs are in a different file.
-path=null           Set to the directory to use for all output files.
+pairedtosingle=f    In the first BBDuk filtering step, discard read 2 of each pair and process read 1 as single-end.
+out=<file>          Primary filtered-read output filename. Defaults to a name derived from in=.
+out2=<file>         Optional separate output filename for the second read of each pair.
+                    With nexteralmp=t, final reads are split into category files.
+path=null           Directory for final output files.
+                    For log=, reproduceName= and filelist=, the directory (with a trailing slash)
+                    is prepended unless the filename already starts with it. For example, with path=out/,
+                    log=/tmp/run.log becomes out//tmp/run.log.
 
 Reference file path parameters:
 rqcfilterdata=      Path to unzipped RQCFilterData directory.  Default is /global/projectb/sandbox/gaag/bbtools/RQCFilterData
 ref=<file,file>     Comma-delimited list of additional reference files for filtering via BBDuk.
 
 Output parameters:
-scafstats=scaffoldStats.txt  Scaffold stats file name (how many reads matched which reference scaffold) .
-kmerstats=kmerStats.txt      Kmer stats file name (duk-like output).
-log=status.log               Progress log file name.
+scafstats=scaffoldStats1.txt Scaffold stats file name (how many reads matched each reference scaffold).
+kmerstats=kmerStats1.txt     Kmer stats file name (duk-like output).
+log=status.log               Progress log filename. With a .tmp suffix, the log keeps that name during the run.
+                             On success RQCFilter removes the suffix before writing the completion marker.
+donefile=RQCFilter_finished.txt  Completion marker file name.
 filelist=file-list.txt       List of output files.
 stats=filterStats.txt        Overall stats file name.
 stats2=filterStats2.txt      Better overall stats file name.
-ihist=ihist_merge.txt        Insert size histogram name.  Set to null to skip merging.
+ihist=ihist_merge.txt        Insert-size histogram filename. Set merge=f to skip insert-size estimation.
 outribo=ribo.fq.gz           Output for ribosomal reads, if removeribo=t.
-reproduceName=reproduce.sh   Name of shellscript to reproduce these results.
-usetmpdir=t                  Write temp files to TMPDIR.
-tmpdir=                      Override TMPDIR.
+reproduceName=reproduce.sh   Shell script containing the pipeline commands. Defaults to reproduce.sh in the output directory.
+dryrun=f                     Record commands and skip most pipeline tools. Reference data is still required.
+                             The run can write logs and reports, replace the completion marker, and run taxonomic reference filtering.
+usetmpdir=t                  For intermediate files, use SLURM_TMP, then TMPDIR, then tmpdir= if set.
+                             If none is set, or usetmpdir=f, use the output directory.
+tmpdir=<directory>           Directory for intermediate files when usetmpdir=t and both environment variables are unset.
+deletetemp=t                 (delete) Remove intermediate read files and temporary tax-filtered references after use.
+                             Set deletetemp=f to keep them. If the final tile-filter stage is skipped, RQCFilter
+                             still copies the reads to the requested output and keeps the intermediate files.
 
 Adapter trimming parameters:
 trimhdist=1         Hamming distance used for trimming.
@@ -48,13 +63,19 @@ findadapters=t      For paired-end files, attempt to discover the adapter sequen
 swift=f             Trim Swift sequences: Trailing C/T/N R1, leading G/A/N R2.
 
 Quality trimming parameters:
-qtrim=f             Trim read ends to remove bases with quality below minq.  Performed AFTER looking for kmers.
-                    Values: rl (trim both ends), f (neither end), r (right end only), l (left end only).
-trimq=10            Trim quality threshold.  Must also set qtrim for direction.
+qtrim=f             Quality-trim read ends after k-mer matching in the first artifact filter.
+                    Use f for off, l for left, r for right, or rl for both. Bare qtrim selects the right end.
+                    A numeric value such as qtrim=15 trims both ends using that quality threshold.
+trimq=10            Quality threshold for qtrim. If both trimq and numeric qtrim are set, the last threshold wins.
 minlength=45        (ml) Reads shorter than this after trimming will be discarded.  Pairs will be discarded only if both are shorter.
 mlf=0.333           (minlengthfraction) Reads shorter than this fraction of original length after trimming will be discarded.
-minavgquality=5     (maq) Reads with average quality (before trimming) below this will be discarded.
-maxns=0             Reads with more Ns than this will be discarded.
+maq=5               Minimum average quality in the first artifact-filtering stage, checked after quality trimming.
+                    Use maq=10,20 to check up to the first 20 remaining bases. The default base count of 0 uses the whole read.
+minavgquality=      Set this threshold for adapter trimming, both artifact filters, and ribosomal k-mer filtering when enabled.
+                    Accepts quality or quality,bases. In the first filter it overrides the maq threshold in either argument order.
+                    A threshold alone keeps the current base count. Use maqb=N (minavgqualitybases=N) to set the count separately.
+maxns=0             Maximum ambiguous bases per read in the first artifact filter (e.g., N, R, or Y).
+                    By default, a pair is discarded if either mate exceeds the limit. Set maxns=-1 to disable this check.
 forcetrimmod=5      (ftm) If positive, right-trim length to be equal to zero, modulo this number.
 forcetrimleft=-1    (ftl) If positive, trim bases to the left of this position
                     (exclusive, 0-based).
@@ -72,7 +93,8 @@ removemouse=f       (mouse) Remove mouse reads via mapping.
 aggressivehuman=f   Aggressively remove human reads (and cat/dog/mouse) using unmasked references.
 aggressivemicrobe=f Aggressively microbial contaminant reads using unmasked references.
 aggressive=f        Set both aggressivehuman and aggressivemicrobe at once.
-mapref=             Remove contaminants by mapping to this fasta file (or comma-delimited list).
+mapref=             (maprefs) Remove contaminants by mapping to each supplied FASTA reference in a separate BBMap step.
+                    Comma-separated and repeated values run in the order given. An empty mapref= clears earlier entries.
 
 Bloom filter parameters (for vertebrate mapping):
 bloom=t             Use a Bloom filter to accelerate mapping.
@@ -100,8 +122,11 @@ detectmicrobes2=f   (detectothermicrobes) Detect an extended set of microbes tha
 Filtering parameters (for artificial and genomic contaminants):
 skipfilter=f        Skip this phase.  Not recommended.
 filterpolya=f       Remove reads containing poly-A sequence (for RNA-seq).
+trimpolya=f         Trim runs of A or T from either end of a read.
 filterpolyg=0       Remove reads that start with a G polymer at least this long (0 disables).
 trimpolyg=6         Trim reads that start or end with a G polymer at least this long (0 disables).
+trimpolygleft=6     Set the poly-G trimming threshold for the left end only (0 disables).
+trimpolygright=6    Set the poly-G trimming threshold for the right end only (0 disables).
 phix=t              Remove reads containing phiX kmers.
 lambda=f            Remove reads containing Lambda phage kmers.
 pjet=t              Remove reads containing PJET kmers.
@@ -134,8 +159,11 @@ ribomap=f           Remove ribosomal reads by mapping to this organism's ribosom
 NOTE: organism TaxID should be specified in taxlist, and taxlevel should be set to genus or species.
 
 FilterByTile parameters:
-filterbytile=t      Run FilterByTile to remove reads from low-quality parts of the flowcell.
-tiledump=           Set this to the tiledump of the full lane (recommended).
+filterbytile=t      (fbt) Remove reads from low-quality parts of the flowcell. Without a tile dump, skip this step
+                    if a previous stage reported fewer than 400,000 reads. An unknown count allows the step to run.
+                    With dryrun=t, the enabled step is recorded in the command script regardless of read count.
+                    Use filterbytile=f for reads whose headers lack flowcell tile coordinates.
+tiledump=           Supply a precomputed full-lane tile dump to use when filtering, including for small inputs.
 
 Recalibration parameters:
 recalibrate=t       Recalibrate quality scores based on PhiX alignment.
@@ -150,10 +178,13 @@ polyfilter=GC       Remove reads with homopolymers of these subunits.
 
 Clumpify parameters:
 clumpify=f          Run clumpify; all deduplication flags require this.
+ordered=f           Preserve read order in filtering and mapping stages that support it. Clumpify reorders reads
+                    and enables ordered output for those downstream stages. Human-only and combined vertebrate mapping run unordered.
 dedupe=f            Remove duplicate reads; all deduplication flags require this.
+alldupes=f          With deduplication enabled, remove every copy in each duplicate set.
 opticaldupes=f      Remove optical duplicates (Clumpify optical flag).
 edgedupes=f         Remove tile-edge duplicates (Clumpify spany and adjacent flags).
-dpasses=1           Use this many deduplication passes.
+dpasses=1           Number of passes. Values below 1 use the Clumpify default of one pass.
 dsubs=2             Allow this many substitutions between duplicates.
 ddist=40            Remove optical/edge duplicates within this distance.
 lowcomplexity=f     Set to true for low-complexity libraries such as RNA-seq to improve estimation of memory requirements.
@@ -164,11 +195,12 @@ clumpifygroups=-1   If positive, force Clumpify to use this many groups.
 *** For HiSeq, the recommended deduplication flags are: clumpify dedupe opticaldupes
 
 Sketch parameters:
-sketch=t            Run SendSketch on 2M read pairs.
+sketch=t            Run SendSketch on the first input (in1).
 silvalocal=t        Use the local flag for Silva (requires running RQCFilter on NERSC).
-sketchreads=1m      Number of read pairs to sketch.
+sketchreads=2000000 Maximum to sketch per database. For single-file FASTQ, counts individual reads for
+                    single-end input or pairs for interleaved input. Specify the limit as a decimal integer.
 sketchsamplerate=1  Samplerate for SendSketch.
-sketchminprob=0.2   Minprob for SendSketch.
+sketchminprob=0.6   Minprob for SendSketch.
 sketchdb=nt,refseq,silva  Servers to use for SendSketch.
 
 Other processing parameters:
@@ -177,18 +209,22 @@ library=frag        Set to 'frag', 'clip', 'lfpe', or 'clrs'.
 filterk=31          Kmer length for filtering stage.
 rcomp=t             Look for reverse-complements of kmers in addition to forward kmers.
 nexteralmp=f        Split into different files based on Nextera LMP junction sequence.  Only for Nextera LMP, not normal Nextera.
-extend=f            Extend reads during merging to allow insert size estimation of non-overlapping reads.
+extendauto=t        Automatically extend reads for insert-size estimation when the estimated distinct
+                    k-mer count is positive and below 40% of the calculated k-mer capacity.
+extend=<t/f>        Override automatic selection. Use t to extend reads for non-overlapping pairs or f to disable
+                    extension. A later extendauto=t restores automatic selection.
 pigz=t              Use pigz for compression.
 unpigz=t            Use pigz for decompression.
 khist=f             Set to true to generate a kmer-frequency histogram of the output data.
-merge=t             Set to false to skip generation of insert size histogram.
+merge=t             Estimate insert sizes with the BBMerge loose preset and write the histogram to ihist.
 
 Header-specific parameters:  (NOTE - Be sure to disable these if the reads have improper headers, like SRA data.)
 chastityfilter=t    Remove reads failing chastity filter.
-barcodefilter=f     Crash when improper barcodes are discovered.  Set to 'f' to disable,
-                    't' to remove improper barcodes, or 'crash' to crash if they are discovered.
-barcodes=           A comma-delimited list of barcodes or files of barcodes.
-filterbytile        Also needs to be disabled for SRA data.
+barcodefilter=f     (badbarcodes) Check the first read header in the first artifact filter. With t, discard
+                    the read or pair for an invalid barcode. With crash or fail, stop on an invalid barcode.
+barcodes=           (barcode) Comma-separated allowed barcodes or files of barcodes. A nonempty set
+                    enables filtering even with barcodefilter=f. Without a set, f leaves filtering off.
+failnobarcode=f     When barcode filtering is active, set to t to treat a missing barcode as invalid.
 
 Proxy Parameters:
 proxyhost=<addr>  HTTPS proxy hostname for environments requiring a proxy

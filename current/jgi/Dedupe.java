@@ -47,10 +47,12 @@ import structures.ListNum;
 import structures.LongM;
 import tracker.ReadStats;
 
-/**
+/** Deduplicates nucleotide sequences with optional containment detection and overlap clustering.
+ * Before constructor preprocessing, {@link #main(String[])} selects {@link DedupeProtein}
+ * when raw {@code amino}/{@code protein} arguments enable protein mode. Otherwise,
+ * raw {@code nam}/{@code numaffixmaps} values above two select {@link Dedupe2}.
  * @author Brian Bushnell
  * @date Jul 18, 2013
- *
  */
 public final class Dedupe {
 	
@@ -823,6 +825,15 @@ public final class Dedupe {
 		list.clear();
 	}
 	
+	/** Disabled legacy routine for adding reciprocal adjacency entries; its entry assertion always fails.
+	 * With assertions disabled, adds missing reverse-list entries for valid units.
+	 * Rigorous mode searches by Overlap equality; otherwise any edge back to the unit
+	 * suffices. This completes reciprocal lists, not graph transitive closure.
+	 * @param t Progress timer, stopped and restarted only when progress is displayed
+	 * @param list Nonnull reads with attached valid units and valid incident endpoints
+	 * @param rigorous Whether an equal overlap is required in an existing neighbor list
+	 * @return Current addition counter, which excludes the first entry of a newly allocated neighbor list
+	 */
 	private long makeTransitive(Timer t, ArrayList<Read> list, boolean rigorous){
 		assert(false) : "No longer needed.";
 		long added=0;
@@ -878,6 +889,15 @@ public final class Dedupe {
 		return added;
 	}
 	
+	/** Counts units whose adjacency lists lack reciprocal neighbor entries.
+	 * Returns zero without inspecting input when countTransitive is disabled. Rigorous
+	 * checking requires the identical Overlap object in each opposite list; ordinary
+	 * checking accepts any edge back to the unit. Current callers invoke this in assertions.
+	 * @param t Progress timer, stopped and restarted only when progress is displayed
+	 * @param list Nonnull reads with attached valid units
+	 * @param rigorous Whether reciprocal entries must refer to the identical overlap
+	 * @return Number of failing units, not the number of missing edges
+	 */
 	private int countIntransitive(Timer t, ArrayList<Read> list, boolean rigorous){
 		if(!countTransitive){return 0;}
 		int transitive=0, intransitive=0;
@@ -908,6 +928,13 @@ public final class Dedupe {
 		return intransitive;
 	}
 	
+	/** Counts units whose adjacency lists fail the overlap-equality uniqueness check.
+	 * Returns zero without inspecting input when countRedundant is disabled.
+	 * Current callers invoke this diagnostic in assertions.
+	 * @param t Progress timer, stopped and restarted only when progress is displayed
+	 * @param list Nonnull reads with attached valid units
+	 * @return Number of failing units, not the number of redundant entries
+	 */
 	private int countRedundant(Timer t, ArrayList<Read> list){
 		if(!countRedundant){return 0;}
 		int redundant=0, nonredundant=0;
@@ -937,6 +964,13 @@ public final class Dedupe {
 		return redundant;
 	}
 	
+	/** Counts every adjacency entry of valid input units and reports their summed overlap lengths.
+	 * Does not deduplicate reciprocal entries or filter overlap flags. A shared edge
+	 * present at both endpoints is counted twice when both endpoints are in the input.
+	 * @param t Progress timer, stopped and restarted only when progress is displayed
+	 * @param list Nonnull reads with attached valid units; null overlap lists contribute zero
+	 * @return Adjacency-entry count before any division into undirected edges
+	 */
 	private long countOverlaps(Timer t, ArrayList<Read> list){
 		
 		long overlaps=0, length=0;
@@ -965,10 +999,17 @@ public final class Dedupe {
 		return overlaps;
 	}
 	
+	/** Accumulates cluster counts, unit counts and base totals into three histogram rows.
+	 * Uses cluster size as the column, capped at the final column of the first row.
+	 * Adds to existing cells without clearing them; an empty cluster contributes to column zero.
+	 * @param clusters Clusters whose unit lengths contribute to the base totals
+	 * @param clusterSize Three nonnull rows of equal positive length: clusters, units and bases
+	 * @return Largest actual cluster size, without bin capping, or zero for no clusters
+	 */
 	private long fillClusterSizeMatrix(ArrayList<ArrayList<Unit>> clusters, long[][] clusterSize){
 		int max=0;
 		for(ArrayList<Unit> cluster : clusters){
-			final int cs=Tools.min(clusterSize.length-1, cluster.size());
+			final int cs=Tools.min(clusterSize[0].length-1, cluster.size());
 			{
 				long reads=0, bases=0;
 				for(Unit u2 : cluster){
@@ -1041,6 +1082,13 @@ public final class Dedupe {
 		}
 	}
 	
+	/** Formats the accumulated cluster, unit and base histograms as a size summary.
+	 * Reports singleton and doubleton rows, then nonempty doubling ranges and a final
+	 * tail range. Column zero contributes to the total but has no displayed size row.
+	 * minClusterSize adds a qualifying-cluster count to the heading; it does not filter the rows.
+	 * @param clusterSizeMatrix Three equal-length rows for cluster, unit and base counts; at least three columns
+	 * @return Formatted heading and size-range table without modifying the matrix
+	 */
 	private String toClusterSizeString(long[][] clusterSizeMatrix){
 		
 		long[] clusterSize=clusterSizeMatrix[0];
@@ -1120,6 +1168,12 @@ public final class Dedupe {
 		return sb2.toString();
 	}
 	
+	/** Unused legacy renamer; its entry assertion always fails because output code now handles naming.
+	 * With assertions disabled, rewrites retained read IDs using cluster number zero,
+	 * each unit's index within its cluster, and its assigned offset when available.
+	 * The local cluster counter is never advanced by this implementation.
+	 * @param t Progress timer, stopped and restarted only when progress is displayed
+	 */
 	private void renameClusters(Timer t){
 		assert(false) : "This is now unused; renaming is done at output time.";
 		int cnum=0;
@@ -1444,6 +1498,15 @@ public final class Dedupe {
 	}
 	
 	
+	/** Collects valid first-mate or unpaired reads from the supplied unit buckets.
+	 * Returned reads are retained by reference. Optional clearing empties every bucket
+	 * and the map; optional sorting uses the configured comparator.
+	 * @param codeMap Buckets whose units retain nonnull reads
+	 * @param sort Whether to sort the collected reads
+	 * @param clear Whether to empty the buckets and map after collection
+	 * @param outNum Nonnegative capacity/count hint no greater than Integer.MAX_VALUE
+	 * @return Collected reads; unless UNIQUE_ONLY, the asserted size is outNum or half outNum
+	 */
 	private static ArrayList<Read> addToArray(HashMap<Long, ArrayList<Unit>> codeMap, boolean sort, boolean clear, long outNum){
 		assert(outNum<=Integer.MAX_VALUE);
 		if(verbose){System.err.println("Making list.");}
@@ -1819,6 +1882,14 @@ public final class Dedupe {
 		}
 	}
 	
+	/** Selects a cluster representative near the upper median read length.
+	 * Eligibility requires {@code abs(length-median)/(median+1)<0.05}. The smallest
+	 * {@code (expectedErrors(true,0)/length+.001)*(1+10*deviation)} wins; equal scores
+	 * retain the first encountered candidate. The sorted quality array does not gate selection.
+	 * @param alu Units with nonnull reads; null or empty input returns null without mutation
+	 * @param clearList Whether to replace a nonempty input list with its selected unit
+	 * @return Selected unit, or null for null or empty input
+	 */
 	private Unit pickBestRepresenative(ArrayList<Unit> alu, boolean clearList){
 		if(alu==null || alu.isEmpty()){return null;}
 		float[] quality=new float[alu.size()];
@@ -2101,6 +2172,15 @@ public final class Dedupe {
 //			assert(false) : fixMultiJoinsT+", "+canonicizeT+", "+fixCanonContradictionsT+", "+fixOffsetContradictionsT+", "+mergeClustersT+", "+removeCycles_;
 		}
 		
+		/** Processes queued clusters through the configured postprocessing passes.
+		 * Asserts unpaired membership, resets visits and orders each cluster breadth-first
+		 * before checking multi-joins. The ok flag gates orientation/pruning, cycle handling,
+		 * offset work and optional merging. Offset generation and pruning require
+		 * fixOffsetContradictionsT; merging uses the outer absorbOverlap flag.
+		 * Every normally processed cluster is buffered, even when ok becomes false.
+		 * Publishes the thread-local buffer under the processedClusters lock at the size
+		 * threshold and after the queue empties.
+		 */
 		@Override
 		public void run(){
 			
@@ -2259,6 +2339,13 @@ public final class Dedupe {
 			}
 		}
 		
+		/** Retains the root component while separating contradictory parts for later processing.
+		 * Clears volatile unit/overlap flags on detached parts, then splits them into
+		 * connected components without further contradiction filtering. Buffers detached
+		 * singletons locally and requeues larger components under the shared queue lock.
+		 * @param cluster Cluster of at least two units, reduced in place to the retained component
+		 * @param temp Empty scratch list, cleared by each pruning call
+		 */
 		private void fullyPruneCluster(ArrayList<Unit> cluster, ArrayList<Unit> temp){
 			assert(cluster.size()>1) : cluster.size();
 			ArrayList<Unit> pruned=pruneCluster(cluster, true, true, temp);
@@ -2290,8 +2377,10 @@ public final class Dedupe {
 			}
 		}
 		
-		/**
-		 * @param cluster
+		/** Dispatches the enabled leaf and inner merge hooks, in that order.
+		 * Returns immediately for a singleton. Both hooks are unfinished: with assertions
+		 * enabled they assert TODO, and otherwise they perform no merges.
+		 * @param cluster Nonnull cluster list, currently left unchanged
 		 */
 		private void mergeCluster(ArrayList<Unit> cluster) {
 			if(cluster.size()==1){return;}
@@ -2303,10 +2392,15 @@ public final class Dedupe {
 			}
 		}
 		
-		/**
-		 * Finds places in the cluster where two Units are joined by multiple different Overlaps.
-		 * Returns number of multijoins found.
-		 * @param cluster
+		/** Finds additional adjacency entries joining a unit to an already-seen neighbor.
+		 * Returns zero for fewer than two units. Sorts each longer adjacency list by Overlap
+		 * order, retaining its first entry per neighbor when removal is requested. Uses neighbor
+		 * visit flags as scratch and clears them after each unit. Every additional entry is
+		 * marked multiJoin and contributes its length to multiJoinBasesFoundT, even when
+		 * removal is disabled. Counts adjacency entries, not distinct undirected edges.
+		 * @param cluster Units to inspect; multi-unit inputs need nonnull overlap lists and clear neighbor visit flags
+		 * @param resolveProblems Whether to remove additional entries and condense each affected list
+		 * @return Total additional adjacency entries encountered across the cluster
 		 */
 		private int findMultiJoinsInCluster(ArrayList<Unit> cluster, boolean resolveProblems) {
 			if(cluster.size()<2){return 0;}
@@ -2353,6 +2447,15 @@ public final class Dedupe {
 			return totalMultiJoins;
 		}
 		
+		/**
+		 * Retains the component reachable from the first unit after pruning overlaps.
+		 * @param cluster Nonempty cluster, replaced in place with the retained units.
+		 * @param pruneContradictoryNodes Cut connections to neighbors marked contradictory.
+		 *        Requires pruning contradictory overlaps as well.
+		 * @param pruneContradictoryOverlaps Cut overlaps marked contradictory.
+		 * @param visited Empty traversal buffer, cleared before return.
+		 * @return Units separated from the retained component, or null if all were reached.
+		 */
 		private ArrayList<Unit> pruneCluster(ArrayList<Unit> cluster, boolean pruneContradictoryNodes, boolean pruneContradictoryOverlaps, ArrayList<Unit> visited){
 			if(verbose){System.err.println("pruneCluster(size="+cluster.size()+", "+pruneContradictoryNodes+", "+pruneContradictoryOverlaps+")");}
 			
@@ -2511,9 +2614,12 @@ public final class Dedupe {
 		}
 		
 		/**
-		 * Cluster should already be ordered breadth-first
-		 * This may fail because removing cycles could change breadth-first traversal, but if it fails, an assertion will be thrown
-		 * @param cluster
+		 * Marks cycle edges during a breadth-first scan. Removing edges can change
+		 * traversal order. The scan asserts that each unit has been reached.
+		 * Clears visit flags on the units and on edges still in their adjacency lists.
+		 * @param cluster Nonempty cluster already ordered breadth-first.
+		 * @param remove Whether to remove edges marked cyclic from the adjacency lists.
+		 * @return Number of edges newly marked cyclic during this scan.
 		 */
 		private int findCycles(ArrayList<Unit> cluster, boolean remove){
 			
@@ -2568,9 +2674,15 @@ public final class Dedupe {
 			return cycles;
 		}
 		
-		/**
-		 * Cluster should already be ordered breadth-first
-		 * @param cluster
+		/** Assigns relative base offsets from the first unit and normalizes the traversal list.
+		 * Seeds the first unit at offset zero, then propagates entries with valid,
+		 * noncontradictory offsets. Clears unit and incident-overlap visit flags for each entry
+		 * in temp. Finds the minimum of zero and their valid noncontradictory offsets, then
+		 * subtracts it from every assigned offset in temp, including contradictory entries,
+		 * using int arithmetic. The work list remains populated for the caller.
+		 * @param cluster Nonempty breadth-first cluster whose first unit has no assigned offset; usable overlaps are forward
+		 * @param temp Empty traversal list, retained on return and cleared by the caller before reuse
+		 * @return Sum of offset contradiction counts reported during propagation
 		 */
 		private int generateOffsetsBreadthFirst(ArrayList<Unit> cluster, ArrayList<Unit> temp){
 
@@ -2623,8 +2735,14 @@ public final class Dedupe {
 			return contradictions;
 		}
 		
-		/**
-		 * @param root
+		/** Visits an offset root, counts new disagreements and propagates through eligible edges.
+		 * Marks root visited even when it has no overlap list. Counts contradictions first,
+		 * then marks each previously unvisited, noncontradictory overlap visited. For neighbors
+		 * without offset contradictions, appends unassigned units before calling setOffset;
+		 * existing offsets must agree under the assertion. Traversed edges must be forward.
+		 * @param root Valid, unvisited unit with an assigned, noncontradictory offset
+		 * @param temp Accumulating traversal list; existing entries are retained
+		 * @return Initial contradiction-scan count, or zero when root has no overlap list
 		 */
 		private int setOffsetsNeighbors(final Unit root, final ArrayList<Unit> temp) {
 			if(verbose){System.err.println("\nsetOffsetsNeighbors("+root.name()+")\nroot.code1="+root.code1+"\n");}
@@ -2670,6 +2788,13 @@ public final class Dedupe {
 			return contradictions;
 		}
 		
+		/** Checks valid neighbor offsets against the forward overlap's implied offset.
+		 * Each disagreement marks its edge and neighbor. The root is marked only when
+		 * that disagreement contributes to the returned count.
+		 * @param root Valid, visited unit with an assigned offset and incident forward overlaps
+		 * @param includeKnown Whether to count neighbors already marked offset-contradictory
+		 * @return Counted disagreements, or zero when the root has no overlap list
+		 */
 		private int countOffsetContradictions(Unit root, boolean includeKnown){
 			if(verbose){System.err.println("\ncountContradictions("+root.name()+", "+includeKnown+")\nroot.code1="+root.code1+"\n");}
 			assert(root.valid());
@@ -2709,8 +2834,12 @@ public final class Dedupe {
 		}
 		
 		/**
-		 * Cluster should already be ordered breadth-first
-		 * @param cluster
+		 * Orients connected units relative to the first unit and records orientation
+		 * conflicts. Clears the visit flags on traversed units before returning.
+		 * @param cluster Nonempty cluster already ordered breadth-first.
+		 * @param temp Empty work list that holds the traversed units on return.
+		 *        The caller clears it before reuse.
+		 * @return Number of orientation contradictions counted during traversal.
 		 */
 		private int canonicizeClusterBreadthFirst(ArrayList<Unit> cluster, ArrayList<Unit> temp) {
 
@@ -2767,8 +2896,12 @@ public final class Dedupe {
 			return contradictions;
 		}
 		
-		/**
-		 * @param root
+		/** Visits an oriented root and propagates its orientation through noncontradictory edges.
+		 * Counts new orientation conflicts first, then orients eligible neighbors and
+		 * appends units newly marked canonicized to the supplied work list.
+		 * @param root Valid, canonicized, noncontradictory and unvisited unit
+		 * @param canonicized Accumulating traversal list; existing entries are retained
+		 * @return Newly counted conflicts from the initial neighbor scan
 		 */
 		private int canonicizeNeighbors(Unit root, ArrayList<Unit> canonicized) {
 			if(verbose){System.err.println("\ncanonicizeNeighbors("+root.name()+")\nroot.code1="+root.code1+"\n");}
@@ -2826,6 +2959,13 @@ public final class Dedupe {
 			return contradictions;
 		}
 		
+		/** Marks reverse-complement edges to neighbors that are already canonicized.
+		 * Each conflicting edge is marked. The root and neighbor are marked when the
+		 * conflict is counted; an already-marked neighbor can suppress that count.
+		 * @param root Valid, visited and canonicized unit
+		 * @param includeKnown Whether to count neighbors already marked orientation-contradictory
+		 * @return Counted conflicts, or zero when the root has no overlap list
+		 */
 		private int countCanonContradictions(Unit root, boolean includeKnown){
 			if(verbose){System.err.println("\ncountContradictions("+root.name()+", "+includeKnown+")\nroot.code1="+root.code1+"\n");}
 			assert(root.valid());
@@ -2913,11 +3053,17 @@ public final class Dedupe {
 		}
 		
 		
-		/**
-		 * @param root
-		 * @param u2
-		 * @param o
-		 * @return Number of contradictions
+		/** Normalizes an overlap to forward orientation, flipping its neighbor when needed.
+		 * A forward edge returns zero without changes or validation. An RC edge to an already
+		 * canonicized neighbor returns one without modification. Otherwise reverse-complements
+		 * the neighbor read, swaps its prefix/suffix tips and toggles its canonical flag. Flips
+		 * every incident overlap and updates the unit and overlap flip counters. Reverses a
+		 * remaining REVERSE edge, then asserts forward orientation and overlap validation.
+		 * The caller manages canonicized and contradiction flags; this helper does not set them.
+		 * @param root Reference endpoint retained in the signature but not read by this helper
+		 * @param u2 Neighbor; a required flip needs a retained read and nonnull incident-overlap list
+		 * @param o Overlap to normalize; validation may mutate the worker's reusable aligner
+		 * @return One for an RC edge to an already canonicized neighbor, otherwise zero
 		 */
 		private int canonicize(final Unit root, final Unit u2, final Overlap o){
 			if(o.type==FORWARD){return 0;}
@@ -2938,11 +3084,14 @@ public final class Dedupe {
 		}
 		
 		
-		/**
-		 * @param root
-		 * @param u2
-		 * @param o
-		 * @return true if no contradictions
+		/** Compares or assigns a neighbor offset implied by a forward overlap.
+		 * Uses calcOffset with the root's assigned offset. An existing neighbor offset is
+		 * compared without changing it or marking contradictions; an unassigned offset is
+		 * stored and marked valid.
+		 * @param root Endpoint with an assigned, noncontradictory offset
+		 * @param u2 Neighbor whose existing offset is compared or unassigned offset is set
+		 * @param o Forward overlap joining the endpoints
+		 * @return Whether an existing offset agreed, or true after assigning a previously unset offset
 		 */
 		private boolean setOffset(final Unit root, final Unit u2, final Overlap o){
 			assert(root.offsetValid());
@@ -2963,6 +3112,15 @@ public final class Dedupe {
 		}
 		
 		
+		/** Calculates a neighbor offset from a forward overlap without assigning it.
+		 * Adds the difference between the root's and neighbor's start coordinates to
+		 * the root offset using int arithmetic. Other orientations reach an assertion
+		 * or the unfinished-operation exception.
+		 * @param root One endpoint with a valid stored offset
+		 * @param ub Other endpoint, used in diagnostic output
+		 * @param o Forward overlap joining the two endpoints
+		 * @return Implied neighbor offset
+		 */
 		private int calcOffset(final Unit root, final Unit ub, final Overlap o){
 			assert(root.offsetValid());
 			if(o.type==FORWARD){
@@ -2982,8 +3140,10 @@ public final class Dedupe {
 		}
 		
 		
-		/**
-		 * @param cluster
+		/** Unimplemented hook for merging leaf units within a cluster.
+		 * Asserts TODO before traversal when assertions are enabled. Otherwise traverses
+		 * the list without changing any units or performing a merge.
+		 * @param cluster Nonnull cluster list, currently left unchanged
 		 */
 		private void mergeLeaves(ArrayList<Unit> cluster) {
 			assert(false) : "TODO";
@@ -2992,8 +3152,10 @@ public final class Dedupe {
 			}
 		}
 		
-		/**
-		 * @param cluster
+		/** Unimplemented hook for merging inner units within a cluster.
+		 * Asserts TODO before traversal when assertions are enabled. Otherwise traverses
+		 * the list without changing any units or performing a merge.
+		 * @param cluster Nonnull cluster list, currently left unchanged
 		 */
 		private void mergeInner(ArrayList<Unit> cluster) {
 			assert(false) : "TODO";
@@ -3041,8 +3203,12 @@ public final class Dedupe {
 		}
 	}
 	
-	/**
-	 * @param cluster
+	/** Replaces a connected cluster with breadth-first order from its first sorted unit.
+	 * Sorts the input by Unit order and each traversed adjacency list by Overlap order.
+	 * Follows both endpoints without filtering invalid or contradictory overlaps. Clears
+	 * visit flags on the original units, asserts that all were reached and that the
+	 * traversal size matches, then replaces the input list with the traversal.
+	 * @param cluster Nonempty connected cluster with initialized adjacency lists, clear unit visit flags and no external overlaps
 	 */
 	private void reorderClusterBreadthFirst(ArrayList<Unit> cluster) {
 		if(verbose){System.err.println("reorderClusterBreadthFirst");}
@@ -3095,8 +3261,8 @@ public final class Dedupe {
 	
 
 	
-	/** Returns next cluster larger than 1 element.
-	 * Singleton clusters are added directly to 'processed'. */
+	/** Polls the shared work queue under its lock. Producers handle singletons separately.
+	 * @return Next multi-unit cluster, or null if the queue is empty. */
 	private ArrayList<Unit> nextCluster(){
 		synchronized(clusterQueue){
 			ArrayList<Unit> cluster=clusterQueue.poll();
@@ -3152,6 +3318,14 @@ public final class Dedupe {
 			}
 		}
 
+		/** Drains each input stream in this worker's rotated queue before moving to the next.
+		 * Hands each queued first read to processReadOuter, which handles the read and any mate.
+		 * Returns every consumed list, including the terminal list value. Flushes buffered units
+		 * when a populated list leaves the hash-bucket or stored-base count above its threshold,
+		 * and flushes remaining units at each stream end. Adds mergeMaps results to addedToMainT.
+		 * Clears this worker's map and conflict-list references on normal completion;
+		 * input streams are not closed here.
+		 */
 		private void runInner(){
 
 			ConcurrentReadInputStream cris=crisq.poll();
@@ -3194,7 +3368,15 @@ public final class Dedupe {
 			sharedConflictList=null;
 		}
 		
-		/** Return true if this read was a member of this subset. */
+		/** Processes a first read and its mate, reusing the retained primary when a later pass requires it.
+		 * Rejects a short first read before touching either mate. Outside the map-building
+		 * pass, a first read without a Unit is matched to an equal shared-map unit with the
+		 * same numeric ID when it belongs to the subset; failure to find that primary rejects
+		 * the pair. Unit attachments may be created during lookup. The mate's return value
+		 * is ignored, and a true result does not imply that either read was retained as unique.
+		 * @param r1 Nonnull unpaired or first-mate read; a mate must have pair number one
+		 * @return The first read's processRead result, or false on early length or primary-lookup rejection
+		 */
 		private boolean processReadOuter(Read r1){
 			if(r1.length()<MINSCAF){return false;}
 			Read r2=r1.mate;
@@ -3238,7 +3420,17 @@ public final class Dedupe {
 			return b;
 		}
 		
-		/** Return true if this read was a member of this subset. */
+		/** Applies this pass's read preprocessing, duplicate buffering and configured graph scans.
+		 * Checks minimum length before and after dropping unretained names or qualities and
+		 * applying position and quality trimming. Counts surviving reads and their trimmed
+		 * bases before testing subset membership, attaches or reuses the Unit, and ensures a
+		 * mate Unit exists. In the map-building pass, buffers subset members or absorbs exact
+		 * matches; UNIQUE_ONLY also invalidates and reports the matched primary. The duplicate
+		 * path records its counters and output. Enabled containment and overlap scans are then
+		 * called independently of subset membership and may further change units and counters.
+		 * @param r Nonnull read to mutate; mate Unit attachments must remain consistent
+		 * @return Subset membership after preprocessing, or false if either length check rejects the read
+		 */
 		private boolean processRead(Read r){
 			if(r.length()<MINSCAF){return false;}
 
@@ -3623,8 +3815,14 @@ public final class Dedupe {
 			return hits;
 		}
 		
-		/** Insert reads processed by a thread into the shared code and affix maps.
-		 * If operating in subset mode, only store reads with code equal to subset mod subsetCount. */
+		/** Merges this worker's buffered units into the shared code map. Subset
+		 * membership has already been checked when buffering the units. Transfers
+		 * new buckets directly. For an existing bucket, counts matches and appends
+		 * nonmatching units as collisions. When affix indexing is enabled, adds
+		 * eligible affixes up to the per-key limit. Clears the worker's map and
+		 * temporary lists and resets its buffered base count.
+		 * @return Number of units added to the shared code map, including distinct
+		 *         units inserted into existing buckets. */
 		private long mergeMaps(){
 			if(verbose){System.err.println("Merging maps.");}
 			long novelReads=0, novelKeys=0;
@@ -3872,6 +4070,14 @@ public final class Dedupe {
 			 (ua.prefix1==ub.suffix1 && ua.suffix1==ub.prefix1)) && compareRC(ua, ub)==0;
 	}
 	
+	/** Compares units in canonical orientation, using mate units only to break a first-unit tie.
+	 * Applies {@link #compareRC(Unit,Unit) compareRC} first. If it returns zero and both
+	 * retained reads have mates, compares pair numbers before comparing the mate Units
+	 * stored in their obj fields. If either read or mate is absent, returns the first comparison.
+	 * @param ua Nonnull first unit; a compared mate must retain its Unit in mate.obj
+	 * @param ub Nonnull second unit with the same mate-object requirement
+	 * @return Negative when ua sorts first, positive when ub sorts first, or zero for a tie
+	 */
 	public static int comparePairedRC(Unit ua, Unit ub){
 		if(verbose){System.err.println("comparePairedRC("+ua.name()+", "+ub.name()+")");}
 		int x=compareRC(ua, ub);
@@ -3886,6 +4092,17 @@ public final class Dedupe {
 	
 	//TODO
 	//This is really for sorting by length.
+	/** Orders units by decreasing stored length and then their canonical-orientation content.
+	 * Identical units compare equal. REQUIRE_MATCHING_NAMES compares two available names
+	 * before content. If either Read is absent, compares oriented primary tips, code1,
+	 * code2 and pair number in that order. Otherwise compares retained bases, using
+	 * extended complements for reverse orientations. Identical backing arrays return zero
+	 * before the pair-number tie break; a null base array sorts before a nonnull array.
+	 * Equal separate arrays fall through to the pair-number comparison.
+	 * @param ua Nonnull first unit with consistent stored length, orientation and retained bases
+	 * @param ub Nonnull second unit with the same consistency requirements
+	 * @return Negative when ua sorts first, positive when ub sorts first, or zero for a tie
+	 */
 	private static int compareRC(Unit ua, Unit ub){
 		if(verbose){System.err.println("compareRC("+ua.name()+", "+ub.name()+")");}
 		if(ua==ub){return 0;}
@@ -4193,6 +4410,13 @@ public final class Dedupe {
 //			return a;
 //		}
 		
+		/** Orders overlaps by decreasing length minus 50 times the sum of mismatches and edits.
+		 * Ties use decreasing overlap length, reverse Unit order on u1 then u2, then
+		 * increasing type, start1, stop1, start2 and stop2. Equal overlaps return zero;
+		 * remaining ties use u1 then u2 unit IDs under the existing match/containment assertions.
+		 * @param o Overlap to compare with this one
+		 * @return Negative when this overlap sorts first, positive when it sorts later, or zero
+		 */
 		@Override
 		public int compareTo(Overlap o){
 			int score1=overlapLen-50*(mismatches+edits);
@@ -4465,8 +4689,11 @@ public final class Dedupe {
 		final int edits;
 	}
 
-	/**
-	 * @return
+	/** Follows atomic parent links and attempts to shorten the queried unit's path.
+	 * A successful update can return the parent read before that update; the result
+	 * is not a promise of the final root, including when other threads merge clusters.
+	 * @param uid Valid index in the initialized clusterNumbers array
+	 * @return Parent observed by the lookup; zero and self-parent links return directly
 	 */
 	private int determineCluster2(final int uid) {
 		assert(clusterNumbers!=null);
@@ -4541,6 +4768,17 @@ public final class Dedupe {
 			this(r_, canonical_, hash(r_.bases), hashReversed(r_.bases));
 		}
 		
+		/** Retains a read, normalizes its two whole-read hashes and initializes its packed flags.
+		 * Primary tips use the end k-mers when the read has at least k bases. Secondary
+		 * tips are displaced by k and are computed only for lengths greater than 2*k;
+		 * unavailable tips remain -1. Length, canonical orientation and pair number are
+		 * packed into flags. Depth starts at one and may be replaced from the parsed header.
+		 * This constructor does not assign r_.obj.
+		 * @param r_ Nonnull read retained by reference
+		 * @param canonical_ Canonical-orientation flag to store; bases are not reoriented here
+		 * @param codeF_ Supplied forward whole-read hash
+		 * @param codeR_ Supplied reverse-complement whole-read hash
+		 */
 		public Unit(Read r_, boolean canonical_, long codeF_, long codeR_){
 			r=r_;
 			code1=Tools.min(codeF_, codeR_);
@@ -4564,6 +4802,11 @@ public final class Dedupe {
 			}
 		}
 		
+		/** Looks up this unit's parent through the outer path-shortening helper.
+		 * Call only when {@link #clusterMember() clusterMember} is true. The observed parent
+		 * can precede a successful update and need not be the final cluster root.
+		 * @return Parent observed by determineCluster2 for this unitID
+		 */
 		int determineCluster() {
 			return determineCluster2(unitID);
 		}
@@ -4645,8 +4888,12 @@ public final class Dedupe {
 			return false;
 		}
 
-		/**
-		 * @return A cluster
+		/** Builds a connected component through mate links and overlap adjacency entries.
+		 * Seeds a new list with this unit, marks it clustered, then visits the growing list.
+		 * Newly discovered units are marked clustered at insertion; visits remain set on
+		 * return. Units reached through mates or overlaps are required to be valid, and
+		 * validity is asserted rather than used to filter them.
+		 * @return New component list rooted at this valid, unvisited and unclustered unit
 		 */
 		public ArrayList<Unit> makeCluster() {
 			assert(!visited());
@@ -4667,9 +4914,12 @@ public final class Dedupe {
 			return cluster;
 		}
 
-		/**
-		 * @param cluster
-		 * @return Number of units added to the cluster
+		/** Marks this unit visited and appends its previously unclustered mate and overlap neighbors.
+		 * Marks each appended unit clustered before insertion. Requires this unit to be
+		 * valid, already clustered and unvisited; every encountered neighbor must be valid.
+		 * Does not filter invalid overlap flags or clear visit/cluster flags afterward.
+		 * @param cluster Growing component list whose existing entries are retained
+		 * @return Number of units appended by this visit
 		 */
 		public int visit(ArrayList<Unit> cluster) {
 			assert(!visited());
@@ -4706,6 +4956,11 @@ public final class Dedupe {
 			return added;
 		}
 		
+		/** Checks reciprocal neighbor presence for each adjacency entry of this valid unit.
+		 * Each neighbor must contain some edge back to this unit; the overlap object need
+		 * not match. Does not test graph transitive closure or mutate visit flags.
+		 * @return True for a null or empty list, or when every neighbor has a return edge
+		 */
 		public boolean isTransitive(){
 			assert(valid());
 			if(overlapList==null || overlapList.size()==0){return true;}
@@ -4728,6 +4983,11 @@ public final class Dedupe {
 			return true;
 		}
 		
+		/** Checks that every adjacency entry is shared by identity with its opposite endpoint.
+		 * Requires this unit to be valid. Equality alone is insufficient: the neighbor
+		 * list must contain the identical Overlap object. Does not mutate the graph.
+		 * @return True for a null or empty list, or when every opposite list shares its edge object
+		 */
 		public boolean isPerfectlyTransitive(){
 			assert(valid());
 			if(overlapList==null || overlapList.size()==0){return true;}
@@ -4750,6 +5010,11 @@ public final class Dedupe {
 			return true;
 		}
 		
+		/** Checks that overlap equality holds exactly for identical adjacency-list indices.
+		 * Requires this unit to be valid and compares all entry pairs using Overlap.equals.
+		 * Does not remove duplicates or change the list.
+		 * @return True for a null or empty list, or when only an entry compared with itself is equal
+		 */
 		public boolean isNonRedundant(){
 			assert(valid());
 			if(overlapList==null || overlapList.size()==0){return true;}
@@ -4765,16 +5030,20 @@ public final class Dedupe {
 			return true;
 		}
 		
-		/**
-		 * Tests if this unit contains another unit as a substring.
-		 * Uses k-mer matching position and validates with alignment.
-		 *
-		 * @param u2 Potentially contained unit
-		 * @param loc Position of k-mer match in this sequence
-		 * @param key Matching k-mer key
-		 * @param bandy Aligner for validation
-		 * @param tableNum Which affix table triggered the match
-		 * @return true if u2 is contained within this unit
+		/** Routes an affix hit to the directional containment predicates after length and tie checks.
+		 * Rejects longer candidates. For equal lengths, requires the candidate to sort lower
+		 * by the first differing unit ID, read numeric ID, code1 or base-array hash code;
+		 * a complete tie is rejected. Then applies the minimum relative-length filter.
+		 * Primary prefix hits try forward then reverse-RC; suffix hits try reverse then
+		 * forward-RC. Secondary hits use the same order with one additional k-base shift.
+		 * Early k-mer mismatch rejection is enabled only for table zero. This dispatcher
+		 * does not invalidate either unit; the caller owns that consequence of a true result.
+		 * @param u2 Candidate unit; equal-length comparison requires retained reads and base arrays
+		 * @param loc Zero-based position of the matching k-mer's last base in this unit
+		 * @param key Canonical k-mer key compared with the candidate's prefix and suffix hashes
+		 * @param bandy Reusable mutable aligner, or null to disable alignment fallback
+		 * @param tableNum Zero for primary affixes; nonzero selects secondary affixes
+		 * @return Whether one of the selected directional containment checks accepts the candidate
 		 */
 		public boolean contains(Unit u2, int loc, LongM key, BandedAligner bandy, int tableNum) {
 			if(verbose){System.err.println("contains: Considering key "+key+", unit "+u2);}
@@ -4814,6 +5083,20 @@ public final class Dedupe {
 			return false;
 		}
 		
+		/** Tests forward containment with the candidate's first base aligned to start.
+		 * Rejects an invalid start or a candidate span extending beyond this unit. This unit
+		 * must retain nonnull bases. Differing bases count when exact is enabled or both
+		 * bases are fully defined; the direct allowance scales with the candidate length.
+		 * Only after that allowance is exceeded does a nonnull aligner with positive maxEdits
+		 * try alignForward, accepting {@code edits<=maxEdits} and {@code score>4*edits}.
+		 * An in-bounds candidate without a retained Read reaches the TODO assertion;
+		 * with assertions disabled that unsupported branch returns false.
+		 * @param u2 Candidate with retained, nonnull bases; tip-only comparison is unimplemented
+		 * @param start Zero-based position in this unit paired with candidate position zero
+		 * @param bandy Nullable reusable aligner, mutated by a fallback alignment
+		 * @param earlyExit Whether to reject counted mismatches in the first k-1 compared positions
+		 * @return Whether the direct comparison or fallback alignment accepts the candidate
+		 */
 		private boolean containsForward(Unit u2, int start, BandedAligner bandy, boolean earlyExit) {
 			if(start+u2.length()>length() || start<0 || start>=length()){return false;}
 //			if(true){return false;}
@@ -4843,6 +5126,16 @@ public final class Dedupe {
 			}
 		}
 		
+		/** Tests containment while reading this unit forward and the complemented candidate backward.
+		 * Rejects when reverse complements are disabled, start is invalid, or the candidate
+		 * span extends beyond this unit. Uses the {@link #containsForward(Unit,int,BandedAligner,boolean) forward comparison}'s
+		 * retained-base, mismatch and unsupported tip-only rules, with alignForwardRC as fallback.
+		 * @param u2 Candidate with retained, nonnull bases; tip-only comparison is unimplemented
+		 * @param start Zero-based position in this unit paired with the candidate's last base
+		 * @param bandy Nullable reusable aligner, mutated by a fallback alignment
+		 * @param earlyExit Whether to reject counted mismatches in the first k-1 compared positions
+		 * @return Whether the direct comparison or fallback alignment accepts the candidate
+		 */
 		private boolean containsForwardRC(Unit u2, int start, BandedAligner bandy, boolean earlyExit) {
 			if(ignoreReverseComplement){return false;}
 			if(start+u2.length()>length() || start<0 || start>=length()){return false;}
@@ -4873,6 +5166,16 @@ public final class Dedupe {
 			}
 		}
 		
+		/** Tests containment while reading both units backward from their specified and last bases.
+		 * Rejects an invalid start or insufficient space before it for the complete candidate.
+		 * Uses the {@link #containsForward(Unit,int,BandedAligner,boolean) forward comparison}'s
+		 * retained-base, mismatch and unsupported tip-only rules, with alignReverse as fallback.
+		 * @param u2 Candidate with retained, nonnull bases; tip-only comparison is unimplemented
+		 * @param start Zero-based position in this unit paired with the candidate's last base
+		 * @param bandy Nullable reusable aligner, mutated by a fallback alignment
+		 * @param earlyExit Whether to reject counted mismatches in the first k-1 compared positions
+		 * @return Whether the direct comparison or fallback alignment accepts the candidate
+		 */
 		private boolean containsReverse(Unit u2, int start, BandedAligner bandy, boolean earlyExit) {
 			if(start+1<u2.length() || start<0 || start>=length()){return false;}
 //			if(true){return false;}
@@ -4902,6 +5205,16 @@ public final class Dedupe {
 			}
 		}
 		
+		/** Tests containment while reading this unit backward and the complemented candidate forward.
+		 * Rejects when reverse complements are disabled, start is invalid, or insufficient
+		 * space precedes it for the complete candidate. Uses the {@link #containsForward(Unit,int,BandedAligner,boolean) forward comparison}'s
+		 * retained-base, mismatch and unsupported tip-only rules, with alignReverseRC as fallback.
+		 * @param u2 Candidate with retained, nonnull bases; tip-only comparison is unimplemented
+		 * @param start Zero-based position in this unit paired with candidate position zero
+		 * @param bandy Nullable reusable aligner, mutated by a fallback alignment
+		 * @param earlyExit Whether to reject counted mismatches in the first k-1 compared positions
+		 * @return Whether the direct comparison or fallback alignment accepts the candidate
+		 */
 		private boolean containsReverseRC(Unit u2, int start, BandedAligner bandy, boolean earlyExit) {
 			if(ignoreReverseComplement){return false;}
 			if(start+1<u2.length() || start<0 || start>=length()){return false;}
@@ -4940,6 +5253,20 @@ public final class Dedupe {
 			return a*depthRatio>=b;
 		}
 		
+		/** Routes an affix hit through Boolean overlap checks without creating an Overlap object.
+		 * Applies the configured depth-ratio and shorter-to-longer length filters first.
+		 * Prefix hits try forward then reverse-RC; suffix hits try forward-RC then reverse.
+		 * Secondary affixes shift the reference start one additional k bases. Only primary
+		 * affixes enable early k-mer mismatch rejection. Overlap.test calls the directional
+		 * helpers directly and does not pass through these dispatcher filters.
+		 * @param u2 Other unit with retained bases
+		 * @param loc Zero-based position of the matching k-mer's last base in this unit
+		 * @param key Canonical key compared with the candidate's selected affix hashes
+		 * @param bandy Reusable mutable aligner, or null to disable alignment fallback
+		 * @param tableNum Zero for primary affixes; nonzero selects secondary affixes
+		 * @param editLimit Maximum edits passed to directional alignment fallback
+		 * @return Whether any selected orientation passes its Boolean overlap check
+		 */
 		public boolean overlaps(Unit u2, int loc, LongM key, BandedAligner bandy, int tableNum, int editLimit) {
 //			return makeOverlap(u2, loc, key, bandy, earlyExit)!=null;
 			
@@ -5012,11 +5339,17 @@ public final class Dedupe {
 			return false;
 		}
 		
-		/**
-		 * @param u2
-		 * @param loc
-		 * @param key
-		 * @return
+		/** Tries matching affix orientations after the depth and relative-length filters.
+		 * Prefix hits try forward then reverse-complement reverse comparison; suffix hits
+		 * try forward-reverse-complement then reverse comparison. The first accepted overlap wins.
+		 * Table zero uses primary tips and starts loc-k2 or loc; a nonzero table uses
+		 * secondary tips and starts loc-k2-k or loc+k. Only table zero enables early mismatch rejection.
+		 * @param u2 Candidate unit whose prefix/suffix tip must match key
+		 * @param loc Zero-based last position of the scanned k-mer in this unit
+		 * @param key Canonical k-mer value matched against the candidate's tips
+		 * @param bandy Nullable reusable aligner, mutated when alignment or validation uses it
+		 * @param tableNum Zero for primary tips, nonzero for secondary tips
+		 * @return First accepted overlap with inclusive coordinates, or null when no attempt passes
 		 */
 		protected Overlap makeOverlap(Unit u2, int loc, LongM key, BandedAligner bandy, int tableNum) {
 			if(verbose){System.err.println("makeOverlap: Considering key "+key+", unit "+u2);}
@@ -5089,6 +5422,23 @@ public final class Dedupe {
 			return o;
 		}
 
+		/** Compares both units forward from their specified starts.
+		 * A negative start1 is clipped to zero while advancing start2.
+		 * Skips minimum-overlap thresholds when allowAllContainedOverlaps is enabled and
+		 * the common span is at most the shorter unit length. Otherwise those thresholds use
+		 * the larger available span. The direct mismatch allowance uses the common compared span.
+		 * Counted mismatches obey exact/defined-base rules. Early rejection checks candidate indices below k-1.
+		 * Only after that allowance is exceeded, tries a nonnull aligner with positive maxEdits,
+		 * restarting the candidate at zero; acceptance requires edits within the supplied
+		 * limit and score greater than twice edits. Direct comparisons within the allowance pass.
+		 * @param u2 Other unit; both units must retain base arrays
+		 * @param start1 Initial zero-based base position in this unit
+		 * @param start2 Initial zero-based base position in the candidate
+		 * @param bandy Reusable mutable aligner, or null to disable alignment fallback
+		 * @param earlyExit Whether a counted mismatch in the initial k-mer region rejects immediately
+		 * @param maxEdits Caller-supplied alignment edit limit, independent of the direct mismatch allowance
+		 * @return Whether the direct comparison or fallback alignment passes these Boolean checks
+		 */
 		private boolean overlapsForward(Unit u2, int start1, int start2, BandedAligner bandy, boolean earlyExit, int maxEdits) {
 			if(verbose){System.err.println("overlapsForward(u1="+this.name()+", u2="+u2.name()+", start1="+start1+", start2="+start2+", earlyExit="+earlyExit+")");}
 
@@ -5145,6 +5495,23 @@ public final class Dedupe {
 			return true;
 		}
 
+		/** Compares this unit forward against the complemented candidate in reverse.
+		 * A negative start1 is clipped to zero while decreasing start2. RC-disabled mode rejects immediately.
+		 * Skips minimum-overlap thresholds when allowAllContainedOverlaps is enabled and
+		 * the common span is at most the shorter unit length. Otherwise those thresholds use
+		 * the larger available span. The direct mismatch allowance uses the full candidate length.
+		 * Counted mismatches obey exact/defined-base rules. Early rejection checks the first k-1 compared positions.
+		 * Only after that allowance is exceeded, tries a nonnull aligner with positive maxEdits,
+		 * restarting the candidate at the candidate's last base; acceptance requires edits within the supplied
+		 * limit and score greater than twice edits. Direct comparisons within the allowance pass.
+		 * @param u2 Other unit; both units must retain base arrays
+		 * @param start1 Initial zero-based base position in this unit
+		 * @param start2 Initial zero-based base position in the candidate
+		 * @param bandy Reusable mutable aligner, or null to disable alignment fallback
+		 * @param earlyExit Whether a counted mismatch in the initial k-mer region rejects immediately
+		 * @param maxEdits Caller-supplied alignment edit limit, independent of the direct mismatch allowance
+		 * @return Whether the direct comparison or fallback alignment passes these Boolean checks
+		 */
 		private boolean overlapsForwardRC(Unit u2, int start1, int start2, BandedAligner bandy, boolean earlyExit, int maxEdits) {
 			if(verbose){System.err.println("overlapsForwardRC(u1="+this.name()+", u2="+u2.name()+", start1="+start1+", start2="+start2+", earlyExit="+earlyExit+")");}
 			
@@ -5198,6 +5565,23 @@ public final class Dedupe {
 			return true;
 		}
 
+		/** Compares both units backward from their specified starts.
+		 * A start1 past the reference end is clipped while decreasing start2.
+		 * Skips minimum-overlap thresholds when allowAllContainedOverlaps is enabled and
+		 * the common span is at most the shorter unit length. Otherwise those thresholds use
+		 * the larger available span. The direct mismatch allowance uses the full candidate length.
+		 * Counted mismatches obey exact/defined-base rules. Early rejection checks the first k-1 compared positions.
+		 * Only after that allowance is exceeded, tries a nonnull aligner with positive maxEdits,
+		 * restarting the candidate at the candidate's last base; acceptance requires edits within the supplied
+		 * limit and score greater than twice edits. Direct comparisons within the allowance pass.
+		 * @param u2 Other unit; both units must retain base arrays
+		 * @param start1 Initial zero-based base position in this unit
+		 * @param start2 Initial zero-based base position in the candidate
+		 * @param bandy Reusable mutable aligner, or null to disable alignment fallback
+		 * @param earlyExit Whether a counted mismatch in the initial k-mer region rejects immediately
+		 * @param maxEdits Caller-supplied alignment edit limit, independent of the direct mismatch allowance
+		 * @return Whether the direct comparison or fallback alignment passes these Boolean checks
+		 */
 		private boolean overlapsReverse(Unit u2, int start1, int start2, BandedAligner bandy, boolean earlyExit, int maxEdits) {
 			if(verbose){System.err.println("overlapsReverse(u1="+this.name()+", u2="+u2.name()+", start1="+start1+", start2="+start2+", earlyExit="+earlyExit+")");}
 
@@ -5249,6 +5633,23 @@ public final class Dedupe {
 			return true;
 		}
 
+		/** Compares this unit backward against the complemented candidate in forward order.
+		 * A start1 past the reference end is clipped while advancing start2. RC-disabled mode rejects immediately.
+		 * Skips minimum-overlap thresholds when allowAllContainedOverlaps is enabled and
+		 * the common span is at most the shorter unit length. Otherwise those thresholds use
+		 * the larger available span. The direct mismatch allowance uses the full candidate length.
+		 * Counted mismatches obey exact/defined-base rules. Early rejection checks candidate indices below k-1.
+		 * Only after that allowance is exceeded, tries a nonnull aligner with positive maxEdits,
+		 * restarting the candidate at zero; acceptance requires edits within the supplied
+		 * limit and score greater than twice edits. Direct comparisons within the allowance pass.
+		 * @param u2 Other unit; both units must retain base arrays
+		 * @param start1 Initial zero-based base position in this unit
+		 * @param start2 Initial zero-based base position in the candidate
+		 * @param bandy Reusable mutable aligner, or null to disable alignment fallback
+		 * @param earlyExit Whether a counted mismatch in the initial k-mer region rejects immediately
+		 * @param maxEdits Caller-supplied alignment edit limit, independent of the direct mismatch allowance
+		 * @return Whether the direct comparison or fallback alignment passes these Boolean checks
+		 */
 		private boolean overlapsReverseRC(Unit u2, int start1, int start2, BandedAligner bandy, boolean earlyExit, int maxEdits) {
 			if(verbose){System.err.println("overlapsReverseRC(u1="+this.name()+", u2="+u2.name()+", start1="+start1+", start2="+start2+", earlyExit="+earlyExit+")");}
 			
@@ -5303,6 +5704,21 @@ public final class Dedupe {
 
 
 
+		/** Compares both units forward, initially aligning the candidate's first base to start1.
+		 * A negative start1 is clipped to zero while advancing the candidate start.
+		 * Minimum overlap length and percentage use the initial common span; the
+		 * allowAllContainedOverlaps flag bypasses them when that span is no longer than the shorter unit.
+		 * Counted mismatches obey exact/defined-base rules and an allowance based on the common span.
+		 * With an aligner, the second counted mismatch rejects when maxEdits is nonpositive;
+		 * otherwise it attempts alignment, requiring {@code edits<=maxEdits} and {@code score>4*edits}.
+		 * When that alignment branch is not taken, the direct mismatch allowance applies.
+		 * Alignment updates inclusive stops while the stored overlap length remains the initial common span.
+		 * @param u2 Candidate with nonnull retained bases
+		 * @param start1 Zero-based position in this unit paired with candidate position zero
+		 * @param bandy Nullable reusable aligner; alignment and overlap validation may mutate it
+		 * @param earlyExit Whether to reject counted mismatches at candidate coordinates below k-1
+		 * @return Accepted overlap, or null on a failed threshold or comparison
+		 */
 		private Overlap makeOverlapForward(Unit u2, int start1, BandedAligner bandy, boolean earlyExit) {
 			if(verbose){System.err.println("makeOverlapForward(u1="+this.name()+", u2="+u2.name()+", start="+start1+", earlyExit="+earlyExit+")");}
 			final int len1=length(), len2=u2.length();
@@ -5368,6 +5784,18 @@ public final class Dedupe {
 			return new Overlap(this, u2, FORWARD, start1, start2, stop1, stop2, overlapLength, mismatches, 0, bandy);
 		}
 
+		/** Compares this unit forward against the complemented candidate in reverse.
+		 * Returns null when reverse complements are disabled. A negative start1 is clipped
+		 * to zero while moving the candidate start inward from its last base. Uses the
+		 * {@link #makeOverlapForward(Unit,int,BandedAligner,boolean) forward builder}'s span
+		 * thresholds and alignment acceptance, but scales the direct mismatch allowance
+		 * by the candidate's full length and uses alignForwardRC.
+		 * @param u2 Candidate with nonnull retained bases
+		 * @param start1 Zero-based position in this unit paired with the candidate's last base
+		 * @param bandy Nullable reusable aligner; alignment and overlap validation may mutate it
+		 * @param earlyExit Whether to reject counted mismatches in the first k-1 compared positions
+		 * @return Accepted overlap, or null on rejection
+		 */
 		private Overlap makeOverlapForwardRC(Unit u2, int start1, BandedAligner bandy, boolean earlyExit) {
 			if(verbose){System.err.println("makeOverlapForwardRC(u1="+this.name()+", u2="+u2.name()+", start="+start1+", earlyExit="+earlyExit+")");}
 			if(ignoreReverseComplement){return null;}
@@ -5429,6 +5857,17 @@ public final class Dedupe {
 			return new Overlap(this, u2, FORWARDRC, start1, start2, stop1, stop2, overlapLength, mismatches, 0, bandy);
 		}
 
+		/** Compares both units backward, initially aligning their specified and last bases.
+		 * A start1 beyond this unit's last base is clipped inward with the candidate start.
+		 * Uses the {@link #makeOverlapForward(Unit,int,BandedAligner,boolean) forward builder}'s
+		 * span thresholds and alignment acceptance, but scales the direct mismatch allowance
+		 * by the candidate's full length and uses alignReverse.
+		 * @param u2 Candidate with nonnull retained bases
+		 * @param start1 Zero-based position in this unit paired with the candidate's last base
+		 * @param bandy Nullable reusable aligner; alignment and overlap validation may mutate it
+		 * @param earlyExit Whether to reject counted mismatches in the first k-1 compared positions
+		 * @return Accepted overlap, or null on rejection
+		 */
 		private Overlap makeOverlapReverse(Unit u2, int start1, BandedAligner bandy, boolean earlyExit) {
 			if(verbose){System.err.println("makeOverlapReverse(u1="+this.name()+", u2="+u2.name()+", start="+start1+", earlyExit="+earlyExit+")");}
 
@@ -5495,6 +5934,18 @@ public final class Dedupe {
 			return new Overlap(this, u2, REVERSE, start1, start2, stop1, stop2, overlapLength, mismatches, 0, bandy);
 		}
 
+		/** Compares this unit backward against the complemented candidate in forward order.
+		 * Returns null when reverse complements are disabled. A start1 beyond this unit's
+		 * last base is clipped inward while advancing the candidate start. Uses the
+		 * {@link #makeOverlapForward(Unit,int,BandedAligner,boolean) forward builder}'s span
+		 * thresholds and alignment acceptance, but scales the direct mismatch allowance
+		 * by the candidate's full length and uses alignReverseRC.
+		 * @param u2 Candidate with nonnull retained bases
+		 * @param start1 Zero-based position in this unit paired with candidate position zero
+		 * @param bandy Nullable reusable aligner; alignment and overlap validation may mutate it
+		 * @param earlyExit Whether to reject counted mismatches at candidate coordinates below k-1
+		 * @return Accepted overlap, or null on rejection
+		 */
 		private Overlap makeOverlapReverseRC(Unit u2, int start1, BandedAligner bandy, boolean earlyExit) {
 			if(verbose){System.err.println("makeOverlapReverseRC(u1="+this.name()+", u2="+u2.name()+", start="+start1+", earlyExit="+earlyExit+")");}
 			if(ignoreReverseComplement){return null;}

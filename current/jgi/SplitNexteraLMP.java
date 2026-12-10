@@ -25,7 +25,7 @@ import template.BBTool_ST;
  * @author Brian Bushnell
  * @date Mar 2, 2015
  */
-public class SplitNexteraLMP extends BBTool_ST {
+public class SplitNexteraLMP extends BBTool_ST{
 	
 	/** Program entry point.
 	 * @param args Command-line arguments */
@@ -54,7 +54,7 @@ public class SplitNexteraLMP extends BBTool_ST {
 	 * merging with the stdin shortcut or BBMerge when testmerge is positive.
 	 * @param args Command-line arguments
 	 */
-	public SplitNexteraLMP(String[] args) {
+	public SplitNexteraLMP(String[] args){
 		super(args);
 		reparse(args);
 		
@@ -82,7 +82,7 @@ public class SplitNexteraLMP extends BBTool_ST {
 	}
 	
 	@Override
-	public boolean parseArgument(String arg, String a, String b) {
+	public boolean parseArgument(String arg, String a, String b){
 		if(a.equals("symbol") || a.equals("junction")){
 			assert(b!=null && b.length()==1) : "Junction symbol must be a single character.";
 			symbol=(byte)b.charAt(0);
@@ -358,7 +358,7 @@ public class SplitNexteraLMP extends BBTool_ST {
 	}
 	
 	@Override
-	protected boolean processReadPair(Read r1, Read r2) {
+	protected boolean processReadPair(Read r1, Read r2){
 		throw new RuntimeException("Do not use.");
 	}
 	
@@ -377,7 +377,7 @@ public class SplitNexteraLMP extends BBTool_ST {
 	 * @param outSingle Output list for singleton reads
 	 * @return Always returns true
 	 */
-	boolean processReadPair(Read r1, Read r2, ArrayList<Read> outLmp, ArrayList<Read> outFrag, ArrayList<Read> outUnk, ArrayList<Read> outSingle) {
+	boolean processReadPair(Read r1, Read r2, ArrayList<Read> outLmp, ArrayList<Read> outFrag, ArrayList<Read> outUnk, ArrayList<Read> outSingle){
 		boolean needsMasking=mask;
 		if(merge){
 			int insert=BBMerge.findOverlapStrict(r1, r2, false);
@@ -574,7 +574,7 @@ public class SplitNexteraLMP extends BBTool_ST {
 	 * @param outSingle Output list for singleton reads
 	 * @return Always returns true
 	 */
-	boolean processMergedRead(Read merged, Read r1, Read r2, ArrayList<Read> outLmp, ArrayList<Read> outFrag, ArrayList<Read> outUnk, ArrayList<Read> outSingle) {
+	boolean processMergedRead(Read merged, Read r1, Read r2, ArrayList<Read> outLmp, ArrayList<Read> outFrag, ArrayList<Read> outUnk, ArrayList<Read> outSingle){
 		
 //		int a=0, b, c;
 //		if(mask){

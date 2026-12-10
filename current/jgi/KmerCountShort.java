@@ -45,7 +45,8 @@ public class KmerCountShort implements Accumulator<KmerCountShort.ProcessThread>
 	/*--------------------------------------------------------------*/
 
 	/**
-	 * Code entrance from the command line.
+	 * Command-line entry point; on the normal path, closes a redirected status
+	 * stream after constructing and running one counter.
 	 * @param args Command line arguments
 	 */
 	public static void main(String[] args){
@@ -63,7 +64,8 @@ public class KmerCountShort implements Accumulator<KmerCountShort.ProcessThread>
 	}
 
 	/**
-	 * Constructor.
+	 * Parse arguments, normalize paths, allocate the dense count table, and create
+	 * input/output file descriptors.
 	 * @param args Command line arguments
 	 */
 	public KmerCountShort(String[] args){
@@ -205,7 +207,7 @@ public class KmerCountShort implements Accumulator<KmerCountShort.ProcessThread>
 		assert(FastaReadInputStream.settingsOK());
 	}
 
-	/** Ensure parameter ranges are within bounds and required parameters are set */
+	/** Ensure k can address the dense int-indexed count table. */
 	private boolean validateParams(){
 		if(k<1 || k>15){throw new IllegalArgumentException("k must be between 1 and 15, inclusive: "+k);}
 		assert(k>0 && k<=15) : "k="+k;

@@ -20,18 +20,18 @@ import structures.ListNum;
 import tracker.ReadStats;
 
 /**
- * Reads a fasta/fastq file, encodes every kmer as a 2-bit-packed long via the
- * standard shift-mask approach, anonymizes it with Tools.hash64shift, and
- * dumps the resulting hashcodes one per line (A48-encoded) so the sequence
- * content cannot be recovered from the output - only its statistical
- * structure (repeats, duplicates, complexity) survives.
+ * Reads sequence input and emits A48-encoded hashes of forward k-mer windows.
+ * Each window is packed into a long at two bits per base, then passed to Tools.hash64shift.
+ * Negative base-code lookups reset the window; windows do not span reads.
+ * For each returned read, its hash records precede those of its mate.
+ * Output contains one encoded value per line, without sequence names or qualities.
  * Built for Amber's cardinality-estimator work, which needs realistic hash
  * streams but may not touch or reason about biological sequence directly.
  *
  * @author UMP45
  * @date July 5, 2026
  */
-public class KmerHashDump {
+public class KmerHashDump{
 
 	/*--------------------------------------------------------------*/
 	/*----------------        Initialization        ----------------*/
@@ -182,11 +182,11 @@ public class KmerHashDump {
 	}
 
 	/**
-	 * Slide a k-mer window across a single read using the standard shift-mask
-	 * encoding, hash each kmer with Tools.hash64shift, and append the
-	 * A48-encoded hash (one per line) to the buffer.
-	 * @param r Read to scan
-	 * @param bb Output buffer
+	 * Appends forward k-mer hashes; negative baseToNumber codes reset the window.
+	 * Counts the read even when bases are null; nonnull arrays contribute their full length.
+	 * Each full window appends one A48 value and newline and increments kmersOut.
+	 * @param r Nonnull read whose base array is borrowed without modification
+	 * @param bb Existing destination buffer; this method appends without clearing it
 	 */
 	private void dumpKmerHashes(Read r, ByteBuilder bb){
 		readsIn++;
@@ -236,7 +236,7 @@ public class KmerHashDump {
 
 	/** Quit after processing this many input reads; -1 means no limit. */
 	private long maxReads=-1;
-	/** Flush the output buffer once it reaches this many bytes. */
+	/** Byte threshold checked after a read/mate pair; a pair may exceed it. */
 	private static final int BUFFER_LIMIT=1<<20;
 
 	/** Reads visited, including reads with null bases. */

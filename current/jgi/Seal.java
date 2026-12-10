@@ -703,6 +703,11 @@ public class Seal{
 //				basesMatched+" bases ("+toPercent(basesMatched*100.0/basesIn)+"%)");
 	}
 
+	/**
+	 * Format {@code numerator*100.0/denominator} as a percentage.
+	 * @return A two-decimal percentage with a trailing percent sign, or
+	 * {@code "0.00%"} when {@code denominator<1}.
+	 */
 	private static String toPercent(long numerator, long denominator){
 		if(denominator<1){return "0.00%";}
 		return Tools.format("%.2f%%", numerator*100.0/denominator);
@@ -734,6 +739,11 @@ public class Seal{
 		scaffolds=null;
 	}
 
+	/**
+	 * Publish RQC read/base counters: retained input totals, optional
+	 * quality-trim additions, quality-filter and matched kfilter additions,
+	 * and replaced unmatched-output totals.
+	 */
 	private void addToRqcMap(){
 		BBDuk.putRqc("inputReads", readsIn, false, false);
 		BBDuk.putRqc("inputBases", basesIn, false, false);
@@ -809,11 +819,17 @@ public class Seal{
 		tsw.poisonAndWait();
 	}
 
+	/**
+	 * Delegate barcode statistics output when data and an output path are configured.
+	 */
 	private void writeBarcodeStats(){
 		if(barcodeData==null || outbarcodes==null){return;}
 		barcodeData.writeStats(outbarcodes, overwrite);
 	}
 
+	/**
+	 * Delegate per-scaffold RPKM output with the current paths and counters.
+	 */
 	private void writeRPKM(){
 		writeRPKM(outrpkm, in1, in2, readsIn, printNonZeroOnly,
 				scaffoldNames, scaffoldLengths,
@@ -1043,6 +1059,10 @@ public class Seal{
 	/*----------------         Inner Methods        ----------------*/
 	/*--------------------------------------------------------------*/
 
+	/**
+	 * Count {@code max(read.length()-k+1, 0)} possible windows per non-null read,
+	 * without validating bases.
+	 */
 	private static int numKmers(Read r1, Read r2, int k){
 		int x=0;
 		if(r1!=null){x+=Tools.max(r1.length()-k+1, 0);}
@@ -1050,6 +1070,10 @@ public class Seal{
 		return x;
 	}
 
+	/**
+	 * Always print the GI-table loading line, initialize the table, and report
+	 * timing/memory only when progress display is enabled.
+	 */
 	private void loadGiToTaxid(){
 		Timer t=new Timer();
 		outstream.println("Loading gi to taxa translation table.");
@@ -1081,6 +1105,11 @@ public class Seal{
 //		return tree;
 //	}
 
+	/**
+	 * Add positive fragment counts from names asserted to have {@code ncbi|} or
+	 * {@code tid|} prefixes, or {@code gi|} with an initialized GI table; skip
+	 * negative IDs and percolate the tree.
+	 */
 	private void addToTree(){
 		for(int i=0; i<scaffoldFragCounts.length(); i++){
 			long count=scaffoldFragCounts.get(i);
@@ -1553,6 +1582,12 @@ public class Seal{
 			return list;
 		}
 
+		/**
+		 * Drains reference batches from this loader's queue until {@link Seal#POISON},
+		 * loads kmers from each first read and mate into this thread's kmer table,
+		 * optionally rebalances that table, and sets success after normal completion
+		 * for the spawner that joins this thread and merges its counters.
+		 */
 		@Override
 		public void run(){
 			ArrayList<Read> reads=fetch();
@@ -1829,6 +1864,14 @@ public class Seal{
 			}
 		}
 
+		/**
+		 * Drains original read-list batches from the shared input stream,
+		 * classifies reads into optional matched, unmatched, and pattern-output
+		 * buffers, emits each derived buffer under the original list ID, returns
+		 * each drained batch and any final list wrapper to the input stream, and
+		 * leaves local counters for the spawner to merge before closing borrowed
+		 * streams after a normal join.
+		 */
 		@Override
 		public void run(){
 			ListNum<Read> ln=cris.nextList();
@@ -1866,16 +1909,18 @@ public class Seal{
 					basesInT+=r1.pairLength();
 
 					boolean remove=false;
+					long basesChastityFiltered=0;
+					int readsChastityFiltered=0;
 
 					if(chastityFilter){
 						if(r1!=null && r1.failsChastity()){
-							basesQFilteredT+=r1.length();
-							readsQFilteredT++;
+							basesChastityFiltered+=r1.length();
+							readsChastityFiltered++;
 							r1.setDiscarded(true);
 						}
 						if(r2!=null && r2.failsChastity()){
-							basesQFilteredT+=r2.length();
-							readsQFilteredT++;
+							basesChastityFiltered+=r2.length();
+							readsChastityFiltered++;
 							r2.setDiscarded(true);
 						}
 					}
@@ -1941,7 +1986,9 @@ public class Seal{
 						//Discard reads if too short
 						if((removePairsIfEitherBad && (r1.discarded() || (r2!=null && r2.discarded()))) ||
 								(r1.discarded() && (r2==null || r2.discarded()))){
-							basesQFilteredT+=r1.pairLength();
+							//TODO JGI-399: This adds the pair after per-mate trim counts; the
+							// captured one-trimmed-mate case reports 3 from 2.  Intended
+							// read-count policy awaits Brian.
 							readsQTrimmedT+=r1.pairCount();
 							remove=true;
 						}
@@ -1982,8 +2029,6 @@ public class Seal{
 						//Discard reads if too short
 						if((removePairsIfEitherBad && (r1.discarded() || (r2!=null && r2.discarded()))) ||
 								(r1.discarded() && (r2==null || r2.discarded()))){
-							basesQFilteredT+=r1.pairLength();
-							readsQFilteredT+=r1.pairCount();
 							remove=true;
 						}
 					}
@@ -2000,6 +2045,13 @@ public class Seal{
 						}
 						sites=assigned=0;
 					}else{
+
+						// Retained chastity failures are counted here so removed pairs are
+						// only counted by the common removal path.
+						if(readsChastityFiltered>0){
+							basesQFilteredT+=basesChastityFiltered;
+							readsQFilteredT+=readsChastityFiltered;
+						}
 
 						if(ecc && r1!=null && r2!=null){BBMerge.findOverlapStrict(r1, r2, true);}
 
@@ -2131,9 +2183,19 @@ public class Seal{
 		/*--------------------------------------------------------------*/
 
 		/**
-		 * @param r
-		 * @param idList
-		 * @param countList
+		 * Append raw scaffold-hit annotations to a read's identifier. With
+		 * {@code topHitOnly}, only the first maximum-count hit is emitted, and a
+		 * caller-supplied {@code assignedSites} of zero suppresses all raw hits so
+		 * {@code addUnknown} can append {@code unknown}. Without {@code topHitOnly},
+		 * every raw hit is emitted. {@code addCount} appends each emitted hit's
+		 * count.
+		 * @param r Read to rename; null is ignored when a paired caller passes an
+		 * absent mate.
+		 * @param idList Packed scaffold IDs before final ambiguity filtering.
+		 * @param countList Hit counts parallel to {@code idList}.
+		 * @param max Highest hit count in {@code countList}.
+		 * @param assignedSites number of sites assigned after ambiguity filtering;
+		 * for independent paired reads, the caller passes the pair-wide total.
 		 */
 		private void rename(Read r, IntList idList, IntList countList, final int max, int assignedSites){
 			if(r==null || (idList.size<1 && !addUnknown)){return;}
@@ -2157,6 +2219,19 @@ public class Seal{
 			r.id=sb.toString();
 		}
 
+		/**
+		 * Record a multi-entry ambiguous target set when on-the-fly gene sets are
+		 * enabled. The whole scaffold list is sorted in place before the
+		 * {@code [start, stop)} range is joined into a comma-name key; new shared
+		 * entries are inserted under the map lock with reference-length
+		 * initialization, then read, base, and ambiguous-read counts are added
+		 * under that entry's lock.
+		 * @param finalList1 scaffold IDs to sort and select from.
+		 * @param start first selected index.
+		 * @param stop first excluded selected index.
+		 * @param readSum number of reads to add to the shared set entry.
+		 * @param lenSum number of bases to add to the shared set entry.
+		 */
 		private void addGeneSet(IntList finalList1, int start, int stop, int readSum, int lenSum){
 			if(MAKE_GENE_SETS && stop>start+1){
 				finalList1.sort();
@@ -2190,9 +2265,20 @@ public class Seal{
 		}
 
 		/**
-		 * @param r1 Read 1
-		 * @param r2 Read 2
-		 * @return Number of sites assigned
+		 * Assign a pair as one fragment using the filtered joint scaffold list.
+		 * Ambiguous hits are retained together, tossed, reduced to the first
+		 * sorted site, or deterministically reduced to {@code numericID % sites}.
+		 * The optional pattern collector stores the original {@code Read}
+		 * reference for each selected site. Per-scaffold totals update either
+		 * thread-local arrays that will be merged after the owning worker is joined
+		 * or shared atomics immediately; matched/unmatched totals stay thread-local
+		 * here. When barcode tracking is enabled, source-map and code-map counts
+		 * are recorded for the pair; when parse-custom grading is enabled, only
+		 * the first selected site is compared.
+		 * @param r1 Read 1.
+		 * @param r2 Read 2.
+		 * @param als optional pattern-output collector.
+		 * @return number of selected sites.
 		 */
 		private int assignTogether(Read r1, Read r2, ArrayListSet als){
 			final int sites=finalList1.size;
@@ -2256,11 +2342,30 @@ public class Seal{
 		}
 
 		/**
-		 * @param r1 Read 1
-		 * @param r2 Read 2
-		 * @param max1 Highest match count for read 1
-		 * @param max2 Highest match count for read 2
-		 * @return Number of sites assigned
+		 * Assign mates separately from their filtered scaffold lists once each
+		 * mate's best hit satisfies its kmer-hit threshold. Each qualifying mate
+		 * applies the configured ambiguity mode independently, including
+		 * deterministic {@code numericID % sites} random selection. For selected
+		 * sites, mate 1 increments the fragment count when {@code max1 >= max2}
+		 * and mate 2 when {@code max2 > max1}. The comparison uses raw best-hit
+		 * counts. The optional pattern collector stores the original {@code Read}
+		 * reference for each selected site; paired independent assignment requires
+		 * {@code als == null}.
+		 * Per-scaffold totals update either thread-local arrays that will be
+		 * merged after the owning worker is joined or shared atomics immediately;
+		 * matched/unmatched totals stay thread-local here. Absent read 2 is
+		 * ignored. When barcode tracking is enabled, code-map counts are
+		 * recorded before the threshold gates and source-map counts are recorded
+		 * for threshold-qualified mates, ambiguity-tossed mates and
+		 * below-threshold mates with UNKNOWN source. When parse-custom grading
+		 * is enabled, only threshold-qualified mates are graded.
+		 * @param r1 Read 1.
+		 * @param r2 Read 2.
+		 * @param max1 highest match count for read 1.
+		 * @param max2 highest match count for read 2.
+		 * @param als optional pattern-output collector; paired independent
+		 * assignment requires null.
+		 * @return total number of threshold-qualified selected sites.
 		 */
 		private int assignIndependently(Read r1, Read r2, int max1, int max2, ArrayListSet als){
 			assert(als==null || r2==null) : "Pattern output does not work with keepPairsTogether=false and paired reads\n"+als;
@@ -2268,7 +2373,9 @@ public class Seal{
 			final String barcode=(trackBarcodes ? r1.barcode(true) : null);
 			if(trackBarcodes){barcodeDataT.incrementCodeMap(barcode, r1.pairCount());}
 
-			if(max1>=Tools.max(minKmerHits, (int)(minKmerFraction*numKmers(r1, null, k)))){
+			// JGI-401: Below-threshold mates count as unmatched with UNKNOWN source.
+			final int minhits1=Tools.max(minKmerHits, (int)(minKmerFraction*numKmers(r1, null, k)));
+			if(max1>=minhits1){
 				final int sites=finalList1.size;
 				final int lenSum=r1.length();
 				final int start, stop;
@@ -2322,65 +2429,77 @@ public class Seal{
 					basesUnmatchedT+=r1.length();
 					if(trackBarcodes){barcodeDataT.incrementSourceMap(barcode, sites>1 ? "AMBIG" : "UNKNOWN", 1);}
 				}
+			}else{
+				readsUnmatchedT++;
+				basesUnmatchedT+=r1.length();
+				if(trackBarcodes){barcodeDataT.incrementSourceMap(barcode, "UNKNOWN", 1);}
 			}
 
-			if(max2>=Tools.max(minKmerHits, (int)(minKmerFraction*numKmers(r2, null, k)))){
-				final int sites=finalList2.size;
-				final int lenSum=r2.length();
-				final int start, stop;
+			if(r2!=null){
+				final int minhits2=Tools.max(minKmerHits, (int)(minKmerFraction*numKmers(r2, null, k)));
+				if(max2>=minhits2){
+					final int sites=finalList2.size;
+					final int lenSum=r2.length();
+					final int start, stop;
 
-				if(sites<2 || ambigMode==AMBIG_ALL){
-					start=0;
-					stop=sites;
-				}else if(ambigMode==AMBIG_TOSS){start=stop=0;
-				}else if(ambigMode==AMBIG_FIRST){
-					finalList2.sort();
-					start=0;
-					stop=1;
-				}else if(ambigMode==AMBIG_RANDOM){
-					start=(int)(r2.numericID%sites);
-					stop=start+1;
-				}else{throw new RuntimeException("Unknown mode "+ambigMode);}
+					if(sites<2 || ambigMode==AMBIG_ALL){
+						start=0;
+						stop=sites;
+					}else if(ambigMode==AMBIG_TOSS){start=stop=0;
+					}else if(ambigMode==AMBIG_FIRST){
+						finalList2.sort();
+						start=0;
+						stop=1;
+					}else if(ambigMode==AMBIG_RANDOM){
+						start=(int)(r2.numericID%sites);
+						stop=start+1;
+					}else{throw new RuntimeException("Unknown mode "+ambigMode);}
 
-				//TODO: Probable bug - mate2's start/stop index finalList2, not the mate1 list passed here.
-				if(MAKE_GENE_SETS && stop>start+1){addGeneSet(finalList1, start, stop, 1, lenSum);}
+					//TODO: Probable bug - mate2's start/stop index finalList2, not the mate1 list passed here.
+					if(MAKE_GENE_SETS && stop>start+1){addGeneSet(finalList1, start, stop, 1, lenSum);}
 
-				for(int j=start; j<stop; j++){
-					int id=finalList2.get(j);
+					for(int j=start; j<stop; j++){
+						int id=finalList2.get(j);
 
-					if(als!=null){
-						als.add(r2, scaffoldNames.get(id));
-						throw new RuntimeException("Pattern output does not currently work with keepPairsTogether=false");
+						if(als!=null){
+							als.add(r2, scaffoldNames.get(id));
+							throw new RuntimeException("Pattern output does not currently work with keepPairsTogether=false");
+						}
+
+						if(parsecustom && j==start){
+							String scafName=scaffoldNames.get(id);
+							String rname=r2.parseCustomRname();
+							if(scafName.equals(rname)){correctT++;
+							}else{incorrectT++;}
+						}
+
+						if(trackBarcodes){barcodeDataT.incrementSourceMap(barcode, scaffoldNames.get(id), 1);}
+						if(scaffoldReadCountsT!=null){
+							scaffoldReadCountsT[id]++;
+							scaffoldBaseCountsT[id]+=lenSum;
+							if(max2>max1){scaffoldFragCountsT[id]++;}
+							if(sites>1){scaffoldAmbigReadCountsT[id]++;}
+						}else{
+							scaffoldReadCounts.addAndGet(id, 1);
+							scaffoldBaseCounts.addAndGet(id, lenSum);
+							if(max2>max1){scaffoldFragCounts.addAndGet(id, 1);}
+							if(sites>1){scaffoldAmbigReadCounts.incrementAndGet(id);}
+						}
 					}
 
-					if(parsecustom && j==start){
-						String scafName=scaffoldNames.get(id);
-						String rname=r2.parseCustomRname();
-						if(scafName.equals(rname)){correctT++;
-						}else{incorrectT++;}
-					}
-
-					if(trackBarcodes){barcodeDataT.incrementSourceMap(barcode, scaffoldNames.get(id), 1);}
-					if(scaffoldReadCountsT!=null){
-						scaffoldReadCountsT[id]++;
-						scaffoldBaseCountsT[id]+=lenSum;
-						if(max2>max1){scaffoldFragCountsT[id]++;}
-						if(sites>1){scaffoldAmbigReadCountsT[id]++;}
+					if(start<stop){
+						readsMatchedT++;
+						basesMatchedT+=r2.length();
+						assigned+=(stop-start);
 					}else{
-						scaffoldReadCounts.addAndGet(id, 1);
-						scaffoldBaseCounts.addAndGet(id, lenSum);
-						if(max2>max1){scaffoldFragCounts.addAndGet(id, 1);}
-						if(sites>1){scaffoldAmbigReadCounts.incrementAndGet(id);}
+						readsUnmatchedT++;
+						basesUnmatchedT+=r2.length();
+						if(trackBarcodes){barcodeDataT.incrementSourceMap(barcode, sites>1 ? "AMBIG" : "UNKNOWN", 1);}
 					}
-				}
-				if(start<stop){
-					readsMatchedT++;
-					basesMatchedT+=r2.length();
-					assigned+=(stop-start);
 				}else{
 					readsUnmatchedT++;
 					basesUnmatchedT+=r2.length();
-					if(trackBarcodes){barcodeDataT.incrementSourceMap(barcode, sites>1 ? "AMBIG" : "UNKNOWN", 1);}
+					if(trackBarcodes){barcodeDataT.incrementSourceMap(barcode, "UNKNOWN", 1);}
 				}
 			}
 
@@ -2388,11 +2507,14 @@ public class Seal{
 		}
 
 		/**
-		 * Pack a list of nonunique values into a list of unique values and a list of their counts.
-		 * @param loose Nonunique values
-		 * @param packed Unique values
-		 * @param counts Counts of values
-		 * @return
+		 * Resets {@code packed} and {@code counts}, sorts {@code loose} in place,
+		 * then writes unique IDs to {@code packed} and parallel hit counts to
+		 * {@code counts}.
+		 * Empty input leaves both outputs empty and returns {@code 0}.
+		 * @param loose nonunique hit IDs
+		 * @param packed output destination for unique hit IDs
+		 * @param counts output destination for per-ID counts
+		 * @return maximum count written to {@code counts}, or {@code 0}
 		 */
 		private int condenseLoose(IntList loose, IntList packed, IntList counts){
 			packed.size=0;
@@ -2426,11 +2548,15 @@ public class Seal{
 		}
 
 		/**
-		 * Pack a list of counts from an array to an IntList.
-		 * @param loose Counter array
-		 * @param packed Unique values
-		 * @param counts Counts of values
-		 * @return
+		 * Resets {@code counts}, then visits the supplied {@code packed} ID
+		 * sequence without changing its order. For each ID {@code p}, appends
+		 * {@code loose[p]} to {@code counts} and zeroes {@code loose[p]} so the
+		 * sparse hit array can be reused. Empty {@code packed} input leaves
+		 * {@code counts} empty and returns {@code 0}.
+		 * @param loose sparse hit-count array indexed by scaffold ID
+		 * @param packed input sequence of IDs touched in {@code loose}
+		 * @param counts output destination for counts parallel to {@code packed}
+		 * @return maximum count written to {@code counts}, or {@code 0}
 		 */
 		private int condenseLoose(int[] loose, IntList packed, IntList counts){
 			counts.size=0;
@@ -2447,6 +2573,12 @@ public class Seal{
 			return max;
 		}
 
+		/**
+		 * Clears {@code out} and appends candidate scaffold IDs from the parallel
+		 * {@code packed}/{@code counts} lists, preserving their current order.
+		 * Dispatches to contained-reference filtering when {@code processContainedRef}
+		 * is enabled, or clearzone thresholding otherwise.
+		 */
 		private void filterTopScaffolds(Read r1, Read r2, IntList packed, IntList counts, IntList out, int max, int cz){
 			out.size=0;
 			if(packed.size<1){return;}
@@ -2454,6 +2586,15 @@ public class Seal{
 			}else{filterTopScaffolds_withClearzone(packed, counts, out, max, cz);}
 		}
 
+		/**
+		 * Appends candidates accepted by contained-reference checks to the
+		 * caller-cleared output list.  With stored reference bases, {@code r1} is
+		 * required and {@code r2} is optional; a candidate is retained when either
+		 * read contains the stored sequence forward, or reverse-complemented when
+		 * {@code rcomp} is enabled, within {@code hammingDistance}.  Without
+		 * stored bases, retain candidates whose count is at least
+		 * {@code scaffoldKmers} for that ID.
+		 */
 		private void filterTopScaffolds_withContainedRef(Read r1, Read r2, IntList packed, IntList counts, IntList out){
 			for(int i=0; i<packed.size; i++){
 				final int p=packed.get(i);
@@ -2467,6 +2608,10 @@ public class Seal{
 			}
 		}
 
+		/**
+		 * Appends candidates with counts at least {@code max(1, max - cz)} to the
+		 * caller-cleared output list, preserving the current {@code packed} order.
+		 */
 		private void filterTopScaffolds_withClearzone(IntList packed, IntList counts, IntList out, int max, int cz){
 			final int thresh=Tools.max(1, max-cz);
 			for(int i=0; i<packed.size; i++){
@@ -2477,16 +2622,19 @@ public class Seal{
 		}
 
 		/**
-		 * Transforms a kmer into all canonical values for a given Hamming distance.
-		 * Returns the related id stored in the tables.
-		 * @param kmer Forward kmer
-		 * @param rkmer Reverse kmer
-		 * @param lengthMask Bitmask with single '1' set to left of kmer
-		 * @param qPos Position of kmer in query
+		 * Looks up scaffold IDs for {@code kmer}, dispatching to the reusable
+		 * Hamming-distance scratch path when {@code qHDist} is positive. Exact
+		 * lookups may return {@code null}, {@link #singleton} containing a single
+		 * positive ID or {@code -1}, or a borrowed table array whose IDs end at a
+		 * negative sentinel or the array length.
+		 * @param kmer forward kmer
+		 * @param rkmer reverse-complement kmer
+		 * @param lengthMask bitmask with a single {@code 1} set left of the kmer
+		 * @param qPos zero-based ending-base index in the query
 		 * @param len kmer length
-		 * @param qHDist Hamming distance
-		 * @param sets Kmer hash tables
-		 * @return Value stored in table, or -1
+		 * @param qHDist allowed query Hamming distance
+		 * @param sets kmer hash tables
+		 * @return an ID array owned by a table or scratch buffer, or {@code null}
 		 */
 		private final int[] getValues(final long kmer, final long rkmer, final long lengthMask, final int qPos, final int len, final int qHDist, final AbstractKmerTable[] sets){
 			if(qHDist>0){return getValuesQHD(kmer, rkmer, lengthMask, qPos, len, qHDist, sets, qhList);}
@@ -2509,6 +2657,16 @@ public class Seal{
 			return ids;
 		}
 
+		/**
+		 * Requires positive {@code qHDist}, clears {@code list}, and appends IDs
+		 * found through recursive substitutions. Large collected-ID lists are
+		 * sorted and shrunk to unique values; nonempty results receive a trailing
+		 * {@code -1} before their borrowed storage is returned, while empty
+		 * results return {@code null}. Later reuse of {@code list} invalidates the
+		 * returned contents.
+		 * @param list reusable query-Hamming scratch list
+		 * @return {@code list}'s borrowed backing array, or {@code null}
+		 */
 		private final int[] getValuesQHD(final long kmer, final long rkmer, final long lengthMask, final int qPos, final int len, final int qHDist, final AbstractKmerTable[] sets, IntList list){
 			assert(qHDist>0);
 			list.clear();
@@ -2524,6 +2682,13 @@ public class Seal{
 			return null;
 		}
 
+		/**
+		 * Appends exact hits for the current kmer and every recursive substitution
+		 * branch to {@code list}. The caller owns clearing and final
+		 * deduplication; this helper suppresses duplicates only while the logical
+		 * list is small and can revisit the same stored ID through multiple
+		 * substitution paths.
+		 */
 		private final void getValuesQHD_inner(final long kmer, final long rkmer, final long lengthMask, final int qPos, final int len, final int qHDist, final AbstractKmerTable[] sets, IntList list){
 			final int sizeLimit=10;
 			int[] ids=getValuesInner(kmer, rkmer, lengthMask, qPos, sets);
@@ -2550,13 +2715,17 @@ public class Seal{
 		}
 
 		/**
-		 * Transforms a kmer into a canonical value stored in the table and search.
-		 * @param kmer Forward kmer
-		 * @param rkmer Reverse kmer
-		 * @param lengthMask Bitmask with single '1' set to left of kmer
-		 * @param qPos Position of kmer in query
-		 * @param sets Kmer hash tables
-		 * @return Value stored in table
+		 * Applies query-position filtering, optional reverse-complement selection
+		 * of {@code max(kmer,rkmer)}, middle/length key masks and the speed gate,
+		 * then queries the selected table. Filtered queries return {@code null}.
+		 * Missing keys may return {@code null} or {@code [-1]} scratch storage
+		 * according to the table implementation.
+		 * @param kmer forward kmer
+		 * @param rkmer reverse-complement kmer
+		 * @param lengthMask bitmask with a single {@code 1} set left of the kmer
+		 * @param qPos zero-based ending-base index in the query
+		 * @param sets kmer hash tables
+		 * @return an ID array owned by a table or scratch buffer, or {@code null}
 		 */
 		private final int[] getValuesInner(final long kmer, final long rkmer, final long lengthMask, final int qPos, final AbstractKmerTable[] sets){
 			assert(lengthMask==0 || (kmer<lengthMask && rkmer<lengthMask)) : lengthMask+", "+kmer+", "+rkmer;
@@ -2576,10 +2745,20 @@ public class Seal{
 		}
 
 		/**
-		 * Returns number of matching kmers.
-		 * @param r Read to process
-		 * @param sets Kmer tables
-		 * @return number of total kmer matches
+		 * Scans the intersection of the last {@code restrictRight} bases and the
+		 * first {@code restrictLeft} bases; a nonpositive setting leaves that
+		 * bound unrestricted. Appends every returned scaffold ID to the existing
+		 * {@code hits} list. The return value counts query positions with at least
+		 * one hit, not appended IDs; FIRST stops at the first hit and UNIQUE stops
+		 * at the first single-ID lookup. With {@code forbidNs} enabled, uppercase
+		 * {@code N} resets the valid-base run and reverse kmer; the forward
+		 * rolling kmer is still updated.
+		 * @param r read to process
+		 * @param sets kmer tables
+		 * @param hits destination that receives every returned scaffold ID
+		 * @return {@code 0} for absent read/bases or no stored kmers; otherwise
+		 * {@code -1} for a read shorter than {@code k}, or the matched
+		 * query-position count
 		 */
 		private final int findBestMatch(final Read r, final AbstractKmerTable sets[], IntList hits){
 			if(r==null || r.bases==null || storedKmers<1){return 0;}
@@ -2626,10 +2805,22 @@ public class Seal{
 		}
 
 		/**
-		 * Returns number of matching kmers.
-		 * @param r Read to process
-		 * @param sets Kmer tables
-		 * @return number of total kmer matches
+		 * Scans the intersection of the last {@code restrictRight} bases and the
+		 * first {@code restrictLeft} bases; a nonpositive setting leaves that
+		 * bound unrestricted. Increments the existing {@code hits[id]} counters
+		 * for each returned scaffold ID, and appends IDs to {@code idList} on the
+		 * zero-to-one transition. The return value counts query positions with at
+		 * least one hit; FIRST stops at the first hit and UNIQUE stops at the first
+		 * single-ID lookup. With {@code forbidNs} enabled, uppercase {@code N}
+		 * resets the valid-base run and reverse kmer; the forward rolling kmer is
+		 * still updated.
+		 * @param r read to process
+		 * @param sets kmer tables
+		 * @param hits scaffold hit counters
+		 * @param idList destination for scaffold IDs newly touched by this scan
+		 * @return {@code 0} for absent read/bases or no stored kmers; otherwise
+		 * {@code -1} for a read shorter than {@code k}, or the matched
+		 * query-position count
 		 */
 		private final int findBestMatch(final Read r, final AbstractKmerTable sets[], int[] hits, IntList idList){
 			if(r==null || r.bases==null || storedKmers<1){return 0;}
@@ -2686,19 +2877,36 @@ public class Seal{
 		private final MultiCros mcros;
 
 		private final ReadStats readstats;
+		/** Per-worker append buffer of nonunique hit IDs; active when {@link Seal#USE_COUNTVECTOR} is true, otherwise null. */
 		private final IntList countVector;
+		/** Per-worker sparse hit-count array; active when {@link Seal#USE_COUNTVECTOR} is false, otherwise null; consumed entries are cleared by {@link #condenseLoose(int[], IntList, IntList)}. */
 		private final int[] countArray;
+		/** Thread-local barcode counters for code and source assignment maps. */
 		private final BarcodeMappingStats barcodeDataT;
 
+		/** Packed scaffold IDs: joint-pair hits in {@code idList1}, or mate-specific hits. */
 		private final IntList idList1=new IntList(), idList2=new IntList();
+		/** Hit counts intended to stay parallel to {@link #idList1} and {@link #idList2}. */
 		private final IntList countList1=new IntList(), countList2=new IntList();
+		/** Scaffold IDs retained after scaffold filtering, before ambiguity-mode selection. */
 		private final IntList finalList1=new IntList(), finalList2=new IntList();
+		/** Reusable query-Hamming scratch list; returned arrays borrow its storage. */
 		private final IntList qhList=new IntList();
 
+		/**
+		 * Optional thread-local per-scaffold read counts. When these arrays are
+		 * allocated, all four scaffold arrays are merged into shared counters
+		 * after the owning worker is joined; otherwise assignment updates shared
+		 * atomic counters directly.
+		 */
 		long[] scaffoldReadCountsT;
+		/** Optional thread-local per-scaffold base counts. */
 		long[] scaffoldBaseCountsT;
+		/** Optional thread-local per-scaffold fragment counts. */
 		long[] scaffoldFragCountsT;
+		/** Optional thread-local per-scaffold ambiguous-read counts. */
 		long[] scaffoldAmbigReadCountsT;
+		/** Reusable exact-lookup buffer for a single ID or a missing-key marker. */
 		final int[] singleton=new int[1];
 
 		private long readsInT=0;
@@ -3017,6 +3225,7 @@ public class Seal{
 	/** Gather taxonomic information */
 	private final boolean USE_TAXTREE;
 
+	/** Optional shared gene-set counts keyed by sorted comma-joined scaffold names. */
 	private ConcurrentHashMap<String, StringCount> setMap;
 
 	/*--------------------------------------------------------------*/
@@ -3056,7 +3265,7 @@ public class Seal{
 	public static boolean BBSPLIT_STYLE=false;
 	/** Rename duplicate scaffold names instead of crashing. */
 	public static boolean RENAME_DUPLICATES=true;
-	/** Create sets of amiguously-mapping gene targets on the fly */
+	/** Create sets of ambiguously-mapping gene targets on the fly */
 	public static boolean MAKE_GENE_SETS=false;
 
 	/** {@code x&clearMasks[i]} will clear base i. */
@@ -3070,6 +3279,7 @@ public class Seal{
 	/** x|kMasks[i] will set the bit to the left of the leftmost base */
 	private static final long[] lengthMasks;
 
+	/** Collected-ID count above which query-Hamming lookups deduplicate. */
 	private static final int qhdistSizeLimit=10;
 
 	public static HashMap<String,String> RQC_MAP=null;

@@ -20,57 +20,61 @@ import shared.TrimRead;
 import stream.FASTQ;
 
 /**
- * Wrapper for BBDukF, BBMap, and BBNorm to perform quality-control and artifact removal.
+ * Wrapper for BBDuk, BBMap, and BBNorm to perform quality-control and artifact removal.
  * @author Brian Bushnell
  * @date Jan 20, 2013
  *
  */
-public class BBQC {
+public class BBQC{
 
-	
 	/*--------------------------------------------------------------*/
 	/*----------------    Initialization Methods    ----------------*/
 	/*--------------------------------------------------------------*/
-	
+
 	/**
 	 * Program entrance from command line.
 	 * @param args Command line arguments
 	 */
 	public static void main(String[] args){
-		
+
 		ReadWrite.USE_PIGZ=true;
 		ReadWrite.USE_UNPIGZ=true;
-		
+
 		//Create a filter instance
 		BBQC filter=new BBQC(args);
-		
+
 		///...and execute it.
 		filter.process();
 	}
-	
+
 	/**
-	 * Constructor.
-	 * @param args Command line arguments
+	 * Parses wrapper settings and derives output and statistics paths without running a phase.
+	 * PreParser performs shared setup before each argument is split at its first equals sign.
+	 * Common static and compression options are applied during parsing. Recognized wrapper
+	 * options configure fields; verbose and unrecognized arguments retain their original text
+	 * in the downstream argument list, followed by the effective overwrite option.
+	 * @param args Wrapper and downstream options; PreParser may normalize entries in this array
 	 */
 	BBQC(String[] args){
-		
+
 		{//Preparse block for help, config files, and outstream
 			PreParser pp=new PreParser(args, getClass(), false);
 			args=pp.args;
 			//outstream=pp.outstream;
 		}
-		
+
 		//Symbols to insert in output filename to denote operations performed; may be overriden from command line
 		String symbols_=null;//"filtered"
 		int passes_=-1;
-		
+
 		//Parse argument list
 		for(int i=0; i<args.length; i++){
 			String arg=args[i];
-			String[] split=arg.split("="); //Expect key=value pairs
-			String a=split[0].toLowerCase(); //All keys are converted to lower case
+			String[] split=Parse.splitOnFirst(arg, '=');//Expect key=value pairs
+			//Preserve later '=' characters in filename values (JGI-379).
+			String a=split[0].toLowerCase();//All keys are converted to lower case
 			String b=split.length>1 ? split[1] : null;
-			
+
 			if(Parser.parseZip(arg, a, b)){
 				if(a.equals("pigz")){
 					pigz=b;
@@ -241,11 +245,15 @@ public class BBQC {
 			}else if(a.equals("copyundefined") || a.equals("cu")){
 				copyUndefined=Parse.parseBoolean(b);
 			}else if(a.equals("qtrim")){
-				if(b==null){qtrim="rl";}
-				else if(b.equalsIgnoreCase("left") || b.equalsIgnoreCase("l")){qtrim="l";}
-				else if(b.equalsIgnoreCase("right") || b.equalsIgnoreCase("r")){qtrim="r";}
-				else if(b.equalsIgnoreCase("both") || b.equalsIgnoreCase("rl") || b.equalsIgnoreCase("lr")){qtrim="lr";}
-				else if(Tools.isDigit(b.charAt(0))){
+				if(b==null){
+					qtrim="rl";
+				}else if(b.equalsIgnoreCase("left") || b.equalsIgnoreCase("l")){
+					qtrim="l";
+				}else if(b.equalsIgnoreCase("right") || b.equalsIgnoreCase("r")){
+					qtrim="r";
+				}else if(b.equalsIgnoreCase("both") || b.equalsIgnoreCase("rl") || b.equalsIgnoreCase("lr")){
+					qtrim="lr";
+				}else if(Tools.isDigit(b.charAt(0))){
 					trimq=Byte.parseByte(b);
 					qtrim=(trimq>=0 ? "lr" : "f");
 				}else{qtrim=""+Parse.parseBoolean(b);}
@@ -270,25 +278,24 @@ public class BBQC {
 				primaryArgList.add(arg);
 			}
 		}
-		
-		if(passes_>0){passes=passes_;}
-		else if(!normalize){passes=1;}
-		
+
+		if(passes_>0){passes=passes_;}else if(!normalize){passes=1;}
+
 		if(hdist2_trim<0){hdist2_trim=hdist_trim;}
-		
+
 		//Set final field 'symbols'
 		symbols=(symbols_==null ? abbreviation() : symbols_);
-		
+
 		//Pass overwrite flag to BBDuk
 		primaryArgList.add("ow="+overwrite);
-		
+
 		if(outDir!=null){
 			outDir=outDir.trim().replace('\\', '/');
 			if(outDir.length()>0 && !outDir.endsWith("/")){outDir=outDir+"/";}
 		}else{outDir="";}
-		
+
 		{//Prepend output directory to output files
-			if(logName!=null){logName=outDir+logName+".tmp";} //Add '.tmp' to log file
+			if(logName!=null){logName=outDir+logName+".tmp";}//Add '.tmp' to log file
 			if(fileListName!=null){fileListName=outDir+fileListName;}
 		}
 
@@ -306,7 +313,7 @@ public class BBQC {
 				scaffoldStatsName=outDir+scaffoldStatsName;
 			}
 		}
-		
+
 		//Create output filename from input filename if no output filename is specified
 		if(out1==null && in1!=null){
 			File f=new File(in1);
@@ -319,21 +326,24 @@ public class BBQC {
 				out1=raw+"."+symbols+".fastq"+(compress ? ".gz" : "");
 			}
 		}
-		
+
 		tempSalt=KmerNormalize.getSalt(out1, 0);
 	}
 
-	
 	/*--------------------------------------------------------------*/
 	/*----------------      Processing Methods      ----------------*/
 	/*--------------------------------------------------------------*/
-	
-	
+
 	/**
-	 * Primary method to fully execute the program.
+	 * Runs the configured quality-control pipeline and writes its bookkeeping files.
+	 * Invokes adapter trimming and artifact filtering, followed by optional human removal
+	 * and normalization or error correction. Requests deletion of intermediate files after
+	 * the phase that consumes them, writes configured combined statistics, and attempts
+	 * to remove the log filename's temporary suffix. It changes shared compression and
+	 * interleaving settings; not every path is guaranteed to restore their previous values.
 	 */
 	public void process(){
-		
+
 		//Create output directory
 		if(outDir!=null && outDir.length()>0){
 			File f=new File(outDir);
@@ -341,19 +351,19 @@ public class BBQC {
 				f.mkdirs();
 			}
 		}
-		
+
 		//Create log file
 		if(logName!=null){
 			boolean b=Tools.canWrite(logName, overwrite);
 			assert(b) : "Can't write to "+logName;
 			log("start", false);
 		}
-		
+
 		//Create file list file
 		if(fileListName!=null){
 			boolean b=Tools.canWrite(fileListName, overwrite);
 			assert(b) : "Can't write to "+fileListName;
-			
+
 			StringBuilder sb=new StringBuilder();
 			if(out1!=null){sb.append("filtered_fastq="+out1).append('\n');}
 			if(qfout1!=null){sb.append("filtered_qual="+qfout1).append('\n');}
@@ -361,7 +371,7 @@ public class BBQC {
 			if(qfout2!=null){sb.append("filtered_qual_2="+qfout2).append('\n');}
 			if(ihistName!=null){sb.append("ihist="+ihistName).append('\n');}
 			if(scaffoldStatsName!=null){sb.append("scafstats="+scaffoldStatsName).append('\n');}
-			
+
 			if(sb.length()>0){
 				ReadWrite.writeString(sb, fileListName, false);
 			}
@@ -370,25 +380,24 @@ public class BBQC {
 		final String trimPrefix="TEMP_TRIM_"+tempSalt+"_";
 		final String humanPrefix="TEMP_HUMAN_"+tempSalt+"_";
 		final String filterPrefix="TEMP_FILTER_"+tempSalt+"_";
-		
+
 		int oldZL=ReadWrite.ZIPLEVEL;
 		ReadWrite.ZIPLEVEL=2;
 		ReadWrite.ALLOW_ZIPLEVEL_CHANGE=false;
 
 		final String in1s=stripDirs(in1), in2s=stripDirs(in2), qfin1s=stripDirs(qfin1), qfin2s=stripDirs(qfin2);
 		final String out1s=stripDirs(out1), out2s=stripDirs(out2), qfout1s=stripDirs(qfout1), qfout2s=stripDirs(qfout2);
-		
+
 		ktrim(in1, in2, out1s, out2s, qfin1, qfin2, qfout1s, qfout2s, trimPrefix);
-		
+
 		if(in2!=null && out2==null){
 			FASTQ.FORCE_INTERLEAVED=true;
 			FASTQ.TEST_INTERLEAVED=false;
 		}
-		
-		
+
 		if(removehuman){
 			filter(out1s, out2s, out1s, out2s, qfout1s, qfout2s, qfout1s, qfout2s, trimPrefix, filterPrefix, true, true, false);
-			delete(trimPrefix,  out1s, out2s, qfout1s, qfout2s);
+			delete(trimPrefix, out1s, out2s, qfout1s, qfout2s);
 			if(normalize || ecc){
 				dehumanize(out1s, out2s, out1s, out2s, qfout1s, qfout2s, filterPrefix, humanPrefix, true, true, false);
 				delete(filterPrefix, out1s, out2s, qfout1s, qfout2s);
@@ -415,7 +424,7 @@ public class BBQC {
 				delete(trimPrefix, out1s, out2s, qfout1s, qfout2s);
 			}
 		}
-		
+
 		//Write combined stats file (number of reads/bases present/removed in each stage)
 		if(rqcStatsName!=null){
 			final TextStreamWriter tsw=new TextStreamWriter(rqcStatsName, overwrite, false, false);
@@ -423,46 +432,49 @@ public class BBQC {
 			tsw.println(BBDuk.rqcString());
 			tsw.poisonAndWait();
 		}
-		
+
 		//Finish writing log file
 		if(logName!=null){
 			log("complete", true);
-			if(logName.endsWith(".tmp")){ //Remove .tmp extension
+			if(logName.endsWith(".tmp")){//Remove .tmp extension
 				String old=logName;
 				logName=logName.substring(0, logName.length()-4);
-				try {
+				try{
 					new File(old).renameTo(new File(logName));
-				} catch (Exception e) {
+				}catch(Exception e){
 					// TODO Auto-generated catch block
 					e.printStackTrace();
 				}
 			}
 		}
-		
+
 	}
-	
-	
+
 	/**
-	 * Runs BBDuk to perform:
-	 * Kmer trimming, short read removal.
-	 * 
-	 * @param in1 Primary input reads file (required)
-	 * @param in2 Secondary input reads file
-	 * @param out1 Primary output reads file (required)
-	 * @param out2 Secondary output reads file
-	 * @param qfin1 Primary input qual file
-	 * @param qfin2 Secondary input qual file
-	 * @param qfout1 Primary output qual file
-	 * @param qfout2 Secondary output qual file
-	 * @param outPrefix Append this prefix to output filenames
+	 * Runs BBDuk with the configured adapter-trimming and short-read settings.
+	 * Right trimming also passes BBDuk's tbo and tpe options.
+	 * Appends primaryArgList before explicit read and quality file arguments. Inputs are
+	 * forwarded unchanged; outputs receive tmpDir when set, otherwise outDir, followed
+	 * by outPrefix and their name. Appends fragAdapters to trimrefs and omits null
+	 * references from the ref option. An Exception from BBDuk.process is logged as a
+	 * failure and followed by System.exit(1); BBDuk construction precedes that handler.
+	 * @param in1 Primary read input name, forwarded when non-null
+	 * @param in2 Optional second read input name
+	 * @param out1 Primary read output name, forwarded when non-null
+	 * @param out2 Optional second read output name
+	 * @param qfin1 Optional primary quality-input name
+	 * @param qfin2 Optional second quality-input name
+	 * @param qfout1 Optional primary quality-output name
+	 * @param qfout2 Optional second quality-output name
+	 * @param outPrefix Prefix inserted before each output name, after the selected directory
 	 */
 	private void ktrim(String in1, String in2, String out1, String out2, String qfin1, String qfin2, String qfout1, String qfout2, String outPrefix){
-		
+
 		log("ktrim start", true);
 		System.err.println("\nAdapter Trimming Phase Start");
-		
+
 		ArrayList<String> argList=new ArrayList<String>();
-		
+
 		{//Fill list with BBDuk arguments
 			argList.add("ktrim="+(ktrim==null ? "f" : ktrim));
 			if(minLen>0){argList.add("minlen="+minLen);}
@@ -483,7 +495,7 @@ public class BBQC {
 			if(pigz!=null){argList.add("pigz="+pigz);}
 			if(unpigz!=null){argList.add("unpigz="+unpigz);}
 			if(zl!=null){argList.add("zl="+zl);}
-			
+
 			//Pass along uncaptured arguments
 			for(String s : primaryArgList){argList.add(s);}
 
@@ -497,14 +509,14 @@ public class BBQC {
 			if(qfout1!=null){argList.add("qfout1="+(tmpDir==null ? outDir : tmpDir)+outPrefix+qfout1);}
 			if(qfout2!=null){argList.add("qfout2="+(tmpDir==null ? outDir : tmpDir)+outPrefix+qfout2);}
 
-//			if(rqcStatsName!=null){al.add("rqc="+rqcStatsName_kt);} //Old style for 2 log files
+//			if(rqcStatsName!=null){al.add("rqc="+rqcStatsName_kt);}//Old style for 2 log files
 			if(rqcStatsName!=null){argList.add("rqc=hashmap");}
 			if(kmerStatsName!=null){argList.add("outduk="+kmerStatsName_kt);}
 			if(scaffoldStatsName!=null){argList.add("stats="+scaffoldStatsName_kt);}
-			
+
 			if(copyUndefined){argList.add("cu");}
 		}
-		
+
 		{//Add BBDuk references
 			trimrefs.add(fragAdapters);
 
@@ -520,47 +532,54 @@ public class BBQC {
 				argList.add(refstring.toString());
 			}
 		}
-		
+
 		String[] dukargs=argList.toArray(new String[0]);
-		
+
 		{//run BBDuk
 			BBDuk duk=new BBDuk(dukargs);
-			try {
+			try{
 				duk.process();
-			} catch (Exception e) {
+			}catch(Exception e){
 				e.printStackTrace();
 				log("failed", true);
 				System.exit(1);
 			}
 		}
-		
+
 		//Optionally append files to file list here
-		
+
 		log("ktrim finish", true);
 	}
-	
+
 	/**
-	 * Runs BBDuk to perform:
-	 * Quality filtering, quality trimming, n removal, short read removal, artifact removal (via kmer filtering), phiX removal.
-	 * 
-	 * @param in1 Primary input reads file (required)
-	 * @param in2 Secondary input reads file
-	 * @param out1 Primary output reads file (required)
-	 * @param out2 Secondary output reads file
-	 * @param qfin1 Primary input qual file
-	 * @param qfin2 Secondary input qual file
-	 * @param qfout1 Primary output qual file
-	 * @param qfout2 Secondary output qual file
-	 * @param inPrefix Append this prefix to input filenames
+	 * Runs BBDuk with the configured quality, length, N-count and k-mer filtering settings.
+	 * Passes quality-trimming options only when qtrim is non-null and trimAfterFiltering is true.
+	 * Augments filterrefs with the main artifact reference, the selected RNA or DNA artifact
+	 * reference, and enabled PhiX, lambda and pJET references; null entries are omitted from ref.
+	 * Appends primaryArgList before the phase's read and quality file arguments.
+	 * An Exception from BBDuk.process is logged as a failure and followed by System.exit(1).
+	 * @param in1 Primary read input name, forwarded when non-null
+	 * @param in2 Optional second read input name
+	 * @param out1 Primary read output name, forwarded when non-null
+	 * @param out2 Optional second read output name
+	 * @param qfin1 Optional primary quality-input name
+	 * @param qfin2 Optional second quality-input name
+	 * @param qfout1 Optional primary quality-output name
+	 * @param qfout2 Optional second quality-output name
+	 * @param inPrefix Prefix inserted before each read or quality input name
+	 * @param outPrefix Prefix inserted before each read or quality output name
+	 * @param prependIndir Whether inputs use tmpDir when set, otherwise outDir, before their prefix
+	 * @param prependOutdir Whether outputs receive the directory selected by lastPhase and tmpDir
+	 * @param lastPhase When prependOutdir is true, selects outDir for the last phase; earlier phases use tmpDir when set, otherwise outDir
 	 */
 	private void filter(String in1, String in2, String out1, String out2, String qfin1, String qfin2, String qfout1, String qfout2,
 			String inPrefix, String outPrefix, boolean prependIndir, boolean prependOutdir, boolean lastPhase){
-		
+
 		log("filter start", true);
 		System.err.println("\nArtifact Filter/Quality Trim Phase Start");
-		
+
 		ArrayList<String> argList=new ArrayList<String>();
-		
+
 		{//Fill list with BBDuk arguments
 			if(minAvgQuality>-1){argList.add("maq="+minAvgQuality+","+minAvgQualityBases);}
 			if(maxNs>=0){argList.add("maxns="+maxNs);}
@@ -568,7 +587,7 @@ public class BBQC {
 			if(minLenFraction>0){argList.add("minlenfraction="+minLenFraction);}
 			argList.add("k="+filter_k);
 			argList.add("hdist="+hdist_filter);
-			
+
 			if(qtrim!=null && trimAfterFiltering){
 				argList.add("trimq="+trimq);
 				argList.add("qtrim="+qtrim);
@@ -576,7 +595,7 @@ public class BBQC {
 			if(pigz!=null){argList.add("pigz="+pigz);}
 			if(unpigz!=null){argList.add("unpigz="+unpigz);}
 			if(zl!=null){argList.add("zl="+zl);}
-			
+
 			//Pass along uncaptured arguments
 			for(String s : primaryArgList){argList.add(s);}
 
@@ -589,13 +608,13 @@ public class BBQC {
 			if(qfin2!=null){argList.add("qfin2="+(prependIndir ? (tmpDir==null ? outDir : tmpDir) : "")+inPrefix+qfin2);}
 			if(qfout1!=null){argList.add("qfout1="+(prependOutdir ? (tmpDir==null || lastPhase ? outDir : tmpDir) : "")+outPrefix+qfout1);}
 			if(qfout2!=null){argList.add("qfout2="+(prependOutdir ? (tmpDir==null || lastPhase ? outDir : tmpDir) : "")+outPrefix+qfout2);}
-			
-//			if(rqcStatsName!=null){al.add("rqc="+rqcStatsName);} //Old style for 2 log files
+
+//			if(rqcStatsName!=null){al.add("rqc="+rqcStatsName);}//Old style for 2 log files
 			if(rqcStatsName!=null){argList.add("rqc=hashmap");}
 			if(kmerStatsName!=null){argList.add("outduk="+kmerStatsName);}
 			if(scaffoldStatsName!=null){argList.add("stats="+scaffoldStatsName);}
 		}
-		
+
 		{//Add BBDuk references
 			filterrefs.add(mainArtifactFile);
 			filterrefs.add(rnaFlag ? artifactFileRna : artifactFileDna);
@@ -603,9 +622,8 @@ public class BBQC {
 			if(phixFlag){filterrefs.add(phixRef);}
 			if(lambdaFlag){filterrefs.add(lambdaRef);}
 			if(pjetFlag){filterrefs.add(pjetRef);}
-			
+
 			if(copyUndefined){argList.add("cu");}
-			
 
 			StringBuilder refstring=new StringBuilder();
 			for(String ref : filterrefs){
@@ -619,49 +637,52 @@ public class BBQC {
 				argList.add(refstring.toString());
 			}
 		}
-		
+
 		String[] dukargs=argList.toArray(new String[0]);
-		
+
 		{//Run BBDuk
 			BBDuk duk=new BBDuk(dukargs);
-			try {
+			try{
 				duk.process();
-			} catch (Exception e) {
+			}catch(Exception e){
 				e.printStackTrace();
 				log("failed", true);
 				System.exit(1);
 			}
 		}
-		
+
 		//Optionally append files to file list here
-		
+
 		log("filter finish", true);
 	}
-	
+
 	/**
-	 * Runs BBMap to perform:
-	 * Removal of reads that map to human with high identity (~88%).
-	 * 
-	 * @param in1 Primary input reads file (required)
-	 * @param in2 Secondary input reads file
-	 * @param out1 Primary output reads file (required)
-	 * @param out2 Secondary output reads file
-	 * @param qfin1 Primary input qual file
-	 * @param qfin2 Secondary input qual file
-	 * @param qfout1 Primary output qual file
-	 * @param qfout2 Secondary output qual file
-	 * @param inPrefix Append this prefix to input filenames
+	 * Runs BBMap with the configured reference and mapping options, using unmatched-read outputs.
+	 * Appends forwarded downstream options before the phase's file arguments. Explicit quality
+	 * file arguments are inputs only; this method has no quality-output parameters.
+	 * An Exception from BBMap is logged as a failure and terminates the process with status 1.
+	 * @param in1 Primary read input name, forwarded when non-null
+	 * @param in2 Optional second read input name
+	 * @param out1 Primary destination name, forwarded as outu1 when non-null
+	 * @param out2 Optional second destination name, forwarded as outu2
+	 * @param qfin1 Optional primary quality-input name
+	 * @param qfin2 Optional second quality-input name
+	 * @param inPrefix Prefix inserted before each read or quality input name
+	 * @param outPrefix Prefix inserted before each unmatched-read destination name
+	 * @param prependIndir Whether inputs use tmpDir when set, otherwise outDir, before their prefix
+	 * @param prependOutdir Whether destinations receive the directory selected by lastPhase and tmpDir
+	 * @param lastPhase When prependOutdir is true, selects outDir for the last phase; earlier phases use tmpDir when set, otherwise outDir
 	 */
 	private void dehumanize(String in1, String in2, String out1, String out2, String qfin1, String qfin2,
 			String inPrefix, String outPrefix, boolean prependIndir, boolean prependOutdir, boolean lastPhase){
-		
+
 		log("dehumanize start", true);
 		System.err.println("\nHuman Removal Phase Start");
-		
+
 		ArrayList<String> argList=new ArrayList<String>();
-		
+
 		{
-			
+
 			if(kfilter>map_k){argList.add("kfilter="+kfilter);}
 			if(local){argList.add("local");}
 			argList.add("minratio="+minratio);
@@ -679,7 +700,7 @@ public class BBQC {
 			argList.add("usemodulo");
 			argList.add("printunmappedcount");
 			argList.add("ow="+overwrite);
-			
+
 			if(mapRef==null){
 				argList.add("path="+indexPath);
 			}else{
@@ -689,7 +710,7 @@ public class BBQC {
 			if(pigz!=null){argList.add("pigz="+pigz);}
 			if(unpigz!=null){argList.add("unpigz="+unpigz);}
 			if(zl!=null){argList.add("zl="+zl);}
-			
+
 			//Pass along uncaptured arguments
 			for(String s : primaryArgList){argList.add(s);}
 
@@ -700,48 +721,56 @@ public class BBQC {
 			if(out2!=null){argList.add("outu2="+(prependOutdir ? (tmpDir==null || lastPhase ? outDir : tmpDir) : "")+outPrefix+out2);}
 			if(qfin1!=null){argList.add("qfin1="+(prependIndir ? (tmpDir==null ? outDir : tmpDir) : "")+inPrefix+qfin1);}
 			if(qfin2!=null){argList.add("qfin2="+(prependIndir ? (tmpDir==null ? outDir : tmpDir) : "")+inPrefix+qfin2);}
-			
+
 		}
-		
+
 		String[] args=argList.toArray(new String[0]);
-		
+
 		{//Run BBMap
-			try {
+			try{
 				BBMap.main(args);
-			} catch (Exception e) {
+			}catch(Exception e){
 				e.printStackTrace();
 				log("failed", true);
 				System.exit(1);
 			}
 		}
-		
+
 		//Optionally append files to file list here
-		
+
 		log("dehumanize finish", true);
 	}
-	
+
 	/**
-	 * Runs BBNorm to perform:
-	 * Error correction, error marking, quality trimming, normalization
-	 * 
-	 * @param in1 Primary input reads file (required)
-	 * @param in2 Secondary input reads file
-	 * @param out1 Primary output reads file (required)
-	 * @param out2 Secondary output reads file
-	 * @param qfin1 Primary input qual file
-	 * @param qfin2 Secondary input qual file
-	 * @param qfout1 Primary output qual file
-	 * @param qfout2 Secondary output qual file
-	 * @param inPrefix Append this prefix to input filenames
+	 * Runs BBNorm with the configured correction and depth settings.
+	 * Passes quality-trimming options only when qtrim is non-null and trimAfterFiltering is false.
+	 * Passes keepall when normalization is disabled. With normalization enabled and a positive
+	 * target, fills negative mindepth and maxdepth fields from that target.
+	 * Builds arguments from wrapper fields without appending primaryArgList; quality-output
+	 * parameters are accepted but currently unused.
+	 * An Exception from KmerNormalize.main is logged as a failure and followed by System.exit(1).
+	 * @param in1 Primary read input name, forwarded when non-null
+	 * @param in2 Optional second read input name
+	 * @param out1 Primary read output name, forwarded when non-null
+	 * @param out2 Optional second read output name
+	 * @param qfin1 Optional primary quality-input name
+	 * @param qfin2 Optional second quality-input name
+	 * @param qfout1 Accepted but currently unused; no corresponding option is forwarded
+	 * @param qfout2 Accepted but currently unused; no corresponding option is forwarded
+	 * @param inPrefix Prefix inserted before each read or quality input name
+	 * @param outPrefix Prefix inserted before each read output name
+	 * @param prependIndir Whether inputs use tmpDir when set, otherwise outDir, before their prefix
+	 * @param prependOutdir Whether outputs receive the directory selected by lastPhase and tmpDir
+	 * @param lastPhase When prependOutdir is true, selects outDir for the last phase; earlier phases use tmpDir when set, otherwise outDir
 	 */
 	private void normalize(String in1, String in2, String out1, String out2, String qfin1, String qfin2, String qfout1, String qfout2,
 			String inPrefix, String outPrefix, boolean prependIndir, boolean prependOutdir, boolean lastPhase){
-		
+
 		log("normalization start", true);
 		System.err.println("\nNormalization/Error Correction Phase Start");
-		
+
 		ArrayList<String> argList=new ArrayList<String>();
-		
+
 		{//Fill list with BBDuk arguments
 			if(qtrim!=null && !trimAfterFiltering){
 				argList.add("trimq="+trimq);
@@ -777,7 +806,7 @@ public class BBQC {
 			if(pigz!=null){argList.add("pigz="+pigz);}
 			if(unpigz!=null){argList.add("unpigz="+unpigz);}
 			if(zl!=null){argList.add("zl="+zl);}
-			
+
 			//Set read I/O files
 			if(in1!=null){argList.add("in1="+(prependIndir ? (tmpDir==null ? outDir : tmpDir) : "")+inPrefix+in1);}
 			if(in2!=null){argList.add("in2="+(prependIndir ? (tmpDir==null ? outDir : tmpDir) : "")+inPrefix+in2);}
@@ -788,50 +817,51 @@ public class BBQC {
 			if(qfin1!=null){argList.add("qfin1="+(prependIndir ? (tmpDir==null ? outDir : tmpDir) : "")+inPrefix+qfin1);}
 			if(qfin2!=null){argList.add("qfin2="+(prependIndir ? (tmpDir==null ? outDir : tmpDir) : "")+inPrefix+qfin2);}
 //			if(qfout1!=null){argList.add("qfout1="+outDir+qfout1);}
-//			if(qfout2!=null){argList.add("qfout2="+outDir+qfout2);}\
-			
-			
+//			if(qfout2!=null){argList.add("qfout2="+outDir+qfout2);}
+
 			if(kmerHistName!=null){argList.add("hist="+kmerHistName);}
 		}
-		
+
 		String[] normargs=argList.toArray(new String[0]);
-		
+
 		{//Run BBNorm
-			try {
+			try{
 				KmerNormalize.main(normargs);
-			} catch (Exception e) {
+			}catch(Exception e){
 				e.printStackTrace();
 				log("failed", true);
 				System.exit(1);
 			}
 		}
-		
+
 		//Optionally append files to file list here
-		
+
 		log("normalization finish", true);
 	}
-	
+
 	/*--------------------------------------------------------------*/
 	/*----------------        Helper Methods        ----------------*/
 	/*--------------------------------------------------------------*/
-	
-	
+
 	/**
-	 * Log a message in the log file
-	 * @param message Message to log
-	 * @param append True to append, false to overwrite
+	 * Requests a timestamped log line when logName is non-null; otherwise does nothing.
+	 * Appends a comma and space, the current timestamp and a newline to the supplied message.
+	 * @param message Message text to include before the timestamp
+	 * @param append Whether to append to the log instead of replacing its contents
 	 */
 	private void log(String message, boolean append){
 		if(logName!=null){
 			ReadWrite.writeString(message+", "+timeString()+"\n", logName, append);
 		}
 	}
-	
-	
+
 	/**
-	 * Delete all non-null filenames.
-	 * @param prefix Append this prefix to filenames before attempting to delete them
-	 * @param names Filenames to delete
+	 * Attempts to delete existing intermediate paths for the non-null supplied names.
+	 * Each path consists of tmpDir when set, otherwise outDir, followed by prefix and
+	 * the supplied name. Requests start and finish log messages even for a null array.
+	 * The boolean result of File.delete is not checked.
+	 * @param prefix Prefix inserted after the selected directory and before each name
+	 * @param names Names to resolve and attempt to delete; a null array or entry is skipped
 	 */
 	private void delete(String prefix, String...names){
 		log("delete temp files start", true);
@@ -849,12 +879,14 @@ public class BBQC {
 		}
 		log("delete temp files finish", true);
 	}
-	
-	
+
 	/**
-	 * Delete all non-null filenames.
-	 * @param prefix Append this prefix to filenames before attempting to delete them
-	 * @param names Filenames to delete
+	 * Retained helper that currently attempts deletion using the same rules as delete.
+	 * Despite its name, it does not move files. There are no calls to it within this class.
+	 * Uses tmpDir when set, otherwise outDir, followed by prefix and each non-null name;
+	 * only existing paths reach File.delete, and its boolean result is not checked.
+	 * @param prefix Prefix inserted after the selected directory and before each name
+	 * @param names Names to resolve and attempt to delete; a null array or entry is skipped
 	 */
 	private void move(String prefix, String...names){
 		log("delete temp files start", true);
@@ -872,47 +904,55 @@ public class BBQC {
 		}
 		log("delete temp files finish", true);
 	}
-	
+
 	/**
-	 * @return String of symbols indicating which processes were applied to the input reads
+	 * Builds filename symbols from current wrapper settings without executing phases.
+	 * In order, includes a for a configured artifact reference, n for nonnegative maxNs,
+	 * q for positive minAvgQuality, r or d for RNA or DNA selection, and p when phixFlag
+	 * is enabled. These symbols describe configuration, not completed processing.
+	 * @return Configuration-derived filename symbols, always including r or d
 	 */
 	private String abbreviation(){
 		StringBuilder sb=new StringBuilder();
-		
+
 		if(mainArtifactFile!=null || (rnaFlag ? artifactFileRna!=null : artifactFileDna!=null)){sb.append("a");}
-		
+
 		if(maxNs>=0){sb.append("n");}
 //		if(qtrim!=null && !qtrim.equalsIgnoreCase("f") && !qtrim.equalsIgnoreCase("false")){sb.append("q");}
 		if(minAvgQuality>0){sb.append("q");}
-		
-		if(rnaFlag){sb.append("r");}
-		else{sb.append("d");}
-		
+
+		if(rnaFlag){sb.append("r");}else{sb.append("d");}
+
 		if(phixFlag){sb.append("p");}
-		
+
 		return sb.toString();
 	}
-	
+
 	/*--------------------------------------------------------------*/
 	/*----------------        Static Methods        ----------------*/
 	/*--------------------------------------------------------------*/
-	
+
 	/**
+	 * Formats the current time as yyyy-MM-dd HH:mm:ss in the JVM's default timezone.
 	 * TODO:  Some machines are set to UTC rather than PST
-	 * @return Timestamp in RQC's format
+	 * @return Current timestamp in the default timezone
 	 */
 	public static String timeString(){
-		SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss");
+		SimpleDateFormat sdf=new SimpleDateFormat("yyyy-MM-dd HH:mm:ss");
 //		sdf.setTimeZone(TimeZone.getTimeZone("PST"));
 		sdf.setTimeZone(TimeZone.getDefault());
 		return sdf.format(new Date());
 	}
-	
-	/** Returns filename with directory path stripped */
+
+	/**
+	 * Returns the final path component after normalizing either slash style.
+	 * @param path Path to reduce, or null
+	 * @return Filename suffix, empty after a trailing separator, or null for null input
+	 */
 	private static String stripDirs(String path){
 		return ReadWrite.stripPath(path);
 	}
-	
+
 	/*--------------------------------------------------------------*/
 	/*----------------      BBNorm Parameters       ----------------*/
 	/*--------------------------------------------------------------*/
@@ -931,7 +971,7 @@ public class BBQC {
 	private boolean meo=false;
 	/** Trim after marking flag */
 	private boolean tam=false;
-	/** Whether to quality trim after filtering phase */
+	/** When qtrim is non-null, forwards qtrim and trimq in filter if true, otherwise in normalize. */
 	private boolean trimAfterFiltering=true;
 	/** Mark untrusted errors flag */
 	private boolean mue=false;
@@ -951,14 +991,14 @@ public class BBQC {
 	private int hashes=4;
 	/** Number of bits per cell in normalization table */
 	private int bits=16;
-	
+
 	/*--------------------------------------------------------------*/
 	/*----------------            Fields            ----------------*/
 	/*--------------------------------------------------------------*/
-	
-	/** Symbols to insert in output filename to denote operations performed */
+
+	/** Symbols inserted into an autogenerated output filename; supplied explicitly or derived from configuration. */
 	private final String symbols;
-	
+
 	/** True for rna artifacts, false for dna artifacts */
 	private boolean rnaFlag=false;
 	/** True if phix should be filtered out */
@@ -967,12 +1007,12 @@ public class BBQC {
 	private boolean lambdaFlag=true;
 	/** True if pjet should be filtered out */
 	private boolean pjetFlag=true;
-	
+
 	/** Unused */
 	private boolean tboFlag=false;
 	/** Unused */
 	private boolean tpeFlag=false;
-	
+
 	/** Toss reads shorter than this */
 	private int minLen=40;
 	/** Toss reads shorter than this fraction of initial length, after trimming */
@@ -983,7 +1023,7 @@ public class BBQC {
 	private float minAvgQuality=8;
 	/** If positive, calculate the average quality from the first X bases. */
 	private int minAvgQualityBases=0;
-	
+
 	/** Trim reads to be equal to 0 modulo this value.  Mainly for 151, 251, and 301bp runs. */
 	private int forceTrimModulo=5;
 	/** Quality-trimming mode */
@@ -1008,14 +1048,14 @@ public class BBQC {
 	private int hdist_trim=1;
 	/** Use this Hamming distance when kmer trimming with short kmers */
 	private int hdist2_trim=-1;
-	
+
 	/** Captures the command line "pigz" flag */
 	private String pigz;
 	/** Captures the command line "unpigz" flag */
 	private String unpigz;
 	/** Captures the command line "zl" flag */
 	private String zl;
-	
+
 	/** Minimum alignment ratio for human read removal */
 	private float minratio=0.84f;
 	/** Maximum indel length for mapping */
@@ -1028,37 +1068,37 @@ public class BBQC {
 	private boolean fast=true;
 	/** Use local alignment mode */
 	private boolean local=true;
-	/** Copy undefined parameters to other tools */
+	/** Add BBDuk's cu option when true to expand eligible ambiguous reference sequences. */
 	private boolean copyUndefined=false;
-	
+
 	/** Print verbose output */
 	private boolean verbose=false;
 	/** Overwrite existing output files */
 	private boolean overwrite=true;
 //	private boolean append=false;
-	/** Compress output files */
+	/** Whether to append .gz when generating out1; does not rewrite an explicitly supplied output name. */
 	private boolean compress=true;
-	
-	/** Arguments to pass to BBDuk */
+
+	/** Raw arguments forwarded to the BBDuk phases and BBMap, but not to BBNorm. */
 	private ArrayList<String> primaryArgList=new ArrayList<String>();
-	/** References to pass to BBDuk for artifact removal */
+	/** Adapter-trimming references; ktrim appends fragAdapters before constructing the ref option. */
 	private ArrayList<String> trimrefs=new ArrayList<String>();
 	/** References to pass to BBDuk for artifact removal */
 	private ArrayList<String> filterrefs=new ArrayList<String>();
-	
+
 	/*--------------------------------------------------------------*/
 	/*----------------        Read Data Files       ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** Directory in which to write all files */
+	/** Directory prefix for bookkeeping and final outputs; fallback for intermediate paths when tmpDir is null. */
 	private String outDir="";
-	
+
 	/** Directory in which to write all temp files */
 	private String tmpDir=Shared.tmpdir();
-	
+
 	/** Unique salt for temporary file names */
 	private final String tempSalt;
-	
+
 	/** Primary input reads file (required) */
 	private String in1=null;
 	/** Secondary input reads file */
@@ -1075,16 +1115,16 @@ public class BBQC {
 	private String qfout1=null;
 	/** Secondary output qual file */
 	private String qfout2=null;
-	
+
 	/*--------------------------------------------------------------*/
 	/*----------------           Log Files          ----------------*/
 	/*--------------------------------------------------------------*/
-	
+
 	/** Log file name for recording pipeline status */
 	private String logName="status.log";
 	/** File containing list of output files */
 	private String fileListName="file-list.txt";
-	
+
 	/** RQC statistics file name */
 	private String rqcStatsName="filterStats.txt";
 	/** K-mer statistics file name */
@@ -1093,47 +1133,47 @@ public class BBQC {
 	private String scaffoldStatsName="scaffoldStats.txt";
 	/** K-mer histogram file name */
 	private String kmerHistName="khist.txt";
-	
-	/** Insert size histogram file name */
+
+	/** Retained insert-size histogram name; this wrapper leaves it null and only uses it in file-list metadata. */
 	private String ihistName=null;
-	
-	/** ktrim phase rqc stats file */
+
+	/** Legacy trimming-phase RQC pathname, derived when rqcStatsName is non-null but not read by current phase code. */
 	private String rqcStatsName_kt;
 	/** ktrim phase stats file */
 	private String kmerStatsName_kt;
 	/** ktrim phase scaffold stats file */
 	private String scaffoldStatsName_kt;
-	
+
 	/*--------------------------------------------------------------*/
 	/*----------------        Reference Files       ----------------*/
 	/*--------------------------------------------------------------*/
-	
-	/** Path to main artifact reference database file */
-	private String mainArtifactFile = "/global/dna/shared/rqc/ref_databases/qaqc/databases/illumina.artifacts/Illumina.artifacts.2013.12.no_DNA_RNA_spikeins.fa";
-	/** Path to RNA artifact reference database file */
-	private String artifactFileRna = "/global/dna/shared/rqc/ref_databases/qaqc/databases/illumina.artifacts/RNA_spikeins.artifacts.2012.10.NoPolyA.fa";
-	/** Path to DNA artifact reference database file */
-	private String artifactFileDna = "/global/dna/shared/rqc/ref_databases/qaqc/databases/illumina.artifacts/DNA_spikeins.artifacts.2012.10.fa";
-	/** Path to PhiX reference sequence file */
-	private String phixRef = "/global/dna/shared/rqc/ref_databases/qaqc/databases/phix174_ill.ref.fa";
-	/** Path to lambda phage reference sequence file */
-	private String lambdaRef = "/global/dna/shared/rqc/ref_databases/qaqc/databases/lambda.fa.gz";
-	/** Path to pJET vector reference sequence file */
-	private String pjetRef = "/global/dna/shared/rqc/ref_databases/qaqc/databases/pJET1.2.fasta";
 
-	/** Path to latest comprehensive artifact database file */
-	private String allArtifactsLatest = "/global/projectb/sandbox/rqc/qcdb/illumina.artifacts/Illumina.artifacts.fa";
+	/** Path to main artifact reference database file */
+	private String mainArtifactFile="/global/dna/shared/rqc/ref_databases/qaqc/databases/illumina.artifacts/Illumina.artifacts.2013.12.no_DNA_RNA_spikeins.fa";
+	/** Path to RNA artifact reference database file */
+	private String artifactFileRna="/global/dna/shared/rqc/ref_databases/qaqc/databases/illumina.artifacts/RNA_spikeins.artifacts.2012.10.NoPolyA.fa";
+	/** Path to DNA artifact reference database file */
+	private String artifactFileDna="/global/dna/shared/rqc/ref_databases/qaqc/databases/illumina.artifacts/DNA_spikeins.artifacts.2012.10.fa";
+	/** Path to PhiX reference sequence file */
+	private String phixRef="/global/dna/shared/rqc/ref_databases/qaqc/databases/phix174_ill.ref.fa";
+	/** Path to lambda phage reference sequence file */
+	private String lambdaRef="/global/dna/shared/rqc/ref_databases/qaqc/databases/lambda.fa.gz";
+	/** Path to pJET vector reference sequence file */
+	private String pjetRef="/global/dna/shared/rqc/ref_databases/qaqc/databases/pJET1.2.fasta";
+
+	/** Retained artifact-database pathname; currently unused within this class. */
+	private String allArtifactsLatest="/global/projectb/sandbox/rqc/qcdb/illumina.artifacts/Illumina.artifacts.fa";
 	/** Path to fragment adapter sequences file */
-	private String fragAdapters = "/global/cfs/cdirs/bbtools/data/adapters.fa";
-	/** Path to TruSeq RNA adapter sequences file */
-	private String rnaAdapter = "/global/cfs/cdirs/bbtools/data/truseq_rna.fa.gz";
+	private String fragAdapters="/global/cfs/cdirs/bbtools/data/adapters.fa";
+	/** Retained TruSeq RNA adapter pathname; currently unused within this class. */
+	private String rnaAdapter="/global/cfs/cdirs/bbtools/data/truseq_rna.fa.gz";
 	/** Path to human reference genome index */
-	private String indexPath = "/global/cfs/cdirs/bbtools/hg19/";
+	private String indexPath="/global/cfs/cdirs/bbtools/hg19/";
 	/** Direct reference file for mapping instead of using index */
-	private String mapRef = null;
-	
+	private String mapRef=null;
+
 	/*--------------------------------------------------------------*/
 	/*----------------         Static Fields        ----------------*/
 	/*--------------------------------------------------------------*/
-	
+
 }

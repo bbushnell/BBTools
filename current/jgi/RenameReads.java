@@ -40,7 +40,7 @@ import tracker.ReadStats;
  * @author Brian Bushnell
  * @date Aug 23, 2013
  */
-public class RenameReads {
+public class RenameReads{
 	
 	public static void main(String[] args){
 		Timer t=new Timer();
@@ -177,7 +177,7 @@ public class RenameReads {
 		}
 		
 		if(addUnderscore && prefix!=null && !prefix.endsWith("_") && !prefixOnly){prefix+="_";}
-		if(!addPairnum){pairnums=new String[] {"",""};}
+		if(!addPairnum){pairnums=new String[]{"", ""};}
 		
 		{//Process parser fields
 			Parser.processQuality();
@@ -295,14 +295,14 @@ public class RenameReads {
 					Quantizer.quantize(quals2);
 				}
 				
-				if(trimRight>0 || trimLeft>0 || trimBeforeSymbol>0) {
+				if(trimRight>0 || trimLeft>0 || trimBeforeSymbol>0){
 					if(trimRight>0 || trimLeft>0){
 						r1.id=trim(r1.id, trimLeft, trimRight);
-						if(r2!=null) {r2.id=trim(r2.id, trimLeft, trimRight);}
+						if(r2!=null){r2.id=trim(r2.id, trimLeft, trimRight);}
 					}
 					if(trimBeforeSymbol>0){
 						r1.id=trimBeforeSymbol(r1.id, trimBeforeSymbol, symbol);
-						if(r2!=null) {r2.id=trimBeforeSymbol(r2.id, trimBeforeSymbol, symbol);}
+						if(r2!=null){r2.id=trimBeforeSymbol(r2.id, trimBeforeSymbol, symbol);}
 					}
 				}else if(fixSRA){
 					fixSRA(r1);
@@ -312,7 +312,7 @@ public class RenameReads {
 					ihp.parse(r1);
 					ihp.appendCoordinates(bb).space().append(1).colon();
 					r1.id=bb.toString();
-					if(r2!=null) {
+					if(r2!=null){
 						bb.set(bb.length-2, (byte)'2');
 						r2.id=bb.toString();
 					}
@@ -347,9 +347,9 @@ public class RenameReads {
 						r2.id=prefix+r2.id;
 					}
 					x++;
-				}else if(suffix!=null) {
+				}else if(suffix!=null){
 					r1.id+="\t"+suffix;
-					if(r2!=null) {r2.id+="\t"+suffix;}
+					if(r2!=null){r2.id+="\t"+suffix;}
 				}else{
 					r1.id=prefix+x;
 					if(r2!=null){
@@ -413,9 +413,9 @@ public class RenameReads {
 	 * @param symbol delimiter whose last occurrence marks the preserved suffix
 	 * @return ID with the shortened prefix, or the original ID when {@code symbol} is absent
 	 */
-	private static String trimBeforeSymbol(String s, int right, char symbol) {
+	private static String trimBeforeSymbol(String s, int right, char symbol){
 		int pos=s.lastIndexOf(symbol);
-		if(pos<0) {return s;}
+		if(pos<0){return s;}
 		int len=Tools.max(0, pos-right);
 		String ret=s.substring(0, len)+s.substring(pos);
 		return ret;

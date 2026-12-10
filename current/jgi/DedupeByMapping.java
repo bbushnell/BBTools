@@ -18,14 +18,18 @@ import structures.ListNum;
 import template.BBTool_ST;
 
 /**
- * Removes duplicate reads from mapped sequencing data based on alignment coordinates.
- * Uses SAM/BAM format input to identify duplicates by comparing read pair mapping positions.
- * Retains the highest-quality read from each set of duplicates based on expected error rates.
+ * Groups eligible non-secondary SAM/BAM alignments by read ID and mapping
+ * coordinates in the default unsorted path. Fully unmapped groups bypass
+ * duplicate-key ranking and are retained only when keepUnmapped is true;
+ * keepSingletons also exempts mixed-mapping pairs from ranking. For each ranked
+ * Quad key, a representative is replaced only when the new computed
+ * expected-errors-per-base fraction is strictly lower. Same-ID mate linking
+ * retains the unresolved supplementary-alignment behavior noted in JGI-221.
  * @author Brian Bushnell
  * @date Jan 30, 2015
  */
 public class DedupeByMapping extends BBTool_ST{
-	
+
 	public static void main(String[] args){
 		Timer t=new Timer();
 		DedupeByMapping bbt=new DedupeByMapping(args);
@@ -46,8 +50,9 @@ public class DedupeByMapping extends BBTool_ST{
 		if(sorted){queue=new PriorityQueue<Quad>(initialSize);}
 	}
 
-	/** Sets default parameter values for deduplication.
-	 * Keeps unmapped reads, singletons, uses unsorted processing, and maintains pair order. */
+	/** Sets default parameter values for unsorted coordinate deduplication.
+	 * Keeps unmapped groups and mixed-mapping pairs, leaves sorted mode disabled,
+	 * and preserves pair order in duplicate keys. */
 	@Override
 	protected void setDefaults(){
 		keepUnmapped=true;
@@ -55,10 +60,12 @@ public class DedupeByMapping extends BBTool_ST{
 		sorted=false;
 		usePairOrder=true;
 	}
-	
+
 	/**
 	 * Parses deduplication-specific command-line arguments.
-	 * Handles parameters for keeping unmapped reads, singletons, pair order, and sorting mode.
+	 * Handles retention of fully unmapped groups and mixed-mapping pairs,
+	 * duplicate-key pair order and the sorted flag that selects the unfinished
+	 * sorted-mode draft.
 	 * @param arg Original argument string
 	 * @param a Parameter key (lowercase)
 	 * @param b Parameter value
@@ -81,12 +88,12 @@ public class DedupeByMapping extends BBTool_ST{
 		}
 		return false;
 	}
-	
-	/** Indicates that this tool uses shared SAM/BAM headers across threads.
-	 * @return true to enable shared header usage */
+
+	/** Requests the output writer's shared SAM header handling for SAM/BAM output.
+	 * @return true to request shared header handling */
 	@Override
 	protected final boolean useSharedHeader(){return true;}
-	
+
 	/**
 	 * Routes one SAM/BAM alignment to the selected grouping implementation.
 	 * Unsorted grouping is the default; sorted processing is incomplete and guarded
@@ -101,7 +108,7 @@ public class DedupeByMapping extends BBTool_ST{
 		assert(r2==null);
 		return (sorted ? processReadPair_sorted(r1) : processReadPair_unsorted(r1));
 	}
-	
+
 	/**
 	 * Records one non-secondary SAM alignment for later unsorted duplicate grouping.
 	 * Mapped records receive an integer contig, start, stop, and strand; unmapped
@@ -128,7 +135,7 @@ public class DedupeByMapping extends BBTool_ST{
 			r1.chrom=-1;
 			r1.start=-1;
 		}
-		
+
 		Read old=nameToRead.get(r1.id);
 		if(old==null){
 			nameToRead.put(r1.id, r1);
@@ -144,7 +151,7 @@ public class DedupeByMapping extends BBTool_ST{
 		}
 		return true;
 	}
-	
+
 	/** Records one alignment for the unfinished sorted-mode path guarded by a TODO assertion. */
 	boolean processReadPair_sorted(Read r1){
 		assert(false) : "TODO";
@@ -165,7 +172,7 @@ public class DedupeByMapping extends BBTool_ST{
 			r1.chrom=-1;
 			r1.start=-1;
 		}
-		
+
 		Read old=nameToRead.get(r1.id);
 		if(old==null){
 			nameToRead.put(r1.id, r1);
@@ -180,7 +187,7 @@ public class DedupeByMapping extends BBTool_ST{
 		}
 		return true;
 	}
-	
+
 	/**
 	 * Main processing method that routes to sorted or unsorted deduplication algorithms.
 	 * @param cris Input stream for reading SAM/BAM data
@@ -191,7 +198,7 @@ public class DedupeByMapping extends BBTool_ST{
 		if(sorted){processInner_sorted(cris, ros);}
 		else{processInner_unsorted(cris, ros);}
 	}
-	
+
 	/**
 	 * Runs unsorted duplicate removal.
 	 * Reads all admitted alignments into nameToRead, retains fully unmapped groups
@@ -204,15 +211,15 @@ public class DedupeByMapping extends BBTool_ST{
 	 *        counts without writing
 	 */
 	void processInner_unsorted(final ConcurrentReadInputStream cris, final ConcurrentReadOutputStream ros){
-		
+
 		readsProcessed=0;
 		basesProcessed=0;
-		
+
 		{
-			
+
 			ListNum<Read> ln=cris.nextList();
 			ArrayList<Read> reads=(ln!=null ? ln.list : null);
-			
+
 			if(reads!=null && !reads.isEmpty()){
 				Read r=reads.get(0);
 				assert((ffin1==null || ffin1.samOrBam()) || (r.mate!=null)==cris.paired());
@@ -220,19 +227,19 @@ public class DedupeByMapping extends BBTool_ST{
 
 			while(ln!=null && reads!=null && reads.size()>0){//ln!=null prevents a compiler potential null access warning
 				if(verbose){outstream.println("Fetched "+reads.size()+" reads.");}
-				
+
 				for(int idx=0; idx<reads.size(); idx++){
 					final Read r1=reads.get(idx);
 					assert(r1.mate==null);
 					assert(r1.samline!=null);
-					
+
 					final int initialLength1=r1.length();
-					
+
 					{
 						readsProcessed++;
 						basesProcessed+=initialLength1;
 					}
-					
+
 					processReadPair(r1, null);
 				}
 
@@ -245,7 +252,7 @@ public class DedupeByMapping extends BBTool_ST{
 				cris.returnList(ln.id, ln.list==null || ln.list.isEmpty());
 			}
 		}
-		
+
 		{
 			contigToNumber=null;
 			ArrayList<Read> list=new ArrayList<Read>(nameToRead.size());
@@ -255,7 +262,7 @@ public class DedupeByMapping extends BBTool_ST{
 			nameToRead=null;
 			for(int i=0; i<list.size(); i++){
 				Read r1=list.set(i, null);
-				
+
 				Read r2=r1.mate;
 				if(!r1.mapped() && !r1.mateMapped()){
 					unmappedReads+=r1.pairCount();
@@ -277,7 +284,12 @@ public class DedupeByMapping extends BBTool_ST{
 					else{
 						Read old2=old1.mate;
 						float a=(r1.expectedErrors(true, 0)+(r2==null ? 0 : r2.expectedErrors(true, 0)))/r1.pairLength();
-						float b=(old1.expectedErrors(true, 0)+(old2==null ? 0 : old2.expectedErrors(true, 0)))/(old1.length()+old1.mateLength());
+						//TODO: JGI-364: The old representative's score denominator and
+						//duplicate-base count add two int lengths before float/long widening.
+						//A combined length above Integer.MAX_VALUE can overflow; valid-input
+						//reachability is unverified. The unfinished sorted draft repeats this.
+						float b=(old1.expectedErrors(true, 0)+(old2==null ? 0 : old2.expectedErrors(true, 0)))/
+							(old1.length()+old1.mateLength());
 						if(a<b){
 							quadToRead.put(q, r1);
 							duplicateReads+=1+old1.mateCount();
@@ -327,7 +339,7 @@ public class DedupeByMapping extends BBTool_ST{
 		outstream.println("Unconsidered reads:  "+unmappedReads+" \t("+unmappedBases+" bases)");
 		outstream.println("Retained reads:      "+retainedReads+" \t("+retainedBases+" bases)");
 	}
-	
+
 	/**
 	 * Runs the unfinished sorted-mode processing draft guarded by a TODO assertion.
 	 * @param cris Input stream for reading SAM/BAM data
@@ -337,12 +349,12 @@ public class DedupeByMapping extends BBTool_ST{
 		assert(false) : "TODO";
 		readsProcessed=0;
 		basesProcessed=0;
-		
+
 		{
-			
+
 			ListNum<Read> ln=cris.nextList();
 			ArrayList<Read> reads=(ln!=null ? ln.list : null);
-			
+
 			if(reads!=null && !reads.isEmpty()){
 				Read r=reads.get(0);
 				assert((ffin1==null || ffin1.samOrBam()) || (r.mate!=null)==cris.paired());
@@ -350,19 +362,19 @@ public class DedupeByMapping extends BBTool_ST{
 
 			while(ln!=null && reads!=null && reads.size()>0){//ln!=null prevents a compiler potential null access warning
 				if(verbose){outstream.println("Fetched "+reads.size()+" reads.");}
-				
+
 				for(int idx=0; idx<reads.size(); idx++){
 					final Read r1=reads.get(idx);
 					assert(r1.mate==null);
 					assert(r1.samline!=null);
-					
+
 					final int initialLength1=r1.length();
-					
+
 					{
 						readsProcessed++;
 						basesProcessed+=initialLength1;
 					}
-					
+
 					processReadPair(r1, null);
 				}
 
@@ -375,7 +387,7 @@ public class DedupeByMapping extends BBTool_ST{
 				cris.returnList(ln.id, ln.list==null || ln.list.isEmpty());
 			}
 		}
-		
+
 		{
 			contigToNumber=null;
 			ArrayList<Read> list=new ArrayList<Read>(nameToRead.size());
@@ -385,7 +397,7 @@ public class DedupeByMapping extends BBTool_ST{
 			nameToRead=null;
 			for(int i=0; i<list.size(); i++){
 				Read r1=list.set(i, null);
-				
+
 				Read r2=r1.mate;
 				if(!r1.mapped() && !r1.mateMapped()){
 					unmappedReads+=r1.pairCount();
@@ -398,7 +410,8 @@ public class DedupeByMapping extends BBTool_ST{
 					else{
 						Read old2=old1.mate;
 						float a=(r1.expectedErrors(true, 0)+(r2==null ? 0 : r2.expectedErrors(true, 0)))/r1.pairLength();
-						float b=(old1.expectedErrors(true, 0)+(old2==null ? 0 : old2.expectedErrors(true, 0)))/(old1.length()+old1.mateLength());
+						float b=(old1.expectedErrors(true, 0)+(old2==null ? 0 : old2.expectedErrors(true, 0)))/
+							(old1.length()+old1.mateLength());
 						if(a<b){
 							quadToRead.put(q, r1);
 							duplicateReads+=1+old1.mateCount();
@@ -413,7 +426,7 @@ public class DedupeByMapping extends BBTool_ST{
 			list=null;
 			nameToRead=null;
 		}
-		
+
 		{
 			ArrayList<Read> list=new ArrayList<Read>(Shared.bufferLen());
 			int num=0;
@@ -445,15 +458,15 @@ public class DedupeByMapping extends BBTool_ST{
 		outstream.println("Duplicate reads:    "+duplicateReads+" \t("+duplicateBases+" bases)");
 		outstream.println("Unmapped reads:     "+unmappedReads+" \t("+unmappedBases+" bases)");
 	}
-	
+
 	/** Performs subclass-specific initialization (no operations needed) */
 	@Override
 	protected void startupSubclass(){}
-	
+
 	/** Performs subclass-specific cleanup (no operations needed) */
 	@Override
 	protected void shutdownSubclass(){}
-	
+
 	/**
 	 * Displays subclass-specific statistics (no additional stats for this tool).
 	 * @param t Timer for execution time tracking
@@ -491,7 +504,10 @@ public class DedupeByMapping extends BBTool_ST{
 //		if()
 
 		final int s1=r1.strand(), a1=r1.start, b1=r1.stop, c1=r1.chrom;
-		final int s2=(r2==null ? 0 : r2.strand()), a2=(r2==null ? 0 : r2.start), b2=(r2==null ? 0 : r2.stop), c2=(r2==null ? 0 : r2.chrom);
+		final int s2=(r2==null ? 0 : r2.strand()),
+			a2=(r2==null ? 0 : r2.start),
+			b2=(r2==null ? 0 : r2.stop),
+			c2=(r2==null ? 0 : r2.chrom);
 		final Quad q;
 		if(usePairOrder){
 			q=new Quad(s1==0 ? a1 : b1, c1, s2==0 ? a2 : b2, c2);
@@ -502,30 +518,30 @@ public class DedupeByMapping extends BBTool_ST{
 				q=new Quad(s2==0 ? a2 : b2, c2, s1==0 ? a1 : b1, c1);
 			}
 		}
-		
+
 		//q=new Quad((r1.strand()==0 ? r1.start : r1.stop), r1.chrom, r2==null ? -2 : (r2.strand()==0 ? r2.start : r2.stop), r2==null ? -2 : r2.chrom);
 		return q;
 	}
-	
+
 	private static class Quad implements Comparable<Quad>{
-		
+
 		/** Stores the four raw key slots in their historical field order. */
 		Quad(int start1_, int start2_, int chr1_, int chr2_){
 			start1=start1_;
 			start2=start2_;
 			chr1=chr1_;
 			chr2=chr2_;
-			
+
 //			System.err.println(usePairOrder+", "+this);
 		}
-		
+
 		/** Returns string representation of the Quad coordinates.
 		 * @return Formatted string showing all four coordinate values */
 		@Override
 		public String toString(){
 			return "("+start1+","+start2+","+chr1+","+chr2+")";
 		}
-		
+
 		/**
 		 * Computes hash code from the four raw key slots.
 		 * Combines start1, start2, chr1, and chr2 with rotated XOR operations.
@@ -535,7 +551,7 @@ public class DedupeByMapping extends BBTool_ST{
 		public int hashCode(){
 			return start1^(Integer.rotateLeft(start2, 8))^(Integer.rotateLeft(chr1, 16))^(Integer.rotateLeft(chr2, 24));
 		}
-		
+
 		/**
 		 * Tests equality with another object by casting to Quad and comparing coordinates.
 		 * @param o Object to compare against
@@ -545,12 +561,12 @@ public class DedupeByMapping extends BBTool_ST{
 		public boolean equals(Object o){
 			return equals((Quad)o);
 		}
-		
+
 		/** Returns true when all four raw key slots match another Quad. */
 		public boolean equals(Quad o){
 			return start1==o.start1 && start2==o.start2 && chr1==o.chr1 && chr2==o.chr2;
 		}
-		
+
 		/**
 		 * Compares Quads by raw field values in their existing order.
 		 * Primary sort by chr1, secondary by start1, tertiary by chr2, quaternary by start2.
@@ -569,11 +585,11 @@ public class DedupeByMapping extends BBTool_ST{
 			x=start2-b.start2;
 			return x;
 		}
-		
+
 		/** Four raw duplicate-key slots supplied by toQuad and used by equals, hashCode, and compareTo. */
 		final int start1, start2, chr1, chr2;
 	}
-	
+
 	/** Output retention and processing-mode flags parsed from the command line. */
 	private boolean keepUnmapped;
 	private boolean keepSingletons;
@@ -593,10 +609,10 @@ public class DedupeByMapping extends BBTool_ST{
 	/** Counts reads and bases retained for output. */
 	private long retainedReads=0;
 	private long retainedBases=0;
-	
+
 	/** Initial capacity for duplicate-tracking maps and buffers. */
 	private int initialSize=(int)Tools.min(2000000, Tools.max(80000, Shared.memAvailable(1)/4000));
-	
+
 	/** Maps SAM reference names to integer contig IDs used in duplicate keys. */
 	private HashMap<String, Integer> contigToNumber=new HashMap<String, Integer>(initialSize);
 	/** Stores the current retained representative for each duplicate key. */
@@ -605,8 +621,8 @@ public class DedupeByMapping extends BBTool_ST{
 	private LinkedHashMap<String, Read> nameToRead=new LinkedHashMap<String, Read>(initialSize);
 	/** Stages retained fully unmapped groups and retained pairs with one mapped mate. */
 	private ArrayList<Read> unmapped=new ArrayList<Read>(initialSize/2);
-	
+
 	/** Priority queue reserved for the unfinished sorted-mode implementation. */
 	private PriorityQueue<Quad> queue;
-	
+
 }

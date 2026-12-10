@@ -100,7 +100,13 @@ public class FilterReadsWithSubs{
 			out1=parser.out1;
 		}
 
-		ffout1=FileFormat.testOutput(out1, FileFormat.SAM, null, true, true, false, false);
+		final boolean overwrite=parser.overwrite;
+		final boolean append=parser.append;
+		if(!Tools.testOutputFiles(overwrite, append, false, out1)){
+			throw new RuntimeException("Can't write to output file "+out1);
+		}
+
+		ffout1=FileFormat.testOutput(out1, FileFormat.SAM, null, true, overwrite, append, false);
 		ffin1=FileFormat.testInput(in1, FileFormat.SAM, null, true, true);
 	}
 

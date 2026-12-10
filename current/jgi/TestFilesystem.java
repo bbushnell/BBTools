@@ -13,8 +13,32 @@ import shared.Timer;
 import shared.Tools;
 import structures.ByteBuilder;
 
+/**
+ * Long-running filesystem monitor that repeatedly copies a generated test file,
+ * creates, reads, and attempts to delete metadata files, and lists the working directory.
+ * Defaults prepare 40 input files of 5,000,000,000 bytes, then target hourly
+ * cycle starts, each copying one selected input to the output path before
+ * running the metadata and listing probes. Slow cycles can overrun the next
+ * scheduled start. Existing generated input files whose sizes differ from the
+ * requested size by more than 5% are submitted for deletion, and missing input
+ * files are generated before the monitor starts. The literal positional output
+ * value "null" is still the unresolved JGI337 failure path; it is normalized to
+ * a Java null rather than an established discard sink.
+ */
 public class TestFilesystem {
 	
+	/**
+	 * Runs the monitor after parsing up to six positional arguments: input pattern,
+	 * output path, log path, generated input byte count, number of input files,
+	 * and interval in seconds. The input pattern should contain a '#' when more
+	 * than one file is requested because generation and copy cycles replace the
+	 * first '#' with the current file index before using that path.
+	 *
+	 * @param args positional input pattern, output path, log path, byte count,
+	 *        file count, and interval in seconds
+	 * @throws InterruptedException if interrupted while priming reusable read
+	 *         buffers before the monitor starts
+	 */
 	public static void main(String[] args) throws InterruptedException{
 		if(args.length>0){in=args[0];}
 		if(args.length>1){out=args[1];}

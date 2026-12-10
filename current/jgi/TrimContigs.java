@@ -172,6 +172,9 @@ public class TrimContigs{
 	 * Loads CoveragePileup ranges grouped by {@code #<contig>} headers with
 	 * zero-based inclusive {@code start-stop<TAB>depth} records, processes each
 	 * contig by trimming uncovered regions, and writes clean/dirty sequences.
+	 * When enabled, the break list records names handled through multiple ranges.
+	 * Loaded {@code gffin} annotations are clipped and re-based for output when
+	 * {@code gffout} is set.
 	 * @param t Timer for tracking execution time and performance metrics
 	 */
 	void process(Timer t){
@@ -438,8 +441,10 @@ public class TrimContigs{
 
 	/**
 	 * Clips GFF annotations to retained ranges and re-bases feature coordinates
-	 * onto each output contig name. Emits features whose clipped length is at
-	 * least {@code floor(originalLength/4)}.
+	 * onto each output contig name. If bases are clipped from the 5' end of a
+	 * {@code +} or {@code -} strand with nonnegative phase, the phase is reduced
+	 * by that count and normalized modulo 3. Emits features whose
+	 * clipped length is at least {@code floor(originalLength/4)}.
 	 *
 	 * @param ranges Coverage ranges that define trimming boundaries
 	 * @param gffLines Input GFF annotations for the contig
@@ -507,6 +512,13 @@ public class TrimContigs{
 	 * has at most {@code 2*maxUncoveredLength} defined bases. When
 	 * {@code skippolyn=f}, all gap bases count as defined, undefined is reset to
 	 * zero, and only the {@code maxUncoveredLength} test can fuse the gap.
+	 * Fusions absorb the left {@link Range} into the surviving right range.
+	 * Surviving objects are reused, and the supplied list is cleared and
+	 * repopulated with them in place.
+	 *
+	 * @param seq Sequence whose gap bases are examined between adjacent ranges
+	 * @param ranges Ranges to fuse and replace in place
+	 * @return Number of adjacent range fusions performed
 	 */
 	private int fixPolyN(Read seq, ArrayList<Range> ranges){
 		assert(ranges.size()>1);
@@ -662,7 +674,7 @@ public class TrimContigs{
 	private int minLength=1;
 	/** Scaffolds with lower average coverage will be discarded. */
 	private double minCoverage=1;
-	/** Scaffolds with a lower percent of covered bases will be discarded. */
+	/** Parsed minp/minpercent threshold; currently not applied to scaffold filtering. */
 	private double minCoveredPercent=0;
 
 	/** Trim this much from sequence ends, minimum */

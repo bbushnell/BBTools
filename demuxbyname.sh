@@ -42,6 +42,8 @@ out=<file>      Output files for reads with matched headers (must contain %
                 out=out_%_#.fq in this case would create out_XX_1.fq, 
                 out_XX_2.fq, out_YY_1.fq, and out_YY_2.fq.
 outu=<file>     Output file for reads with unmatched headers.
+qfout=          Separate quality-file output is unsupported (also qfout1/qfout2).
+                Use FASTQ output to retain quality scores.
 stats=<file>    Print statistics about how many reads went to each file.
 names=          List of strings (or files containing strings) to parse from
                 read names.  Files should contain one name per line.  This is
@@ -103,14 +105,13 @@ replace=        Replace some characters in the output filenames.  For example,
                 ACTGAGC+ATTAGAC, but write to file ACTGAGC-ATTAGAC.
 
 Buffering Parameters
-streams=8       Allow at most this many active streams.  The actual number
-                of open files will be 1 greater than this if outu is set,
-                and doubled if output is paired and written in twin files 
-                instead of interleaved.  Setting this to at least the number
-                of expected output files can make things go much faster.
-minreads=0      Don't create a file for fewer than this many reads; instead,
-                send them to unknown.  This option will incur additional
-                memory usage.
+streams=12      Maximum active matched destinations for the default writer.
+                Each destination can use two files for paired output in
+                twin files.  Unmatched output (outu) uses one or two more.
+                Keeping all expected destinations open can improve speed.
+minreads=0      Minimum reads per matched destination. Both mates count.
+                Smaller groups go to outu if supplied and are otherwise
+                discarded. Buffering these groups can increase memory use.
 rpb=8000        Dump buffers to files when they fill with this many reads.
                 Higher can be faster; lower uses less memory.
 bpb=8000000     Dump buffers to files when they contain this many bytes.

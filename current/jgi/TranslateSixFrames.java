@@ -164,6 +164,16 @@ public class TranslateSixFrames{
 		if(out1!=null && out1.equalsIgnoreCase("null")){out1=null;}
 		if(out2!=null && out2.equalsIgnoreCase("null")){out2=null;}
 
+		if(out1!=null){
+			// JGI295: reject exact input/output filename collisions before constructing readers or writers.
+			assert(!out1.equalsIgnoreCase(in1) && (in2==null || !out1.equalsIgnoreCase(in2))) :
+				"out1 must differ from in1 and in2 to prevent output from overwriting input: "
+				+"out1="+out1+", in1="+in1+", in2="+in2;
+			assert(out2==null || (!out2.equalsIgnoreCase(in1) && (in2==null || !out2.equalsIgnoreCase(in2)))) :
+				"out2 must differ from in1 and in2 to prevent output from overwriting input: "
+				+"out2="+out2+", in1="+in1+", in2="+in2;
+		}
+
 		if(!Tools.testOutputFiles(overwrite, append, false, out1, out2)){throw new RuntimeException("\n\noverwrite="+overwrite+"; Can't write to output files "+out1+", "+out2+"\n");}
 
 		ffout1=FileFormat.testOutput(out1, FileFormat.FASTA, extout, true, overwrite, append, false);
@@ -195,10 +205,6 @@ public class TranslateSixFrames{
 			final int buff=4;
 
 			if(cris.paired() && out2==null && (in1==null || !in1.contains(".sam"))){outstream.println("Writing interleaved.");}
-
-			// TODO JGI295: this repeats in1 and does not check out1 against in2.
-			assert(!out1.equalsIgnoreCase(in1) && !out1.equalsIgnoreCase(in1)) : "Input file and output file have same name.";
-			assert(out2==null || (!out2.equalsIgnoreCase(in1) && !out2.equalsIgnoreCase(in2))) : "out1 and out2 have same name.";
 
 //			System.err.println("Calling ConcurrentReadOutputStream with out1="+out1+", out2="+out2+", qfout1="+qfout1+", qfout2="+qfout2);
 			ros=ConcurrentReadOutputStream.getStream(ffout1, ffout2, qfout1, qfout2, buff, null, useSharedHeader);
