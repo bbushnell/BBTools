@@ -2159,11 +2159,13 @@ public class BBDukProcessorS {
 		int len=0;
 		int id0=-1; //ID of first kmer found.
 
-		final BitSet bs=new BitSet(bases.length+trimPad+1);
+		final boolean padFullyCovered=(kmaskFullyCovered && trimPad>0);
+		final int scanPad=(padFullyCovered ? 0 : trimPad);
+		final BitSet bs=new BitSet(padFullyCovered ? bases.length : bases.length+trimPad+1);
 		if(kmaskFullyCovered){bs.set(0, bases.length);}
 
-		final int minus=k-1-trimPad;
-		final int plus=trimPad+1;
+		final int minus=k-1-scanPad;
+		final int plus=scanPad+1;
 
 		final int start=(restrictRight<1 ? 0 : Tools.max(0, bases.length-restrictRight));
 		final int stop=(restrictLeft<1 ? bases.length : Tools.min(bases.length, restrictLeft));
@@ -2241,7 +2243,7 @@ public class BBDukProcessorS {
 							if(!kmaskFullyCovered){bs.set(0, Tools.min(bases.length, i+trimPad+1));}
 							found++;
 						}else if(kmaskFullyCovered){
-							bs.clear(0, Tools.min(bases.length, i+trimPad+1));
+							bs.clear(0, Tools.min(bases.length, i+scanPad+1));
 						}
 					}
 				}
@@ -2284,7 +2286,7 @@ public class BBDukProcessorS {
 							if(!kmaskFullyCovered){bs.set(Tools.max(0, i-trimPad), bases.length);}
 							found++;
 						}else if(kmaskFullyCovered){
-							bs.clear(Tools.max(0, i-trimPad), bases.length);
+							bs.clear(Tools.max(0, i-scanPad), bases.length);
 						}
 					}
 				}
@@ -2296,6 +2298,7 @@ public class BBDukProcessorS {
 
 		if(found==0){return 0;}
 		assert(found>0) : "Overflow in 'found' variable.";
+		if(padFullyCovered){Tools.padMask(bs, trimPad, bases.length);}
 
 		{//Increment counter for the scaffold whose kmer was first detected
 			if(scaffoldReadCountsT!=null){

@@ -3731,6 +3731,21 @@ public final class Tools{
 		return new String(array);
 	}
 
+	/** Extends each run of set bits by padding positions on both sides, clipped to [0, length). */
+	public static void padMask(BitSet mask, int padding, int length){
+		assert(padding>=0 && mask.length()<=length);
+		// Fill each gap from its original masked neighbors only.
+		for(int gap=mask.nextClearBit(0); gap<length; ){
+			int next=mask.nextSetBit(gap);
+			int end=(next<0 ? length : next);
+			int pad=min(padding, end-gap);
+			if(gap>0){mask.set(gap, gap+pad);}
+			if(next<0){break;}
+			mask.set(next-pad, next);
+			gap=mask.nextClearBit(next);
+		}
+	}
+
 	/** Reverses UTF-16 code units; surrogate pairs are not kept together.
 	 * @param s String to reverse; null or fewer than two code units returns the input
 	 * @return Reversed string, or the unchanged input for those short cases */

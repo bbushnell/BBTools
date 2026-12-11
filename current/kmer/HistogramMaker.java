@@ -8,9 +8,10 @@ import structures.SuperLongList;
 
 /**
  * Aggregates the scalar-value histograms supplied by stable k-mer tables.
- * In count-valued tables, bin c counts distinct keys having count c; values at
- * or above histMax accumulate in the last bin. List-valued backends define their
- * own scalar view. The caller must exclude table mutations during traversal.
+ * In count-valued tables, bin c counts distinct keys having count c. The dense
+ * API clips values at histMax; the raw API preserves values supplied by each
+ * table's SuperLongList traversal. List-valued backends define their own scalar
+ * view. The caller must exclude table mutations during traversal.
  * Worker failures are propagated after all workers terminate, without returning
  * a partial histogram.
  *
@@ -37,6 +38,52 @@ public final class HistogramMaker{
 		}else{
 			return fillHistogram_ST(tables, histMax);
 		}
+	}
+
+	/**
+	 * Collects unclipped scalar values using each table's SuperLongList traversal.
+	 * The caller must exclude table mutations until this method returns. The result
+	 * is a new caller-owned mutable summary; its overflow list is not sorted.
+	 * This does not replace the dense API: some backends omit nonpositive values
+	 * from their raw traversal even when the dense traversal counts those cells.
+	 * Worker selection and failure propagation follow the dense API's policy.
+	 *
+	 * @param tables Stable array of non-null tables to process
+	 * @param denseLimit Dense-array sizing hint, clamped to 5000..100000; not a count cutoff
+	 * @return Exact supplied values, retaining one long per value at or above the dense limit
+	 */
+	public static SuperLongList fillHistogramRaw(final AbstractKmerTable[] tables, final int denseLimit){
+		assert(tables!=null) : "Raw histogram traversal requires an array of stable tables.";
+		int threads=Shared.threads();
+		threads=(threads>2 ? Tools.min((threads>20 ? threads/2 : threads), (tables.length+1)/2, 32) : 1);
+		if(threads<2){
+			final SuperLongList result=new SuperLongList(Tools.mid(5000, denseLimit, 100000));
+			for(AbstractKmerTable table : tables){table.fillHistogram(result);}
+			return result;
+		}
+		final FillThread[] array=new FillThread[threads];
+		final AtomicInteger next=new AtomicInteger(0);
+		for(int i=0; i<threads; i++){array[i]=new FillThread(tables, denseLimit, next);}
+		for(FillThread pt : array){pt.start();}
+		Throwable failure=null;
+		for(FillThread pt : array){
+			while(pt.getState()!=Thread.State.TERMINATED){
+				try{
+					pt.join();
+				}catch(InterruptedException e){
+					//All accumulators must be quiescent before failure propagation or reduction.
+					e.printStackTrace();
+				}
+			}
+			if(failure==null){failure=pt.failure;}
+		}
+		rethrowFailure(failure);
+		final SuperLongList result=new SuperLongList(Tools.mid(5000, denseLimit, 100000));
+		for(FillThread pt : array){
+			result.add(pt.sll);
+			pt.sll=null;
+		}
+		return result;
 	}
 
 	/**

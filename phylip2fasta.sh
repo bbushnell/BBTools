@@ -5,14 +5,23 @@ echo "
 Written by Brian Bushnell
 Last modified October 3, 2014
 
-Description:  Transforms interleaved phylip to fasta.
+Description:  Converts one PHYLIP sequence alignment to FASTA.
 
 Usage:   phylip2fasta.sh in=<input> out=<output>
 
-Input may be stdin or an interleaved phylip file, compressed or uncompressed.
+Reads files or stdin, compressed or uncompressed. The header gives the number
+of taxa and aligned sites. An optional I or S selects the input layout.
 
 Input Parameters:
 in=<file>       The input phylip file; this is the only required parameter.
+layout=auto     Detect sequential or interleaved records. Set either explicitly
+                if both interpretations fit the header.
+names=auto      Detect strict (10-column) or relaxed (whitespace-delimited)
+                taxon names. Strict names may contain spaces. Interleaved
+                continuation blocks may omit names or consistently repeat them.
+dot=keep        Preserve dots. Use match to copy the first taxon's character
+                at that site, or gap to write a hyphen. Gaps (-), missing sites
+                (?), stops (*), and case are preserved. Site numbers are ignored.
 unpigz=true     Decompress with pigz for faster decompression.
 
 Output Parameters:

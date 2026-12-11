@@ -6,6 +6,7 @@ CalcUniqueness is designed to plot the fraction of unique reads produced by a se
 
 
 *Notes*
+By default, a sampled kmer containing an ambiguous base is skipped. A pair signature requires a valid kmer from both reads. Set skipambiguous=f to reproduce the earlier encoding, which treats ambiguous bases as A. Both modes treat U as T.
 
 
 Memory:

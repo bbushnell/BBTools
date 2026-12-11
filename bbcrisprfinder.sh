@@ -30,6 +30,8 @@ phist=<file>    Histogram of palindrome stats.
 *All output files are optional.
 
 Processing parameters:
+queues=f        (usequeues) Only false is supported. Queue mode has no consumer
+                for repeat and spacer counts.
 merge=f         Try to merge paired reads before processing them.
 masked=f        Indicates that the sequences are masked to lowercase;
                 repeats will not be extended outside of lowercase regions.
@@ -48,6 +50,7 @@ reads=-1        If positive, quit after processing this many reads.
 Repeat Parameters:
 krepeat=13      (kr) Use this seed kmer length to find repeats.  
                 Repeats shorter than k may not be found.  Max is 31.
+rqhdist=0       (rhdist) Repeat-seed mismatch tolerance. Only zero is supported.
 mm=1            (mmr) Mask this many bases in the middle of kmers to allow 
                 imperfect repeats.  Also requires rmismatches to be set.
 minrepeats=2    Ignore repeats with fewer than this many nearby copies.

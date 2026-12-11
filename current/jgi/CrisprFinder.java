@@ -113,6 +113,9 @@ public class CrisprFinder implements Accumulator<CrisprFinder.ProcessThread> {
 
 			{//Parse the arguments
 				final Parser parser=parse(args);
+				if(useQueues){
+					throw new IllegalArgumentException("CrisprFinder does not support queues=t (usequeues=t). Use queues=f for repeat and spacer counts.");
+				}
 				Parser.processQuality();
 
 				maxReads=parser.maxReads;
@@ -250,8 +253,8 @@ public class CrisprFinder implements Accumulator<CrisprFinder.ProcessThread> {
 				maskMiddle=(b==null ? 1 : Tools.startsWithDigit(b) ? 
 					Integer.parseInt(b) : Parse.parseBoolean(b) ? 1 : 0);
 			}else if(a.equals("rqhdist") || a.equals("rhdist")){
-				//TODO JGI-408: Finish or reject nonzero Hamming search before it reaches fetchListWithHdist.
 				rqhdist=Integer.parseInt(b);
+				if(rqhdist!=0){throw new IllegalArgumentException("Only rqhdist=0 is supported (alias rhdist); received "+b);}
 			}else if(a.equals("minspacer")){
 				minSpacer=Integer.parseInt(b);
 			}else if(a.equals("maxspacer")){
@@ -316,7 +319,6 @@ public class CrisprFinder implements Accumulator<CrisprFinder.ProcessThread> {
 			else if(a.equals("forcemaps")){
 				forceMaps=Parse.parseBoolean(b);
 			}else if(a.equals("queues") || a.equals("usequeues")){
-				//TODO JGI-409: Wire queues into repeat/spacer aggregation before enabling this map-disabling mode.
 				useQueues=Parse.parseBoolean(b);
 			}else if(a.equals("outcrispr") || a.equals("outc")){
 				outCrispr=b;

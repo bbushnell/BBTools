@@ -16,6 +16,7 @@ Parameters:
 in=file         Specify the input fasta file, or stdin.
 out=stdout      Destination of primary output; may be directed to a file.
 gc=file         Writes ACGTN content per scaffold to a file.
+                Full scaffold names are retained, with each tab printed as a space.
 gchist=file     Filename to output scaffold gc content histogram.
 shist=file      Filename to output cumulative scaffold length histogram.
 gcbins=200      Number of bins for gc histogram.

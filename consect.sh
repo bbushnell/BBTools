@@ -18,6 +18,9 @@ in=             A comma-delimited list of files; minimum of 3.
                 The first file must contain the uncorrected reads.
                 All additional files must contain corrected reads.
 out=<file>      Output of consensus reads.
+changequality=f (cq) Preserve original quality scores by default. Set to true
+                to use the highest supporting quality at each position where
+                consensus is accepted, even if the base already agrees.
 overwrite=f     (ow) Set to false to force the program to abort rather than
                 overwrite an existing file.
 

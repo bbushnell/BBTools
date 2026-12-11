@@ -113,14 +113,15 @@ public final class PhylipDiagnosticOwnershipTest{
 		final String diagnosticText=file ? new String(Files.readAllBytes(diagnostic), StandardCharsets.UTF_8) :
 			(sink.equals("stdout") ? stdout : stderr).toString("UTF-8");
 		final String exception=failure==null ? "none" : failure.getClass().getName();
+		final boolean baseline=phase.equals("baseline");
 		final String expectedException=constructorError ? RuntimeException.class.getName() :
-			processError ? ArithmeticException.class.getName() : "none";
+			processError ? (baseline ? ArithmeticException.class : IllegalArgumentException.class).getName() : "none";
 		final String expectedMessage=constructorError ? "Error - at least one input file is required." :
-			processError ? "/ by zero" : null;
+			processError ? (baseline ? "/ by zero" : "PHYLIP records do not match the declared 1 taxa and 2 sites.") : null;
 		final String top=failure==null || failure.getStackTrace().length==0 ? "none" :
 			failure.getStackTrace()[0].getClassName()+"."+failure.getStackTrace()[0].getMethodName();
 		final String expectedTop=constructorError ? "jgi.PhylipToFasta.<init>" :
-			processError ? "jgi.PhylipToFasta.process" : "none";
+			processError ? (baseline ? "jgi.PhylipToFasta.process" : "jgi.PhylipToFasta.readAlignment") : "none";
 		final boolean messageMatched=failure==null ? expectedMessage==null : expectedMessage!=null &&
 			expectedMessage.equals(failure.getMessage());
 		final boolean countsMatched=normal ?

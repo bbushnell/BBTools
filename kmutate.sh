@@ -44,7 +44,10 @@ overwrite=t     (ow) Set to false to force the program to abort rather than
                 overwrite an existing file.
 
 Processing parameters:
-k=31            Kmer length; 1-31.
+k=31            Nucleotide kmer length, 1-31. Protein default is 12, range 1-12.
+amino=f         Set to t to extract exact forward peptide kmers (zero edit distances).
+                Uses the 20 standard residues and stop (*); unknown residues break
+                windows. Peptide orientation is preserved. amino8 is unsupported.
 rcomp=t         Consider kmers equivalent to their reverse-complements.
 
 Edit mode parameters (used if edist>0):

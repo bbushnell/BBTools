@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Baseline-only CheckStrand2 bin helper fixture launcher.
+# Run the CheckStrand2 bin regression cases.
 set -eo pipefail
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
 . "$DIR/javasetup.sh"

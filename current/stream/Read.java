@@ -2375,6 +2375,9 @@ public final class Read implements Comparable<Read>, Cloneable, Serializable{
 	}
 	/** Number of bases in this pair, including the mate if present. */
 	public int pairLength(){return length()+mateLength();}
+
+	/** Combined length of this read and its mate, including sums above Integer.MAX_VALUE. */
+	public long pairLengthLong(){return (long)length()+mateLength();}
 	/** Number of length-k windows across this read and its mate, without base-validity filtering. */
 	public int numPairKmers(int k){return numKmers(k)+numMateKmers(k);}
 	/** Number of reads in this pair.  Returns 1 if the read has no mate, and 2 if it does. */

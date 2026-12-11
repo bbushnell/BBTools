@@ -92,6 +92,9 @@ public class KExpand {
 			extout=parser.extout;
 			amino=Shared.AMINO_IN;
 		}
+		if(amino && (editDist>0 || subDist>0 || insDist>0 || delDist>0)){
+			throw new IllegalArgumentException("Protein mode supports exact peptide k-mers only (edit distances must be zero).");
+		}
 
 		doPoundReplacement(); //Replace # with 1 and 2
 		adjustInterleaving(); //Make sure interleaving agrees with number of input and output files
@@ -150,6 +153,7 @@ public class KExpand {
 		//Create a parser object
 		Parser parser=new Parser();
 		parser.overwrite=true;
+		boolean kSet=false;
 		
 		//Set any necessary Parser defaults here
 		//parser.foo=bar;
@@ -168,7 +172,9 @@ public class KExpand {
 				verbose=Parse.parseBoolean(b);
 			}else if(a.equals("k")){
 				k=Parse.parseIntKMG(b);
-				assert(k>0 && k<=31);
+				kSet=true;
+			}else if(a.equals("amino8")){
+				if(Parse.parseBoolean(b)){throw new IllegalArgumentException("KExpand does not support amino8; use amino=t for standard proteins.");}
 			}else if(a.equals("rcomp")){
 				rcomp=Parse.parseBoolean(b);
 			}else if(a.equals("subdist") || a.equals("sdist") || a.equals("hdist") || a.equals("hammingdistance")){
@@ -216,6 +222,11 @@ public class KExpand {
 			}
 		}
 		
+		final int maxK=(Shared.AMINO_IN ? 12 : 31);
+		if(!kSet){k=maxK;}
+		if(k<1 || k>maxK){
+			throw new IllegalArgumentException("k must be 1-"+maxK+" in "+(Shared.AMINO_IN ? "protein" : "nucleotide")+" mode: "+k);
+		}
 		return parser;
 	}
 	
@@ -347,10 +358,14 @@ public class KExpand {
 		while(it.hasMore()){
 			bb.clear();
 			final long kmer=it.next();
-			// TODO JGI-192: amino uses 5-bit keys but this decodes DNA, leaves output reads untyped,
-			// allows k>12, and rcomp=t canonicalizes input and generated kmers in different directions.
-			bb.appendKmer(kmer, k);
-			Read r=new Read(bb.toBytes(), null, id);
+			if(amino){
+				for(int s=shift2; s>=0; s-=bitsPerBase){
+					bb.append(AminoAcid.numberToAcid[(int)((kmer>>>s)&symbolMask)]);
+				}
+			}else{
+				bb.appendKmer(kmer, k);
+			}
+			Read r=new Read(bb.toBytes(), null, Long.toString(id), id, amino ? Read.AAMASK : 0);
 			id++;
 			kmersOut++;
 			readsOut++;
@@ -489,6 +504,7 @@ public class KExpand {
 	 */
 	private long addToMap(Read r, int skip){
 		final byte[] bases=r.bases;
+		if(amino){return addPeptides(bases, skip);}
 		long kmer=0;
 		long rkmer=0;
 		long added=0;
@@ -564,6 +580,32 @@ public class KExpand {
 	
 
 	
+	/**
+	 * Collects observed peptides in their original orientation. Unknown symbols break a window.
+	 */
+	private long addPeptides(byte[] residues, int skip){
+		if(residues==null || residues.length<k){return 0;}
+		long key=0, visited=0;
+		int length=0;
+		for(byte residue : residues){
+			final int symbol=(residue<0 ? -1 : AminoAcid.acidToNumber[residue]);
+			if(symbol<0){
+				length=0;
+				key=0;
+			}else{
+				key=((key<<bitsPerBase)|symbol)&mask;
+				if(++length>=k){
+					kmersProcessed++;
+					if(skip<=1 || length%skip==0){
+						visited++;
+						if(passesSpeed(key)){set.add(key);}
+					}
+				}
+			}
+		}
+		return visited;
+	}
+
 	/**
 	 * Adds this kmer to the table, including any mutations implied by subDist, etc.
 	 * @param kmer Forward kmer

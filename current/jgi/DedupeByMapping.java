@@ -18,13 +18,13 @@ import structures.ListNum;
 import template.BBTool_ST;
 
 /**
- * Groups eligible non-secondary SAM/BAM alignments by read ID and mapping
+ * Groups primary SAM/BAM alignments by read ID and mapping
  * coordinates in the default unsorted path. Fully unmapped groups bypass
  * duplicate-key ranking and are retained only when keepUnmapped is true;
  * keepSingletons also exempts mixed-mapping pairs from ranking. For each ranked
  * Quad key, a representative is replaced only when the new computed
- * expected-errors-per-base fraction is strictly lower. Same-ID mate linking
- * retains the unresolved supplementary-alignment behavior noted in JGI-221.
+ * expected-errors-per-base fraction is strictly lower. Secondary and supplementary
+ * records are skipped before pairing.
  * @author Brian Bushnell
  * @date Jan 30, 2015
  */
@@ -100,8 +100,8 @@ public class DedupeByMapping extends BBTool_ST{
 	 * by TODO assertions. Admission for grouping does not guarantee output retention.
 	 * @param r1 Read containing an attached SAM line
 	 * @param r2 Always null for this single-read processing mode
-	 * @return in unsorted mode, true if a non-secondary alignment was admitted for
-	 * pairing/grouping, or false if it was secondary
+	 * @return in unsorted mode, true if a primary alignment was admitted for
+	 * pairing/grouping, or false if it was secondary or supplementary
 	 */
 	@Override
 	protected boolean processReadPair(Read r1, Read r2){
@@ -110,16 +110,16 @@ public class DedupeByMapping extends BBTool_ST{
 	}
 
 	/**
-	 * Records one non-secondary SAM alignment for later unsorted duplicate grouping.
+	 * Records one primary SAM alignment for later unsorted duplicate grouping.
 	 * Mapped records receive an integer contig, start, stop, and strand; unmapped
 	 * records are admitted with chrom/start set to -1. Eligible alignments sharing
 	 * an ID are linked through mate fields for later pair-level keying.
 	 * @param r1 Read containing an attached SAM line
-	 * @return true if the alignment was non-secondary and admitted
+	 * @return true if the alignment was primary and admitted
 	 */
 	boolean processReadPair_unsorted(Read r1){
 		SamLine sl=r1.samline;
-		if(!sl.nonSecondary()){return false;}
+		if(!sl.primary()){return false;}
 		if(sl.mapped()){
 			String rname=new String(sl.rname());
 			Integer x=contigToNumber.get(rname);
@@ -141,7 +141,6 @@ public class DedupeByMapping extends BBTool_ST{
 			nameToRead.put(r1.id, r1);
 		}else{
 			//assert(old.mate==null);//This triggers...  maybe, after filtering and leaving some unpaired reads
-			//TODO: JGI-221: A third eligible alignment with this ID replaces the previously linked mate.
 			old.mate=r1;
 			r1.mate=old;
 			SamLine sl2=old.samline;
@@ -156,7 +155,7 @@ public class DedupeByMapping extends BBTool_ST{
 	boolean processReadPair_sorted(Read r1){
 		assert(false) : "TODO";
 		SamLine sl=r1.samline;
-		if(!sl.nonSecondary()){return false;}
+		if(!sl.primary()){return false;}
 		if(sl.mapped()){
 			String rname=new String(sl.rname());
 			Integer x=contigToNumber.get(rname);
@@ -266,15 +265,15 @@ public class DedupeByMapping extends BBTool_ST{
 				Read r2=r1.mate;
 				if(!r1.mapped() && !r1.mateMapped()){
 					unmappedReads+=r1.pairCount();
-					unmappedBases+=r1.pairLength();
+					unmappedBases+=r1.pairLengthLong();
 					if(keepUnmapped){
 						retainedReads+=r1.pairCount();
-						retainedBases+=r1.pairLength();
+						retainedBases+=r1.pairLengthLong();
 						unmapped.add(r1);
 					}
 				}else if(keepSingletons && r2!=null && (r1.mapped()!=r1.mateMapped())){
 					retainedReads+=r1.pairCount();
-					retainedBases+=r1.pairLength();
+					retainedBases+=r1.pairLengthLong();
 					unmapped.add(r1);
 				}else{
 //					System.err.println(r1.strandChar()+", "+r1.start+", "+r1.stop+", "+r2.strandChar()+", "+r2.start+", "+r2.stop);
@@ -283,20 +282,16 @@ public class DedupeByMapping extends BBTool_ST{
 					if(old1==null){quadToRead.put(q, r1);}
 					else{
 						Read old2=old1.mate;
-						float a=(r1.expectedErrors(true, 0)+(r2==null ? 0 : r2.expectedErrors(true, 0)))/r1.pairLength();
-						//TODO: JGI-364: The old representative's score denominator and
-						//duplicate-base count add two int lengths before float/long widening.
-						//A combined length above Integer.MAX_VALUE can overflow; valid-input
-						//reachability is unverified. The unfinished sorted draft repeats this.
+						float a=(r1.expectedErrors(true, 0)+(r2==null ? 0 : r2.expectedErrors(true, 0)))/r1.pairLengthLong();
 						float b=(old1.expectedErrors(true, 0)+(old2==null ? 0 : old2.expectedErrors(true, 0)))/
-							(old1.length()+old1.mateLength());
+							old1.pairLengthLong();
 						if(a<b){
 							quadToRead.put(q, r1);
 							duplicateReads+=1+old1.mateCount();
-							duplicateBases+=old1.length()+old1.mateLength();
+							duplicateBases+=old1.pairLengthLong();
 						}else{
 							duplicateReads+=r1.pairCount();
-							duplicateBases+=r1.pairLength();
+							duplicateBases+=r1.pairLengthLong();
 						}
 					}
 				}
@@ -312,7 +307,7 @@ public class DedupeByMapping extends BBTool_ST{
 				Read r=quadToRead.get(q);
 				if(keepUnmapped || r.mapped() || (r.mate!=null && r.mate.mapped())){
 					retainedReads+=1+r.mateCount();
-					retainedBases+=r.length()+r.mateLength();
+					retainedBases+=r.pairLengthLong();
 					list.add(r);
 					if(list.size()>=Shared.bufferLen()){
 						if(ros!=null){
@@ -401,7 +396,7 @@ public class DedupeByMapping extends BBTool_ST{
 				Read r2=r1.mate;
 				if(!r1.mapped() && !r1.mateMapped()){
 					unmappedReads+=r1.pairCount();
-					unmappedBases+=r1.pairLength();
+					unmappedBases+=r1.pairLengthLong();
 					if(keepUnmapped){unmapped.add(r1);}
 				}else{
 					Quad q=toQuad(r1, r2);
@@ -409,16 +404,16 @@ public class DedupeByMapping extends BBTool_ST{
 					if(old1==null){quadToRead.put(q, r1);}
 					else{
 						Read old2=old1.mate;
-						float a=(r1.expectedErrors(true, 0)+(r2==null ? 0 : r2.expectedErrors(true, 0)))/r1.pairLength();
+						float a=(r1.expectedErrors(true, 0)+(r2==null ? 0 : r2.expectedErrors(true, 0)))/r1.pairLengthLong();
 						float b=(old1.expectedErrors(true, 0)+(old2==null ? 0 : old2.expectedErrors(true, 0)))/
-							(old1.length()+old1.mateLength());
+							old1.pairLengthLong();
 						if(a<b){
 							quadToRead.put(q, r1);
 							duplicateReads+=1+old1.mateCount();
-							duplicateBases+=old1.length()+old1.mateLength();
+							duplicateBases+=old1.pairLengthLong();
 						}else{
 							duplicateReads+=r1.pairCount();
-							duplicateBases+=r1.pairLength();
+							duplicateBases+=r1.pairLengthLong();
 						}
 					}
 				}

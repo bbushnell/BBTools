@@ -122,7 +122,9 @@ public final class PhylipInputOwnershipTest{
 
 		final String stderrText=stderr.toString("UTF-8");
 		final String exception=failure==null ? "none" : failure.getClass().getName();
-		final String expectedException=parseFailure ? ArithmeticException.class.getName() : "none";
+		final boolean baseline=phase.equals("baseline");
+		final String expectedException=parseFailure ? (baseline ? ArithmeticException.class :
+			IllegalArgumentException.class).getName() : "none";
 		final String top=failure==null || failure.getStackTrace().length==0 ? "none" :
 			failure.getStackTrace()[0].getClassName()+"."+failure.getStackTrace()[0].getMethodName();
 		final int expectedFd="baseline".equals(phase) && !borrowed ? 1 : 0;
@@ -130,7 +132,7 @@ public final class PhylipInputOwnershipTest{
 			Pattern.compile("Reads Processed:\\s+2\\s").matcher(stderrText).find() &&
 			Pattern.compile("Bases Processed:\\s+8\\s").matcher(stderrText).find();
 		final boolean exceptionMatched=exception.equals(expectedException) &&
-			(!parseFailure || top.equals("jgi.PhylipToFasta.process"));
+			(!parseFailure || top.equals(baseline ? "jgi.PhylipToFasta.process" : "jgi.PhylipToFasta.readAlignment"));
 		final boolean stdinPreserved=closeCalls==0 && (borrowed ? readCalls>0 : readCalls==0);
 		final boolean desired=fdAfter==0 && stdinPreserved;
 		final boolean prediction=fdBefore==0 && fdAfter==expectedFd && exceptionMatched &&

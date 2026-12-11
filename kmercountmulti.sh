@@ -26,6 +26,8 @@ minprob=0           Set to a value between 0 and 1 to exclude kmers with a
 hashes=1            Use this many hash functions.  More hashes yield greater
                     accuracy, but H hashes takes H times as long.
 stdev=f             Print standard deviations.
+t=auto              Each worker keeps one estimator per k and hash. Use t=1 for
+                    an estimator that does not implement merging.
 
 Shortcuts:
 The # symbol will be substituted for 1 and 2.

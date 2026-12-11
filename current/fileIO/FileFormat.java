@@ -54,11 +54,13 @@ public final class FileFormat{
 		for(int i=0; i<args.length; i++){
 
 			final String arg=args[i];
-			String[] split=arg.split("=");
+			String[] split=Parse.splitOnFirst(arg, '=');
 			String a=split[0].toLowerCase();
 			String b=split.length>1 ? split[1] : null;
 			
-			if(a.equals("verbose")){
+			if(new File(arg).isFile()){
+				files.add(arg);
+			}else if(a.equals("verbose")){
 				verbose=Parse.parseBoolean(b);
 			}else if(a.equals("full")){
 				full=Parse.parseBoolean(b);
@@ -73,8 +75,17 @@ public final class FileFormat{
 		if(full){
 			TestFormat.main(args);
 		}else{
+			final byte qin=stream.FASTQ.ASCII_OFFSET;
+			final boolean detect=stream.FASTQ.DETECT_QUALITY;
 			for(String fname : files){
-				test(fname, true);
+				if(files.size()>1 && new File(fname).isDirectory()){
+					System.err.println("Skipping directory: "+fname);
+					continue;
+				}
+				stream.FASTQ.ASCII_OFFSET=qin;
+				stream.FASTQ.DETECT_QUALITY=detect;
+				if(files.size()>1){System.out.print(fname+"\t");}
+				printFormat(fname);
 			}
 		}
 		
@@ -84,9 +95,8 @@ public final class FileFormat{
 	 * Tests format detection on a single file with detailed output.
 	 * Reports format, compression, quality encoding, interleaving, and read length.
 	 * @param fname File path to analyze
-	 * @param forceFileRead Unused; this diagnostic always requests content detection
 	 */
-	private static void test(String fname, boolean forceFileRead){
+	public static void printFormat(String fname){
 		FileFormat ffName=testInput(fname, FASTQ, null, false, false, false);
 		FileFormat ffContent=testInput(fname, ffName.format(), null, false, true, true);
 		FileFormat ff=ffContent;

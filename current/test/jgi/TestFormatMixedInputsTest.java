@@ -16,7 +16,7 @@ import jgi.TestFormat;
 import parse.Parse;
 
 /**
- * TestFormat baseline cases for finite sequence, VAR, and mixed sequence+VAR inputs.
+ * TestFormat regression cases for finite sequence, VAR, and mixed sequence+VAR inputs.
  * Each case uses a fresh JVM.
  * @author Jean
  */
@@ -81,7 +81,7 @@ public final class TestFormatMixedInputsTest{
 			varsUnchanged, stdoutBytes, files(dir));
 	}
 
-	/** Checks the current baseline contract without choosing the future mixed-input policy. */
+	/** Checks single-input values and the boundaries and order of mixed reports. */
 	private static void checkCase(final Result result, final Path dir) throws IOException{
 		check(result.returned, "TestFormat should return normally: "+result.thrown);
 		check(result.readsUnchanged, "TestFormat changed FASTQ input bytes.");
@@ -101,16 +101,19 @@ public final class TestFormatMixedInputsTest{
 			checkContains(text, "Ploidy\t\t2\n");
 			checkContains(text, "PairingRate\t0.7500\n");
 			check(!text.contains("Reads\t\t1\n"), "VAR-only output reported sequence reads: "+clean(text));
-		}else if(result.testCase==Case.FASTQ_VAR){
-			checkContains(text, "Format\t\tvar\n");
-			checkContains(text, "Reads\t\t1\n");
-			checkContains(text, "Bases\t\t4\n");
-			checkOmitsVariantAggregate(text);
-		}else if(result.testCase==Case.VAR_FASTQ){
-			checkContains(text, "Format\t\tfastq\n");
-			checkContains(text, "Reads\t\t1\n");
-			checkContains(text, "Bases\t\t4\n");
-			checkOmitsVariantAggregate(text);
+		}else{
+			int reads=text.indexOf("File\t\t"+READS+"\nFormat\t\tfastq\n");
+			int vars=text.indexOf("File\t\t"+VARS+"\nFormat\t\tvar\n");
+			check(reads>=0 && vars>=0 && (vars<reads)==result.testCase.varFirst,
+				"Missing or out-of-order per-file report: "+clean(text));
+			String seq=text.substring(reads, reads<vars ? vars : text.length());
+			String var=text.substring(vars, vars<reads ? reads : text.length());
+			checkContains(seq, "Reads\t\t1\n");
+			checkContains(seq, "Bases\t\t4\n");
+			checkOmitsVariantAggregate(seq);
+			checkContains(var, "Variants\t1\n");
+			checkContains(var, "Ploidy\t\t2\n");
+			check(!var.contains("Reads\t\t"), "Sequence counts in VAR report: "+clean(var));
 		}
 		check(files(dir).equals(result.expectedFileSet()),
 			"Unexpected file set: "+files(dir)+" != "+result.expectedFileSet());
@@ -200,7 +203,7 @@ public final class TestFormatMixedInputsTest{
 
 	private TestFormatMixedInputsTest(){throw new AssertionError();}
 
-	/** One fresh-JVM baseline case and its input ordering. */
+	/** One fresh-JVM regression case and its input ordering. */
 	enum Case{
 		SEQUENCE_ONLY("sequence-only", true, false, false),
 		VAR_ONLY("var-only", false, true, true),

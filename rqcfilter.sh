@@ -196,6 +196,9 @@ clumpifygroups=-1   If positive, force Clumpify to use this many groups.
 
 Sketch parameters:
 sketch=t            Run SendSketch on the first input (in1).
+                    Filtering continues after a sketch lookup fails. If all
+                    requested databases fail, the program exits nonzero after
+                    writing the filter outputs and omits the completion marker.
 silvalocal=t        Use the local flag for Silva (requires running RQCFilter on NERSC).
 sketchreads=2000000 Maximum to sketch per database. For single-file FASTQ, counts individual reads for
                     single-end input or pairs for interleaved input. Specify the limit as a decimal integer.

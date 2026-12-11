@@ -4,6 +4,7 @@ import java.io.File;
 import java.io.PrintStream;
 import java.util.ArrayList;
 
+import dna.AminoAcid;
 import fileIO.ByteFile;
 import fileIO.ByteFile1;
 import fileIO.ByteFile2;
@@ -106,6 +107,8 @@ public class CalcUniqueness{
 				ReadWrite.verbose=verbose;
 			}else if(a.equals("cumulative")){
 				cumulative=Parse.parseBoolean(b);
+			}else if(a.equals("skipambiguous")){
+				baseToNumber=Parse.parseBoolean(b) ? AminoAcid.baseToNumber : AminoAcid.baseToNumber0;
 			}else if(a.equals("offset")){
 				singleOffset=Integer.parseInt(b);
 			}else if(a.equals("percent") || a.equals("percents")){
@@ -627,13 +630,13 @@ public class CalcUniqueness{
 	/*--------------------------------------------------------------*/
 
 	/**
-	 * Encodes a forward k-mer using Dedupe's base lookup, without reverse-complement
+	 * Encodes a forward k-mer without reverse-complement
 	 * canonicalization. The optional quality filter rejects low-probability windows.
 	 * @param bases Bases containing the complete requested window
 	 * @param quals Phred qualities, or null to skip the probability filter
 	 * @param start Zero-based window start
 	 * @param klen Number of bases to encode
-	 * @return Packed key, or -1 if the enabled probability filter rejects the window
+	 * @return Packed key, or -1 if the window fails the ambiguity or probability filter
 	 */
 	private final long toKmer(final byte[] bases, byte[] quals, final int start, final int klen){
 		if(minprob>0 && quals!=null){
@@ -646,8 +649,8 @@ public class CalcUniqueness{
 
 		for(int i=start; i<stop; i++){
 			final byte b=bases[i];
-			//TODO: [JGI-126] This lookup maps ambiguous bases to A; confirm legacy compatibility before changing that policy.
-			final long x=Dedupe.baseToNumber[b];
+			final int x=(b<0 ? -1 : baseToNumber[b]);
+			if(x<0){return -1;}
 			kmer=((kmer<<2)|x);
 		}
 		return kmer;
@@ -731,6 +734,8 @@ public class CalcUniqueness{
 	private long interval=25000;
 	/** Minimum probability threshold for k-mer acceptance */
 	private float minprob=0;
+	/** Lookup for sampled bases; legacy mode encodes ambiguous symbols as A. */
+	private byte[] baseToNumber=AminoAcid.baseToNumber;
 	/** Minimum average quality of the first read required to accept its root and mate */
 	private float minAverageQuality=0;
 	/** Number of bases to consider for average quality calculation */

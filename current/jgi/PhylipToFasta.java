@@ -6,6 +6,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.PrintStream;
 import java.util.ArrayList;
+import java.util.Locale;
 
 import fileIO.FileFormat;
 import fileIO.ReadWrite;
@@ -18,10 +19,8 @@ import shared.Timer;
 import shared.Tools;
 
 /**
- * Converts Phylip format sequence files to FASTA format.
- * Reads the legacy interleaved layout handled here and outputs FASTA.
- * General PHYLIP name/layout support is incomplete; sequential input is unsupported.
- * Parses sequence names and concatenates sequence data across multiple lines.
+ * Converts one sequential or interleaved PHYLIP alignment to FASTA, using
+ * fixed-width or whitespace-delimited names. Checks dimensions before writing.
  * Output honors overwrite and append settings; append takes precedence.
  *
  * @author Brian Bushnell
@@ -78,7 +77,13 @@ public class PhylipToFasta{
 				String a=(equals<0 ? arg : arg.substring(0, equals)).toLowerCase();
 				String b=(equals<0 || equals==arg.length()-1 ? null : arg.substring(equals+1));
 
-				if(parser.parse(arg, a, b)){
+				if(a.equals("layout")){
+					layout=parseMode(Layout.class, b);
+				}else if(a.equals("names")){
+					names=parseMode(Names.class, b);
+				}else if(a.equals("dot")){
+					dots=parseMode(Dots.class, b);
+				}else if(parser.parse(arg, a, b)){
 					//do nothing
 				}else if(a.equals("verbose")){
 					verbose=Parse.parseBoolean(b);
@@ -128,81 +133,26 @@ public class PhylipToFasta{
 	/*----------------           Methods            ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/**
-	 * Converts the implemented legacy layout, buffering all records before output.
-	 * Skips one logical header line without validating its counts. Initial names end at
-	 * the first whitespace character; a line beginning with eight spaces starts the
-	 * continuation phase, whose lines are cycled across the accumulated records.
-	 * Only Character.isLetter characters are appended to sequence data. Managed input
-	 * resources are closed before output starts. Writes FASTA when an output descriptor
-	 * is present, waits for its writer, and reports record and retained-letter counts.
-	 * @param t Timer stopped when conversion reaches its final summary
-	 * @throws RuntimeException If input reading or closure fails, or the writer reports an error
-	 */
+	/** Reads and validates one alignment before opening its FASTA output. */
 	void process(Timer t){
-
-		ArrayList<StringBuilder> data=new ArrayList<StringBuilder>();
-		long bases=0;
-
-		//JGI-160: close owned input and decoder resources without closing borrowed System.in.
+		final Alignment alignment;
 		try(final InputStream input=ReadWrite.getManagedInputStream(ffin1.name(), true, ffin1.allowSubprocess());
 			final BufferedReader reader=new BufferedReader(new InputStreamReader(input), 32768)){
-			String s=nextLogicalLine(reader);//first line is some numbers
-
-			//TODO: Probable bug JGI-161 - standard ten-character names and unindented
-			//continuation blocks are not handled; count validation and gap/symbol policy remain open.
-			for(s=nextLogicalLine(reader); s!=null; s=nextLogicalLine(reader)){
-				if(s.startsWith("        ")){break;}
-				StringBuilder sb=new StringBuilder();
-				data.add(sb);
-				sb.append('>');
-				int pos=0;
-				for(pos=0; pos<s.length(); pos++){
-					char c=s.charAt(pos);
-					if(Character.isWhitespace(c)){break;}
-					sb.append(c);
-				}
-				sb.append('\n');
-				while(pos<s.length() && Character.isWhitespace(s.charAt(pos))){pos++;}
-				while(pos<s.length()){
-					char c=s.charAt(pos);
-					if(Character.isLetter(c)){
-						sb.append(c);
-						bases++;
-					}
-					pos++;
-				}
-			}
-
-			final int mod=data.size();
-			for(int i=0; s!=null; i++){
-				StringBuilder sb=data.get(i%mod);
-				for(int pos=0; pos<s.length(); pos++){
-					char c=s.charAt(pos);
-					if(Character.isLetter(c)){
-						sb.append(c);
-						bases++;
-					}
-				}
-				s=nextLogicalLine(reader);
-			}
+			alignment=readAlignment(reader);
 		}catch(final IOException e){
 			throw new RuntimeException("Error reading or closing "+ffin1.name(), e);
 		}
-		final long reads=data.size();
-
+		final int reads=alignment.ids.length;
+		final long bases=(long)reads*alignment.seqs[0].length();
 		if(ffout1!=null){
 			TextStreamWriter tsw=new TextStreamWriter(ffout1);
 			tsw.start();
-			for(int i=0; i<data.size(); i++){
-				StringBuilder sb=data.set(i, null);
-				sb.append('\n');
-				tsw.print(sb);
+			for(int i=0; i<reads; i++){
+				tsw.println(">"+alignment.ids[i]);
+				tsw.println(alignment.seqs[i]);
 			}
-			tsw.poisonAndWait();
-			errorState|=tsw.errorState;
+			errorState|=tsw.poisonAndWait();
 		}
-
 		t.stop();
 		outstream.println(Tools.timeReadsBasesProcessed(t, reads, bases, 8));
 
@@ -214,6 +164,148 @@ public class PhylipToFasta{
 	/*--------------------------------------------------------------*/
 	/*----------------        Static Methods        ----------------*/
 	/*--------------------------------------------------------------*/
+
+	private enum Layout {AUTO, SEQUENTIAL, INTERLEAVED}
+	private enum Names {AUTO, STRICT, RELAXED}
+	private enum Dots {KEEP, MATCH, GAP}
+
+	private Layout layout=Layout.AUTO;
+	private Names names=Names.AUTO;
+	private Dots dots=Dots.KEEP;
+
+	private static <T extends Enum<T>> T parseMode(Class<T> type, String value){
+		if(value!=null){
+			try{return Enum.valueOf(type, value.toUpperCase(Locale.ROOT));}
+			catch(IllegalArgumentException ignored){}
+		}
+		throw new IllegalArgumentException("Invalid "+type.getSimpleName()+" setting '"+value+
+			"'; expected one of "+java.util.Arrays.toString(type.getEnumConstants()));
+	}
+
+	private Alignment readAlignment(BufferedReader reader) throws IOException{
+		String header=nextLogicalLine(reader);
+		String[] fields=(header==null ? new String[0] : header.trim().split("\\s+"));
+		if(fields.length<2 || fields.length>3){
+			throw new IllegalArgumentException("Expected a PHYLIP header with taxon and site counts and optional I/S.");
+		}
+		final int taxa=Integer.parseInt(fields[0]), sites=Integer.parseInt(fields[1]);
+		if(taxa<1 || sites<0){throw new IllegalArgumentException("Invalid PHYLIP dimensions: "+header);}
+		Layout requested=layout;
+		if(fields.length==3){
+			Layout hint;
+			if("I".equalsIgnoreCase(fields[2])){hint=Layout.INTERLEAVED;}
+			else if("S".equalsIgnoreCase(fields[2])){hint=Layout.SEQUENTIAL;}
+			else{throw new IllegalArgumentException("Unknown PHYLIP layout indicator: "+fields[2]);}
+			if(layout!=Layout.AUTO && layout!=hint){throw new IllegalArgumentException("Layout conflicts with PHYLIP header: "+header);}
+			requested=hint;
+		}
+		ArrayList<String> lines=new ArrayList<String>();
+		for(String line=nextLogicalLine(reader); line!=null; line=nextLogicalLine(reader)){lines.add(line);}
+		if(lines.size()<taxa){throw new IllegalArgumentException("Too few records for "+taxa+" PHYLIP taxa.");}
+
+		Alignment result=null;
+		for(Names style : Names.values()){
+			if(style==Names.AUTO || (names!=Names.AUTO && names!=style)){continue;}
+			for(Layout order : Layout.values()){
+				if(order==Layout.AUTO || (requested!=Layout.AUTO && requested!=order)){continue;}
+				// A single line per taxon has the same meaning under either layout.
+				if(requested==Layout.AUTO && order==Layout.INTERLEAVED && lines.size()==taxa){continue;}
+				for(int labeled=0; labeled<=1; labeled++){
+					if(labeled==1 && (order!=Layout.INTERLEAVED || lines.size()==taxa)){break;}
+					Alignment candidate=parseAlignment(lines, taxa, sites, style, order, labeled==1);
+					if(candidate==null){continue;}
+					if(result!=null && !result.sameAs(candidate)){
+						throw new IllegalArgumentException("Ambiguous PHYLIP alignment; specify layout=sequential or interleaved and names=strict or relaxed.");
+					}
+					result=candidate;
+				}
+			}
+		}
+		if(result==null){
+			throw new IllegalArgumentException("PHYLIP records do not match the declared "+taxa+" taxa and "+sites+" sites.");
+		}
+		if(dots!=Dots.KEEP){result.convertDots(dots);}
+		return result;
+	}
+
+	/** Tries one dialect; a mismatch allows autodetection to try the next. */
+	private static Alignment parseAlignment(ArrayList<String> lines, int taxa, int sites, Names style,
+			Layout order, boolean repeatedNames){
+		Alignment result=new Alignment(taxa);
+		int taxon=0;
+		for(int i=0; i<lines.size(); i++){
+			String line=lines.get(i);
+			boolean first=result.ids[taxon]==null;
+			int start=0;
+			if(first || repeatedNames){
+				if(style==Names.STRICT){
+					if(line.length()<10){return null;}
+					start=10;
+				}else{
+					while(start<line.length() && Character.isWhitespace(line.charAt(start))){start++;}
+					while(start<line.length() && !Character.isWhitespace(line.charAt(start))){start++;}
+				}
+				String name=line.substring(0, start).trim();
+				if(name.isEmpty()){return null;}
+				if(first){result.ids[taxon]=name;}
+				else if(!result.ids[taxon].equals(name)){return null;}
+			}
+			StringBuilder seq=result.seqs[taxon];
+			for(int pos=start; pos<line.length(); pos++){
+				char c=line.charAt(pos);
+				if(Character.isWhitespace(c) || (c>='0' && c<='9')){continue;}
+				if(!Character.isLetter(c) && c!='-' && c!='?' && c!='*' && c!='.'){return null;}
+				if(seq.length()>=sites){return null;}
+				seq.append(c);
+			}
+			if(order==Layout.INTERLEAVED){
+				if(taxon>0 && seq.length()!=result.seqs[0].length()){return null;}
+				if(++taxon==taxa){
+					taxon=0;
+					if(seq.length()==sites && i+1<lines.size()){return null;}
+				}
+			}else if(seq.length()==sites && ++taxon==taxa){
+				if(i+1!=lines.size()){return null;}
+				break;
+			}
+		}
+		for(int i=0; i<taxa; i++){
+			if(result.ids[i]==null || result.seqs[i].length()!=sites){return null;}
+		}
+		return result;
+	}
+
+	private static class Alignment{
+		Alignment(int taxa){
+			ids=new String[taxa];
+			seqs=new StringBuilder[taxa];
+			for(int i=0; i<taxa; i++){seqs[i]=new StringBuilder();}
+		}
+
+		boolean sameAs(Alignment other){
+			if(!java.util.Arrays.equals(ids, other.ids)){return false;}
+			for(int i=0; i<seqs.length; i++){
+				for(int j=0; j<seqs[i].length(); j++){
+					if(seqs[i].charAt(j)!=other.seqs[i].charAt(j)){return false;}
+				}
+			}
+			return true;
+		}
+
+		void convertDots(Dots mode){
+			for(int i=0; i<seqs.length; i++){
+				StringBuilder seq=seqs[i];
+				for(int j=0; j<seq.length(); j++){
+					if(seq.charAt(j)!='.'){continue;}
+					if(mode==Dots.MATCH && i==0){throw new IllegalArgumentException("A match dot in the first taxon has no reference at site "+(j+1));}
+					seq.setCharAt(j, mode==Dots.GAP ? '-' : seqs[0].charAt(j));
+				}
+			}
+		}
+
+		final String[] ids;
+		final StringBuilder[] seqs;
+	}
 
 	/**
 	 * Returns the next retained line without trimming its contents.

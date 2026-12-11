@@ -94,11 +94,15 @@ public class TestFormat{
 	 */
 	public TestFormat(String[] args){
 
-		{//Preparse block for help, config files, and outstream
-			PreParser pp=new PreParser(args, null, false);
-			args=pp.args;
-			outstream=pp.outstream;
-		}
+		this(new PreParser(args, null, false));
+	}
+
+	private TestFormat(PreParser pp){
+		this(pp.args, pp.outstream, 0, null);
+	}
+
+	private TestFormat(String[] args, java.io.PrintStream status, int fileNumber, ArrayList<String> inputs){
+		outstream=status;
 
 		Read.JUNK_MODE=Read.FLAG_JUNK;
 		Read.CHANGE_QUALITY=false;
@@ -110,12 +114,13 @@ public class TestFormat{
 		Parser parser=new Parser();
 		for(int i=0; i<args.length; i++){
 			String arg=args[i];
-			String[] split=arg.split("=");
+			String[] split=Parse.splitOnFirst(arg, '=');
 			String a=split[0].toLowerCase();
 			String b=split.length>1 ? split[1] : null;
 
-			if(a.equals("parse_flag_goes_here")){
-				//Set a variable here
+			if(new File(arg).isFile()){
+				in.add(arg);
+				continue;
 			}else if(a.equals("full")){
 				full=Parse.parseBoolean(b);
 			}else if(a.equals("bedfields")){
@@ -126,6 +131,7 @@ public class TestFormat{
 				}
 			}else if(a.equals("in") || a.equals("in1")){
 				in.add(b);
+				continue;
 			}else if(a.equals("sketchsize")){
 				sketchSize=Parse.parseIntKMG(b);
 			}else if(a.equalsIgnoreCase("parseZmw") || a.equals("zmw") || a.equals("zmws")){
@@ -196,7 +202,9 @@ public class TestFormat{
 				//do nothing
 			}else{
 				in.add(arg);
+				continue;
 			}
+			options.add(arg);
 		}
 
 		{//Process parser fields
@@ -211,7 +219,7 @@ public class TestFormat{
 //			loglog=(parser.loglog ? CardinalityTracker.makeTracker(parser) : null);
 		}
 //		assert(false) : sketch+", "+parser.loglog;
-		if(makeSketch){
+		if(makeSketch && in.size()<=1){
 			SketchObject.AUTOSIZE=false;
 //			SketchObject.defaultParams.minKeyOccuranceCount=2;
 			SketchObject.defaultParams.parse("trackcounts", "trackcounts", null);
@@ -224,6 +232,40 @@ public class TestFormat{
 			smm=null;
 		}
 
+		if(barcodeFile!=null){
+			if(barcodeFile.indexOf('#')>0){
+//				barcodeFile1=barcodeFile.replace('#', '1');
+//				barcodeFile2=barcodeFile.replace('#', '2');
+				barcodeFile=barcodeFile.replace('#', 's');
+			}
+		}
+
+		if(fileNumber>0){
+			qhistFile=outputForFile(qhistFile, fileNumber, inputs);
+			ihistFile=outputForFile(ihistFile, fileNumber, inputs);
+			khistFile=outputForFile(khistFile, fileNumber, inputs);
+			bhistFile=outputForFile(bhistFile, fileNumber, inputs);
+			lhistFile=outputForFile(lhistFile, fileNumber, inputs);
+			gchistFile=outputForFile(gchistFile, fileNumber, inputs);
+			zmwhistFile=outputForFile(zmwhistFile, fileNumber, inputs);
+			adapterFile=outputForFile(adapterFile, fileNumber, inputs);
+			barcodeFile=outputForFile(barcodeFile, fileNumber, inputs);
+			junkFile=outputForFile(junkFile, fileNumber, inputs);
+			ReadStats.QUAL_HIST_FILE=outputForFile(ReadStats.QUAL_HIST_FILE, fileNumber, inputs);
+			ReadStats.BQUAL_HIST_FILE=outputForFile(ReadStats.BQUAL_HIST_FILE, fileNumber, inputs);
+			ReadStats.QUAL_COUNT_HIST_FILE=outputForFile(ReadStats.QUAL_COUNT_HIST_FILE, fileNumber, inputs);
+			ReadStats.AVG_QUAL_HIST_FILE=outputForFile(ReadStats.AVG_QUAL_HIST_FILE, fileNumber, inputs);
+			ReadStats.BQUAL_HIST_OVERALL_FILE=outputForFile(ReadStats.BQUAL_HIST_OVERALL_FILE, fileNumber, inputs);
+			ReadStats.MATCH_HIST_FILE=outputForFile(ReadStats.MATCH_HIST_FILE, fileNumber, inputs);
+			ReadStats.INSERT_HIST_FILE=outputForFile(ReadStats.INSERT_HIST_FILE, fileNumber, inputs);
+			ReadStats.QUAL_ACCURACY_FILE=outputForFile(ReadStats.QUAL_ACCURACY_FILE, fileNumber, inputs);
+			ReadStats.INDEL_HIST_FILE=outputForFile(ReadStats.INDEL_HIST_FILE, fileNumber, inputs);
+			ReadStats.ERROR_HIST_FILE=outputForFile(ReadStats.ERROR_HIST_FILE, fileNumber, inputs);
+			ReadStats.ENTROPY_HIST_FILE=outputForFile(ReadStats.ENTROPY_HIST_FILE, fileNumber, inputs);
+			ReadStats.BARCODE_STATS_FILE=outputForFile(ReadStats.BARCODE_STATS_FILE, fileNumber, inputs);
+			ReadStats.TIME_HIST_FILE=outputForFile(ReadStats.TIME_HIST_FILE, fileNumber, inputs);
+			ReadStats.IDENTITY_HIST_FILE=outputForFile(ReadStats.IDENTITY_HIST_FILE, fileNumber, inputs);
+		}
 		makeBhist=bhistFile!=null;
 		makeLhist=lhistFile!=null;
 		makeGChist=gchistFile!=null;
@@ -240,20 +282,13 @@ public class TestFormat{
 		initialQin=FASTQ.ASCII_OFFSET;
 		initialDetectQuality=FASTQ.DETECT_QUALITY;
 
-		if(barcodeFile!=null){
-			if(barcodeFile.indexOf('#')>0){
-//				barcodeFile1=barcodeFile.replace('#', '1');
-//				barcodeFile2=barcodeFile.replace('#', '2');
-				barcodeFile=barcodeFile.replace('#', 's');
-			}
-		}
 
 		//TODO: Other auxiliary outputs are not checked against input files.
 		if(!Tools.testForDuplicateFiles(true, qhistFile, ihistFile, khistFile, bhistFile, lhistFile, gchistFile, zmwhistFile,
 				barcodeFile, /*barcodeFile1, barcodeFile2,*/ expectedCodeFile, junkFile)){
 			throw new RuntimeException("\nSome file names were specified multiple times.\n");
 		}
-		if(full && makeLhist){checkLengthHistogramOutput();}
+		if(full && makeLhist && in.size()==1){checkLengthHistogramOutput();}
 	}
 
 	/**
@@ -268,17 +303,29 @@ public class TestFormat{
 			", makeLhist="+makeLhist+", lhistFile="+lhistFile;
 		final String outputName=lhistFile.trim().replace('\\', '/');
 		if(lengthHistogramToStream(outputName)){return;}
-		checkLengthHistogramOutput(outputName);
+		checkOutputPath(outputName, in, "Length histogram output");
 		//Raw output replaces pipes; process-backed output can retain the original spelling.
-		if(outputName.indexOf('|')>=0){checkLengthHistogramOutput(outputName.replace('|', '_'));}
+		if(outputName.indexOf('|')>=0){checkOutputPath(outputName.replace('|', '_'), in, "Length histogram output");}
+	}
+
+	/** Numbers multi-file outputs in argument order and protects inputs from overwrite. */
+	private static String outputForFile(String name, int number, ArrayList<String> inputs){
+		if(name==null){return null;}
+		name=name.trim().replace('\\', '/');
+		if(lengthHistogramToStream(name)){return name;}
+		File file=new File(name);
+		String path=new File(file.getParent(), number+"."+file.getName()).getPath();
+		checkOutputPath(path, inputs, "Output");
+		if(path.indexOf('|')>=0){checkOutputPath(path.replace('|', '_'), inputs, "Output");}
+		return path;
 	}
 
 	/** Checks one possible physical output path, including the reader's bare-name fallback. */
-	private void checkLengthHistogramOutput(final String outputName){
+	private static void checkOutputPath(final String outputName, ArrayList<String> inputs, String label){
 		assert(outputName!=null) : "The enabled length-output guard must supply a physical filename.";
 		final File output=new File(outputName);
 		if(!output.exists()){return;}
-		for(final String fname : in){
+		for(final String fname : inputs){
 			if(fname==null){continue;}
 			final String inputName=fname.trim().replace('\\', '/');
 			if(inputName.startsWith("jar:")){continue;}
@@ -290,12 +337,12 @@ public class TestFormat{
 			if(!input.exists()){continue;}
 			try{
 				if(Files.isSameFile(input.toPath(), output.toPath())){
-					throw new IllegalArgumentException("Length histogram output must not overwrite an input file: "+
-						lhistFile+" matches "+fname);
+					throw new IllegalArgumentException(label+" must not overwrite an input file: "+
+						outputName+" matches "+fname);
 				}
 			}catch(IOException e){
-				throw new RuntimeException("Could not compare length histogram output and input: "+
-					lhistFile+" and "+fname, e);
+				throw new RuntimeException("Could not compare output and input: "+
+					outputName+" and "+fname, e);
 			}
 		}
 	}
@@ -324,70 +371,76 @@ public class TestFormat{
 	}
 
 
-	/**
-	 * Detects every configured path, dispatches full-file work for recognized
-	 * formats when {@code full=t}, prints at most one aggregate sequence or VAR
-	 * report, and throws if its accumulated validation or I/O error state is set.
-	 * <p>GFF, BED, and VCF validators each print bounded per-file validation
-	 * reports. Sequence inputs are streamed into read, base, quality, barcode,
-	 * ZMW, and configured optional merge, trim, sketch and histogram counters,
-	 * while VAR inputs load record counts and selected header metadata.</p>
-	 *
-	 * @param t caller-started timer stopped here for optional timing output
-	 */
+	/** Reports each input independently, in argument order. */
 	void process(Timer t){
-		boolean sequence=false, variant=false, vcf=false;
-		long vcfRecords=0;
-		for(String fname : in){
-			final int previousFormat=format, previousCompression=compression;
-			final boolean previousBgzip=bgzip;
-			final FileFormat ff=test(fname);
-			if(full){
-				if(ff.gff()){
-					processGff(ff);
-				}else if(ff.bed()){
-					errorState|=!BedValidator.printResult(BedValidator.validateFile(ff, bedFields), ff, System.out, outstream);
-				}else if(ff.vcf()){
-					final VCFValidator.Result result=VCFValidator.validateFile(ff);
-					vcf=true; vcfRecords+=result.records;
-					errorState|=!VCFValidator.printResult(result, ff, System.out, outstream);
-				}else if(ff.isSequence()){
-					sequence=true;
-					processReads(ff);
-				}else if(ff.var()){
-					variant=true;
-					loadVars(ff);
-				}else{
-					System.err.println("No full-file analysis for format: "+ff.rawExtension());
+		if(in.size()==1){
+			processOne(in.get(0), t, false);
+		}else{
+			final String[] settings=options.toArray(new String[0]);
+			final byte qout=FASTQ.ASCII_OFFSET_OUT;
+			final boolean detectOut=FASTQ.DETECT_QUALITY_OUT;
+			final ArrayList<String> protectedInputs=new ArrayList<String>(in);
+			if(expectedCodeFile!=null){protectedInputs.add(expectedCodeFile);}
+			for(int i=0; i<in.size(); i++){
+				String fname=in.get(i);
+				if(new File(fname).isDirectory()){
+					outstream.println("Skipping directory: "+fname);
+					continue;
 				}
+				ReadStats.clear();
+				ReadStats.merged=null;
+				FASTQ.ASCII_OFFSET=initialQin;
+				FASTQ.DETECT_QUALITY=initialDetectQuality;
+				FASTQ.ASCII_OFFSET_OUT=qout;
+				FASTQ.DETECT_QUALITY_OUT=detectOut;
+				TestFormat report=new TestFormat(settings, outstream, i+1, protectedInputs);
+				report.processOne(fname, new Timer(), true);
+				errorState|=report.errorState;
 			}
-			if(ff.gff() || ff.bed() || ff.vcf()){
-				//Validator reports are per file; do not relabel accumulated sequence/VAR statistics.
-				format=previousFormat; compression=previousCompression; bgzip=previousBgzip;
-			}
-//			System.err.println(ff);
 		}
+		if(errorState){throw new RuntimeException("TestFormat encountered a validation or I/O error; results may be incomplete.");}
+	}
 
-
-		//TODO: Probable bug - mixed sequence/VAR inputs suppress the VAR summary
-		//and share last-file metadata; per-file reporting is needed before general mixed-format validation.
-		if(sequence){
+	/** Probes one input and prints its format-specific report before advancing. */
+	private void processOne(String fname, Timer t, boolean label){
+		if(!full){
+			if(label){System.out.print(fname+"\t");}
+			FileFormat.printFormat(fname);
+			t.stop();
+			if(printSpeed){outstream.println("Time:                         \t"+t);}
+			return;
+		}
+		final FileFormat ff=test(fname);
+		long vcfRecords=0;
+		if(label && !ff.gff() && !ff.bed() && !ff.vcf()){println("File\t\t"+fname);}
+		if(ff.gff()){
+			processGff(ff);
+		}else if(ff.bed()){
+			errorState|=!BedValidator.printResult(BedValidator.validateFile(ff, bedFields), ff, System.out, outstream);
+		}else if(ff.vcf()){
+			final VCFValidator.Result result=VCFValidator.validateFile(ff);
+			vcfRecords=result.records;
+			errorState|=!VCFValidator.printResult(result, ff, System.out, outstream);
+		}else if(ff.isSequence()){
+			processReads(ff);
 			printSequenceResults();
-		}else if(variant){
+		}else if(ff.var()){
+			loadVars(ff);
 			printVariantResults();
+		}else{
+			outstream.println("No full-file analysis for format: "+ff.rawExtension());
 		}
 
 		t.stop();
 		if(printSpeed){
 			outstream.println("Time:                         \t"+t);
-			if(sequence){
+			if(ff.isSequence()){
 				outstream.println("Reads Processed:    "+readsProcessed+" \t"+Tools.format("%.2fk reads/sec", (readsProcessed/(double)(t.elapsed))*1000000));
-			}else if(variant || vcf){
+			}else if(ff.var() || ff.vcf()){
 				final long count=variantsProcessed+vcfRecords;
 				outstream.println("Vars Processed:     "+count+" \t"+Tools.format("%.2fk vars/sec", (count/(double)(t.elapsed))*1000000));
 			}
 		}
-		if(errorState){throw new RuntimeException("TestFormat encountered a validation or I/O error; results may be incomplete.");}
 	}
 
 	/** Reports GFF core-field coverage separately from sequence and variant statistics. */
@@ -409,7 +462,7 @@ public class TestFormat{
 
 	/**
 	 * Prints accumulated VAR record totals and optional header metrics under the
-	 * stored report metadata; this is an aggregate summary, not per-file output.
+	 * metadata for this input file.
 	 */
 	void printVariantResults(){
 		println("Format\t\t"+FileFormat.FORMAT_ARRAY[format]);
@@ -1519,11 +1572,12 @@ public class TestFormat{
 	/*--------------------------------------------------------------*/
 
 	/* Configured input paths collected during argument parsing. */
-	private ArrayList<String> in=new ArrayList<String>();
+	private final ArrayList<String> in=new ArrayList<String>();
+	private final ArrayList<String> options=new ArrayList<String>();
 
 	/*--------------------------------------------------------------*/
 
-	/* Aggregate VAR fields and sequence counters/histograms merged across inputs. */
+	/* Aggregate VAR fields and sequence counters/histograms for one input. */
 	private long variantsProcessed=0;
 	private long headerLinesProcessed=0;
 	private long readsProcessed=0;

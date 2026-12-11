@@ -13,6 +13,7 @@ decontaminate.sh readnamefile=<file> refnamefile=<file> out=<directory>
 
 Input Parameters:
 reads=<file,file>   Input reads, one file per library.
+                   Use libraries from the same flowcell, all paired-end or all single-end.
                    Retained libraries must have unique basenames after removing
                    directories and extensions.
 ref=<file,file>     Input assemblies, one file per library.
@@ -20,7 +21,8 @@ readnamefile=<file> List of input reads, one line per library.
 refnamefile=<file>  List of input assemblies, one line per library.
 
 interleaved=auto    True forces paired/interleaved input; false forces single-ended mapping.
-                    If not specified, interleaved status will be autodetected from read names.
+                    Auto checks the first read names in each library before processing.
+                    Libraries with different detected pairing modes cause an error.
 unpigz=t            Spawn a pigz (parallel gzip) process for faster decompression.  Requires pigz to be installed.
 touppercase=t       (tuc) Convert lowercase letters in reads to upper case (otherwise they will not match the reference).
 

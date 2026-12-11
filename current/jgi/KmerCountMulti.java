@@ -5,6 +5,7 @@ import java.io.PrintStream;
 import java.util.ArrayList;
 import java.util.Arrays;
 
+import cardinality.CardinalityTracker;
 import cardinality.MultiLogLog;
 import fileIO.ByteFile;
 import fileIO.FileFormat;
@@ -147,7 +148,11 @@ public class KmerCountMulti {
 		}
 		
 		mlogArray=new MultiLogLog[ways];
+		trackerType=Parser.loglogType;
+		trackerBuckets=parser.loglogbuckets;
+		waySeeds=new long[ways];
 		for(int i=0; i<ways; i++){
+			waySeeds[i]=parser.loglogseed;
 			mlogArray[i]=new MultiLogLog(parser);
 			if(parser.loglogseed>=0){
 				parser.loglogseed++;
@@ -294,6 +299,14 @@ public class KmerCountMulti {
 			readsProcessed+=pt.readsProcessedT;
 			basesProcessed+=pt.basesProcessedT;
 			success&=pt.success;
+			// Worker zero owns the output trackers. It has already joined
+			// before any other worker's counters are merged into them.
+			if(pt.tid!=0 && pt.readsProcessedT>0){
+				for(int way=0; way<ways; way++){
+					CardinalityTracker[] dest=mlogArray[way].counters;
+					for(int i=0; i<dest.length; i++){dest[i].add(pt.trackers[way][i]);}
+				}
+			}
 		}
 		
 		//Track whether any threads failed
@@ -372,6 +385,19 @@ public class KmerCountMulti {
 		ProcessThread(final ConcurrentReadInputStream cris_, final int tid_){
 			cris=cris_;
 			tid=tid_;
+			trackers=new CardinalityTracker[ways][];
+			for(int way=0; way<ways; way++){
+				CardinalityTracker[] output=mlogArray[way].counters;
+				if(tid==0){
+					trackers[way]=output;
+				}else{
+					trackers[way]=new CardinalityTracker[output.length];
+					for(int i=0; i<output.length; i++){
+						trackers[way][i]=CardinalityTracker.makeTracker(trackerType, trackerBuckets,
+								output[i].k, waySeeds[way], output[i].minProb);
+					}
+				}
+			}
 		}
 		
 		//Called by start()
@@ -451,8 +477,8 @@ public class KmerCountMulti {
 		 * @param r2 Mate read (may be null for single-end reads)
 		 */
 		void processReadPair(final Read r1, final Read r2){
-			for(MultiLogLog mlog : mlogArray){
-				mlog.hash(r1);
+			for(CardinalityTracker[] way : trackers){
+				for(CardinalityTracker tracker : way){tracker.hash(r1);}
 			}
 		}
 
@@ -462,6 +488,7 @@ public class KmerCountMulti {
 		boolean success=false;
 		
 		private final ConcurrentReadInputStream cris;
+		private final CardinalityTracker[][] trackers;
 		final int tid;
 	}
 	
@@ -501,6 +528,9 @@ public class KmerCountMulti {
 	private final FileFormat ffout;
 	
 	private final MultiLogLog[] mlogArray;
+	private final long[] waySeeds;
+	private final String trackerType;
+	private final int trackerBuckets;
 	
 	/*--------------------------------------------------------------*/
 	/*----------------        Common Fields         ----------------*/

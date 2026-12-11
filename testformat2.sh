@@ -18,7 +18,9 @@ FORMAT/sample structure. Detailed ALT/GT, INFO/FILTER/ID semantics, declaration
 matching, numeric ranges, reference agreement and sorting remain unchecked.
 Blank VCF lines after the version are tolerated; final newline is not checked.
 
-Usage:  testformat2.sh <file>
+Usage:  testformat2.sh <file> [more files ...]
+Multiple inputs are reported separately in argument order. Output filenames
+are numbered to match, e.g. 1.qhist.txt and 2.qhist.txt.
 
 Parameters:
 

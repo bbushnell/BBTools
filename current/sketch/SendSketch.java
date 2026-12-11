@@ -47,25 +47,28 @@ public class SendSketch extends SketchObject {
 	 * @param args Command line arguments
 	 */
 	public static void main(String[] args){
+		boolean success=run(args);
+		assert(success) : "This program ended in an error state.";
+	}
+
+	/** Runs SendSketch and returns its status to an embedding application. */
+	public static boolean run(String[] args){
 		//Start a timer immediately upon code entrance.
 		Timer t=new Timer();
 		
 		final boolean oldUnpigz=ReadWrite.USE_UNPIGZ;
 		final int oldBufLen=Shared.bufferLen();
 		
-		//Create an instance of this class
-		SendSketch x=new SendSketch(args);
-		
-		//Run the object
-		x.process(t);
-		
-		ReadWrite.USE_UNPIGZ=oldUnpigz;
-		Shared.setBufferLen(oldBufLen);
-		
-		//Close the print stream if it was redirected
-		Shared.closeStream(x.outstream);
-		
-		assert(!x.errorState) : "This program ended in an error state.";
+		SendSketch x=null;
+		try{
+			x=new SendSketch(args);
+			x.process(t);
+			return !x.errorState;
+		}finally{
+			ReadWrite.USE_UNPIGZ=oldUnpigz;
+			Shared.setBufferLen(oldBufLen);
+			if(x!=null){Shared.closeStream(x.outstream);}
+		}
 	}
 	
 	/**
@@ -395,11 +398,7 @@ public class SendSketch extends SketchObject {
 				try {
 //					outstream.println("Sending to "+address+"\n"+message+"\n"); //123
 					StringNum result=sendAndReceive(message, address);
-					if(!ServerTools.suppressErrors && (result.n<200 || result.n>299)){
-						System.err.println("ERROR: Server returned code "+result.n+" and this message:\n"+result.s);
-						KillSwitch.kill();
-					}
-					errorState|=checkForError(result.s);
+					recordResponse(result);
 					if(!defaultParams.json()){
 						tsw.print(result.s);
 					}else{
@@ -425,7 +424,7 @@ public class SendSketch extends SketchObject {
 						firstBlock=false;
 					}
 				} catch (Exception e) {
-					// TODO Auto-generated catch block
+					errorState=true;
 					e.printStackTrace();
 				}
 				cntr=0;
@@ -438,14 +437,10 @@ public class SendSketch extends SketchObject {
 			bb.clear();
 			try {
 				StringNum result=sendAndReceive(message, address);
-				if(!ServerTools.suppressErrors && (result.n<200 || result.n>299)){
-					System.err.println("ERROR: Server returned code "+result.n+" and this message:\n"+result.s);
-					KillSwitch.kill();
-				}
-				errorState|=checkForError(result.s);
+				recordResponse(result);
 				tsw.print(result.s);
 			} catch (Exception e) {
-				// TODO Auto-generated catch block
+				errorState=true;
 				e.printStackTrace();
 			}
 		}
@@ -637,6 +632,16 @@ public class SendSketch extends SketchObject {
 		return null;
 	}
 	
+	/** Records unsuccessful responses even when the caller suppresses fatal server errors. */
+	private void recordResponse(StringNum result){
+		boolean badStatus=result.n<200 || result.n>299;
+		if(badStatus && !ServerTools.suppressErrors){
+			System.err.println("ERROR: Server returned code "+result.n+" and this message:\n"+result.s);
+			KillSwitch.kill();
+		}
+		errorState|=badStatus || checkForError(result.s);
+	}
+
 	/**
 	 * Checks server response for HTTP error indicators.
 	 * @param s Server response string to check
@@ -669,13 +674,10 @@ public class SendSketch extends SketchObject {
 			try {
 //				outstream.println("Sending to "+address2+"\n"+message+"\n"); //123
 				StringNum result=sendAndReceive(message.getBytes(), address2);
-				if(!ServerTools.suppressErrors && (result.n<200 || result.n>299)){
-					System.err.println("ERROR: Server returned code "+result.n+" and this message:\n"+result.s);
-					KillSwitch.kill();
-				}
+				recordResponse(result);
 				tsw.print(result.s);
 			} catch (Exception e) {
-				// TODO Auto-generated catch block
+				errorState=true;
 				if(!suppressErrors){e.printStackTrace();}
 			}
 		}
@@ -714,13 +716,10 @@ public class SendSketch extends SketchObject {
 			try {
 //				outstream.println("Sending to "+address2+"\n"+message+"\n"); //123
 				StringNum result=sendAndReceive(message.getBytes(), address2);
-				if(!ServerTools.suppressErrors && (result.n<200 || result.n>299)){
-					System.err.println("ERROR: Server returned code "+result.n+" and this message:\n"+result.s);
-					KillSwitch.kill();
-				}
+				recordResponse(result);
 				tsw.print(result.s);
 			} catch (Exception e) {
-				// TODO Auto-generated catch block
+				errorState=true;
 				if(!suppressErrors){e.printStackTrace();}
 			}
 		}	

@@ -1986,10 +1986,7 @@ public class Seal{
 						//Discard reads if too short
 						if((removePairsIfEitherBad && (r1.discarded() || (r2!=null && r2.discarded()))) ||
 								(r1.discarded() && (r2==null || r2.discarded()))){
-							//TODO JGI-399: This adds the pair after per-mate trim counts; the
-							// captured one-trimmed-mate case reports 3 from 2.  Intended
-							// read-count policy awaits Brian.
-							readsQTrimmedT+=r1.pairCount();
+							// Trimming is counted per affected mate above; removal is counted below.
 							remove=true;
 						}
 					}

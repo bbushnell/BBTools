@@ -27,6 +27,7 @@ import shared.Tools;
 import stream.ConcurrentGenericReadInputStream;
 import stream.ConcurrentReadInputStream;
 import stream.ConcurrentReadOutputStream;
+import stream.FASTQ;
 import stream.FastaReadInputStream;
 import stream.Read;
 import structures.ListNum;
@@ -97,8 +98,6 @@ public class DecontaminateByNormalization{
 
 		Parser parser=new Parser();
 		parser.overwrite=true;
-		//TODO: Probable bug [JGI-147]: interleaved/int is currently unhandled;
-		//trace raw-input phase forwarding before enabling this unresolved option.
 		for(int i=0; i<args.length; i++){
 			String arg=args[i];
 			//[JGI-149] Preserve '=' within values without changing bare or trailing-empty options.
@@ -116,6 +115,8 @@ public class DecontaminateByNormalization{
 				//do nothing
 			}else if(parser.parseMapping(arg, a, b)){
 				//do nothing
+			}else if(a.equals("interleaved") || a.equals("int")){
+				requestedPairing=("auto".equalsIgnoreCase(b) ? null : Boolean.valueOf(Parse.parseBoolean(b)));
 			}else if(a.equals("verbose")){
 				verbose=Parse.parseBoolean(b);
 				ByteFile1.verbose=verbose;
@@ -264,7 +265,7 @@ public class DecontaminateByNormalization{
 		// retained after onlyProcessFirstN; reject literal core collisions before use.
 		final HashMap<String, String> coreToPath=new HashMap<String, String>();
 		for(final String path : readNames){
-			final String core=ReadWrite.stripToCore(path);
+			final String core=readCore(path);
 			final String previous=coreToPath.put(core, path);
 			if(previous!=null){
 				throw new IllegalArgumentException("Duplicate read basename '"+core+"': "+previous+
@@ -288,6 +289,90 @@ public class DecontaminateByNormalization{
 	/*----------------         Outer Methods        ----------------*/
 	/*--------------------------------------------------------------*/
 
+	/** Resolve one pairing mode before any pipeline stage creates output. */
+	boolean resolvePairing(){
+		Boolean observed=null;
+		String first=null;
+		for(String path : readNames){
+			Boolean library=detectPairing(path);
+			if(library==null){continue;}
+			if(observed!=null && !library.equals(observed)){
+				throw new IllegalArgumentException("Mixed paired-end and single-end libraries: "+
+						first+" is "+pairingName(observed)+" and "+path+" is "+pairingName(library)+
+						". Use libraries from the same flowcell with the same pairing.");
+			}
+			if(first==null){first=path;}
+			observed=library;
+		}
+		return requestedPairing!=null ? requestedPairing : Boolean.TRUE.equals(observed);
+	}
+
+	private static String pairingName(boolean paired){
+		return paired ? "paired-end" : "single-end";
+	}
+
+	private static boolean splitPair(String path){
+		return path.indexOf('#')>=0 && !new File(path).exists();
+	}
+
+	private static String readCore(String path){
+		return ReadWrite.stripToCore(splitPair(path) ? path.replace('#', '1') : path);
+	}
+
+	/** Compare the first two read names without consuming a pipe or inferring a mode from an empty file. */
+	private Boolean detectPairing(String path){
+		if(splitPair(path)){
+			if(Boolean.FALSE.equals(requestedPairing)){
+				throw new IllegalArgumentException("Two mate files supplied with interleaved=f: "+path);
+			}
+			return true;
+		}
+		final File file=new File(path);
+		if(FileFormat.isStdin(path) || (file.exists() && !file.isFile())){
+			if(requestedPairing!=null){return null;}
+			throw new IllegalArgumentException("Cannot probe pairing without consuming "+path+
+					". Specify interleaved=t or interleaved=f for this input.");
+		}
+		if(FileFormat.hasFastqExtension(path)){
+			// Inspect headers only: quality detection belongs to the actual reader.
+			ArrayList<String> lines=FileFormat.getFirstOctet(path);
+			if(lines.isEmpty()){return null;}
+			return lines.size()>=8 && ((FASTQ.PARSE_CUSTOM && path.contains("_interleaved.")) ||
+					FASTQ.testPairNames(lines.get(0), lines.get(4), false));
+		}
+		final boolean oldTest=FASTQ.TEST_INTERLEAVED, oldForce=FASTQ.FORCE_INTERLEAVED;
+		ConcurrentReadInputStream cris=null;
+		try{
+			FASTQ.TEST_INTERLEAVED=FASTQ.FORCE_INTERLEAVED=false;
+			FileFormat ff=FileFormat.testInput(path, FileFormat.FASTQ, null, true, true);
+			cris=ConcurrentReadInputStream.getReadInputStream(2, false, ff, null);
+			cris.start();
+			String first=null;
+			Boolean result=null;
+			ListNum<Read> list=cris.nextList();
+			while(list!=null && !list.list.isEmpty()){
+				for(Read read : list.list){
+					if(first==null){
+						first=read.id;
+						result=(read.mate!=null || (read.samline!=null && read.samline.hasMate()));
+					}else if(!result){
+						result=FASTQ.testPairNames(first, read.id, false);
+					}
+				}
+				cris.returnList(list);
+				list=cris.nextList();
+			}
+			if(list!=null){cris.returnList(list);}
+			return result;
+		}finally{
+			FASTQ.TEST_INTERLEAVED=oldTest;
+			FASTQ.FORCE_INTERLEAVED=oldForce;
+			if(cris!=null && ReadWrite.closeStream(cris)){
+				throw new IllegalStateException("Error reading pairing information from "+path);
+			}
+		}
+	}
+
 	/**
 	 * Constructs child argv arrays and invokes Java main methods in sequence:
 	 * optional raw mapping, RenameAndMux library multiplexing, optional Tadpole
@@ -297,6 +382,7 @@ public class DecontaminateByNormalization{
 	 * @param t timer for total elapsed time
 	 */
 	void process(Timer t){
+		paired=resolvePairing();
 		log("Decontaminate start", false);
 		String mergePath=tempdir+"_merged.fq.gz";
 		String tadpolePath=tempdir+"_corrected.fq.gz";
@@ -466,6 +552,7 @@ public class DecontaminateByNormalization{
 		{
 			argList.add("out="+fnameOut);
 
+			argList.add("interleaved="+paired);
 			StringBuilder sb=new StringBuilder("in=");
 			String comma="";
 			for(String s : readPaths){
@@ -516,6 +603,7 @@ public class DecontaminateByNormalization{
 
 		{
 			argList.add("in="+fnameIn);
+			argList.add("interleaved="+paired);
 			argList.add("out="+fnameOut);
 			argList.add("k="+tadpoleK);
 			argList.add("mode=correct");
@@ -589,6 +677,7 @@ public class DecontaminateByNormalization{
 			argList.add("minprob="+minprob);
 			argList.add("dp="+depthPercentile);
 			argList.add("in="+fnameIn);
+			argList.add("interleaved="+paired);
 			argList.add("out="+fnameOut);
 			argList.add("uld="+uselowerdepth);
 		}
@@ -613,8 +702,7 @@ public class DecontaminateByNormalization{
 	 * {@code literalnames=t} and stripped {@code core_} names that route reads to
 	 * generated {@code core_demuxed.fq.gz} files.
 	 * Keys come from the supplied paths; RenameAndMux instead derives prefixes
-	 * from its {@code in1} path after any {@code #} expansion. Such expansion
-	 * can produce different cores and remains outside the validated naming scope.
+	 * from its {@code in1} path after any {@code #} expansion, as does this wrapper.
 	 *
 	 * @param fnameIn input filename containing multiplexed normalized reads
 	 * @param readPaths original read paths used to derive demux keys
@@ -629,6 +717,7 @@ public class DecontaminateByNormalization{
 
 		{
 			argList.add("in="+fnameIn);
+			argList.add("interleaved="+paired);
 			argList.add("out="+tempdir+"%demuxed.fq.gz");
 			argList.add("literalnames=t");
 
@@ -638,7 +727,7 @@ public class DecontaminateByNormalization{
 			String comma="";
 			for(String s : readPaths){
 				sb.append(comma);
-				sb.append(ReadWrite.stripToCore(s)).append('_');
+				sb.append(readCore(s)).append('_');
 				comma=",";
 			}
 			argList.add(sb.toString());
@@ -683,7 +772,7 @@ public class DecontaminateByNormalization{
 		for(int i=0; i<readPaths.size(); i++){
 			final String path=readPaths.get(i);
 			final String ref=refnames.get(i);
-			final String core=ReadWrite.stripToCore(path);
+			final String core=readCore(path);
 			final String demuxed=tempdir+core+"_demuxed.fq.gz";
 			final String dir=(outdir==null ? "" : outdir);
 
@@ -693,6 +782,7 @@ public class DecontaminateByNormalization{
 
 			{
 				argList.add("in="+infile);
+				argList.add("interleaved="+(paired && (pass!=0 || !splitPair(path))));
 				argList.add("ref="+ref);
 				argList.add("covstats="+dir+core+"_covstats"+pass+".txt");
 				argList.add("arrays=t");
@@ -701,7 +791,8 @@ public class DecontaminateByNormalization{
 				if(kfilter>1){argList.add("kfilter="+kfilter);}
 				argList.add("fast");
 				argList.add("ow="+overwrite);
-				argList.add("minscaf=0");
+				// Coverage is undefined for a zero-length scaffold.
+				argList.add("minscaf=1");
 			}
 
 			String[] args=argList.toArray(new String[0]);
@@ -741,7 +832,7 @@ public class DecontaminateByNormalization{
 		for(int i=0; i<readPaths.size(); i++){
 			String path=readPaths.get(i);
 			String ref=refnames.get(i);
-			String core=ReadWrite.stripToCore(path);
+			String core=readCore(path);
 			String dir=(outdir==null ? /*ReadWrite.parseRoot(ref)*/ "" : outdir);
 			String stats0=mapRawReads ? (outdir==null ? "" : outdir)+core+"_covstats0.txt" : null;
 			String stats1=(outdir==null ? "" : outdir)+core+"_covstats1.txt";
@@ -811,6 +902,10 @@ public class DecontaminateByNormalization{
 	/*----------------            Fields            ----------------*/
 	/*--------------------------------------------------------------*/
 
+	/** Null selects detection; otherwise this is the explicit mode for single-file inputs. */
+	private Boolean requestedPairing;
+	/** Common mode for the merged reads and all generated read files. */
+	private boolean paired;
 	/** List of input read file paths */
 	private final ArrayList<String> readNames=new ArrayList<String>();
 	/** List of reference assembly file paths corresponding to read files */

@@ -4,6 +4,7 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.file.Files;
 import java.util.Date;
 import java.util.concurrent.ArrayBlockingQueue;
 
@@ -21,9 +22,9 @@ import structures.ByteBuilder;
  * running the metadata and listing probes. Slow cycles can overrun the next
  * scheduled start. Existing generated input files whose sizes differ from the
  * requested size by more than 5% are submitted for deletion, and missing input
- * files are generated before the monitor starts. The literal positional output
- * value "null" is still the unresolved JGI337 failure path; it is normalized to
- * a Java null rather than an established discard sink.
+ * files are generated before a copy test starts. With the positional output
+ * "null", the monitor instead reads existing inputs to EOF, skips the metadata
+ * write probe, and logs the actual number of bytes read.
  */
 public class TestFilesystem {
 	
@@ -40,9 +41,12 @@ public class TestFilesystem {
 	 *         buffers before the monitor starts
 	 */
 	public static void main(String[] args) throws InterruptedException{
-		if(args.length>0){in=args[0];}
-		if(args.length>1){out=args[1];}
-		if(args.length>2){log=args[2];}
+		if(args.length<2){
+			throw new IllegalArgumentException("Specify the input and output paths, or use null as the output for a read-only test.");
+		}
+		in=args[0];
+		out=("null".equalsIgnoreCase(args[1]) ? null : args[1]);
+		log=(args.length>2 ? args[2] : out==null ? "stdout" : "log.txt");
 		if(args.length>3){size=Long.parseLong(args[3]);}
 		if(args.length>4){ways=Integer.parseInt(args[4]);}
 		if(args.length>5){interval_seconds=Long.parseLong(args[5]);}
@@ -51,7 +55,6 @@ public class TestFilesystem {
 		assert(ways>0);
 
 		ReadWrite.ZIPLEVEL=2;
-		if("null".equalsIgnoreCase(out)){out=null;}
 		if("null".equalsIgnoreCase(log)){log="stdout";}
 		
 		millis=interval_seconds*1000;
@@ -60,6 +63,17 @@ public class TestFilesystem {
 		for(int i=0; i<ways; i++){
 			final String fname=in.replaceFirst("#", ""+i);
 			File f=new File(fname);
+			if(out==null){
+				if(!f.isFile() || !f.canRead()){
+					throw new IllegalArgumentException("Read-only test requires an existing readable file: "+fname);
+				}
+				if(!log.equalsIgnoreCase("stdout") && !log.equalsIgnoreCase("stdout.txt")){
+					String path=log.replace('\\', '/');
+					checkLog(f, new File(path));
+					if(path.indexOf('|')>=0){checkLog(f, new File(path.replace('|', '_')));}
+				}
+				continue;
+			}
 			if(f.exists()){
 				if(Math.abs(f.length()-size)>0.05*size){
 					System.err.println("Existing file "+fname+" is the wrong size ("+f.length()+"); deleting.");
@@ -73,9 +87,9 @@ public class TestFilesystem {
 			}
 		}
 		
-		readQueue.put(new ByteBuilder(65536));
-		readQueue.put(new ByteBuilder(65536));
-		readQueue.put(new ByteBuilder(65536));
+		if(out!=null){
+			for(int i=0; i<3; i++){readQueue.put(new ByteBuilder(buffer.length));}
+		}
 		
 		runLoop();
 	}
@@ -90,23 +104,41 @@ public class TestFilesystem {
 			waitUntil(nextTime);
 			final long time=System.currentTimeMillis();
 			t.start();
-			copy(in, out, iteration);
+			long bytes=size;
+			if(out==null){bytes=readOnly(in.replaceFirst("#", ""+iteration));}
+			else{copy(in, out, iteration);}
 			t.stop();
 			final long copyTime=t.elapsed;
 			t.start();
-			testMetadata();
+			if(out!=null){testMetadata();}
 			t.stop();
 			final long metaTime=t.elapsed;
 			t.start();
 			testLs();
 			t.stop();
 			final long lsTime=t.elapsed;
-			log(time, copyTime, metaTime, lsTime);
+			log(time, bytes, copyTime, out==null ? 0 : metaTime, lsTime);
 			nextTime+=millis;
 			iteration=(iteration+1)%ways;
 		}
 	}
 	
+	private static void checkLog(File input, File logFile){
+		try{
+			if(logFile.exists() && Files.isSameFile(input.toPath(), logFile.toPath())){
+				throw new IllegalArgumentException("Read-only test log would modify its input: "+input);
+			}
+		}catch(IOException e){throw new IllegalStateException("Could not check log path "+logFile, e);}
+	}
+
+	private static long readOnly(String name){
+		try(InputStream is=Files.newInputStream(new File(name).toPath())){
+			long bytes=0;
+			for(int len=is.read(buffer); len!=-1; len=is.read(buffer)){bytes+=len;}
+			return bytes;
+		}catch(IOException e){throw new IllegalStateException("Error reading "+name, e);}
+	}
+
 	private static void testMetadata(){
 		{
 			File f=new File("meta");
@@ -211,18 +243,19 @@ public class TestFilesystem {
 	}
 	
 	private static String header(){
-		return "#time\tsize\tcopyTime\tMB/s\tmetaOps\tmetaTime\tops/s\tlsTime\tdate\n";
+		return "#time\tsize\t"+(out==null ? "readTime" : "copyTime")+"\tMB/s\tmetaOps\tmetaTime\tops/s\tlsTime\tdate\n";
 	}
 	
-	private static void log(final long time, final long copyTime, final long metaTime, final long lsTime){
+	private static void log(final long time, final long bytes, final long copyTime, final long metaTime, final long lsTime){
+		final int metaOps=(out==null ? 0 : filesToCreate*3);
 		StringBuilder sb=new StringBuilder();
 		sb.append(time).append('\t');
-		sb.append(size).append('\t');
+		sb.append(bytes).append('\t');
 		sb.append(copyTime/1000000).append('\t');
-		sb.append(Tools.format("%.2f", size*1000/Tools.max(1, (double)copyTime))).append('\t');
-		sb.append(filesToCreate*3).append('\t');
+		sb.append(Tools.format("%.2f", bytes*1000/Tools.max(1, (double)copyTime))).append('\t');
+		sb.append(metaOps).append('\t');
 		sb.append(metaTime/1000000).append('\t');
-		sb.append(Tools.format("%.2f", (3*filesToCreate)*1000000000L/Tools.max(1, (double)metaTime))).append('\t');
+		sb.append(Tools.format("%.2f", metaOps*1000000000L/Tools.max(1, (double)metaTime))).append('\t');
 		sb.append(Tools.format("%.2f", lsTime/1000000.0)).append('\t');
 		sb.append(new Date(time)).append('\n');
 		printLine(sb.toString());

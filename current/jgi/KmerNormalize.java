@@ -5,6 +5,7 @@ import java.io.PrintStream;
 import java.lang.Thread.State;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -60,6 +61,7 @@ public class KmerNormalize{
 	 * @param args Command-line arguments for input/output files and normalization options
 	 */
 	public static void main(String[] args){
+		markMode=MarkMode.QUALITY;
 
 		{//Preparse block for help, config files, and outstream
 			PreParser pp=new PreParser(args, new Object(){}.getClass().getEnclosingClass(), false);
@@ -364,6 +366,8 @@ public class KmerNormalize{
 				EC_LTHRESH=Integer.parseInt(b);
 			}else if(a.equals("markerrors") || a.equals("markonly") || a.equals("meo")){
 				MARK_ERRORS_ONLY=Parse.parseBoolean(b);
+			}else if(a.equals("markmode")){
+				setMarkMode(b);
 			}else if(a.equals("markuncorrectableerrors") || a.equals("markuncorrectable") || a.equals("mue")){
 				MARK_UNCORRECTABLE_ERRORS=Parse.parseBoolean(b);
 			}else if(a.equals("tam") || a.equals("trimaftermarking")){
@@ -513,6 +517,12 @@ public class KmerNormalize{
 			in2=a+2+b;
 		}
 		if(in2!=null && (in2.contains("=") || in2.equalsIgnoreCase("null"))){in2=null;}
+		// A temporary FASTQ may assign synthetic qualities to originally qualityless reads.
+		if(passes>1 && (MARK_ERRORS_ONLY || MARK_UNCORRECTABLE_ERRORS) && markMode==MarkMode.QUALITY
+				&& allFastaInputs(in1) && (in2==null || allFastaInputs(in2))){
+			markMode=MarkMode.LETTER;
+			markLetter='N';
+		}
 		final boolean paired=(FASTQ.FORCE_INTERLEAVED || in2!=null);
 		if(in2!=null){
 			FASTQ.FORCE_INTERLEAVED=FASTQ.TEST_INTERLEAVED=false;
@@ -2465,15 +2475,10 @@ public class KmerNormalize{
 	}
 
 	/**
-	 * Marks candidate error bases by negating qualities, then converts negative
-	 * qualities back to lowered positive values. Rebuilds k-mers or coverage
-	 * when requested; missing or short k-mers return 0.
-	 * TODO(JGI-186): when qualities are absent, directional marking writes N and
-	 * returns a positive count, but the post-mark assertion expects converted
-	 * negative qualities; repair or reject that branch before promising a
-	 * successful qualityless return.
-	 *
-	 * @param r Read whose quality markers may be changed
+	 * Marks each candidate position once, even if both directions detect it.
+	 * Quality marking lowers an existing positive score and uses N for reads without qualities.
+	 * Letter and lowercase modes mark the base directly.
+	 * @param r Read whose candidate bases or qualities may be marked
 	 * @param cov Coverage array to use or refresh
 	 * @param kmers K-mer array to use or refresh
 	 * @param kca K-mer count array
@@ -2481,15 +2486,16 @@ public class KmerNormalize{
 	 * @param low Low-coverage threshold for an error candidate
 	 * @param high Minimum nearby high coverage for an error candidate
 	 * @param mult Minimum high-to-low coverage ratio
-	 * @param maxToCorrect Positive entry guard; directional helpers ignore it
+	 * @param maxToCorrect Positive entry guard for mark-only processing
 	 * @param kmersAlreadyValid True when kmers already reflect the read bases
 	 * @param coverageAlreadyValid True when cov already reflects kmers
 	 * @param qhist Optional per-quality candidate histogram
 	 * @param longkmer Reusable long-kmer object for k > 31
-	 * @return Directional mark count after converting negative quality markers
+	 * @param positions Reusable worker-local set of candidate positions
+	 * @return Number of distinct marked positions
 	 */
 	private static int markErrors(Read r, int[] cov, long[] kmers, KCountArray kca, final int k,
-			final int low, final int high, final int mult, int maxToCorrect, boolean kmersAlreadyValid, boolean coverageAlreadyValid, long[] qhist, Kmer longkmer){
+			final int low, final int high, final int mult, int maxToCorrect, boolean kmersAlreadyValid, boolean coverageAlreadyValid, long[] qhist, Kmer longkmer, BitSet positions){
 		assert(k<32) : "this function not tested with k>31";
 		assert(maxToCorrect>0) : "Don't do error correction with a maximum of 0 errors; it's a waste of time.";
 		if(maxToCorrect<1){return 0;}
@@ -2503,41 +2509,34 @@ public class KmerNormalize{
 		
 		if(disc==0){return 0;}
 		
-		int cfl=0, cfr=0;
-		
+		positions.clear();
 		if(CORRECT_FROM_LEFT){
-			cfl=markErrorsFromLeft(r, cov, k, low, high, mult, maxToCorrect, qhist);
-			maxToCorrect-=cfl;
+			for(int i=PREFIX_LEN; i<cov.length; i++){
+				int a=Tools.min(cov, i-PREFIX_LEN, i-1), b=cov[i];
+				if(a>=high && (b<=low || a>=b*mult)){positions.set(i+k-1);}
+			}
 		}
-		
 		if(CORRECT_FROM_RIGHT){
-			cfr=markErrorsFromRight(r, cov, k, low, high, mult, maxToCorrect, qhist);
-		}
-		
-		int marked=cfl+cfr;
-		final byte[] quals=r.quality;
-		if(marked>0){
-			int found=0;
-			if(quals!=null){
-				for(int i=0; i<quals.length; i++){
-					byte q=quals[i];
-					if(q<0){
-						byte q2=(byte)(MARK_WITH_1 ? 1 : Tools.max(1, -(q/2+3)));
-						quals[i]=q2;
-						found++;
-					}
-				}
+			for(int i=cov.length-PREFIX_LEN-1; i>=0; i--){
+				int a=Tools.min(cov, i+1, i+PREFIX_LEN), b=cov[i];
+				if(a>=high && (b<=low || a>=b*mult)){positions.set(i);}
 			}
-			assert(found==marked);
-		}else{
-			if(quals!=null){
-				for(int i=0; i<quals.length; i++){
-					assert(quals[i]>=0);
-				}
-			}
-			assert(marked==0) : marked;
 		}
-		
+
+		int marked=0;
+		for(int i=positions.nextSetBit(0); i>=0; i=positions.nextSetBit(i+1)){
+			final int q=(r.quality==null ? 10 : r.quality[i]);
+			if(markMode==MarkMode.QUALITY && r.quality!=null){
+				if(q<=0){continue;}
+				r.quality[i]=(byte)(MARK_WITH_1 ? 1 : Tools.max(1, q/2-3));
+			}else if(markMode==MarkMode.LOWERCASE){
+				r.bases[i]=Tools.toLowerCase(r.bases[i]);
+			}else{
+				r.bases[i]=(markMode==MarkMode.LETTER ? markLetter : (byte)'N');
+			}
+			if(qhist!=null){qhist[q]++;}
+			marked++;
+		}
 		return marked;
 	}
 	
@@ -2781,86 +2780,6 @@ public class KmerNormalize{
 		return(uncorrected>0 ? 0-found : corrected);
 	}
 	
-	
-	/**
-	 * Scans left-to-right error candidates and marks base {@code i+k-1} when its
-	 * quality is positive; absent qualities use a synthetic quality 10 and write
-	 * N. The maxToCorrect parameter is ignored.
-	 *
-	 * @param r Read whose qualities or bases may be marked
-	 * @param cov Coverage values to scan
-	 * @param k K-mer length
-	 * @param low Low-coverage threshold for an error candidate
-	 * @param high Minimum prior-window coverage for an error candidate
-	 * @param mult Minimum high-to-low coverage ratio
-	 * @param maxToCorrect Unused correction budget
-	 * @param qhist Optional per-quality mark histogram
-	 * @return Number of positions marked
-	 */
-	private static int markErrorsFromLeft(final Read r, final int[] cov, final int k,
-			final int low, final int high, final int mult, final int maxToCorrect, final long[] qhist){
-		
-		int found=0;
-		final byte[] quals=r.quality, bases=r.bases;
-		
-		for(int i=PREFIX_LEN; i<cov.length; i++){
-			final int a=Tools.min(cov, i-PREFIX_LEN, i-1);
-			final int b=cov[i];
-			if(a>=high && (b<=low || a>=b*mult)){//error
-				final int loc=i+k-1;
-				final byte q=(quals==null ? 10 : quals[loc]);
-				
-				if(q>0){
-					found++;
-					if(qhist!=null){qhist[q]++;}
-					if(quals==null){bases[loc]='N';}
-					else{quals[loc]=(byte)-q;}
-				}
-			}
-		}
-		return found;
-	}
-	
-	
-	/**
-	 * Scans right-to-left error candidates and marks base {@code i} when its
-	 * quality is positive; absent qualities use a synthetic quality 10 and write
-	 * N. The maxToCorrect parameter is ignored.
-	 *
-	 * @param r Read whose qualities or bases may be marked
-	 * @param cov Coverage values to scan
-	 * @param k K-mer length
-	 * @param low Low-coverage threshold for an error candidate
-	 * @param high Minimum following-window coverage for an error candidate
-	 * @param mult Minimum high-to-low coverage ratio
-	 * @param maxToCorrect Unused correction budget
-	 * @param qhist Optional per-quality mark histogram
-	 * @return Number of positions marked
-	 */
-	private static int markErrorsFromRight(final Read r, final int[] cov, final int k,
-			final int low, final int high, final int mult, final int maxToCorrect, final long[] qhist){
-		
-		int found=0;
-		final byte[] quals=r.quality, bases=r.bases;
-		
-		final int start=cov.length-PREFIX_LEN-1;
-		for(int i=start; i>=0; i--){
-			int a=Tools.min(cov, i+1, i+PREFIX_LEN);
-			int b=cov[i];
-			if(a>=high && (b<=low || a>=b*mult)){//error
-				final byte q=(quals==null ? 10 : quals[i]);
-				
-				if(q>0){
-					found++;
-					if(qhist!=null){qhist[q]++;}
-					if(quals==null){bases[i]='N';}
-					else{quals[i]=(byte)-q;}
-				}
-			}
-		}
-		
-		return found;
-	}
 	
 	/**
 	 * Tests A/C/G/T as replacements for {@code loc+k-1}. The suffix scratch is
@@ -3588,7 +3507,7 @@ public class KmerNormalize{
 						if(CORRECT_ERRORS_THIS_PASS){
 							if(r1!=null && r1.length()>=k){
 								if(MARK_ERRORS_ONLY){
-									ec1=markErrors(r1, cov1, kmers1, kca, k, EC_LTHRESH, EC_HTHRESH, ERROR_CORRECT_RATIO, MAX_ERRORS_TO_CORRECT, true, true, qhist, longkmer);
+									ec1=markErrors(r1, cov1, kmers1, kca, k, EC_LTHRESH, EC_HTHRESH, ERROR_CORRECT_RATIO, MAX_ERRORS_TO_CORRECT, true, true, qhist, longkmer, markPositions);
 									errorsMarked+=ec1;
 									if(ec1>0){marked1=true;}
 								}else{
@@ -3599,7 +3518,7 @@ public class KmerNormalize{
 										uncorrectable1=true;
 										if(MAX_ERRORS_TO_CORRECT>0){regenerateKmersAndCoverage(r1, kmers1, cov1, kca, k, false, longkmer);}
 										if(MARK_UNCORRECTABLE_ERRORS){
-											ec1=markErrors(r1, cov1, kmers1, kca, k, EC_LTHRESH, EC_HTHRESH, ERROR_CORRECT_RATIO, MAX_ERRORS_TO_CORRECT, true, true, qhist, longkmer);
+											ec1=markErrors(r1, cov1, kmers1, kca, k, EC_LTHRESH, EC_HTHRESH, ERROR_CORRECT_RATIO, MAX_ERRORS_TO_CORRECT, true, true, qhist, longkmer, markPositions);
 											errorsMarked+=ec1;
 											if(ec1>0){marked1=true;}
 										}else{
@@ -3616,7 +3535,7 @@ public class KmerNormalize{
 
 							if(r2!=null && r2.length()>=k){
 								if(MARK_ERRORS_ONLY){
-									ec2=markErrors(r2, cov2, kmers2, kca, k, EC_LTHRESH, EC_HTHRESH, ERROR_CORRECT_RATIO, MAX_ERRORS_TO_CORRECT, true, true, qhist, longkmer);
+									ec2=markErrors(r2, cov2, kmers2, kca, k, EC_LTHRESH, EC_HTHRESH, ERROR_CORRECT_RATIO, MAX_ERRORS_TO_CORRECT, true, true, qhist, longkmer, markPositions);
 									errorsMarked+=ec2;
 									if(ec2>0){marked2=true;}
 								}else{
@@ -3627,7 +3546,7 @@ public class KmerNormalize{
 										uncorrectable2=true;
 										if(MAX_ERRORS_TO_CORRECT>0){regenerateKmersAndCoverage(r2, kmers2, cov2, kca, k, false, longkmer);}
 										if(MARK_UNCORRECTABLE_ERRORS){
-											ec2=markErrors(r2, cov2, kmers2, kca, k, EC_LTHRESH, EC_HTHRESH, ERROR_CORRECT_RATIO, MAX_ERRORS_TO_CORRECT, true, true, qhist, longkmer);
+											ec2=markErrors(r2, cov2, kmers2, kca, k, EC_LTHRESH, EC_HTHRESH, ERROR_CORRECT_RATIO, MAX_ERRORS_TO_CORRECT, true, true, qhist, longkmer, markPositions);
 											errorsMarked+=ec2;
 											if(ec2>0){marked2=true;}
 										}else{
@@ -3982,6 +3901,7 @@ public class KmerNormalize{
 		private final ConcurrentReadOutputStream rosu;
 
 		public final long[] hist=new long[THREAD_HIST_LEN];//(USE_HISTOGRAM ? new long[HIST_LEN] : null);
+		private final BitSet markPositions=new BitSet();
 		public final long[] qhist=new long[128];
 		
 		private final ArrayList<Read> storage;
@@ -4141,6 +4061,32 @@ public class KmerNormalize{
 
 	private static boolean CORRECT_ERRORS_THIS_PASS=false;
 	private static boolean MARK_ERRORS_ONLY=false;
+	private static boolean allFastaInputs(String names){
+		String[] paths=(names.indexOf(',')>=0 && !new File(names).exists() ? names.split(",") : new String[]{names});
+		for(String path : paths){
+			if(!FileFormat.testInput(path, FileFormat.FASTQ, null, true, true).fasta()){return false;}
+		}
+		return true;
+	}
+	private enum MarkMode {QUALITY, LETTER, LOWERCASE}
+	private static MarkMode markMode=MarkMode.QUALITY;
+	private static byte markLetter='N';
+
+	private static void setMarkMode(String value){
+		if("quality".equalsIgnoreCase(value) || "auto".equalsIgnoreCase(value)){
+			markMode=MarkMode.QUALITY;
+		}else if("lowercase".equalsIgnoreCase(value)){
+			markMode=MarkMode.LOWERCASE;
+		}else if("letter".equalsIgnoreCase(value)){
+			markMode=MarkMode.LETTER;
+			markLetter='N';
+		}else if(value!=null && value.length()==1 && "ACGTURYSWKMBDHVN".indexOf(Character.toUpperCase(value.charAt(0)))>=0){
+			markMode=MarkMode.LETTER;
+			markLetter=(byte)Character.toUpperCase(value.charAt(0));
+		}else{
+			throw new IllegalArgumentException("markmode must be quality, lowercase, letter, or an IUPAC nucleotide letter: "+value);
+		}
+	}
 	private static boolean TRIM_AFTER_MARKING=false;
 	private static boolean TRIM_EVEN_IF_NO_ERRORS_DETECTED=true;
 	private static boolean MARK_WITH_1=false;

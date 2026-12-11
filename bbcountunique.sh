@@ -35,6 +35,9 @@ percent=t           Show percentages of unique reads.
 count=f             Show raw counts of unique reads.
 printlastbin=f      (plb) Print a line for the final undersized bin.
 minprob=0           Ignore kmers with a probability of correctness below this (based on q-scores).
+skipambiguous=t     Skip sampled kmers containing an ambiguous base, without resampling.
+                    Set to f for the legacy encoding (ambiguous bases count as A).
+                    Both modes treat U as T.
 
 Java Parameters:
 -Xmx                This will set Java's memory usage, overriding autodetection.

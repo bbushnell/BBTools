@@ -10,7 +10,9 @@ quality, compression, interleaving, and read length.  More than one file
 may be specified.  Note that ASCII-33 and ASCII-64 cannot always
 be differentiated.
 
-Usage:  testformat.sh <file>
+Usage:  testformat.sh <file> [more files ...]
+With multiple files, each line starts with the input filename.
+Set full=t for a detailed report for each file (see testformat2.sh).
 
 See also:  testformat2.sh, stats.sh
 

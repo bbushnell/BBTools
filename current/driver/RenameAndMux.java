@@ -344,50 +344,40 @@ public class RenameAndMux {
 			in1=path.replace("#", "1");
 		}
 
-		//TODO: Possible bug [driver/RenameAndMux#001] - concurrency: this synchronized block sets the GLOBAL statics FASTQ.FORCE_INTERLEAVED/TEST_INTERLEAVED per-file, but the CONSUMER that reads them — cris=getReadInputStream(...) at ~L386 — is OUTSIDE the lock. With threads>1 (default) and heterogeneous inputs (e.g. one "reads#.fq" pair-of-files → sets FORCE_INTERLEAVED=false, and one single interleaved file with out2 set → wants FORCE_INTERLEAVED=true), thread A can set the flag, exit the lock, thread B overwrite it, then A's cris reads B's value → A's file de-interleaved wrong → wrong pairing/output. The lock covers the write but not the read, so it doesn't prevent the race. Homogeneous inputs converge to one value → latent there. MEDIUM. Fix (design call): pass interleaving explicitly to getReadInputStream, or extend the lock to cover cris creation. ESCALATED.
-		synchronized(getClass()){
-
-			//Adjust interleaved settings based on number of output files
-			if(!setInterleaved){
-				assert(in1!=null && (out1!=null || out2==null)) : "\nin1="+in1+"\nin2="+in2+"\nout1="+out1+"\nout2="+out2+"\n";
-				if(in2!=null){ //If there are 2 input streams.
-					FASTQ.FORCE_INTERLEAVED=FASTQ.TEST_INTERLEAVED=false;
-					if(!printedInterleavedMessage){
-						outstream.println("Set INTERLEAVED to "+FASTQ.FORCE_INTERLEAVED);
-						printedInterleavedMessage=true;
-					}
-				}else{ //There is one input stream.
-					if(out2!=null){
-						FASTQ.FORCE_INTERLEAVED=true;
-						FASTQ.TEST_INTERLEAVED=false;
-						if(!printedInterleavedMessage){
-							outstream.println("Set INTERLEAVED to "+FASTQ.FORCE_INTERLEAVED);
-							printedInterleavedMessage=true;
-						}
-					}
-				}
-			}
-
-			//Ensure input files can be read
-			if(!Tools.testInputFiles(false, true, in1, in2)){
-				throw new RuntimeException("\nCan't read some input files.\n");  
-			}
-
-			//Ensure that no file was specified multiple times
-			if(!Tools.testForDuplicateFiles(true, in1, in2, out1, out2)){
-				throw new RuntimeException("\nSome file names were specified multiple times.\n");
-			}
+		if(!Tools.testInputFiles(false, true, in1, in2)){
+			throw new RuntimeException("\nCan't read some input files.\n");
+		}
+		if(!Tools.testForDuplicateFiles(true, in1, in2, out1, out2)){
+			throw new RuntimeException("\nSome file names were specified multiple times.\n");
 		}
 
-		final FileFormat ffin1=FileFormat.testInput(in1, FileFormat.FASTQ, extin, true, true);
-		final FileFormat ffin2=FileFormat.testInput(in2, FileFormat.FASTQ, extin, true, true);
-		final ConcurrentReadInputStream cris;
 		final String core=ReadWrite.stripToCore(in1);
-		{
-			cris=ConcurrentReadInputStream.getReadInputStream(maxReads, true, ffin1, ffin2);
-			if(verbose){outstream.println("Started cris");}
-			cris.start(); //4567
+		final ConcurrentReadInputStream cris;
+		// Readers capture these process-wide flags during construction. Split mate files
+		// must each be read as single streams, even alongside an interleaved library.
+		synchronized(getClass()){
+			final boolean test=FASTQ.TEST_INTERLEAVED, force=FASTQ.FORCE_INTERLEAVED;
+			try{
+				if(in2!=null){
+					FASTQ.FORCE_INTERLEAVED=FASTQ.TEST_INTERLEAVED=false;
+				}else if(!setInterleaved && out2!=null){
+					FASTQ.FORCE_INTERLEAVED=true;
+					FASTQ.TEST_INTERLEAVED=false;
+				}
+				if(!printedInterleavedMessage && (in2!=null || (!setInterleaved && out2!=null))){
+					outstream.println("Set INTERLEAVED to "+FASTQ.FORCE_INTERLEAVED);
+					printedInterleavedMessage=true;
+				}
+				final FileFormat ff1=FileFormat.testInput(in1, FileFormat.FASTQ, extin, true, true);
+				final FileFormat ff2=FileFormat.testInput(in2, FileFormat.FASTQ, extin, true, true);
+				cris=ConcurrentReadInputStream.getReadInputStream(maxReads, true, ff1, ff2);
+			}finally{
+				FASTQ.TEST_INTERLEAVED=test;
+				FASTQ.FORCE_INTERLEAVED=force;
+			}
 		}
+		cris.start();
+		if(verbose){outstream.println("Started cris");}
 		boolean paired=cris.paired();
 //		if(!ffin1.samOrBam()){outstream.println("Input is being processed as "+(paired ? "paired" : "unpaired"));}
 

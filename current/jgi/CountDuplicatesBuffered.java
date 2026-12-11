@@ -38,9 +38,8 @@ import tracker.ReadStats;
  *
  * This experimental direct-entry variant buffers hashtable writes; it is
  * intended to increase concurrency, but historical testing and speed are
- * uncertain. Its read-output routing is unresolved under JGI-132: output
- * paths are accepted and streams may open, but buffered count returns cannot
- * classify individual reads as unique or duplicate.
+ * uncertain. Ordinary read output contains all sampled reads. Duplicate-only
+ * output is unsupported because buffered updates do not classify individual reads.
  *
  * @author Brian Bushnell
  * @date November 19, 2022
@@ -286,6 +285,7 @@ public class CountDuplicatesBuffered implements Accumulator<CountDuplicatesBuffe
 
 	/** Ensure parameter ranges are within bounds and required parameters are set */
 	private boolean validateParams(){
+		if(outd1!=null || outd2!=null){assert(false) : "outd is not yet supported.";}
 		assert(samplerate>=0 && samplerate<=1) : "Invalid samplerate: Range is 0-1.";
 		assert(maxFraction<0 || maxFraction<=1) : "Invalid maxFraction: Range is negative, or 0-1.";
 		assert(maxRate<0 || maxRate>=1) : "Invalid maxRate: Range is negative, or 1+.";
@@ -599,29 +599,22 @@ public class CountDuplicatesBuffered implements Accumulator<CountDuplicatesBuffe
 				if(!r1.validated()){r1.validate(true);}
 				if(r2!=null && !r2.validated()){r2.validate(true);}
 
-				//Track the initial length for statistics
-				final int initialLength1=r1.length();
-				final int initialLength2=r1.mateLength();
+				final long pairBases=r1.pairLengthLong();
 
 				//Increment counters
 				readsProcessedT+=r1.pairCount();
-				//TODO: Probable bug (JGI-363) - combined mate-length sums above
-				//Integer.MAX_VALUE overflow before widening; reader reachability is unverified.
-				basesProcessedT+=initialLength1+initialLength2;
+				basesProcessedT+=pairBases;
 
 				{
 					//Reads are processed in this block.
 					boolean keep=processReadPair(r1, r2);
 
-					//TODO JGI-132: Probable bug; pending policy for per-read routing.
-					//keep only means sampled and dupes remains empty. HashBuffer
-					//returns batch-creation counts, not per-read duplicate status,
-					//so sampled duplicates pass through ordinary output.
+					// Ordinary output includes every sampled read, including duplicates.
 					if(!keep){
 						reads.set(idx, null);
 					}else{
 						readsOutT+=r1.pairCount();
-						basesOutT+=r1.pairLength();
+						basesOutT+=pairBases;
 					}
 				}
 			}

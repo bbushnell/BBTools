@@ -80,8 +80,14 @@ eclowthresh=2       (eclt) Threshold for low kmer.  Kmers at this and below are 
 eccmaxqual=127      Do not correct bases with quality above this value.
 aec=f               (aggressiveErrorCorrection) Sets more aggressive values of ecr=100, ecclimit=7, echt=16, eclt=3.
 cec=f               (conservativeErrorCorrection) Sets more conservative values of ecr=180, ecclimit=2, echt=30, eclt=1, sl=4, pl=4.
-meo=f               (markErrorsOnly) Marks errors by reducing quality value of suspected errors; does not correct anything.
-mue=t               (markUncorrectableErrors) Marks errors only on uncorrectable reads; requires 'ecc=t'.
+meo=f               (markonly) Mark suspected errors instead of correcting them.
+mue=f               (markuncorrectableerrors) Mark suspected errors in reads that ECC could not correct.
+markmode=quality    How meo or mue marks each suspected position:
+                    quality lowers its quality score (mw1=t sets Q1), or writes N for reads without scores.
+                    lowercase preserves the base identity and writes it in lowercase.
+                    N, or another IUPAC nucleotide letter, replaces the base with that letter.
+                    With multiple FASTQ passes, use changequality=f to retain the original
+                    quality of an N when the next pass reads it back.
 overlap=f           (ecco) Error correct by read overlap.
 
 Depth binning parameters:

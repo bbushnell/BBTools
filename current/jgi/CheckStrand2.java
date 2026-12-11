@@ -527,8 +527,14 @@ public class CheckStrand2 implements Accumulator<CheckStrand2.ProcessThread> {
 		
 		//Do anything necessary after processing
 		//This transforms SketchHeaps (used for building Sketches) into finished Sketches.
-		canonSketch=new Sketch(canonHeap, false, true, null);
-		fwdSketch=new Sketch(fwdHeap, false, true, null);
+		canonSketch=readSketch(canonHeap);
+		fwdSketch=readSketch(fwdHeap);
+	}
+
+	/** Empty inputs and reads shorter than k can leave either heap unallocated. */
+	private static Sketch readSketch(SketchHeap heap){
+		return heap==null ? new Sketch(new long[0], new int[0], null, null, null, null) :
+				new Sketch(heap, false, true, null);
 	}
 	
 	@Override
@@ -664,8 +670,7 @@ public class CheckStrand2 implements Accumulator<CheckStrand2.ProcessThread> {
 		bsw.start();
 
 		final double invReads=1.0/readsProcessed;
-		final double invBases=1.0/basesProcessed;
-		
+
 		//Results based on read kmer depth
 		if(doDepthAnalysis){
 			double strandedness=results[4];
@@ -674,10 +679,10 @@ public class CheckStrand2 implements Accumulator<CheckStrand2.ProcessThread> {
 			double nonUniqueFraction=results[7];
 			
 			bsw.println("Depth_Analysis:");
-			bsw.println(String.format("Strandedness:\t%.2f%%", strandedness*100));
-			bsw.println(String.format("StrandednessN:\t%.2f%%", strandednessN*100));
-			bsw.println(String.format("AvgKmerDepth:\t%.3f", depth));
-			bsw.println(String.format("Kmers>Depth1:\t%.4f", nonUniqueFraction));
+			bsw.println("Strandedness:\t"+formatEstimate(strandedness*100, "%.2f%%"));
+			bsw.println("StrandednessN:\t"+formatEstimate(strandednessN*100, "%.2f%%"));
+			bsw.println("AvgKmerDepth:\t"+formatEstimate(depth, "%.3f"));
+			bsw.println("Kmers>Depth1:\t"+formatEstimate(nonUniqueFraction, "%.4f"));
 		}
 
 		//Results based on stop codons
@@ -686,13 +691,13 @@ public class CheckStrand2 implements Accumulator<CheckStrand2.ProcessThread> {
 			boolean plus=(fPosSum>=rPosSum);
 			double gc=(ACGTCount[1]+ACGTCount[2])/(1.0*simd.Vector.sum(ACGTCount));
 			bsw.println("Stop_Codon_Analysis:");
-			bsw.println(String.format("MajorStrandORF:\t"+(plus ? "Plus" : "Minus")));
-			bsw.println(String.format("AvgReadLen:\t%.2f", basesProcessed*invReads));
-			bsw.println(String.format("AvgORFLen+:\t%.2f", fPosSum*invReads));
-			bsw.println(String.format("AvgORFLen-:\t%.2f", rPosSum*invReads));
-			bsw.println(String.format("AvgStopCount+:\t%.4f", fCountSum*invReads));
-			bsw.println(String.format("AvgStopCount-:\t%.4f", rCountSum*invReads));
-			bsw.println(String.format("GC_Content:\t%.4f", gc));
+			bsw.println("MajorStrandORF:\t"+strandLabel(plus, readsProcessed>0));
+			bsw.println("AvgReadLen:\t"+formatEstimate(basesProcessed*invReads, "%.2f"));
+			bsw.println("AvgORFLen+:\t"+formatEstimate(fPosSum*invReads, "%.2f"));
+			bsw.println("AvgORFLen-:\t"+formatEstimate(rPosSum*invReads, "%.2f"));
+			bsw.println("AvgStopCount+:\t"+formatEstimate(fCountSum*invReads, "%.4f"));
+			bsw.println("AvgStopCount-:\t"+formatEstimate(rCountSum*invReads, "%.4f"));
+			bsw.println("GC_Content:\t"+formatEstimate(gc, "%.4f"));
 			
 			//Frame analysis seemed useless so I suppressed it,
 			//but this prints which frame has the longest ORF
@@ -708,9 +713,9 @@ public class CheckStrand2 implements Accumulator<CheckStrand2.ProcessThread> {
 			bsw.println();
 			boolean plus=(polyACount>=polyTCount);
 			bsw.println("PolyA_Analysis:");
-			bsw.println(String.format("MajorStrandPA:\t"+(plus ? "Plus" : "Minus")));
-			bsw.println(String.format("PolyA/(PA+PT):\t%.6f", (polyACount/(1.0*(polyACount+polyTCount)))));
-			bsw.println(String.format("PolyAFraction:\t%.6f", polyACount*invReads));
+			bsw.println("MajorStrandPA:\t"+strandLabel(plus, polyACount+polyTCount>0));
+			bsw.println("PolyA/(PA+PT):\t"+formatEstimate((polyACount/(1.0*(polyACount+polyTCount))), "%.6f"));
+			bsw.println("PolyAFraction:\t"+formatEstimate(polyACount*invReads, "%.6f"));
 		}
 		
 		//Results based on comparing transcriptome kmers to read kmers
@@ -721,10 +726,10 @@ public class CheckStrand2 implements Accumulator<CheckStrand2.ProcessThread> {
 			double bFraction=refResults[2];
 			boolean plus=(pmRatio>=0.5);
 			bsw.println("Ref_Analysis:");
-			bsw.println("MajorStrandREF:\t"+(plus ? "Plus" : "Minus"));
-			bsw.println(String.format("P/(P+M)_Ratio:\t%.6f", pmRatio));
-			bsw.println(String.format("GeneCoverage:\t%.4f", aFraction));
-			bsw.println(String.format("GenePrecision:\t%.4f", bFraction));
+			bsw.println("MajorStrandREF:\t"+strandLabel(plus, Double.isFinite(pmRatio)));
+			bsw.println("P/(P+M)_Ratio:\t"+formatEstimate(pmRatio, "%.6f"));
+			bsw.println("GeneCoverage:\t"+formatEstimate(aFraction, "%.4f"));
+			bsw.println("GenePrecision:\t"+formatEstimate(bFraction, "%.4f"));
 		}
 		
 //		if(scoreReadGenes) {
@@ -744,7 +749,6 @@ public class CheckStrand2 implements Accumulator<CheckStrand2.ProcessThread> {
 		
 		//Results based on calling and scoring genes on each side of the read
 		if(scoreReadGenes) {
-			//TODO JGI-224: Define zero-denominator scores and NaN-ratio Minus selection.
 			bsw.println();
 			double readsCalled=(gCallerPlusCount+gCallerMinusCount);
 			double pmRatio=gCallerPlusCount/(1.0*readsCalled);
@@ -752,11 +756,11 @@ public class CheckStrand2 implements Accumulator<CheckStrand2.ProcessThread> {
 			double mScore=gCallerMinusScore/(1.0*gCallerMinusCalled);
 			boolean plus=(pmRatio>=0.5);
 			bsw.println("Read_Gene_Calling_Analysis:");
-			bsw.println("MajorStrandRGC:\t"+(plus ? "Plus" : "Minus"));
-			bsw.println(String.format("P/(P+M)_Ratio:\t%.6f", pmRatio));
-			bsw.println(String.format("AvgScorePlus:\t%.6f", pScore));
-			bsw.println(String.format("AvgScoreMinus:\t%.6f", mScore));
-			bsw.println(String.format("UsedFraction:\t%.6f", readsCalled*invReads));
+			bsw.println("MajorStrandRGC:\t"+strandLabel(plus, readsCalled>0));
+			bsw.println("P/(P+M)_Ratio:\t"+formatEstimate(pmRatio, "%.6f"));
+			bsw.println("AvgScorePlus:\t"+formatEstimate(pScore, "%.6f"));
+			bsw.println("AvgScoreMinus:\t"+formatEstimate(mScore, "%.6f"));
+			bsw.println("UsedFraction:\t"+formatEstimate(readsCalled*invReads, "%.6f"));
 		}
 		
 		//Alignment-based results
@@ -775,7 +779,7 @@ public class CheckStrand2 implements Accumulator<CheckStrand2.ProcessThread> {
 						genesAligned++;
 						pmRatioSum+=pmRatio;
 						plusGeneCount+=(pmRatio>0.5f ? 1 : 0);
-						if(p.a+p.b>=minReads) {
+						if(p.sum()>=minReads && p.sum()>1) {
 							float strandedness=CheckStrand.strandedness(p.a, p.b);
 							assert(strandedness>=0 && strandedness<=1.01) : strandedness+", "+p.a+", "+p.b;
 							strandednessSumNorm+=strandedness;
@@ -793,8 +797,7 @@ public class CheckStrand2 implements Accumulator<CheckStrand2.ProcessThread> {
 			binStrandednessPerSequence(scaffoldReport);
 			
 			final boolean plus=(plusAlignedReads>=minusAlignedReads);
-			final long readsAligned0=plusAlignedReads+minusAlignedReads;
-			final long readsAligned=Tools.max(1, readsAligned0);
+			final long readsAligned=plusAlignedReads+minusAlignedReads;
 			final double alignmentRate=allAlignedReads/(1.0*samLinesProcessed);
 			final double alignmentRate2=samLinesAlignedToFeatures/(1.0*samLinesProcessed);
 			final double pmRatio=plusAlignedReads/(1.0*readsAligned);
@@ -812,26 +815,26 @@ public class CheckStrand2 implements Accumulator<CheckStrand2.ProcessThread> {
 			
 			bsw.println();
 			bsw.println("Alignment_Results:");
-			bsw.println(String.format("StrandednessAL:\t%.2f%%", strandednessALN*100));
+			bsw.println("StrandednessAL:\t"+formatEstimate(strandednessALN*100, "%.2f%%"));
 			assert(strandednessSumNorm<=genesGT1) : strandednessSumNorm+", "+genesGT1;
-			bsw.println(String.format("StrandednessAN:\t%.2f%%", 100*strandednessSumNorm/genesGT1));
+			bsw.println("StrandednessAN:\t"+formatEstimate(100*strandednessSumNorm/genesGT1, "%.2f%%"));
 //			assert(false) : strandednessSumNorm+", "+genesGT1;
 			if(binStrandedness!=null) {
-				bsw.println(String.format("StrandednessB:\t%.2f%%", binStrandedness[0]*100));
-				bsw.println(String.format("StrandednessBN:\t%.2f%%", binStrandedness[1]*100));
-				bsw.println(String.format("StrandednessBS:\t%.2f%%", binStrandedness[2]*100));
-				bsw.println(String.format("StrandednessBNS:\t%.2f%%", binStrandedness[3]*100));
+				bsw.println("StrandednessB:\t"+formatEstimate(binStrandedness[0]*100, "%.2f%%"));
+				bsw.println("StrandednessBN:\t"+formatEstimate(binStrandedness[1]*100, "%.2f%%"));
+				bsw.println("StrandednessBS:\t"+formatEstimate(binStrandedness[2]*100, "%.2f%%"));
+				bsw.println("StrandednessBNS:\t"+formatEstimate(binStrandedness[3]*100, "%.2f%%"));
 			}
 			if(!rnaContigs) {
-				bsw.println("MajorStrandAL:\t"+(plus ? "Plus" : "Minus"));
-				bsw.println(String.format("P/(P+M)_Ratio:\t%.6f", pmRatio));
-				bsw.println(String.format("P/(P+M)_RatioN:\t%.6f", pmRatioSum/genesAligned));
+				bsw.println("MajorStrandAL:\t"+strandLabel(plus, readsAligned>0));
+				bsw.println("P/(P+M)_Ratio:\t"+formatEstimate(pmRatio, "%.6f"));
+				bsw.println("P/(P+M)_RatioN:\t"+formatEstimate(pmRatioSum/genesAligned, "%.6f"));
 			}
 			if(!transcriptome) {
-				bsw.println(String.format("PlusFeatures:\t%.6f", plusGeneCount/(float)genesAligned));
+				bsw.println("PlusFeatures:\t"+formatEstimate(plusGeneCount/(float)genesAligned, "%.6f"));
 			}
-			bsw.println(String.format("AlignmentRate:\t%.6f", alignmentRate));
-			if(!transcriptome && !rnaContigs) {bsw.println(String.format("Feature-Mapped:\t%.6f", alignmentRate2));}
+			bsw.println("AlignmentRate:\t"+formatEstimate(alignmentRate, "%.6f"));
+			if(!transcriptome && !rnaContigs) {bsw.println("Feature-Mapped:\t"+formatEstimate(alignmentRate2, "%.6f"));}
 			
 //			bsw.println(String.format("Plus-mapped:\t%d", plusAlignedReads));
 //			bsw.println(String.format("Minus-mapped:\t%d", minusAlignedReads));
@@ -840,104 +843,76 @@ public class CheckStrand2 implements Accumulator<CheckStrand2.ProcessThread> {
 		//Displays fraction of reads merged
 		if(mergePairs && readsProcessed<readsIn) {
 			bsw.println();
-			bsw.println(String.format("PairMergeRate:\t%.4f", readsMerged/(1.0*readsProcessed)));
+			bsw.println("PairMergeRate:\t"+formatEstimate(readsMerged/(1.0*readsProcessed), "%.4f"));
 		}
 		
 		errorState=bsw.poisonAndWait() | errorState;
 	}
 	
-	/**
-	 * Calculates strandedness statistics across genomic bins.
-	 * Analyzes strand bias in fixed-size windows across reference sequences.
-	 * @return Array containing various strandedness metrics or null if no bin data
-	 */
-	double[] binStrandedness() {
-		if(binMap==null || binMap.isEmpty()) {return null;}
-		//TODO JGI-223: No qualifying bins or admitted singletons reach expectedMinor=0 assertions.
-		long binsAligned=0;
-		long binsGT1=0;
-		double strandednessSumNorm=0;
-		double pmRatioSum=0;
-		double simpleSumNorm=0;
-		long plusBinCount=0;
-		double minorSum=0, majorSum=0, maxMinorSum=0, expectedSum=0;
-//		int i=0;
-		for(Seq seq : binMap.values()) {
-			for(LongPair p : seq.bins) {
-				if(p!=null && p.a+p.b>0) {
-					float pmRatio=p.a/(float)(p.a+p.b);
-					binsAligned++;
-					pmRatioSum+=pmRatio;
-					plusBinCount+=(pmRatio>0.5f ? 1 : 0);
-					if(p.a+p.b>=minReads) {
-						float strandedness=CheckStrand.strandedness(p.a, p.b);
-						assert(strandedness>=0 && strandedness<=1.01) : strandedness+", "+p.a+", "+p.b;
-						strandednessSumNorm+=strandedness;
-						binsGT1++;
-						assert(strandednessSumNorm<=binsGT1) : strandednessSumNorm+", "+binsGT1;
-						minorSum+=p.min();
-						majorSum+=p.max();
-						maxMinorSum+=p.sum()/2;
-						expectedSum+=CheckStrand.expectedMinorAlleleCount(p.sum());
-						simpleSumNorm+=p.max()/(double)p.sum();
-					}
-				}
-			}
-//			if(i++<10) {System.err.println("i="+i+", name="+seq.name+", majorSum="+majorSum);}
-		}
-		double strandedness=CheckStrand.strandedness((long)minorSum, (long)majorSum, (long)maxMinorSum, (float)expectedSum);
-		double strandednessN=strandednessSumNorm/binsGT1;
-		double strandednessS=majorSum/(majorSum+minorSum);
-		double strandednessNS=simpleSumNorm/binsGT1;
-		return new double[] {strandedness, strandednessN, strandednessS, strandednessNS};
+	private static String formatEstimate(double value, String format){
+		return Double.isFinite(value) ? String.format(format, value) : "NA";
 	}
-	
-	/**
-	 * Outputs per-sequence strandedness statistics to a report file.
-	 * Generates detailed statistics for each reference sequence individually.
-	 * @param fname Output file path for per-sequence report (null to skip)
-	 */
-	void binStrandednessPerSequence(String fname) {
-		if(binMap==null || binMap.isEmpty() || fname==null) {return;}
+
+	private static String strandLabel(boolean plus, boolean hasEvidence){
+		return hasEvidence ? (plus ? "Plus" : "Minus") : "NA";
+	}
+
+	/** Returns four estimates for enabled binning, or null when binning is disabled. */
+	double[] binStrandedness(){
+		if(binMap==null){return null;}
+		BinStats stats=new BinStats();
+		for(Seq seq : binMap.values()){stats.add(seq, minReads);}
+		return stats.estimates();
+	}
+
+	/** Writes the same four bin estimates for each individual scaffold. */
+	void binStrandednessPerSequence(String fname){
+		if(binMap==null || binMap.isEmpty() || fname==null){return;}
 		ByteStreamWriter bsw=ByteStreamWriter.makeBSW(fname, overwrite, append, true);
 		bsw.println("#Name\tLength\tReads\tStrandednessB\tStrandednessBN\tStrandednessBS\tStrandednessBNS");
-//		int i=0;
-//		long majorSum2=0;
-		for(Seq seq : binMap.values()) {
-			long binsGT1=0;
-			double strandednessSumNorm=0;
-			double simpleSumNorm=0;
-			double minorSum=0, majorSum=0, maxMinorSum=0, expectedSum=0;
-			for(LongPair p : seq.bins) {
-				if(p!=null && p.a+p.b>0) {
-					if(p.a+p.b>=minReads) {
-						float strandedness=CheckStrand.strandedness(p.a, p.b);
-						assert(strandedness>=0 && strandedness<=1.01) : strandedness+", "+p.a+", "+p.b;
-						strandednessSumNorm+=strandedness;
-						binsGT1++;
-						assert(strandednessSumNorm<=binsGT1) : strandednessSumNorm+", "+binsGT1;
-						minorSum+=p.min();
-						majorSum+=p.max();
-//						majorSum2+=p.max();
-						maxMinorSum+=p.sum()/2;
-						expectedSum+=CheckStrand.expectedMinorAlleleCount(p.sum());
-						simpleSumNorm+=p.max()/(double)p.sum();
-					}
+		for(Seq seq : binMap.values()){
+			BinStats stats=new BinStats();
+			stats.add(seq, minReads);
+			bsw.print(seq.name).tab().print(seq.len).tab().print(stats.major+stats.minor);
+			for(double value : stats.estimates()){
+				bsw.tab();
+				if(Double.isFinite(value)){bsw.print(value, 6);}
+				else{bsw.print("NA");}
+			}
+			bsw.nl();
+		}
+		errorState|=bsw.poisonAndWait();
+	}
+
+	private static class BinStats{
+		void add(Seq seq, int minReads){
+			for(LongPair pair : seq.bins){
+				if(pair==null){continue;}
+				long depth=pair.sum();
+				if(depth==0 || depth<minReads){continue;}
+				minor+=pair.min();
+				major+=pair.max();
+				simpleSum+=pair.max()/(double)depth;
+				bins++;
+				// A singleton has a simple ratio, but no expected minor observation.
+				if(depth>1){
+					maxMinor+=depth/2;
+					expectedMinor+=CheckStrand.expectedMinorAlleleCount(depth);
+					normalizedSum+=CheckStrand.strandedness(pair.a, pair.b);
+					normalizedBins++;
 				}
 			}
-//			if(i++<10) {System.err.println("i="+i+", name="+seq.name+", majorSum="+majorSum);}
-			double strandedness=0, strandednessN=0, strandednessS=0, strandednessNS=0;
-			if(majorSum>0) {
-				strandedness=CheckStrand.strandedness((long)minorSum, (long)majorSum, (long)maxMinorSum, (float)expectedSum);
-				strandednessN=strandednessSumNorm/binsGT1;
-				strandednessS=majorSum/(majorSum+minorSum);
-				strandednessNS=simpleSumNorm/binsGT1;
-			}
-			bsw.print(seq.name).tab().print(seq.len).tab().print((long)(majorSum+minorSum));
-			bsw.tab().print(strandedness, 6).tab().print(strandednessN, 6).tab().print(strandednessS, 6).tab().print(strandednessNS, 6).nl();
 		}
-//		{System.err.println("majorSum="+majorSum2);}
-		bsw.poison();
+
+		double[] estimates(){
+			double corrected=(normalizedBins==0 ? Double.NaN :
+					CheckStrand.strandedness(minor, major, maxMinor, (float)expectedMinor));
+			return new double[] {corrected, normalizedSum/normalizedBins,
+					major/(double)(major+minor), simpleSum/bins};
+		}
+
+		long bins, normalizedBins, minor, major, maxMinor;
+		double simpleSum, normalizedSum, expectedMinor;
 	}
 	
 	/**

@@ -373,13 +373,12 @@ public final class AssemblyStats2{
 		final IntList currentContigs=new IntList(10000);
 		
 		while(lim>0){
-			//TODO: Probable bug - JGI153: TAB terminates FASTA headers early and remaining description bytes are counted as sequence.
 			if(hdmode){//Scan to end of header.
 				if(hdr==null){//Header is not being stored
 					while(i<lim){
 						final byte c=buf[i];
 						i++;
-						if(c<=slashr){
+						if(c<=slashr && c!='\t'){
 							hdmode=false;
 							contiglen=0;
 //							contiglensum=0;
@@ -394,7 +393,7 @@ public final class AssemblyStats2{
 					while(i<lim){
 						final byte c=buf[i];
 						i++;
-						if(c<=slashr){
+						if(c<=slashr && c!='\t'){
 							hdmode=false;
 							contiglen=0;
 //							contiglensum=0;
@@ -405,7 +404,7 @@ public final class AssemblyStats2{
 						}
 						//JGI117: count stored header input bytes before GC output formatting mutates hdr.
 						headerlen++;
-						hdr.append((char)c);
+						hdr.append(c=='\t' ? ' ' : (char)c);
 					}
 				}
 			}
@@ -682,14 +681,13 @@ public final class AssemblyStats2{
 		
 		//Consume paired LF only after CR; a separate empty logical line must still advance state.
 		while(lim>0){
-			//TODO: Probable bug - JGI153: TAB terminates FASTQ headers early, counts description as sequence, and desynchronizes record state.
 			if(line==0){//Scan to end of header.
 //				outstream.println("1");
 				if(hdr==null){//Header is not being stored
 					while(i<lim){
 						final byte c=buf[i];
 						i++;
-						if(c<=slashr){
+						if(c<=slashr && c!='\t'){
 							line++;
 							if(c==slashr){
 								if(i<lim){if(buf[i]==slashn){i++;}}
@@ -709,7 +707,7 @@ public final class AssemblyStats2{
 					while(i<lim){
 						final byte c=buf[i];
 						i++;
-						if(c<=slashr){
+						if(c<=slashr && c!='\t'){
 							line++;
 							if(c==slashr){
 								if(i<lim){if(buf[i]==slashn){i++;}}
@@ -725,7 +723,7 @@ public final class AssemblyStats2{
 						}
 						//JGI117: count stored header input bytes before GC output formatting mutates hdr.
 						headerlen++;
-						hdr.append((char)c);
+						hdr.append(c=='\t' ? ' ' : (char)c);
 					}
 				}
 			}

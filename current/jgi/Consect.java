@@ -534,10 +534,7 @@ public class Consect{
 	private int consensus(Read[] reads){
 		Read original=reads[0];
 		byte[] obases=original.bases;
-		byte[] oquals=changeQuality ? null : original.quality;
-		//TODO: Probable bug (JGI-131) - cq=false updates an existing quality array
-		//at eligible consensus positions, even without a counted base correction;
-		//cq=true preserves it. The desired polarity/default policy is pending.
+		byte[] oquals=changeQuality ? original.quality : null;
 
 		for(Read r : reads){assert(r.id.equals(original.id)) : "\n"+r.id+"\n"+original.id;}
 
@@ -630,7 +627,7 @@ public class Consect{
 	/** Output format override copied from the common parser. */
 	private String extout=null;
 
-	/** True preserves original qualities; false permits updates to an existing array at eligible positions. */
+	/** If true, update existing qualities at accepted consensus positions. */
 	private boolean changeQuality=false;
 
 	/*--------------------------------------------------------------*/

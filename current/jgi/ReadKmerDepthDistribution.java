@@ -33,7 +33,8 @@ import ukmer.Kmer;
 
 
 /**
- * This class is designed to visualize the distribution of kmer depths across individual reads.
+ * Reports the distribution of k-mer depths across individual nucleotide reads,
+ * counting each k-mer together with its reverse complement.
  * @author Brian Bushnell
  * @date May 15, 2013
  *
@@ -79,7 +80,7 @@ public class ReadKmerDepthDistribution {
 		
 		KmerCountAbstract.minQuality=4;
 		KmerCountAbstract.minProb=0.4f;
-		KmerCountAbstract.CANONICAL=true;
+		boolean canonical=true;
 		
 		int k=31;
 		int cbits=32;
@@ -184,7 +185,7 @@ public class ReadKmerDepthDistribution {
 			}else if(a.equals("auto") || a.equals("automatic")){
 				auto=Parse.parseBoolean(b);
 			}else if(a.equals("canonical")){
-				CANONICAL=KmerCountAbstract.CANONICAL=Parse.parseBoolean(b);
+				canonical=Parse.parseBoolean(b);
 			}else if(a.equals("fixspikes")){
 				FIX_SPIKES=Parse.parseBoolean(b);
 			}else if(a.equals("printzerocoverage") || a.equals("pzc")){
@@ -219,6 +220,13 @@ public class ReadKmerDepthDistribution {
 			}
 		}
 		
+		if(Shared.AMINO_IN){
+			throw new IllegalArgumentException("ReadKmerDepthDistribution supports nucleotide input only; amino-acid mode is unsupported.");
+		}
+		if(!canonical){
+			throw new IllegalArgumentException("ReadKmerDepthDistribution requires canonical=t; forward-only counting is unsupported.");
+		}
+
 		{//Process parser fields
 			Parser.processQuality();
 		}
@@ -227,10 +235,8 @@ public class ReadKmerDepthDistribution {
 		assert(TARGET_DEPTH>0);
 		
 		assert(FastaReadInputStream.settingsOK());
-		//TODO JGI-175: canonical=f conflicts with short-counter assertions;
-		//long Kmer strand selection remains canonical.
-		if(k>31){CANONICAL=KmerCountAbstract.CANONICAL=false;}
-		assert(CANONICAL==KmerCountAbstract.CANONICAL);
+		// Long Kmer keys already incorporate the reverse complement before table lookup.
+		CANONICAL=KmerCountAbstract.CANONICAL=(k<=31);
 		
 		
 		{
@@ -345,8 +351,6 @@ public class ReadKmerDepthDistribution {
 		ht.start();
 		KCountArray kca;
 		KCountArray prefilterArray=null;
-		//TODO JGI-175: Common amino flags reach this call, but amino=true
-		//with rcomp=true violates ReadCounter's contract.
 		ReadCounter rc=new ReadCounter(k, true, false, false, Shared.AMINO_IN);
 		rc.detectStepsize=buildStepsize;
 		if(prefilter){

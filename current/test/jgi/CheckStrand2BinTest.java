@@ -1,7 +1,6 @@
 package test.jgi;
 
 import java.lang.reflect.Field;
-import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.security.MessageDigest;
 import java.nio.charset.StandardCharsets;
@@ -15,7 +14,7 @@ import dna.Data;
 import fileIO.FileFormat;
 import jgi.CheckStrand2;
 
-/** Baseline-only native bin-path helper cases for {@link CheckStrand2}.
+/** Regression cases for sparse and supported bin estimates for {@link CheckStrand2}.
  * @author Jean
  */
 public final class CheckStrand2BinTest{
@@ -49,12 +48,12 @@ public final class CheckStrand2BinTest{
 		final CheckStrand2 x=new CheckStrand2(constructorArgs);
 		final CheckStrand2BinTest test=new CheckStrand2BinTest(x, out);
 		test.run("null map -> null", null, 2, new Increment[0], null);
-		test.run("empty map -> null", test.emptyMap(), 2, new Increment[0], null);
-		test.run("header empty bins -> assert", test.headerMap(), 2, new Increment[0], ASSERT);
-		test.run("one read default minreads2 -> assert", test.headerMap(), 2, new Increment[] {
-				new Increment("ref", 0, 0)}, ASSERT);
-		test.run("singleton minreads1 -> helper assert", test.headerMap(), 1, new Increment[] {
-				new Increment("ref", 0, 0)}, ASSERT);
+		test.run("empty map -> NA", test.emptyMap(), 2, new Increment[0], NO_DATA);
+		test.run("header empty bins -> NA", test.headerMap(), 2, new Increment[0], NO_DATA);
+		test.run("one read default minreads2 -> NA", test.headerMap(), 2, new Increment[] {
+				new Increment("ref", 0, 0)}, NO_DATA);
+		test.run("singleton minreads1 -> simple ratios only", test.headerMap(), 1, new Increment[] {
+				new Increment("ref", 0, 0)}, RAW_ONLY);
 		test.run("two plus threshold2 -> ones", test.headerMap(), 2, new Increment[] {
 				new Increment("ref", 0, 0), new Increment("ref", 0, 0)}, ONES);
 		test.run("two plus and separate singleton -> ones", test.headerMap(), 2, new Increment[] {
@@ -116,46 +115,17 @@ public final class CheckStrand2BinTest{
 					incrementBinMap.invoke(x, inc.gene, map, inc.pos, inc.strand, 1);
 				}
 			}
-			if(expected==ASSERT){
-				final int failuresBefore=failures;
-				actual=expectBareAssertion(name);
-				pass=failures==failuresBefore;
-			}else{
-				final double[] observed=invokeBinStrandedness();
-				actual=string(observed);
-				pass=expected==null ? observed==null : Arrays.equals(expected, observed);
-				check(pass, name+" expected "+string(expected)+" but observed "+actual);
-			}
+			final double[] observed=invokeBinStrandedness();
+			actual=string(observed);
+			pass=expected==null ? observed==null : Arrays.equals(expected, observed);
+			check(pass, name+" expected "+string(expected)+" but observed "+actual);
 		}catch(Throwable t){
 			actual=t.getClass().getSimpleName()+": "+t.getMessage();
 			fail(name+" unexpected "+t.getClass().getSimpleName()+": "+t.getMessage());
 			t.printStackTrace(System.out);
 		}finally{
-			append(out.resolve("cases.tsv"), name+"\t"+expected(expected)+"\t"+actual+"\t"+pass+"\n");
+			append(out.resolve("cases.tsv"), name+"\t"+string(expected)+"\t"+actual+"\t"+pass+"\n");
 		}
-	}
-
-	/** Verifies only the expected InvocationTargetException wrapping a bare AssertionError. */
-	private String expectBareAssertion(final String name) throws Exception{
-		checks++;
-		try{
-			binStrandedness.invoke(x);
-			fail(name+" expected the native CheckStrand.strandedness assertion.");
-		}catch(InvocationTargetException ite){
-			final Throwable target=ite.getTargetException();
-			final StackTraceElement[] stack=target.getStackTrace();
-			if(!(target instanceof AssertionError) || target.getMessage()!=null ||
-					stack.length<1 || !stack[0].getClassName().equals("jgi.CheckStrand") ||
-					!stack[0].getMethodName().equals("strandedness")){
-				final String actual=target.getClass().getSimpleName()+": "+target.getMessage()+" at "+
-						(stack.length<1 ? "empty stack" : stack[0].toString());
-				fail(name+" expected a bare AssertionError at jgi.CheckStrand.strandedness but observed "+
-						actual);
-				return actual;
-			}
-			return "bare AssertionError at jgi.CheckStrand.strandedness";
-		}
-		return "no exception";
 	}
 
 	private double[] invokeBinStrandedness() throws Exception{
@@ -198,9 +168,6 @@ public final class CheckStrand2BinTest{
 		return array==null ? "null" : Arrays.toString(array);
 	}
 
-	private static String expected(final double[] array){
-		return array==ASSERT ? "bare AssertionError at jgi.CheckStrand.strandedness" : string(array);
-	}
 
 	private static String argv(final String[] args){
 		final StringBuilder sb=new StringBuilder("index\targ\n");
@@ -238,7 +205,8 @@ public final class CheckStrand2BinTest{
 	}
 
 	private static final String SAM="@HD\tVN:1.6\tSO:unsorted\n@SQ\tSN:ref\tLN:2000\n";
-	private static final double[] ASSERT=new double[0];
+	private static final double[] NO_DATA={Double.NaN, Double.NaN, Double.NaN, Double.NaN};
+	private static final double[] RAW_ONLY={Double.NaN, Double.NaN, 1, 1};
 	private static final double[] ONES=new double[] {1.0, 1.0, 1.0, 1.0};
 
 	private final CheckStrand2 x;

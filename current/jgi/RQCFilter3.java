@@ -934,12 +934,13 @@ public class RQCFilter3 {
 		try(Shared.GcBeforePrintMemoryScope gcScope=Shared.forceGcBeforePrintMemory()){
 			Shared.printMemory();
 		
+		boolean sketchSucceeded=true;
 		long lastReadsObserved=-1;
 		{
 			//Sketching has to be done first because after Clumpify, the entire file would need to be processed,
 			//rather than just the first X reads
 			if(sketchFlag){
-				boolean success=runSketch(in1, sketchName, null);
+				sketchSucceeded=runSketch(in1, sketchName, null);
 				Shared.printMemory();
 			}
 			
@@ -1681,6 +1682,11 @@ public class RQCFilter3 {
 			ReadWrite.writeString(s, rqcStatsName2, false);
 		}
 		
+		if(!sketchSucceeded){
+			String message="Filtering completed, but all requested sketch databases failed.";
+			log(message, true);
+			throw new IllegalStateException(message);
+		}
 		finalizeLog();
 		
 		if(doneFile!=null){
@@ -3529,7 +3535,8 @@ public class RQCFilter3 {
 		String[] split=new String[] {"refseq"};
 		if(sketchDB!=null){split=sketchDB.split(",");}
 		for(int i=0; i<split.length; i++){
-			success=(runSketch_inner(in1, fname, split[i], i>0))|success;
+			if(runSketch_inner(in1, fname, split[i], i>0)){success=true;}
+			else{outstream.println("Warning: Sketch lookup failed for "+split[i]+". Continuing filtering.");}
 		}
 		return success;
 	}
@@ -3601,8 +3608,7 @@ public class RQCFilter3 {
 		try {
 //			ReadWrite.writeString("DB:\t"+db, fname, append); //Already printed in query header
 			
-			if(!dryrun){SendSketch.main(argArray);}
-			return true;
+			return dryrun || SendSketch.run(argArray);
 		} catch (Throwable e) {
 			// TODO Auto-generated catch block
 			e.printStackTrace();

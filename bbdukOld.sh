@@ -194,6 +194,8 @@ kmask=              Replace bases matching ref kmers with another symbol.
                     kmers on both ends if mink is set.  'kmask=lc' will
                     convert masked bases to lowercase.
 maskfullycovered=f  (mfc) Only mask bases that are fully covered by kmers.
+                    Positive trimpad then extends each masked region on both
+                    sides, up to the ends of the read.
 ksplit=f            For single-ended reads only.  Reads will be split into
                     pairs around the kmer.  If the kmer is at the end of the
                     read, it will be trimmed instead.  Singletons will go to

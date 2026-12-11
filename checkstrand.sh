@@ -18,6 +18,7 @@ close.  For most calculations, only read 1 is used, or the merge of read 1
 and read 2 if the merge flag is enabled and they overlap.
 
 Usage:  checkstrand.sh in=<input file>
+Reports use NA for estimates and strand calls with no qualifying evidence.
 
 
 Output meaning:

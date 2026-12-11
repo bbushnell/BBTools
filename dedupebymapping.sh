@@ -6,6 +6,8 @@ Written by Brian Bushnell
 Last modified April 4, 2020
 
 Description:  Deduplicates mapped reads based on pair mapping coordinates.
+              Only primary alignments are used. Secondary and supplementary
+              alignments are skipped.
 
 Usage:   dedupebymapping.sh in=<file> out=<file>
 

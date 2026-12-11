@@ -10,6 +10,7 @@ import fileIO.ByteFile;
 import fileIO.FileFormat;
 import fileIO.ReadWrite;
 import kmer.HashArray1D;
+import kmer.HistogramMaker;
 import kmer.KmerTableSet;
 import parse.Parse;
 import parse.Parser;
@@ -25,6 +26,7 @@ import stream.Read;
 import structures.ByteBuilder;
 import structures.ListNum;
 import structures.LongList;
+import structures.SuperLongList;
 import template.Accumulator;
 import template.ThreadWaiter;
 import tracker.ReadStats;
@@ -39,7 +41,7 @@ import tracker.ReadStats;
  * Sampling selects hashes deterministically; excluded reads appear in neither output.
  * Each pair contributes one observation to duplication statistics, while processing
  * and output counters count both mates. Hash collisions can merge unrelated reads.
- * Reported statistics and their failure limits cap each hash's copy count at 4000.
+ * Reported statistics and their failure limits use the stored copy count of each hash.
  * 
  * @author Brian Bushnell
  * @date November 19, 2022
@@ -454,28 +456,31 @@ public class CountDuplicates implements Accumulator<CountDuplicates.ProcessThrea
 	
 	/**
 	 * Calculates statistics from sampled read or pair hash counts and applies failure limits.
-	 * Copy counts are capped at 4000 before totals, fractions and failure limits are computed.
 	 * The duplicate fraction includes the first occurrence of a repeated hash; the mean
-	 * divides the capped observation total by distinct hashes, retaining NaN for an empty
-	 * table. Each nN row uses divisibility of the capped count, so the rows overlap.
-	 * Counts above 4000 therefore distort these statistics and their failure decisions.
+	 * divides the observation total by distinct hashes, retaining NaN for an empty
+	 * table. Each nN row uses divisibility of the copy count, so the rows overlap.
 	 * @param fname Statistics destination, or null to suppress report output
 	 */
 	private void calcStatistics(String fname){
 		ByteBuilder bb=new ByteBuilder();
 		
-		//TODO JGI-134: The final bin clips high counts, distorting mean/fraction/divisibility.
-		//Keep the established calculation until the separate exact-statistics repair is qualified.
-		long[] counts=tables.fillHistogram(4000);
-		long sumTotal=Tools.sumHistogram(counts);
-		long sumUnique=Tools.sum(counts);
-		
+		final SuperLongList histogram=HistogramMaker.fillHistogramRaw(tables.tables(), 5000);
+		final long sumTotal=histogram.sum();
+		final long sumUnique=histogram.count();
+		final long[] counts=histogram.array();
+		final LongList overflow=histogram.list();
 		long[] multiplicity=new long[10];
-		multiplicity[1]=counts[1];
-		for(int i=1; i<counts.length; i++){
-			long count=counts[i];
-			for(int j=2; j<multiplicity.length; j++){
-				if(i%j==0){multiplicity[j]+=count*i;}
+		for(int divisor=2; divisor<multiplicity.length; divisor++){
+			long total=0;
+			for(int copies=divisor; copies<counts.length; copies+=divisor){
+				total+=copies*counts[copies];
+			}
+			multiplicity[divisor]=total;
+		}
+		for(int i=0; i<overflow.size; i++){
+			final long copies=overflow.get(i);
+			for(int divisor=2; divisor<multiplicity.length; divisor++){
+				if(copies%divisor==0){multiplicity[divisor]+=copies;}
 			}
 		}
 		final double mult=(sumTotal<1 ? 0 : 1.0/sumTotal);
