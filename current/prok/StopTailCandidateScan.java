@@ -1,10 +1,12 @@
 package prok;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
 import dna.GeneticCode;
+import shared.KillSwitch;
 import structures.IntList;
 
 /** Enumerates real stops independently of native start admission in all six frames.
@@ -85,6 +87,17 @@ public final class StopTailCandidateScan{
 		return scanConfigured(contig, bases, code, minimumTailLength, 31, maximumTailLength, firstStart);
 	}
 
+	/** Start-side view for HEADS panels: retain the first capped residues after the
+	 * most-upstream qualifying start in the uninterrupted interval before a real stop.
+	 */
+	public static Scan scanHeadCapped(final String contig, final byte[] bases, final GeneticCode code,
+			final int minimumHeadLength, final int maximumHeadLength){
+		if(minimumHeadLength<40 || minimumHeadLength>maximumHeadLength || maximumHeadLength>TAIL_LENGTH){
+			throw new IllegalArgumentException("Capped stop-head scan requires 40<=minimum<=maximum<=200");
+		}
+		return scanConfigured(contig, bases, code, minimumHeadLength, 31, maximumHeadLength, true, null, false, true);
+	}
+
 	private static Scan scanConfigured(final String contig, final byte[] bases, final GeneticCode code,
 			final int minimumTailLength, final int lengthBins, final int maximumTailLength){
 		return scanConfigured(contig, bases, code, minimumTailLength, lengthBins, maximumTailLength, false);
@@ -124,6 +137,12 @@ public final class StopTailCandidateScan{
 	private static Scan scanConfigured(final String contig, final byte[] bases, final GeneticCode code,
 			final int minimumTailLength, final int lengthBins, final int maximumTailLength, final boolean firstStart,
 			final ContigEdgeFragment.Scope scope,final boolean measureGc){
+		return scanConfigured(contig,bases,code,minimumTailLength,lengthBins,maximumTailLength,firstStart,scope,measureGc,false);
+	}
+
+	private static Scan scanConfigured(final String contig, final byte[] bases, final GeneticCode code,
+			final int minimumTailLength, final int lengthBins, final int maximumTailLength, final boolean firstStart,
+			final ContigEdgeFragment.Scope scope,final boolean measureGc,final boolean head){
 		if(contig==null || contig.isEmpty() || bases==null || code==null){
 			throw new IllegalArgumentException("Stop-tail scan requires a contig name, bases and genetic code");
 		}
@@ -137,6 +156,7 @@ public final class StopTailCandidateScan{
 		long atLeastMaximum=0, cappedQueries=0;
 		final int ringLength=edgeEnabled ? Math.max(maximumTailLength, ContigEdgeFragment.MAXIMUM) : maximumTailLength;
 		final byte[] ring=new byte[ringLength];
+		final byte[] prefix=head ? new byte[maximumTailLength] : null;
 		for(int strand=0; strand<2; strand++){
 			for(int frame=0; frame<3; frame++){
 				int sense=0, next=0, first=-1, boundary=BOUNDARY_EDGE;
@@ -145,6 +165,9 @@ public final class StopTailCandidateScan{
 					final int left=strand==0 ? p : bases.length-p-3;
 					int codon=GeneticCode.codon(bases, left);
 					if(codon<0){
+						// Brian, 2026-12-07: "As long as U check is only done on codons that are
+						// already detected as invalid for some reason, that's free enough."
+						rejectUracil(contig, bases, left);
 						sense=next=0; first=-1; boundary=BOUNDARY_AMBIGUITY; ambiguous++;
 						if(edgeEnabled){starts.clear();}
 						continue;
@@ -156,17 +179,18 @@ public final class StopTailCandidateScan{
 						if(sense>=maximumTailLength){atLeastMaximum++;}
 						final int queryCodons=firstStart ? (first<0 ? 0 : sense-first) : sense;
 						final int rawLength=Math.min(sense, maximumTailLength);
-						if(firstStart && first<0 && rawLength>=minimumTailLength && (lengthBins&lengthBit(rawLength))!=0){noStartStops++;}
+						if(firstStart && (first<0 || head && queryCodons<minimumTailLength) &&
+								rawLength>=minimumTailLength && (lengthBins&lengthBit(rawLength))!=0){noStartStops++;}
 						final int length=Math.min(queryCodons, maximumTailLength);
 						if(length>=minimumTailLength && (lengthBins&lengthBit(length))!=0){
-							final byte[] tail=new byte[length];
+							final byte[] tail=head ? Arrays.copyOf(prefix, length) : new byte[length];
 							if(length<TAIL_LENGTH){shortQueries++;}
 							if(length==maximumTailLength){cappedQueries++;}
-							copySuffix(ring, next, tail);
+							if(!head){copySuffix(ring, next, tail);}
 							final int gc=measureGc ? senseGcCount(bases,left,strand,length) : 0;
 							final int shortGc=measureGc && length>=100 ? senseGcCount(bases,left,strand,99) : gc;
 							candidates.add(new Candidate(left, strand, frame, sense, queryCodons, tail, maximumTailLength, boundary,
-								measureGc,gc,shortGc));
+								measureGc,gc,shortGc,head));
 							if(boundary==BOUNDARY_EDGE){edgeQueries++;}
 							else if(boundary==BOUNDARY_AMBIGUITY){ambiguityQueries++;}
 						}
@@ -174,6 +198,7 @@ public final class StopTailCandidateScan{
 						if(edgeEnabled){starts.clear();}
 					}else{
 						if(firstStart && first<0 && code.isStart(codon)){first=sense;}
+						if(head && first>=0 && sense-first<maximumTailLength){prefix[sense-first]=aa;}
 						if(edgeEnabled && code.isStart(codon)){starts.add(p);}
 						ring[next++]=aa;
 						if(next==ringLength){next=0;}
@@ -201,6 +226,18 @@ public final class StopTailCandidateScan{
 			edgeQueries, ambiguityQueries,
 			scope, fragments, edgeShort, edgeEmpty);
 	}
+
+	/** Check only an already-invalid codon, reporting the original contig's one-based U position. */
+	private static void rejectUracil(final String contig, final byte[] bases, final int left){
+		assert(left>=0 && left<=bases.length-3) : "GeneticCode.codon validated these three physical base positions";
+		final int position=(bases[left]&0xDF)=='U' ? left :
+			(bases[left+1]&0xDF)=='U' ? left+1 : (bases[left+2]&0xDF)=='U' ? left+2 : -1;
+		if(position>=0){
+			// A caller worker must terminate the whole process rather than leave its consumers waiting.
+			KillSwitch.kill("Contig "+contig+", position "+(position+1)+": input contains U; rerun with utot=t");
+		}
+	}
+
 	private static void copySuffix(final byte[] ring, final int next, final byte[] suffix){
 		assert(suffix.length<=ring.length && next>=0 && next<ring.length) :
 			"The shared translation ring must retain every requested suffix codon";
@@ -248,13 +285,14 @@ public final class StopTailCandidateScan{
 	public static final class Candidate{
 		private Candidate(final int stopLeft_, final int strand_, final int frame_, final int upstreamCodons_,
 				final int queryCodons_, final byte[] tail_, final int maximum_, final int boundary_,
-				final boolean gcAvailable_,final int gc_,final int shortGc_){
+				final boolean gcAvailable_,final int gc_,final int shortGc_,final boolean head_){
 			assert(queryCodons_<=upstreamCodons_ && tail_.length>=40 && tail_.length<=TAIL_LENGTH
 					&& tail_.length==Math.min(queryCodons_, maximum_))
-				: "A query is the selected sense suffix within the uninterrupted interval, capped but never padded";
+				: "A query is the selected sense peptide within the uninterrupted interval, capped but never padded";
 			stopLeft=stopLeft_; strand=strand_; frame=frame_; upstreamCodons=upstreamCodons_;
 			queryCodons=queryCodons_; tail=tail_;
 			intervalBoundary=boundary_;
+			head=head_;
 			gcAvailable=gcAvailable_;gc=gc_;shortGc=shortGc_;
 		}
 		public long key(){return stopKey(stopLeft, strand);}
@@ -269,6 +307,8 @@ public final class StopTailCandidateScan{
 		public final int queryCodons;
 		/** Upstream reset that bounds the raw interval: edge, ambiguity or a real stop. */
 		public final int intervalBoundary;
+		/** True when the emitted peptide is a start-side prefix, false for stop-side suffixes. */
+		public final boolean head;
 		final byte[] tail;
 	}
 

@@ -33,14 +33,25 @@ public final class DDLKeyTieBreak{
 
 	/** Secondary ordering among candidates with equal primary selection scores. */
 	public enum Policy{
-		SMALLEST("smallest"), RAW_TAIL_RARITY("rawtail"), DIVERSITY("diversity"), CONSENSUS_DIVERSITY("consensus");
+		SMALLEST("smallest"),
+		LARGEST("largest"),
+		RAW_TAIL_RARITY("rawtail"),
+		DIVERSITY("diversity"),
+		CONSENSUS_DIVERSITY("consensus"),
+		CONSENSUS_LARGEST("consensus-largest");
 		private Policy(String label_){label=label_;}
 		/** Exact case-sensitive command-line and stored policy name. */
 		public final String label;
+		/** Whether this policy needs a family-specific hash seed. */
+		public boolean needsFamilySeed(){return this==DIVERSITY || this==CONSENSUS_DIVERSITY;}
+		/** Whether this policy needs frozen full-input raw-tail counts. */
+		public boolean needsRawCounts(){return this==RAW_TAIL_RARITY;}
+		/** Whether this policy needs per-bucket consensus key membership. */
+		public boolean needsConsensusMembership(){return this==CONSENSUS_DIVERSITY || this==CONSENSUS_LARGEST;}
 		/** Parses one exact policy label; null and unknown labels are rejected. */
 		public static Policy parse(String label){
 			for(Policy value:values()){if(value.label.equals(label)){return value;}}
-			throw new IllegalArgumentException("keytiebreak must be smallest, rawtail, diversity or consensus: "+label);
+			throw new IllegalArgumentException("Unknown keytiebreak policy: "+label);
 		}
 	}
 
@@ -49,9 +60,11 @@ public final class DDLKeyTieBreak{
 		if(policy==null){throw new IllegalArgumentException("Missing key policy");}
 		switch(policy){
 			case SMALLEST: return "member40-key24-smallest-v1";
+			case LARGEST: return "member40-key24-largest-v1";
 			case RAW_TAIL_RARITY: return "member40-distinct-count-rank24-v1";
 			case DIVERSITY: return "member40-fnv1a-splitmix23-v1";
 			case CONSENSUS_DIVERSITY: return "member40-consensus1-fnv1a-splitmix23-v1";
+			case CONSENSUS_LARGEST: return "member40-consensus1-key24-largest-v1";
 			default: throw new AssertionError(policy);
 		}
 	}
@@ -86,7 +99,7 @@ public final class DDLKeyTieBreak{
 				DDLFamilyProfiles.validatePositionalWidth(width_);
 				DDLFamilyProfiles.validatePositionalLayout(partitions_,overlap_,geometry_,positionMode_);
 			}
-			if(policy_==Policy.RAW_TAIL_RARITY){
+			if(policy_.needsRawCounts()){
 				if(rawCounts_==null || rawCounts_.width()!=width_ || rawInputBinding_==null || rawInputBinding_.trim().isEmpty()){
 					throw new IllegalArgumentException("Rawtail needs frozen full-view counts and a canonical input binding");
 				}
@@ -103,7 +116,7 @@ public final class DDLKeyTieBreak{
 		 */
 		public void requireGeometry(int width_,ProteinKmerGeometry geometry_,long sketchSeed_,
 				ProteinPositionMode positionMode_,int partitions_,int overlap_,String blacklistSha80_){
-			if(width!=width_ || !geometry.equals(geometry_) || sketchSeed!=sketchSeed_ || positionMode!=positionMode_ ||
+			if(width!=width_ || !geometry.sameSketchGeometry(geometry_) || sketchSeed!=sketchSeed_ || positionMode!=positionMode_ ||
 				partitions!=partitions_ || overlap!=overlap_ || !java.util.Objects.equals(blacklistSha80,blacklistSha80_)){
 				throw new IllegalArgumentException("Key policy context does not match the family/query kernel");
 			}
@@ -175,6 +188,7 @@ public final class DDLKeyTieBreak{
 		checkKey(key);
 		switch(policy){
 			case SMALLEST: return 65535-key;
+			case LARGEST: return key;
 			case RAW_TAIL_RARITY:
 				if(rawTailCount<0 || rawTailCount>MAX_SIGNAL){
 					throw new IllegalArgumentException("Raw-tail key count exceeds24 bits: "+rawTailCount);
@@ -182,6 +196,7 @@ public final class DDLKeyTieBreak{
 				return MAX_SIGNAL-rawTailCount;
 			case DIVERSITY: return diversity(familySeed,key);
 			case CONSENSUS_DIVERSITY: return diversity(familySeed,key)|(inConsensus ? CONSENSUS_BONUS : 0);
+			case CONSENSUS_LARGEST: return key|(inConsensus ? CONSENSUS_BONUS : 0);
 			default: throw new AssertionError(policy);
 		}
 	}
@@ -317,11 +332,23 @@ public final class DDLKeyTieBreak{
 		 * This permits direct parity checks against the ordinary sketch.
 		 */
 		public void maxima(char[] output){
+			maxima(output,null);
+		}
+		/** Selects maxima from all raw keys after excluding one retained consensus key per bin.
+		 * Exclusion precedes member sketch reduction, so a lower eligible key can survive.
+		 * Null keeps ordinary maxima; the read-only exclusion row must not alias output.
+		 */
+		public void maxima(char[] output,char[] excluded){
 			if(output==null || output.length!=width){throw new IllegalArgumentException("Membership/maxima width differs");}
+			if(excluded!=null && (excluded.length!=width || excluded==output)){
+				throw new IllegalArgumentException("Raw-key exclusion needs a distinct matching-width consensus row");
+			}
 			Arrays.fill(output,(char)0);
 			for(int packed:keys.keys()){
 				if(packed==keys.invalid()){continue;}
 				final int bucket=packed>>>16,key=packed&65535;
+				assert(key>0) : "KeySet.add forbids zero because family profile rows reserve it for an empty bin";
+				if(excluded!=null && key==excluded[bucket]){continue;}
 				if(key>output[bucket]){output[bucket]=(char)key;}
 			}
 		}

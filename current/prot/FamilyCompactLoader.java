@@ -157,6 +157,7 @@ public final class FamilyCompactLoader{
 			throw new IllegalArgumentException("Compact header census mismatch");
 		}
 		final boolean[] ranks=new boolean[records.length];
+		final boolean explicitCosine=FamilyCompactCodec.VERSION.equals(header.version);
 		final HashSet<String> ids=new HashSet<String>();
 		final IntHashMap stableIds=new IntHashMap(records.length*2+1);
 		final FamilyReference[] all=new FamilyReference[records.length],live=new FamilyReference[liveCount];
@@ -185,6 +186,9 @@ public final class FamilyCompactLoader{
 			allStableIds[i]=record.stableId;
 			all[i]=family;
 			if(family.members>0){
+				if(family.explicitCosineCalibration!=explicitCosine){
+					throw new IllegalArgumentException("Compact cosine-state row disagrees with header version: "+family.id);
+				}
 				if(next==live.length){throw new IllegalArgumentException("Live compact family count exceeds header census");}
 				live[next]=all[i];
 				liveStableIds[next]=record.stableId;
@@ -405,10 +409,29 @@ public final class FamilyCompactLoader{
 						int scalarMask,FamilyCompactCodec.AlignmentCalibration alignmentCalibration,
 						double[] scalarBounds,double lengthMedian,double kdMean,long measured,
 						double meanGc,double sampleSd,byte[] consensusRaw,char[] ddl,float[] monomers){
-					final FamilyReference family=new FamilyReference(familyId,rank,members,residues,
-						validWords,new ProteinSequence(familyId,consensusRaw),ddl,monomers,cosineLower,
-						identityLower,blosumLower,cosineAccept,identityUpper,blosumFinal,
-						consensusRaw,scalarMask,scalarBounds,alignment(alignmentCalibration));
+					return live(familyId,rank,stableId,members,residues,validWords,cosineLower,identityLower,
+						blosumLower,cosineAccept,FamilyCompactCodec.CosineCalibration.ENABLED,false,
+						identityUpper,blosumFinal,scalarMask,alignmentCalibration,scalarBounds,lengthMedian,
+						kdMean,measured,meanGc,sampleSd,consensusRaw,ddl,monomers);
+				}
+				@Override
+				public LoadedFamily live(String familyId,int rank,int stableId,long members,
+						long residues,long validWords,float cosineLower,float identityLower,
+						float blosumLower,float cosineAccept,FamilyCompactCodec.CosineCalibration cosineCalibration,
+						boolean explicitCosine,float identityUpper,float blosumFinal,
+						int scalarMask,FamilyCompactCodec.AlignmentCalibration alignmentCalibration,
+						double[] scalarBounds,double lengthMedian,double kdMean,long measured,
+						double meanGc,double sampleSd,byte[] consensusRaw,char[] ddl,float[] monomers){
+					final ProteinSequence consensus=new ProteinSequence(familyId,consensusRaw);
+					final FamilyReference family=explicitCosine ?
+						new FamilyReference(familyId,rank,members,residues,validWords,
+							consensus,ddl,monomers,cosineLower,identityLower,blosumLower,cosineAccept,
+							identityUpper,blosumFinal,consensusRaw,scalarMask,scalarBounds,
+							alignment(alignmentCalibration),cosine(cosineCalibration)) :
+						new FamilyReference(familyId,rank,members,residues,validWords,
+							consensus,ddl,monomers,cosineLower,identityLower,blosumLower,cosineAccept,
+							identityUpper,blosumFinal,consensusRaw,scalarMask,scalarBounds,
+							alignment(alignmentCalibration));
 					return new LoadedFamily(family,stableId,lengthMedian,kdMean,measured,meanGc,sampleSd);
 				}
 			};
@@ -416,5 +439,10 @@ public final class FamilyCompactLoader{
 		final int stableId;
 		final double lengthMedian,kdMean,meanGc,sampleSd;
 		final long measured;
+	}
+
+	private static FamilyReference.CosineCalibration cosine(FamilyCompactCodec.CosineCalibration x){
+		return x==FamilyCompactCodec.CosineCalibration.ENABLED ? FamilyReference.CosineCalibration.ENABLED :
+			FamilyReference.CosineCalibration.UNAVAILABLE;
 	}
 }

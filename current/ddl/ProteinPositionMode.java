@@ -10,7 +10,8 @@ public enum ProteinPositionMode{
 	PLAIN("plain", "plain"),
 	FIXED("fixed", "positional-v1"),
 	RELATIVE("relative", "positional-relative-v1"),
-	FIXED_QUADRANT("fixed-quadrant", "positional-fixed-quadrant-v1");
+	FIXED_QUADRANT("fixed-quadrant", "positional-fixed-quadrant-v1"),
+	RELATIVE_QUADRANT("relative-quadrant", "positional-relative-quadrant-v1");
 
 	/** Binds the CLI spelling and serialized sketch-layout token. */
 	ProteinPositionMode(String flag_, String sketch_){
@@ -58,6 +59,10 @@ public enum ProteinPositionMode{
 	public boolean positional(){return this!=PLAIN;}
 	/** Both fixed layouts retain the same tagged words and stop-relative boundaries. */
 	public boolean fixedCoordinates(){return this==FIXED || this==FIXED_QUADRANT;}
+	/** Whether the sector bits are appended to the word before hashing. */
+	public boolean sectorInKey(){return positional() && this!=RELATIVE_QUADRANT;}
+	/** Whether the post-hash bucket selector is constrained to the sector. */
+	public boolean sectorInBucket(){return this==FIXED_QUADRANT || this==RELATIVE_QUADRANT;}
 	/** CLI spelling and serialized layout token, respectively. */
 	public final String flag, sketch;
 }

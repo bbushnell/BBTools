@@ -10,12 +10,14 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 import ddl.DDLFamilyProfiles;
 import ddl.DDLFamilySearch;
+import ddl.DDLDimerDiagonal;
 import ddl.DDLPentamerBlacklist;
 import ddl.ProteinBlacklistPolicy;
 import ddl.ProteinKmerGeometry;
@@ -53,6 +55,35 @@ public final class FamilyTailCascade{
 		return FamilyGateCodec.roundUpper(value);
 	}
 
+	public static double parseDdlFloor(String value){
+		if(value==null || value.isEmpty()){throw new NumberFormatException("Empty DDL floor");}
+		final int length=value.length();
+		if(value.endsWith(".5")){
+			final int prefix=length-2;
+			if(prefix<1){throw new NumberFormatException("Malformed half DDL floor: "+value);}
+			return parseUnsignedDecimal(value,0,prefix)+0.5;
+		}
+		return parseUnsignedDecimal(value,0,length);
+	}
+
+	public static String formatDdlFloor(double value){
+		if(!Double.isFinite(value) || value<0){throw new IllegalArgumentException("Invalid DDL floor: "+value);}
+		final double doubled=value*2;
+		final int floor2=(int)doubled;
+		if(floor2!=doubled){throw new IllegalArgumentException("DDL floor is not an exact half: "+value);}
+		return (floor2&1)==0 ? Integer.toString(floor2/2) : (floor2/2)+".5";
+	}
+
+	private static int parseUnsignedDecimal(String value,int start,int end){
+		int parsed=0;
+		for(int i=start;i<end;i++){
+			final char c=value.charAt(i);
+			if(c<'0' || c>'9'){throw new NumberFormatException("Malformed unsigned integer: "+value);}
+			parsed=Math.addExact(Math.multiplyExact(parsed,10),c-'0');
+		}
+		return parsed;
+	}
+
 	private static FamilyAlignmentMetric.Mode parseAlignmentMode(String label){
 		for(FamilyAlignmentMetric.Mode mode:FamilyAlignmentMetric.Mode.values()){
 			if(mode.label.equals(label)){return mode;}
@@ -81,7 +112,7 @@ public final class FamilyTailCascade{
 		FamilyBlacklistBinding.applyDefaults(options);
 		final int top=integer(options,"top"), k=integer(options,"k"), width=integer(options,"width");
 		final ProteinKmerGeometry geometry=geometry(options,k);
-		final int ddlReject=options.containsKey("ddlreject") ? integer(options,"ddlreject") : 8;
+		final double ddlReject=options.containsKey("ddlreject") ? parseDdlFloor(options.get("ddlreject")) : 8;
 		final int ddlAccept=options.containsKey("ddlaccept") ? integer(options,"ddlaccept") : 26;
 		final int workers=threads(options);
 		final long seed=number(options,"seed"), maxReads=number(options,"maxreads");
@@ -176,6 +207,11 @@ public final class FamilyTailCascade{
 		if(!grid && containsAny(options,new String[]{"gridaxes","gridcohort","gridwitnessout",
 				"gridoffset","gridwitnessselected"})){
 			throw new IllegalArgumentException("grid options require mode=grid");
+		}
+		if(options.containsKey("consensuslookup") || options.containsKey("consensusdiagtolerance") ||
+				options.containsKey("sumadmission")){
+			throw new IllegalArgumentException(
+				"Runtime consensus lookup is supported only by callable split-payload family packages");
 		}
 		if(collection && familyReferences){
 			throw new IllegalArgumentException("Family reference files and legacy collections are mutually exclusive");
@@ -289,6 +325,9 @@ public final class FamilyTailCascade{
 			width,cosineMode,features,truth,scalarBounds,union,scalarGates,identityAcceptFloor,
 			blosumAcceptFloor,floorAudit,candidateOnly,positionMode,partitions,overlap,blacklist,
 			compactFamilyReferences,null,alignmentMetric);
+		config.queryCoverage=coverageFraction(options,"querycoverage",0);
+		config.queryCoverageRoutes=FamilyAssignmentOptions.QueryCoverageRoutes.parse(options.get("querycoverageroutes"));
+		config.sharedAssignment=optionalBoolean(options,"sharedassignment",false);
 		if(grid){
 			final FamilyThresholdGrid.Summary summary=FamilyThresholdGrid.run(config,in,out,truthPath,options,workers,maxReads);
 			pinConfiguredInputs(options,collection,familyReferences,models,in);
@@ -365,7 +404,8 @@ public final class FamilyTailCascade{
 				" candidate_queries="+c.queryCandidates+" ddl_reject="+c.queryDdlReject+" ddl_accept="+c.queryDdlAccept+
 				" ranked_window_pairs="+c.rankFamilies+" dp=0");
 			System.out.println("FAMILY_TAIL_CANDIDATES_RECIPE scope=deployed_top_after_full_ddl_top_plus_ties_ranking"+
-				" ddlreject="+ddlReject+" ddlaccept="+ddlAccept+" top="+top+" no_alignment=true no_scalar_autofail=true");
+				" ddlreject="+formatDdlFloor(ddlReject)+" ddlaccept="+ddlAccept+" top="+top+
+				" no_alignment=true no_scalar_autofail=true");
 			return;
 		}
 		if(union){
@@ -380,7 +420,7 @@ public final class FamilyTailCascade{
 				" ranked_window_pairs="+accumulator.counters.rankFamilies);
 			System.out.println("FAMILY_TAIL_UNION_RECIPE scope=full_ddl_top_plus_ties_window "+
 				"raw_metrics=double baseline_merge=exporter"+
-				" ddlreject="+ddlReject+" ddlaccept="+ddlAccept+" deployment_top="+top);
+				" ddlreject="+formatDdlFloor(ddlReject)+" ddlaccept="+ddlAccept+" deployment_top="+top);
 			System.out.println("FAMILY_TAIL_UNION_TIMING load_seconds="+seconds(loadStop-loadStart)+
 				" query_writer_seconds="+seconds(queryStop-queryStart)+" repin_seconds="+seconds(repinStop-repinStart));
 			return;
@@ -394,7 +434,7 @@ public final class FamilyTailCascade{
 		}
 		if(positional){
 			System.out.println("FAMILY_TAIL_CASCADE_POSITIONAL_LAYOUT partitions="+partitions+" overlap="+overlap+
-				" tag_bits="+DDLFamilyProfiles.positionalTagBits(partitions)+(positionMode==ProteinPositionMode.RELATIVE ?
+				" tag_bits="+DDLFamilyProfiles.positionalTagBits(partitions)+(!positionMode.fixedCoordinates() ?
 				" position_basis=residue-length" : " segment_words="+DDLFamilyProfiles.positionalSegmentWords(partitions)));
 		}
 		System.out.println("FAMILY_TAIL_CASCADE_QUERY_COUNTS ddl_reject="+accumulator.counters.queryDdlReject+
@@ -413,6 +453,7 @@ public final class FamilyTailCascade{
 			" dp="+accumulator.counters.candidateDp+
 			" identity_upper="+accumulator.counters.candidateIdentityUpper+
 			" identity_low="+accumulator.counters.candidateIdentityLow+
+			" query_coverage="+accumulator.counters.candidateQueryCoverage+
 			" blosum_upper="+accumulator.counters.candidateBlosumUpper+
 			" blosum_lower="+accumulator.counters.candidateBlosumLower+
 			" blosum_reject="+accumulator.counters.candidateBlosumReject);
@@ -535,64 +576,294 @@ public final class FamilyTailCascade{
 			prepared,verificationMode,blacklist,true);
 	}
 
+	/** Resolved, borrowed resource context. Callers keep every object immutable while in use. */
+	public static final class PreparedBinding{
+		public PreparedBinding(Map<String,String> controls,ScalarBounds bounds,
+				FamilyAlignmentScoring scoring_,DDLPentamerBlacklist filter,
+				DDLFamilySearch.StructuralInputs inputs_){
+			this(controls,bounds,scoring_,filter,inputs_,FamilyCalibration.VerificationMode.STRUCTURAL);
+		}
+		PreparedBinding(Map<String,String> controls,ScalarBounds bounds,FamilyAlignmentScoring scoring_,
+				DDLPentamerBlacklist filter,DDLFamilySearch.StructuralInputs inputs_,FamilyCalibration.VerificationMode verification_){
+			this(controls,bounds,scoring_,filter,inputs_,verification_,0,0);
+		}
+		public PreparedBinding(Map<String,String> controls,ScalarBounds bounds,FamilyAlignmentScoring scoring_,
+				DDLPentamerBlacklist filter,DDLFamilySearch.StructuralInputs inputs_,int borderMinAa,int borderDivisorAa){
+			this(controls,bounds,scoring_,filter,inputs_,FamilyCalibration.VerificationMode.STRUCTURAL,borderMinAa,borderDivisorAa);
+		}
+		private PreparedBinding(Map<String,String> controls,ScalarBounds bounds,FamilyAlignmentScoring scoring_,
+				DDLPentamerBlacklist filter,DDLFamilySearch.StructuralInputs inputs_,FamilyCalibration.VerificationMode verification_,int borderMinAa,int borderDivisorAa){
+			require(verification_!=null,"Resolved binding needs its inherited verification policy");
+			verification=verification_;
+			require(controls!=null && scoring_!=null && inputs_!=null,
+				"Resident callable binding requires controls, resolved scoring and the original input tracker");
+			options=new HashMap<String,String>(controls);
+			requireOnly(options,CALLABLE_OPTIONS);
+			for(String key:RESIDENT_FILE_OPTIONS){require(!options.containsKey(key),
+				"Resident callable controls cannot contain a file, unresolved score or ranking sidecar: "+key);}
+			for(String key:new String[]{"top","k","seed","width","cosine","rankingfeatures"}){required(options,key);}
+			final ProteinKmerGeometry geometry=geometry(options,integer(options,"k"),borderMinAa,borderDivisorAa);
+			require(borderDivisorAa==0 || (options.containsKey("overlap") && borderMinAa<=integer(options,"overlap") &&
+				positionMode(options,false).positional()),"Variable border requires a positional layout and ordered clamps");
+			sketchGeometry=geometry;
+			require(integer(options,"top")>0 && geometry.k()>=4 && geometry.k()<=6 && number(options,"seed")==0 &&
+				DDLFamilyProfiles.validProfileWidth(integer(options,"width")),
+				"Resident callable controls require top>=1, K4..6, seed0 and a supported power-of-two width");
+			FamilyBlacklistBinding.validateGeometry(filter,geometry);
+			final RankingFeatures features=rankingFeatures(options,cosineMode(options));
+			require((features==RankingFeatures.COMBINED25)==(bounds!=null),
+				"Resident combined25 requires its resolved scalar normalization object");
+			if(bounds!=null){require(options.containsKey("scalarscale") &&
+				Double.compare(Double.parseDouble(required(options,"scalarscale")),bounds.scale)==0,
+				"Resident scalar scale differs from its normalization object");}
+			else{require(!options.containsKey("scalarscale"),"Scalar scale requires combined25 normalization");}
+			FamilyBlacklistBinding.verifyPreloaded(options,filter,verification);
+			scalarBounds=bounds;scoring=scoring_;blacklist=filter;inputs=inputs_;
+		}
+		HashMap<String,String> controls(){return new HashMap<String,String>(options);}
+		final FamilyCalibration.VerificationMode verification;
+		final ProteinKmerGeometry sketchGeometry;
+		final ScalarBounds scalarBounds;
+		final FamilyAlignmentScoring scoring;
+		final DDLPentamerBlacklist blacklist;
+		final DDLFamilySearch.StructuralInputs inputs;
+		private final HashMap<String,String> options;
+	}
+
+	/** Construct the same callable index without reopening any resolved resource or payload. */
+	public static LoadedClassifier loadPrepared(PreparedBinding binding,int threads,
+			FamilyReferenceCodec.Header header,FamilyReference[] references,
+			FamilyMemberPreparation.Prepared[] prepared)throws Exception{
+		return loadPrepared(binding,threads,header,references,prepared,null);
+	}
+
+	public static LoadedClassifier loadPrepared(PreparedBinding binding,int threads,
+			FamilyReferenceCodec.Header header,FamilyReference[] references,
+			FamilyMemberPreparation.Prepared[] prepared,char[][] replacementRows)throws Exception{
+		require(binding!=null && references!=null && prepared!=null && references.length==prepared.length,
+			"Resident loading requires a resolved binding and the complete physical preparation roster");
+		require(header!=null && (binding.options.containsKey("alignmentmode") || header.alignmentMetric.same(FamilyAlignmentMetric.LEGACY)),
+			"Resident nonlegacy references require an explicit metric policy in the callable binding");
+		binding.inputs.verify();
+		final LoadedClassifier result=loadCallable(binding.controls(),threads,
+			FamilyReferenceLoader.fromMemoryMetricBound(header,references),prepared,
+			binding.verification,binding.blacklist,true,null,binding,replacementRows);
+		binding.inputs.verify();return result;
+	}
+
+	/** Explicit uncalibrated ordinary gates. These values are policy, not measured
+	 * member/negative cutoffs, and never enable an independent identity shortcut. */
+	public static final class FixedOrdinaryPolicy{
+		public FixedOrdinaryPolicy(FamilyAlignmentMetric metric_,double identityLower_,double scoreCutoff_,
+				boolean requirePositiveScore_,boolean strictScoreCutoff_){
+			require(metric_!=null && Double.isFinite(identityLower_) && identityLower_>=0 && identityLower_<=100 &&
+				Double.isFinite(scoreCutoff_),"Fixed ordinary policy requires a metric and finite explicit percent/ratio gates");
+			metric=metric_;identityLower=identityLower_;scoreCutoff=scoreCutoff_;
+			requirePositiveScore=requirePositiveScore_;strictScoreCutoff=strictScoreCutoff_;
+		}
+		public final FamilyAlignmentMetric metric;
+		public final double identityLower,scoreCutoff;
+		public final boolean requirePositiveScore,strictScoreCutoff;
+	}
+
+	/** Resident-only structural classification. The header describes dimensions and
+	 * scoring, not a serializable fitted package. Existing loaders cannot infer this
+	 * route from unavailable calibration. No legacy Assignment margin is exposed. */
+	public static FixedClassifier loadStructural(PreparedBinding binding,int threads,
+			FamilyReferenceCodec.Header header,FamilyMemberPreparation.Structural[] profiles,
+			FixedOrdinaryPolicy policy,int minimumQueryAa,int maximumQueryAa,String rankingPolicy)throws Exception{
+		require(binding!=null && policy!=null && header!=null && profiles!=null && profiles.length==header.totalFamilies,
+			"Structural loading requires an explicit fixed policy and the complete physical roster");
+		require(policy.metric.same(header.alignmentMetric) && policy.metric.scoring.same(binding.scoring),
+			"Fixed policy, structural header and resolved scoring must describe the same alignment");
+		require("hitfourth_h020_c150".equals(rankingPolicy),
+			"The shared structural route currently supports the existing hitfourth_h020_c150 ranking policy");
+		binding.inputs.verify();
+		final FamilyReference[] references=new FamilyReference[profiles.length];
+		for(int i=0;i<profiles.length;i++){
+			final FamilyMemberPreparation.Structural p=profiles[i];
+			require(p!=null,"Structural roster has a missing physical family at "+i);
+			if(p.members==0){references[i]=FamilyReference.empty(p.id,p.rank);continue;}
+			final FamilyReference f=new FamilyReference(p.id,p.rank,p.members,p.residues,p.validWords,
+				p.consensus,p.plain,FamilyReferenceExport.frequencies(p.spectrum),0,0,0,0,0,0,p.consensusRaw,0,new double[10],
+				FamilyReference.AlignmentCalibration.UNAVAILABLE,FamilyReference.CosineCalibration.UNAVAILABLE);
+			references[i]=header.spectrumWidth==FamilyReferenceCodec.MONOMER_WIDTH ? FamilyReferenceExport.projectMonomers(f) : f;
+		}
+		final FamilyReferenceLoader.Loaded loaded=FamilyReferenceLoader.fromMemoryStructural(header,references);
+		final LoadedClassifier base=loadCallable(binding.controls(),threads,loaded,profiles,
+			binding.verification,binding.blacklist,true,null,binding,null,policy);
+		require(base.config.sharedAssignment && base.hasAlignmentOnlyAcceptance() && !base.config.scalarGates,
+			"Fixed structural classification requires shared assignment without sketch/cosine shortcuts or fitted scalar rejection");
+		final double[] medians=new double[loaded.live.length],hydro=new double[loaded.live.length];
+		int live=0;
+		for(FamilyMemberPreparation.Structural p:profiles){if(p.members>0){
+			medians[live]=p.memberLengthMedian();hydro[live++]=p.rankingHydrophobicity();
+		}}
+		require(live==medians.length,"Structural ranking metadata must conserve the validated live roster");
+		final LoadedClassifier ranked=base.withHeuristicRanking(new FamilyHeuristicScore(base,medians,hydro,
+			minimumQueryAa,maximumQueryAa,rankingPolicy,MemberLengthRange.from(binding.options)));
+		binding.inputs.verify();
+		return new FixedClassifier(ranked,policy);
+	}
+
+	/** Reload member-derived rows while retaining the same explicit fixed policy and ranking. */
+	public static FixedClassifier loadStructural(PreparedBinding binding,int threads,
+			FamilyReferenceLoader.Loaded loaded,FamilyReferenceLoader.StructuralMetadata metadata,
+			FixedOrdinaryPolicy policy,int minimumQueryAa,int maximumQueryAa,String rankingPolicy)throws Exception{
+		require(binding!=null && loaded!=null && metadata!=null && policy!=null && loaded.structuralOnly &&
+			FamilyReferenceCodec.structuralSchema(loaded.header.schema),
+			"Saved member resources require their explicit schema and fixed policy");
+		require(binding.sketchGeometry.borderDivisorAa()==0 && "off".equals(binding.options.get("consensuslookup")) &&
+			"hitfourth_h020_c150".equals(rankingPolicy),
+			"Saved N2C9 resource currently uses fixed borders, unsuppressed single rows and the existing ranking rule");
+		final char[][] rows=new char[loaded.live.length][];
+		for(int i=0;i<rows.length;i++){rows[i]=loaded.live[i].ddl;}
+		binding.inputs.verify();
+		final LoadedClassifier base=loadCallable(binding.controls(),threads,loaded,null,binding.verification,
+			binding.blacklist,true,null,binding,rows,policy);
+		require(base.config.sharedAssignment && base.hasAlignmentOnlyAcceptance() && !base.config.scalarGates,
+			"Saved structural classification requires shared assignment without fitted acceptance shortcuts");
+		final LoadedClassifier ranked=base.withHeuristicRanking(new FamilyHeuristicScore(base,metadata.lengthMedians,metadata.kdMeans,
+			minimumQueryAa,maximumQueryAa,rankingPolicy,MemberLengthRange.from(binding.options)));
+		binding.inputs.verify();
+		return new FixedClassifier(ranked,policy);
+	}
+
+	/** Narrow resident facade: fitted-gate evaluation views and strict-OR margins
+	 * are intentionally not part of this uncalibrated policy's public contract. */
+	public static final class FixedClassifier{
+		private FixedClassifier(LoadedClassifier delegate_,FixedOrdinaryPolicy policy_){
+			require(delegate_.config.fixedOrdinaryPolicy==policy_,"Structural facade must retain its exact fixed policy");
+			delegate=delegate_;policy=policy_;
+		}
+		public FixedWorker newWorker(){return new FixedWorker(delegate.newWorker());}
+		public int shortlistCap(){return delegate.config.top;}
+		public int familyCount(){return delegate.familyCount();}
+		public int familyRankAt(int ordinal){return delegate.familyRankAt(ordinal);}
+		public String familyIdAt(int ordinal){return delegate.familyIdAt(ordinal);}
+		public ProteinSequence familyConsensusAt(int ordinal){return delegate.familyConsensusAt(ordinal);}
+		/** Calibration availability remains distinct from the separately configured ordinary policy. */
+		public boolean familyCalibrationAvailableAt(int ordinal){return delegate.familyAlignmentEnabledAt(ordinal);}
+		public DDLFamilySearch.Index.PostingStatistics postingStatistics(){return delegate.postingStatistics();}
+		public final FixedOrdinaryPolicy policy;
+		private final LoadedClassifier delegate;
+	}
+
+	/** One worker per caller thread. Diagnostics retain first-passing selection and
+	 * may observe later ordinary alignments, but cannot reenter refinement afterward. */
+	public static final class FixedWorker{
+		private FixedWorker(Worker delegate_){delegate=delegate_;}
+		public void assign(String id,byte[] raw,FamilyAssignment.Result result,FamilyAssignment.Acceptance refinement){
+			require(result!=null && result.firstPassingWinner,
+				"Fixed structural assignment requires firstPassingWinner so diagnostics cannot replace the chosen family");
+			delegate.assignShared(id,raw,result,refinement);
+		}
+		private final Worker delegate;
+	}
+
 	/** A resident roster replaces only file loading; all deployed policy checks remain common. */
 	private static LoadedClassifier loadCallable(HashMap<String,String> options, int threads,
-			FamilyReferenceLoader.Loaded resident, FamilyMemberPreparation.Prepared[] prepared) throws Exception{
+			FamilyReferenceLoader.Loaded resident, FamilyMemberPreparation.Structural[] prepared) throws Exception{
 		return loadCallable(options,threads,resident,prepared,FamilyCalibration.VerificationMode.SHA80);
 	}
 
 	private static LoadedClassifier loadCallable(HashMap<String,String> options, int threads,
-			FamilyReferenceLoader.Loaded resident, FamilyMemberPreparation.Prepared[] prepared,
+			FamilyReferenceLoader.Loaded resident, FamilyMemberPreparation.Structural[] prepared,
 			FamilyCalibration.VerificationMode verificationMode) throws Exception{
 		return loadCallable(options,threads,resident,prepared,verificationMode,null,false);
 	}
 
 	private static LoadedClassifier loadCallable(HashMap<String,String> options, int threads,
-			FamilyReferenceLoader.Loaded resident, FamilyMemberPreparation.Prepared[] prepared,
+			FamilyReferenceLoader.Loaded resident, FamilyMemberPreparation.Structural[] prepared,
 			FamilyCalibration.VerificationMode verificationMode,
 			DDLPentamerBlacklist residentBlacklist,boolean directBlacklist) throws Exception{
 		return loadCallable(options,threads,resident,prepared,verificationMode,residentBlacklist,directBlacklist,null);
 	}
 
 	private static LoadedClassifier loadCallable(HashMap<String,String> options, int threads,
-			FamilyReferenceLoader.Loaded resident, FamilyMemberPreparation.Prepared[] prepared,
+			FamilyReferenceLoader.Loaded resident, FamilyMemberPreparation.Structural[] prepared,
 			FamilyCalibration.VerificationMode verificationMode,
 			DDLPentamerBlacklist residentBlacklist,boolean directBlacklist,
 			DDLFamilySearch.StructuralInputs structuralInputs) throws Exception{
+		return loadCallable(options,threads,resident,prepared,verificationMode,residentBlacklist,
+			directBlacklist,structuralInputs,null);
+	}
+
+	/** Shared resource-independent callable validation, reference checking and index construction. */
+	private static LoadedClassifier loadCallable(HashMap<String,String> options,int threads,
+			FamilyReferenceLoader.Loaded resident,FamilyMemberPreparation.Structural[] prepared,
+			FamilyCalibration.VerificationMode verificationMode,DDLPentamerBlacklist residentBlacklist,
+			boolean directBlacklist,DDLFamilySearch.StructuralInputs structuralInputs,
+			PreparedBinding binding)throws Exception{
+		return loadCallable(options,threads,resident,prepared,verificationMode,residentBlacklist,
+			directBlacklist,structuralInputs,binding,null);
+	}
+
+	private static LoadedClassifier loadCallable(HashMap<String,String> options,int threads,
+			FamilyReferenceLoader.Loaded resident,FamilyMemberPreparation.Structural[] prepared,
+			FamilyCalibration.VerificationMode verificationMode,DDLPentamerBlacklist residentBlacklist,
+			boolean directBlacklist,DDLFamilySearch.StructuralInputs structuralInputs,
+			PreparedBinding binding,char[][] residentRows)throws Exception{
+		return loadCallable(options,threads,resident,prepared,verificationMode,residentBlacklist,
+			directBlacklist,structuralInputs,binding,residentRows,null);
+	}
+
+	private static LoadedClassifier loadCallable(HashMap<String,String> options,int threads,
+			FamilyReferenceLoader.Loaded resident,FamilyMemberPreparation.Structural[] prepared,
+			FamilyCalibration.VerificationMode verificationMode,DDLPentamerBlacklist residentBlacklist,
+			boolean directBlacklist,DDLFamilySearch.StructuralInputs structuralInputs,
+			PreparedBinding binding,char[][] residentRows,FixedOrdinaryPolicy fixedPolicy)throws Exception{
+		final boolean savedStructure=resident!=null && resident.structuralOnly &&
+			FamilyReferenceCodec.structuralSchema(resident.header.schema) && prepared==null;
+		require((resident!=null && resident.structuralOnly)==(fixedPolicy!=null),
+			"Resident structural data requires explicit fixed policy; ordinary fitted/wire loaders cannot adopt it implicitly");
+		require(fixedPolicy==null || binding!=null && (savedStructure ? residentRows!=null : prepared!=null && residentRows==null) &&
+			fixedPolicy.metric.same(resident.header.alignmentMetric) && fixedPolicy.metric.scoring.same(binding.scoring),
+			"Fixed loading must retain the bound structural profiles, metric and scoring without replacement-row overrides");
+		require(binding==null || structuralInputs==null && resident!=null && (prepared!=null || savedStructure) && directBlacklist,
+			"Resolved callable binding requires resident references and replacement rows");
 		require(structuralInputs==null || verificationMode==FamilyCalibration.VerificationMode.STRUCTURAL &&
 			resident==null && prepared==null &&
 			(!options.containsKey("blacklist") || FamilyBlacklistBinding.structuralFileGeometry(options)),
 			"Structural file loading requires an explicit file-backed input context");
 		require(verificationMode!=null && (verificationMode==FamilyCalibration.VerificationMode.SHA80 ||
-			structuralInputs!=null || resident!=null && prepared!=null &&
+			structuralInputs!=null || resident!=null && (prepared!=null || savedStructure) &&
 			(!options.containsKey("blacklist") || directBlacklist)),
 			"Structural loading needs a file-stability context or resident references/modal rows and a transferred filter");
-		require(!directBlacklist || resident!=null && prepared!=null,
+		require(!directBlacklist || resident!=null && (prepared!=null || savedStructure),
 			"A directly transferred filter is valid only for resident preparation");
 		requireOnly(options,CALLABLE_OPTIONS);
 		if(containsAny(options,COMPACT_EMBEDDED_OPTIONS)){
 			throw new IllegalArgumentException("Embedded ranking sidecars require compact family references");
 		}
-		FamilyBlacklistBinding.requireOfficialOptions(options);
-		FamilyBlacklistBinding.validateOptions(options,verificationMode);
+		if(binding==null){
+			FamilyBlacklistBinding.requireOfficialOptions(options);
+			FamilyBlacklistBinding.validateOptions(options,verificationMode);
+		}else{FamilyBlacklistBinding.verifyPreloaded(options,binding.blacklist,verificationMode);}
 		final MemberLengthRange memberRange=MemberLengthRange.from(options);
 		final int top=integer(options,"top"), k=integer(options,"k"), width=integer(options,"width");
-		final ProteinKmerGeometry geometry=geometry(options,k);
-		final int ddlReject=options.containsKey("ddlreject") ? integer(options,"ddlreject") : 8;
+		final ProteinKmerGeometry geometry=binding==null ? geometry(options,k) : binding.sketchGeometry;
+		require(geometry.borderDivisorAa()==0 || fixedPolicy!=null,
+			"Length-scaled borders require a resident structural comparison with matching member rows");
+		final double ddlReject=options.containsKey("ddlreject") ? parseDdlFloor(options.get("ddlreject")) : 8;
 		final int ddlAccept=options.containsKey("ddlaccept") ? integer(options,"ddlaccept") : 26;
 		final long seed=number(options,"seed");
-		if(top<1 || threads<1 || geometry.k()<4 || geometry.k()>6 || (width!=512 && width!=1024) ||
+		if(top<1 || threads<1 || geometry.k()<4 || geometry.k()>6 || !DDLFamilyProfiles.validProfileWidth(width) ||
 				seed!=0 || ddlReject<0 || ddlAccept<=ddlReject){
 			throw new IllegalArgumentException("Callable cascade requires top>=1, threads>=1, k=4..6, "+
-				"width=512/1024, seed=0, and 0<=ddlreject<ddlaccept");
+				"supported power-of-two width, seed=0, and 0<=ddlreject<ddlaccept");
 		}
+		// The new range is qualified through FixedClassifier's raw shared result.
+		// Existing fitted/legacy carriers and calibration contracts retain their widths.
+		require(fixedPolicy!=null || width==512 || width==1024,
+			"Wider callable profiles require the explicit fixed whole-gene policy; fitted caller contracts remain512/1024");
 		final CosineMode cosineMode=cosineMode(options);
 		final RankingFeatures features=rankingFeatures(options,cosineMode);
-		final ScalarBounds scalarBounds=scalarBounds(options,features,verificationMode);
+		final ScalarBounds scalarBounds=binding==null ? scalarBounds(options,features,verificationMode) : binding.scalarBounds;
 		final boolean scalarGates=optionalBoolean(options,"scalargates",true);
 		final double scalarZ=options.containsKey("scalarz") ?
 			Double.parseDouble(required(options,"scalarz")) : scalarGates ? 3.8906 : 0;
-		final boolean replacement=options.containsKey("ddlprofiles");
+		final boolean replacement=binding!=null || options.containsKey("ddlprofiles");
 		if(!geometry.isExact() && !replacement){
 			throw new IllegalArgumentException("Irregular amino-acid geometry requires replacement profiles");
 		}
@@ -606,14 +877,15 @@ public final class FamilyTailCascade{
 		final boolean positional=positionMode.positional();
 		final int partitions=options.containsKey("partitions") ? integer(options,"partitions") : 4;
 		final int overlap=options.containsKey("overlap") ? integer(options,"overlap") : 2;
-		if(!replacement && positional || !positional && containsAny(options,new String[]{"partitions","overlap"})){
+		if(!replacement && positional || !positional && containsAny(options,new String[]{"partitions","overlap"}) &&
+				(binding==null || partitions!=1 || overlap!=0)){
 			throw new IllegalArgumentException("DDL replacement requires path+sha80; partitions/overlap require positional=t");
 		}
 		if(positional){DDLFamilyProfiles.validatePositionalLayout(partitions,overlap,geometry);}
 		final DDLPentamerBlacklist blacklist=directBlacklist ?
 			residentBlacklist : FamilyBlacklistBinding.load(options,verificationMode);
 		if(structuralInputs!=null && blacklist!=null){input(options,"blacklist",structuralInputs);}
-		FamilyBlacklistBinding.verifyLoaded(options,blacklist,verificationMode);
+		if(binding==null){FamilyBlacklistBinding.verifyLoaded(options,blacklist,verificationMode);}
 		FamilyBlacklistBinding.validateGeometry(blacklist,geometry);
 		if(options.containsKey("alignmentminpaired") && !options.containsKey("alignmentmode")){
 			throw new IllegalArgumentException("Paired minimum requires explicit alignmentmode and alignmentminspan");
@@ -624,12 +896,80 @@ public final class FamilyTailCascade{
 		if(blacklist!=null && !replacement){
 			throw new IllegalArgumentException("Pentamer blacklist requires replacement profiles");
 		}
+		final ConsensusLookup consensusLookup=ConsensusLookup.parse(
+			options.containsKey("consensuslookup") ? required(options,"consensuslookup") : "off");
+		final int consensusDiagonalTolerance=options.containsKey("consensusdiagtolerance") ?
+			integer(options,"consensusdiagtolerance") : 2;
+		final double memberWeight=nonnegativeDouble(options,"memberweight",1);
+		final double consensusWeight=nonnegativeDouble(options,"consensusweight",1);
+		final double diagonalWeight=nonnegativeDouble(options,"diagonalweight",0);
+		final boolean consensusRowScan=optionalBoolean(options,"consensusrowscan",false);
+		final int diagonalFilterHits=options.containsKey("diagonalfilterhits") ?
+			integer(options,"diagonalfilterhits") : 0;
+		final int diagonalFilterSpan=options.containsKey("diagonalfilterspan") ?
+			integer(options,"diagonalfilterspan") : 0;
+		final boolean diagonalFilterTiered=options.containsKey("diagonalfilterbelow");
+		final double diagonalFilterBelowHits=diagonalFilterTiered ?
+			Double.parseDouble(required(options,"diagonalfilterbelow")) : 0;
+		final int diagonalRowK=options.containsKey("diagonalrowk") ? integer(options,"diagonalrowk") : 0;
+		final DDLDimerDiagonal.Mode diagonalStreakMode=DDLDimerDiagonal.Mode.parse(options.get("diagonalstreak"));
+		final DDLDimerDiagonal.GraduatedParameters diagonalGraduated=
+			DDLDimerDiagonal.GraduatedParameters.parse(options.get("diagonalgraduated"));
+		final boolean sharedAssignment=optionalBoolean(options,"sharedassignment",false);
+		final double queryCoverage=coverageFraction(options,"querycoverage",0);
+		final FamilyAssignmentOptions.QueryCoverageRoutes queryCoverageRoutes=
+			FamilyAssignmentOptions.QueryCoverageRoutes.parse(options.get("querycoverageroutes"));
+		final boolean overlayMax=consensusLookup==ConsensusLookup.OVERLAY_MAX;
+		final boolean consensusCompanion=consensusCompanionEnabled(options);
+		final FamilySumAdmission.Policy sumPolicy=FamilySumAdmission.Policy.parse(options.get("sumadmission"));
+		final boolean sumAdmission=sumPolicy!=FamilySumAdmission.Policy.OFF;
+		if(sumAdmission){
+			require(consensusLookup==ConsensusLookup.SUM && sharedAssignment && replacement &&
+				width==FamilySumAdmission.WIDTH && top==50 && ddlAccept>2*width &&
+				memberWeight==1 && consensusWeight==1 && diagonalWeight==0,
+				"Summed occupancy admission requires width512 replacement rows, consensuslookup=sum, "+
+					"sharedassignment=t, weights1/1/0, top50 and disabled DDL acceptance");
+		}
+		final boolean retainMemberRows=overlayMax || sumAdmission;
+		if(consensusDiagonalTolerance<0 || consensusDiagonalTolerance>100){
+			throw new IllegalArgumentException("consensusdiagtolerance must be in 0..100");
+		}
+		require(!consensusRowScan || sharedAssignment && positionMode.positional() &&
+			!consensusLookup.needsPositions,
+			"consensusrowscan requires shared positional assignment without indexed diagonal consensus");
+		require(diagonalFilterHits>=0 && diagonalFilterSpan>=0 &&
+				(!diagonalFilterTiered || Double.isFinite(diagonalFilterBelowHits) && diagonalFilterBelowHits>0),
+			"Diagonal row filters require nonnegative X/Y thresholds and finite positive tier boundaries");
+		require(diagonalRowK==0 || (diagonalRowK==4 || diagonalRowK==5) && consensusRowScan,
+			"diagonalrowk selects stored geometry(0), direct K4, or direct K5 with consensusrowscan=t");
+		require(diagonalStreakMode==DDLDimerDiagonal.Mode.GRADED_ALL_PAIRS || diagonalRowK>0,
+			"Non-graded diagonal streak modes require direct K4/K5 rows");
+		require(diagonalStreakMode==DDLDimerDiagonal.Mode.GRADED_ALL_PAIRS || diagonalWeight==0 || diagonalRowK==4,
+			"Distinct-key gates with nonzero diagonalweight preserve legacy all-pairs sorting only for K4");
+		if(diagonalFilterHits>0){require(consensusRowScan,"diagonalfilterhits requires consensusrowscan=t");}
+		if(diagonalWeight!=0 && !consensusLookup.needsPositions && !consensusRowScan){
+			throw new IllegalArgumentException("diagonalweight requires consensuslookup=diagonal or graded");
+		}
+		if(overlayMax){
+			require(sharedAssignment,
+				"consensuslookup=overlaymax requires sharedassignment=t");
+			// Row scoring runs after max(M,O) hit admission; it does not add a consensus hit stream.
+			require(memberWeight==1 && consensusWeight==0 && (diagonalWeight==0 || consensusRowScan),
+				"consensuslookup=overlaymax emits one max-hit stream and requires "+
+				"memberweight=1 consensusweight=0; nonzero diagonalweight requires consensusrowscan=t");
+			require(replacement,
+				"consensuslookup=overlaymax requires consensus-suppressed replacement profiles");
+		}
+		if(consensusLookup!=ConsensusLookup.OFF && indexPruned(options)){
+			throw new IllegalArgumentException("Runtime consensus lookup requires exhaustive member indexing");
+		}
 		if(!Double.isFinite(scalarZ) || (scalarZ!=0 && scalarZ!=3.2905 && scalarZ!=3.8906) ||
 				scalarGates && scalarZ==0){
 			throw new IllegalArgumentException("Scalar autofail requires scalarz=3.2905 or3.8906");
 		}
 		final FamilyReferenceLoader.Loaded loaded=resident==null ? FamilyReferenceLoader.loadMetricBound(
 			input(options,"familyreferences",structuralInputs).toString(),threads,1000000) : resident;
+		validateCosineAvailability(loaded.all,cosineMode);
 		if(options.containsKey(MemberLengthRange.MIN_KEY)){
 			for(FamilyReference family:loaded.all){
 				if(!memberRange.containsTotal(family.members,family.residues)){
@@ -645,12 +985,12 @@ public final class FamilyTailCascade{
 			throw new IllegalArgumentException("Scalar gate z differs from the pinned reference package");
 		}
 		if(options.containsKey("matrixfile")){input(options,"matrixfile",structuralInputs);}
-		final ProteinSubstitutionMatrix selectedMatrix=FamilyScoringPackage.resolveMatrix(options);
+		final FamilyAlignmentScoring selectedScoring=binding==null ? FamilyScoringPackage.resolveScoring(options) : binding.scoring;
 		if(options.containsKey("alignmentmode")){
 			final int alignmentMinSpan=integer(options,"alignmentminspan");
 			if(alignmentMinSpan>1000){throw new IllegalArgumentException("alignmentminspan must be at most1000");}
 			final FamilyAlignmentMetric optionMetric=new FamilyAlignmentMetric(
-				parseAlignmentMode(required(options,"alignmentmode")),alignmentMinSpan,selectedMatrix,
+				parseAlignmentMode(required(options,"alignmentmode")),alignmentMinSpan,selectedScoring,
 				options.containsKey("alignmentminpaired") ? integer(options,"alignmentminpaired") : 0);
 			if(!optionMetric.same(loaded.header.alignmentMetric)){
 				throw new IllegalArgumentException("Reference alignment metric differs from the requested callable package metric");
@@ -658,35 +998,99 @@ public final class FamilyTailCascade{
 		}else if(resident==null && !loaded.header.alignmentMetric.same(FamilyAlignmentMetric.LEGACY)){
 			throw new IllegalArgumentException("Explicit new-metric references require alignmentmode and alignmentminspan");
 		}
-		if(!selectedMatrix.same(loaded.header.alignmentMetric.matrix)){
-			throw new IllegalArgumentException("Reference matrix differs from the requested callable package scores");
+		if(!selectedScoring.same(loaded.header.alignmentMetric.scoring)){
+			throw new IllegalArgumentException("Reference scoring differs from the requested callable package scores");
 		}
 		final boolean compact=loaded.header.spectrumWidth==FamilyReferenceCodec.MONOMER_WIDTH;
+		final boolean nativePodsumFloor=FamilyReferenceCodec.PODSUM_FORMULA_VERSION.equals(loaded.header.formulaVersion);
+		require(!nativePodsumFloor || options.containsKey("identityacceptfloor"),
+			"Native PODSUM packages must retain their explicit identity acceptance floor");
 		if(compact){validateCompactReferenceUse(cosineMode,features,null);}
 		final Path ddlProfiles=replacement && resident==null ? input(options,"ddlprofiles",structuralInputs) : null;
 		final DDLFamilySearch.Index index;
+		final char[][] memberRows;
 		if(resident!=null){
 			require(replacement, "Resident preparation must retain its final replacement-profile binding");
-			final char[][] rows=preparedRows(loaded, prepared, geometry, positionMode, partitions, overlap,
-				blacklist,directBlacklist);
+			require(prepared!=null || savedStructure,"Resident loading requires the prepared profile metadata");
+			// Fixed rows arrive through the suppression-checked fixed-profile loader, not preparedRows.
+			requireConsensusCompanion(residentRows!=null && !savedStructure,consensusCompanion,"fixed resident profiles");
+			if(prepared!=null){for(FamilyMemberPreparation.Structural profile:prepared){
+				require(profile!=null,"Resident profiles must retain their suppression metadata");
+				requireConsensusCompanion(profile.consensusSuppressed,consensusCompanion,profile.id);
+			}}
+			final char[][] rows=residentRows==null ? preparedRows(loaded, prepared, geometry, positionMode, partitions, overlap,
+				blacklist,directBlacklist,overlayMax) : residentRows;
+			if(residentRows!=null){
+				require(residentRows.length==loaded.live.length,
+					"Fixed resident replacement rows must match the live roster");
+			}
 			index=replacementIndex(loaded.live, rows, threads, positionMode, partitions, options);
+			memberRows=retainMemberRows ? rows : null;
 		}else{
-			if(replacement && structuralInputs!=null){
+			if(replacement && (structuralInputs!=null || retainMemberRows)){
 				final char[][] rows=loadReplacementRows(loaded.live,ddlProfiles,geometry,positionMode,
-					partitions,overlap,blacklist,width,structuralInputs);
+					partitions,overlap,blacklist,width,structuralInputs,overlayMax,consensusCompanion);
 				index=replacementIndex(loaded.live,rows,threads,positionMode,partitions,options);
+				memberRows=retainMemberRows ? rows : null;
 			}else{
 				index=replacement ? loadReplacementIndex(loaded.live,ddlProfiles,geometry,threads,
 					positionMode,partitions,overlap,blacklist,options) :
 					loadIndex(loaded.live,threads);
+				memberRows=null;
 			}
 		}
+		final char[][] sumRows=sumAdmission ? consensusRows(loaded.live,geometry,seed,width,
+			positionMode,partitions,overlap,blacklist) : null;
+		final DDLFamilySearch.Index consensusIndex=sumAdmission ?
+			DDLFamilySearch.Index.parallel(replacementNames(loaded.live),sumRows,null,threads) :
+			consensusLookup==ConsensusLookup.OFF || overlayMax ? null :
+			consensusIndex(loaded.live,geometry,seed,width,positionMode,partitions,overlap,
+				blacklist,threads,consensusLookup.needsPositions);
+		final DDLFamilySearch.Index overlayIndex=overlayMax ?
+			overlayIndex(loaded.live,memberRows,geometry,seed,width,positionMode,partitions,overlap,
+				blacklist,threads) : null;
+		final ConsensusDiagonalRows consensusDiagonalRows=consensusRowScan && diagonalRowK==0 ?
+			consensusDiagonalRows(loaded.live,geometry,seed,width,positionMode,partitions,overlap,blacklist) : null;
+		final ProteinKmerGeometry diagonalRowGeometry=diagonalRowK>0 ?
+			directDimerRowGeometry(geometry,diagonalRowK) : null;
+		final long diagonalRowStarted=diagonalRowK==4 ? System.nanoTime() : 0;
+		final int[][] directConsensusRows=diagonalRowK==4 ?
+			directConsensusRows(loaded.live,diagonalRowGeometry) : null;
+		final long diagonalRowElapsed=diagonalRowK==4 ? System.nanoTime()-diagonalRowStarted : 0;
+		final long[][] directConsensusLongRows=diagonalRowK==5 ?
+			directConsensusLongRows(loaded.live,diagonalRowGeometry) : null;
 		final SearchConfig config=new SearchConfig(index,loaded.live,top,ddlReject,ddlAccept,geometry,seed,
 			width,cosineMode,features,null,scalarBounds,false,scalarGates,
-			acceptFloor(options,"identityacceptfloor",30,30,100),
+			acceptFloor(options,"identityacceptfloor",30,nativePodsumFloor ? 0 : 30,100),
 			acceptFloor(options,"blosumacceptfloor",0,0,Float.MAX_VALUE),
 			false,false,positionMode,partitions,overlap,blacklist,compact,null,
 			loaded.header.alignmentMetric);
+		config.consensusIndex=consensusIndex;
+		config.consensusRows=consensusDiagonalRows==null ? null : consensusDiagonalRows.rows;
+		config.consensusPositions=consensusDiagonalRows==null ? null : consensusDiagonalRows.positions;
+		config.directConsensusRows=directConsensusRows;
+		config.diagonalRowBuildNanos=diagonalRowElapsed;
+		bindPseudoRanking(config,options);
+		config.directConsensusLongRows=directConsensusLongRows;
+		config.diagonalRowGeometry=diagonalRowGeometry;
+		config.overlayIndex=overlayIndex;
+		config.sumAdmission=sumAdmission ? FamilySumAdmission.fromRows(sumPolicy,memberRows,sumRows) : null;
+		config.consensusDiagonal=consensusLookup.diagonal;
+		config.consensusGraded=consensusLookup.graded;
+		config.consensusDiagonalTolerance=consensusDiagonalTolerance;
+		config.assignmentMemberWeight=memberWeight;
+		config.assignmentConsensusWeight=consensusWeight;
+		config.assignmentDiagonalWeight=diagonalWeight;
+		config.diagonalFilterHits=diagonalFilterHits;
+		config.diagonalFilterSpan=diagonalFilterSpan;
+		config.diagonalStreakMode=diagonalStreakMode;
+		config.diagonalGraduated=diagonalGraduated;
+		config.diagonalFilterTiered=diagonalFilterTiered;
+		config.diagonalFilterBelowHits=diagonalFilterBelowHits;
+		config.queryCoverage=queryCoverage;
+		config.queryCoverageRoutes=queryCoverageRoutes;
+		config.sharedAssignment=sharedAssignment;
+		config.fixedOrdinaryPolicy=fixedPolicy;
 		return new LoadedClassifier(config,loaded.header,loaded.all);
 	}
 
@@ -696,12 +1100,23 @@ public final class FamilyTailCascade{
 		require(loaded!=null && loaded.header!=null && loaded.all!=null && loaded.live!=null,
 			"Compact callable loading needs a fully parsed family resource");
 		require(threads>0,"Compact callable loading needs positive worker count");
-		requireOnly(options,CALLABLE_OPTIONS);
+		final HashMap<String,String> ordinaryOptions=new HashMap<String,String>(options);
+		if(FamilyGcPolicyCodec.hasFields(options)){
+			FamilyGcPolicyCodec.rejectLegacyFields(options);
+			final FamilyGcPolicy policy=FamilyGcPolicyCodec.readFields(options);
+			require(FamilyGcPolicyCodec.hasFields(loaded.header.fields) &&
+				policy.same(FamilyGcPolicyCodec.readFields(loaded.header.fields)),
+				"Corrected compact GC must match the complete embedded policy");
+			FamilyGcPolicyCodec.rejectLegacyFields(loaded.header.fields);
+			FamilyGcPolicyCodec.removeFields(ordinaryOptions);
+		}
+		requireOnly(ordinaryOptions,CALLABLE_OPTIONS);
 		final MemberLengthRange memberRange=MemberLengthRange.from(options);
 		final int top=integer(options,"top"),k=integer(options,"k"),width=integer(options,"width");
 		final ProteinKmerGeometry geometry=geometry(options,k);
 		validateCompactBlacklist(options,blacklist,geometry);
-		final int ddlReject=integer(options,"ddlreject"),ddlAccept=integer(options,"ddlaccept");
+		final double ddlReject=parseDdlFloor(options.get("ddlreject"));
+		final int ddlAccept=integer(options,"ddlaccept");
 		final long seed=number(options,"seed");
 		if(top<1 || k!=6 || width!=FamilyCompactCodec.DDL_WIDTH || seed!=0 ||
 				ddlReject<0 || ddlAccept<=ddlReject || ddlAccept!=1025){
@@ -711,6 +1126,7 @@ public final class FamilyTailCascade{
 		final CosineMode cosineMode=cosineMode(options);
 		final RankingFeatures features=rankingFeatures(options,cosineMode);
 		validateCompactReferenceUse(cosineMode,features,null);
+		validateCosineAvailability(loaded.all,cosineMode);
 		final ScalarBounds scalarBounds=compactScalarBounds(loaded.header,options,features);
 		final boolean scalarGates=optionalBoolean(options,"scalargates",true);
 		final double scalarZ=options.containsKey("scalarz") ?
@@ -764,13 +1180,100 @@ public final class FamilyTailCascade{
 		final FamilyAlignmentMetric metric=new FamilyAlignmentMetric(
 			parseAlignmentMode(required(options,"alignmentmode")),alignmentMinSpan,selectedMatrix,
 			options.containsKey("alignmentminpaired") ? integer(options,"alignmentminpaired") : 0);
+		final ConsensusLookup consensusLookup=ConsensusLookup.parse(
+			options.containsKey("consensuslookup") ? required(options,"consensuslookup") : "off");
+		final int consensusDiagonalTolerance=options.containsKey("consensusdiagtolerance") ?
+			integer(options,"consensusdiagtolerance") : 2;
+		final double memberWeight=nonnegativeDouble(options,"memberweight",1);
+		final double consensusWeight=nonnegativeDouble(options,"consensusweight",1);
+		final double diagonalWeight=nonnegativeDouble(options,"diagonalweight",0);
+		final boolean consensusRowScan=optionalBoolean(options,"consensusrowscan",false);
+		final int diagonalFilterHits=options.containsKey("diagonalfilterhits") ?
+			integer(options,"diagonalfilterhits") : 0;
+		final int diagonalFilterSpan=options.containsKey("diagonalfilterspan") ?
+			integer(options,"diagonalfilterspan") : 0;
+		final boolean diagonalFilterTiered=options.containsKey("diagonalfilterbelow");
+		final double diagonalFilterBelowHits=diagonalFilterTiered ?
+			Double.parseDouble(required(options,"diagonalfilterbelow")) : 0;
+		final int diagonalRowK=options.containsKey("diagonalrowk") ? integer(options,"diagonalrowk") : 0;
+		final DDLDimerDiagonal.Mode diagonalStreakMode=DDLDimerDiagonal.Mode.parse(options.get("diagonalstreak"));
+		final DDLDimerDiagonal.GraduatedParameters diagonalGraduated=
+			DDLDimerDiagonal.GraduatedParameters.parse(options.get("diagonalgraduated"));
+		final boolean sharedAssignment=optionalBoolean(options,"sharedassignment",false);
+		final double queryCoverage=coverageFraction(options,"querycoverage",0);
+		final FamilyAssignmentOptions.QueryCoverageRoutes queryCoverageRoutes=
+			FamilyAssignmentOptions.QueryCoverageRoutes.parse(options.get("querycoverageroutes"));
+		require(FamilySumAdmission.Policy.parse(options.get("sumadmission"))==FamilySumAdmission.Policy.OFF,
+			"Summed occupancy admission currently requires a split-payload classifier recipe");
+		if(consensusLookup==ConsensusLookup.OVERLAY_MAX){
+			throw new IllegalArgumentException("Compact family resources do not carry consensus-suppression "+
+				"proof for consensuslookup=overlaymax");
+		}
+		if(consensusDiagonalTolerance<0 || consensusDiagonalTolerance>100){
+			throw new IllegalArgumentException("consensusdiagtolerance must be in 0..100");
+		}
+		require(!consensusRowScan || sharedAssignment && positionMode.positional() && !consensusLookup.needsPositions,
+			"consensusrowscan requires shared positional assignment without indexed diagonal consensus");
+		require(diagonalFilterHits>=0 && diagonalFilterSpan>=0 &&
+				(!diagonalFilterTiered || Double.isFinite(diagonalFilterBelowHits) && diagonalFilterBelowHits>0),
+			"Diagonal row filters require nonnegative X/Y thresholds and finite positive tier boundaries");
+		require(diagonalRowK==0 || (diagonalRowK==4 || diagonalRowK==5) && consensusRowScan,
+			"diagonalrowk selects stored geometry(0), direct K4, or direct K5 with consensusrowscan=t");
+		require(diagonalStreakMode==DDLDimerDiagonal.Mode.GRADED_ALL_PAIRS || diagonalRowK>0,
+			"Non-graded diagonal streak modes require direct K4/K5 rows");
+		require(diagonalStreakMode==DDLDimerDiagonal.Mode.GRADED_ALL_PAIRS || diagonalWeight==0 || diagonalRowK==4,
+			"Distinct-key gates with nonzero diagonalweight preserve legacy all-pairs sorting only for K4");
+		if(diagonalFilterHits>0){require(consensusRowScan,"diagonalfilterhits requires consensusrowscan=t");}
+		if(diagonalWeight!=0 && !consensusLookup.needsPositions && !consensusRowScan){
+			throw new IllegalArgumentException("diagonalweight requires consensuslookup=diagonal or graded");
+		}
+		if(consensusLookup!=ConsensusLookup.OFF && indexPruned(options)){
+			throw new IllegalArgumentException("Runtime consensus lookup requires exhaustive member indexing");
+		}
 		final DDLFamilySearch.Index index=replacementIndex(loaded.live,embeddedRows(loaded.live,width),
 			threads,positionMode,partitions,options);
+		final DDLFamilySearch.Index consensusIndex=consensusLookup==ConsensusLookup.OFF ? null :
+			consensusIndex(loaded.live,geometry,seed,width,positionMode,partitions,overlap,
+				blacklist,threads,consensusLookup.needsPositions);
+		final ConsensusDiagonalRows consensusDiagonalRows=consensusRowScan && diagonalRowK==0 ?
+			consensusDiagonalRows(loaded.live,geometry,seed,width,positionMode,partitions,overlap,blacklist) : null;
+		final ProteinKmerGeometry diagonalRowGeometry=diagonalRowK>0 ?
+			directDimerRowGeometry(geometry,diagonalRowK) : null;
+		final long diagonalRowStarted=diagonalRowK==4 ? System.nanoTime() : 0;
+		final int[][] directConsensusRows=diagonalRowK==4 ?
+			directConsensusRows(loaded.live,diagonalRowGeometry) : null;
+		final long diagonalRowElapsed=diagonalRowK==4 ? System.nanoTime()-diagonalRowStarted : 0;
+		final long[][] directConsensusLongRows=diagonalRowK==5 ?
+			directConsensusLongRows(loaded.live,diagonalRowGeometry) : null;
 		final SearchConfig config=new SearchConfig(index,loaded.live,top,ddlReject,ddlAccept,geometry,seed,
 			width,cosineMode,features,null,scalarBounds,false,scalarGates,
 			acceptFloor(options,"identityacceptfloor",30,30,100),
 			acceptFloor(options,"blosumacceptfloor",0,0,Float.MAX_VALUE),
 			false,false,positionMode,partitions,overlap,blacklist,true,null,metric);
+		config.consensusIndex=consensusIndex;
+		config.consensusRows=consensusDiagonalRows==null ? null : consensusDiagonalRows.rows;
+		config.consensusPositions=consensusDiagonalRows==null ? null : consensusDiagonalRows.positions;
+		config.directConsensusRows=directConsensusRows;
+		config.diagonalRowBuildNanos=diagonalRowElapsed;
+		bindPseudoRanking(config,options);
+		config.directConsensusLongRows=directConsensusLongRows;
+		config.diagonalRowGeometry=diagonalRowGeometry;
+		config.overlayIndex=null;
+		config.consensusDiagonal=consensusLookup.diagonal;
+		config.consensusGraded=consensusLookup.graded;
+		config.consensusDiagonalTolerance=consensusDiagonalTolerance;
+		config.assignmentMemberWeight=memberWeight;
+		config.assignmentConsensusWeight=consensusWeight;
+		config.assignmentDiagonalWeight=diagonalWeight;
+		config.diagonalFilterHits=diagonalFilterHits;
+		config.diagonalFilterSpan=diagonalFilterSpan;
+		config.diagonalStreakMode=diagonalStreakMode;
+		config.diagonalGraduated=diagonalGraduated;
+		config.diagonalFilterTiered=diagonalFilterTiered;
+		config.diagonalFilterBelowHits=diagonalFilterBelowHits;
+		config.queryCoverage=queryCoverage;
+		config.queryCoverageRoutes=queryCoverageRoutes;
+		config.sharedAssignment=sharedAssignment;
 		return bindCompactSidecars(new LoadedClassifier(config,compactHeader(loaded,k,width,seed,scalarZ,metric),
 			loaded.all),options,loaded);
 	}
@@ -780,7 +1283,8 @@ public final class FamilyTailCascade{
 			FamilyCompactLoader.Loaded loaded)throws Exception{
 		final boolean heuristic=options.containsKey("heuristic") || options.containsKey("minqueryaa") ||
 			options.containsKey("maxqueryaa");
-		final boolean gc=options.containsKey("familygclambda") || options.containsKey("gcfilter") ||
+		final boolean completeGc=FamilyGcPolicyCodec.hasFields(options);
+		final boolean gc=completeGc || options.containsKey("familygclambda") || options.containsKey("familygcp") || options.containsKey("gcfilter") ||
 			options.containsKey("gc_z");
 		require((options.containsKey("heuristic") && options.containsKey("minqueryaa") &&
 			options.containsKey("maxqueryaa"))==heuristic,
@@ -793,12 +1297,20 @@ public final class FamilyTailCascade{
 			loaded.lengthMedians,loaded.kdMeans,integer(options,"minqueryaa"),
 			integer(options,"maxqueryaa"),required(options,"heuristic")));
 		if(!gc){return ranked;}
+		if(completeGc){
+			FamilyGcPolicyCodec.rejectLegacyFields(options);
+			final FamilyGcPolicy policy=FamilyGcPolicyCodec.readFields(options);
+			FamilyGcPolicyCodec.requireInterval(policy,integer(options,"minqueryaa"),integer(options,"maxqueryaa"));
+			return ranked.withPackagedFamilyGcPenalty(FamilyGcInputs.fromCompact(loaded.live,loaded.liveStableIds,
+				loaded.gcMeasured,loaded.gcMeans,loaded.gcSampleSds,policy));
+		}
 		require(options.containsKey("familygclambda") && options.containsKey("gcfilter") &&
 			options.containsKey("gc_z"),
 			"Compact GC ranking requires familygclambda, gcfilter and gc_z together");
 		final FamilyGcPenalty penalty=FamilyGcInputs.fromCompact(loaded.live,loaded.liveStableIds,
 			loaded.gcMeasured,loaded.gcMeans,loaded.gcSampleSds,Double.parseDouble(required(options,"familygclambda")),
-			optionalBoolean(options,"gcfilter",true),Double.parseDouble(required(options,"gc_z")));
+			optionalBoolean(options,"gcfilter",true),Double.parseDouble(required(options,"gc_z")))
+			.withExponent(FamilyGcPenalty.parseExponent(options.get("familygcp")));
 		return ranked.withPackagedFamilyGcPenalty(penalty);
 	}
 
@@ -854,9 +1366,14 @@ public final class FamilyTailCascade{
 
 	private static FamilyReferenceCodec.Header compactHeader(FamilyCompactLoader.Loaded loaded,
 			int k,int width,long seed,double scalarZ,FamilyAlignmentMetric metric){
-		final String schema=metric.minimumPaired>0 ? FamilyReferenceCodec.PAIRED_MONOMER_SCHEMA :
-			metric.matrix.same(ProteinSubstitutionMatrix.BLOSUM62) ?
-			FamilyReferenceCodec.ALIGNMENT_MONOMER_SCHEMA : FamilyReferenceCodec.MATRIX_MONOMER_SCHEMA;
+		final boolean explicitCosine=hasUnavailableCosine(loaded.all);
+		final String schema=metric.minimumPaired>0 ? explicitCosine ? FamilyReferenceCodec.COSINE_PAIRED_MONOMER_SCHEMA :
+				FamilyReferenceCodec.PAIRED_MONOMER_SCHEMA :
+			metric.scoring.same(FamilyAlignmentScoring.residue(ProteinSubstitutionMatrix.BLOSUM62)) ?
+				explicitCosine ? FamilyReferenceCodec.COSINE_ALIGNMENT_MONOMER_SCHEMA :
+					FamilyReferenceCodec.ALIGNMENT_MONOMER_SCHEMA :
+				explicitCosine ? FamilyReferenceCodec.COSINE_MATRIX_MONOMER_SCHEMA :
+					FamilyReferenceCodec.MATRIX_MONOMER_SCHEMA;
 		return new FamilyReferenceCodec.Header(schema,k,width,seed,loaded.all.length,loaded.live.length,
 			loaded.all.length-loaded.live.length,FamilyReferenceCodec.FORMULA_VERSION,
 			FamilyReferenceCodec.SPECTRUM_ENCODING,scalarZ,metric);
@@ -905,22 +1422,23 @@ public final class FamilyTailCascade{
 	}
 
 	/** Match modal rows to the physical reference roster before making the live index view. */
-	private static char[][] preparedRows(FamilyReferenceLoader.Loaded loaded, FamilyMemberPreparation.Prepared[] prepared,
+	private static char[][] preparedRows(FamilyReferenceLoader.Loaded loaded, FamilyMemberPreparation.Structural[] prepared,
 			ProteinKmerGeometry geometry, ProteinPositionMode mode, int partitions, int overlap,
-			DDLPentamerBlacklist blacklist,boolean directBlacklist){
+			DDLPentamerBlacklist blacklist,boolean directBlacklist,boolean requireConsensusSuppressed){
 		require(prepared!=null && prepared.length==loaded.all.length,
 			"Prepared profiles must cover the complete physical roster");
 		final char[][] rows=new char[loaded.live.length][];
 		final String blacklistPin=blacklist==null ? "none" : blacklist.sha80();
+		char[] consensusScratch=null;
 		int live=0;
 		for(int i=0; i<prepared.length; i++){
-			final FamilyMemberPreparation.Prepared p=prepared[i];
+			final FamilyMemberPreparation.Structural p=prepared[i];
 			final FamilyReference f=loaded.all[i];
 			require(p!=null && p.rank==f.rank && p.id.equals(f.id) && p.members==f.members &&
 				p.residues==f.residues && p.validWords==f.validWords,
 				"Prepared modal profile identity/census differs from its reference at ordinal "+i);
 			p.verifyBlacklist(blacklist,directBlacklist);
-			require(p.width==loaded.header.width && p.geometry.equals(geometry.name()) &&
+			require(p.width==loaded.header.width && p.geometry.equals(geometry.profileGeometryName()) &&
 				p.positionMode==mode && p.blacklistSha80.equals(blacklistPin) &&
 				(!mode.positional() || p.partitions==partitions && p.overlap==overlap),
 				"Prepared modal profile width or geometry differs from the deployed query policy: "+p.id);
@@ -928,6 +1446,12 @@ public final class FamilyTailCascade{
 				require(p.plain!=null && p.plain.length==p.width && p.positional!=null &&
 					p.positional.length==p.width && live<rows.length,
 					"Every live prepared family needs both complete modal rows at the declared width: "+p.id);
+				require(!requireConsensusSuppressed || p.consensusSuppressed,
+					"Overlay MAX needs consensus-suppressed prepared member profiles: "+p.id);
+				if(p.consensusSuppressed){
+					if(consensusScratch==null){consensusScratch=new char[loaded.header.width];}
+					p.verifyConsensusBinding(f,geometry,mode,partitions,overlap,consensusScratch);
+				}
 				rows[live++]=p.positional;
 			}
 		}
@@ -936,11 +1460,14 @@ public final class FamilyTailCascade{
 	}
 
 	private static ProteinKmerGeometry geometry(HashMap<String,String> options,int k){
+		return geometry(options,k,0,0);
+	}
+	private static ProteinKmerGeometry geometry(HashMap<String,String> options,int k,int borderMinAa,int borderDivisorAa){
 		if(options.containsKey("aabits") && options.containsKey("aapartition")){
 			throw new IllegalArgumentException("Use either aabits or aapartition, not both");
 		}
-		return ProteinKmerGeometry.make(k, options.containsKey("aabits") ?
-			options.get("aabits") : options.get("aapartition"));
+		return ProteinKmerGeometry.forSketch(k, options.containsKey("aabits") ?
+			options.get("aabits") : options.get("aapartition"),borderMinAa,borderDivisorAa);
 	}
 
 	/** Preserve legacy defaults while rejecting an explicit boolean that contradicts the stored mode. */
@@ -978,12 +1505,242 @@ public final class FamilyTailCascade{
 		return lower;
 	}
 
+	/** Converted evaluation lowers are detached from the immutable monomer references. */
+	private static float effectiveIdentityLower(FamilyReference family,int ordinal,float floor,float reduction,
+			EvaluationMargins margins){
+		return margins!=null && (margins.scaledPodsum || margins.negativePercentile) ? margins.identityLower[ordinal] :
+			effectiveIdentityLower(family,floor,reduction);
+	}
+
+	/** Immutable observed maxima bound to one loaded roster and its calibrated scorer.
+	 * Raw evidence is accompanied by its complete reference payload: family names alone
+	 * cannot bind a different construction. NA means unobserved, never a measured zero.
+	 */
+	public static final class IdentityMaxima{
+		private IdentityMaxima(LoadedClassifier parent,double[] values,DDLFamilySearch.StructuralInputs inputs_){
+			families=parent.config.families;metric=parent.config.alignmentMetric;
+			maximum=values;inputs=inputs_;int count=0;
+			for(double value:values){if(!Double.isNaN(value)){count++;}}
+			observed=count;
+		}
+		/** Read existing strict-shortlist-union evidence without generating or rescoring negatives. */
+		public static IdentityMaxima load(LoadedClassifier parent,Path raw,Path references,Path binding,int threads)throws Exception{
+			require(parent!=null && raw!=null && references!=null && binding!=null && threads>0,
+				"Identity maxima need the original loaded parent, raw evidence, references and population binding");
+			require(parent.config.alignmentMetric.same(parent.header.alignmentMetric),
+				"Observed identities cannot be transferred to an uncalibrated scoring view");
+			final DDLFamilySearch.StructuralInputs inputs=new DDLFamilySearch.StructuralInputs();
+			inputs.track(raw);inputs.track(references);inputs.track(binding);
+			verifyBinding(binding,raw,references,parent,inputs);
+			final FamilyReferenceLoader.Loaded source=FamilyReferenceLoader.loadMetricBound(
+				references.toString(),threads,parent.all.length);
+			require(source.header.alignmentMetric.same(parent.header.alignmentMetric) &&
+				source.header.k==parent.header.k && source.header.width==parent.header.width &&
+				source.header.seed==parent.header.seed && source.all.length==parent.all.length &&
+				source.live.length==parent.familyCount(),
+				"Maximum evidence must use the original roster geometry and complete alignment/scorer binding");
+			for(int i=0;i<source.all.length;i++){
+				final FamilyReference a=parent.all[i],b=source.all[i];
+				require(a.rank==b.rank && a.id.equals(b.id) && a.members==b.members && a.residues==b.residues &&
+					a.validWords==b.validWords && Arrays.equals(a.consensusRaw,b.consensusRaw) &&
+					a.identityLower==b.identityLower && a.blosumLower==b.blosumLower &&
+					a.alignmentCalibration==b.alignmentCalibration,
+					"Maximum evidence construction, consensus or member calibration differs at physical ordinal "+i);
+			}
+			final double[] values=readRaw(raw,parent);
+			inputs.verify();return new IdentityMaxima(parent,values,inputs);
+		}
+		/** Small reviewed terminal binding; metadata checks do not claim cryptographic identity.
+		 * Each file/panel row is kind,name,path,bytes,mtime_ns,queries. Four file rows
+		 * name raw,references,preparation,negativepanels; four panel rows name PANELS.
+		 */
+		private static void verifyBinding(Path binding,Path raw,Path references,LoadedClassifier parent,
+				DDLFamilySearch.StructuralInputs inputs)throws Exception{
+			final String[] roles={"raw","references","preparation","negativepanels"};
+			final Path[] files=new Path[4],panels=new Path[PANELS.length];
+			final ByteFile in=ByteFile.makeByteFile(binding.toString(),false);
+			final LineParser1 lp=new LineParser1('\t');
+			try{
+				header(in,"#family_identity_maximum_binding\t1");
+				header(in,"kind\tname\tpath\tbytes\tmtime_ns\tqueries");
+				for(byte[] line=in.nextLine();line!=null;line=in.nextLine()){
+					lp.set(line);require(lp.terms()==6,"Maximum binding rows require six fields");
+					final boolean panel=lp.termEquals("panel",0);
+					require(panel || lp.termEquals("file",0),"Unknown maximum-binding row kind");
+					final int ordinal=column(panel ? PANELS : roles,lp.parseString(1));
+					final Path path=Paths.get(lp.parseString(2));
+					require(path.isAbsolute() && path.normalize().equals(path),"Maximum binding requires normalized absolute paths");
+					final Path[] target=panel ? panels : files;
+					require(target[ordinal]==null,"Duplicate maximum binding role: "+lp.parseString(1));target[ordinal]=path;
+					inputs.track(path);
+					final java.nio.file.attribute.BasicFileAttributes a=Files.readAttributes(path,
+						java.nio.file.attribute.BasicFileAttributes.class,java.nio.file.LinkOption.NOFOLLOW_LINKS);
+					require(a.isRegularFile() && a.size()>0 && a.size()==lp.parseLong(3) &&
+						a.lastModifiedTime().to(java.util.concurrent.TimeUnit.NANOSECONDS)==lp.parseLong(4),
+						"Maximum evidence metadata differs from the reviewed binding: "+path);
+					require(panel ? lp.parseLong(5)==10000000 : lp.termEquals("NA",5),
+						"Maximum population binding requires ten million per fitting panel and NA for files");
+				}
+			}finally{require(!in.close(),"Maximum population binding reader failed");}
+			for(Path file:files){require(file!=null,"Maximum binding is missing a required file");}
+			for(Path panel:panels){require(panel!=null,"Maximum binding is missing a fitting subtype");}
+			for(int p=0;p<panels.length;p++){
+				for(int q=0;q<p;q++){require(!panels[p].equals(panels[q]),"Fitting subtypes require distinct bound panel files");}
+			}
+			require(files[0].equals(raw) && files[1].equals(references),"Maximum input paths differ from their reviewed binding");
+			final HashMap<String,String> recipe=new HashMap<String,String>();
+			final ByteFile config=ByteFile.makeByteFile(files[2].toString(),false);
+			try{
+				for(byte[] line=config.nextLine();line!=null;line=config.nextLine()){
+					if(line.length==0 || line[0]=='#'){continue;}
+					final String[] pair=Parse.splitOnFirst(new String(line,StandardCharsets.UTF_8),'=');
+					require(pair.length==2 && recipe.put(pair[0].toLowerCase(Locale.ROOT),pair[1])==null,
+						"Maximum preparation recipe has malformed or duplicate controls");
+				}
+			}finally{require(!config.close(),"Maximum preparation recipe reader failed");}
+			require("strict_shortlist_union".equals(recipe.get("negativeselection")) && "4".equals(recipe.get("fitminhits")) &&
+				files[3].toString().equals(recipe.get("negativepanels")),
+				"Maximum evidence must name the reviewed four-hit union and exact fitting-panel manifest");
+			require(parent.alignmentModeName().equals(recipe.get("alignmentmode")) &&
+				Integer.toString(parent.alignmentMinimumSpan()).equals(recipe.get("alignmentminspan")) &&
+				Integer.toString(parent.alignmentMinimumPaired()).equals(recipe.getOrDefault("alignmentminpaired","0")),
+				"Maximum preparation alignment policy differs from the original model");
+			final FamilyAlignmentScoring scoring=parent.alignmentScoring();
+			require(scoring.kind==FamilyAlignmentScoring.Kind.PODSUM ? scoring.binding().equals(recipe.get("scoringbinding")) :
+				scoring.residueMatrix.name.equals(recipe.getOrDefault("matrix","blosum62")) &&
+				(!recipe.containsKey("matrixbinding") || scoring.residueMatrix.binding().equals(recipe.get("matrixbinding"))),
+				"Maximum preparation must name the same alignment scorer");
+			final ByteFile manifest=ByteFile.makeByteFile(files[3].toString(),false);
+			try{
+				header(manifest,"panel\tpath\tsha80\tqueries");
+				for(int p=0;p<PANELS.length;p++){
+					final byte[] line=manifest.nextLine();require(line!=null,"Maximum fitting manifest is incomplete");lp.set(line);
+					require(lp.terms()==4 && lp.termEquals(PANELS[p],0) && lp.termEquals(panels[p].toString(),1) && lp.parseLong(3)==10000000,
+						"Maximum fitting manifest differs from the exact ordered ten-million panel binding");
+				}
+				require(manifest.nextLine()==null,"Maximum fitting manifest has extra panels");
+			}finally{require(!manifest.close(),"Maximum fitting manifest reader failed");}
+		}
+		private static double[] readRaw(Path raw,LoadedClassifier parent){
+			assert(parent!=null && parent.all.length>=parent.familyCount()) :
+				"Raw evidence covers physical references before conversion to live-family ordinals";
+			final double[] values=new double[parent.familyCount()];Arrays.fill(values,Double.NaN);
+			final ByteFile in=ByteFile.makeByteFile(raw.toString(),false);
+			final LineParser1 lp=new LineParser1('\t');
+			Throwable failure=null;
+			try{
+				final byte[] first=in.nextLine();require(first!=null,"Empty identity maximum evidence");
+				final String[] columns=new String(first,StandardCharsets.US_ASCII).split("\t",-1);
+				for(int i=0;i<columns.length;i++){
+					require(!columns[i].isEmpty(),"Empty raw evidence column");
+					for(int j=0;j<i;j++){require(!columns[i].equals(columns[j]),"Duplicate raw evidence column: "+columns[i]);}
+				}
+				require(column(columns,"roster_rank")==0 && column(columns,"family_id")==1 && column(columns,"members")==2,
+					"Raw identity evidence must begin with its ordered physical roster");
+				final int lower=column(columns,"identity_lower"),upper=column(columns,"identity_upper"),
+					mode=column(columns,"alignment_mode"),span=column(columns,"alignment_min_span");
+				final structures.IntList familyMax=new structures.IntList(),shortlistMax=new structures.IntList(),
+					familyCount=new structures.IntList(),shortlistCount=new structures.IntList();
+				for(String name:columns){
+					if(!name.endsWith("_family_identity_upper")){continue;}
+					final String panel=name.substring(0,name.length()-"_family_identity_upper".length());
+					familyMax.add(column(columns,name));shortlistMax.add(column(columns,panel+"_shortlist_identity_upper"));
+					familyCount.add(column(columns,panel+"_eligible"));shortlistCount.add(column(columns,panel+"_shortlist_measured"));
+				}
+				require(familyMax.size==PANELS.length,"Identity maxima require exactly the four bound fitting panels");
+				final int[] scanned=new int[PANELS.length];
+				for(int p=0;p<PANELS.length;p++){
+					require(familyMax.array[p]==column(columns,PANELS[p]+"_family_identity_upper"),
+						"Maximum evidence subtypes must match the bound manifest order");
+					scanned[p]=column(columns,PANELS[p]+"_scanned");
+				}
+				int physical=0,live=0;
+				for(byte[] line=in.nextLine();line!=null;line=in.nextLine()){
+					lp.set(line);require(physical<parent.all.length && lp.terms()==columns.length,
+						"Raw maximum evidence has extra rows or a different field count");
+					final FamilyReference f=parent.all[physical++];
+					require(lp.parseInt(0)==f.rank && lp.termEquals(f.id,1) && lp.parseLong(2)==f.members,
+						"Raw maximum evidence has missing, duplicate or reordered family: "+f.id);
+					if(f.members==0){
+						for(int i=3;i<columns.length;i++){require(lp.termEquals("NA",i),"Empty family must have only NA evidence: "+f.id);}
+						continue;
+					}
+					require(lp.termEquals(parent.alignmentModeName(),mode) && lp.parseInt(span)==parent.alignmentMinimumSpan(),
+						"Raw maximum alignment mode/span differs for "+f.id);
+					if(f.alignmentCalibration==FamilyReference.AlignmentCalibration.ENABLED){
+						require(!lp.termEquals("NA",lower) && FamilyGateCodec.lower(identity(lp,lower))==f.identityLower,
+							"Raw member identity lower differs from original calibration: "+f.id);
+					}else{require(lp.termEquals("NA",lower),"Unavailable member calibration must retain NA: "+f.id);}
+					double pooled=Double.NaN;
+					for(int p=0;p<familyMax.size;p++){
+						require(lp.parseLong(scanned[p])==10000000,"Maximum evidence did not scan the complete ten-million fitting panel");
+						pooled=mergeMaximum(pooled,lp,familyMax.array[p],familyCount.array[p]);
+						pooled=mergeMaximum(pooled,lp,shortlistMax.array[p],shortlistCount.array[p]);
+					}
+					require(Double.isNaN(pooled) ? lp.termEquals("NA",upper) :
+						!lp.termEquals("NA",upper) && Double.compare(pooled,identity(lp,upper))==0,
+						"Pooled identity maximum does not equal its measured family/shortlist union: "+f.id);
+					values[live++]=pooled;
+				}
+				require(physical==parent.all.length && live==values.length,"Maximum evidence must cover every physical/live family");
+			}catch(RuntimeException|Error e){failure=e;throw e;}
+			finally{
+				if(in.close()){
+					final IllegalStateException e=new IllegalStateException("Identity maximum evidence reader failed: "+raw);
+					if(failure==null){throw e;}failure.addSuppressed(e);
+				}
+			}
+			return values;
+		}
+		private static int column(String[] columns,String name){
+			for(int i=0;i<columns.length;i++){if(columns[i].equals(name)){return i;}}
+			throw new IllegalArgumentException("Identity maximum evidence is missing column "+name);
+		}
+		private static double identity(LineParser1 lp,int column){
+			// Parsing occurs once per family at load time, not in the scoring hot path.
+			final double value=Double.parseDouble(lp.parseString(column));
+			require(Double.isFinite(value) && value>=0 && value<=100,"Observed identity must be finite within0..100 percent");
+			return value;
+		}
+		private static double mergeMaximum(double pooled,LineParser1 lp,int maximumColumn,int countColumn){
+			final long count=lp.parseLong(countColumn);
+			require(count>=0 && count<=10000000 && (count==0)==lp.termEquals("NA",maximumColumn),
+				"An identity maximum exists exactly when that exposure measured at least one pair");
+			if(count==0){return pooled;}
+			final double value=identity(lp,maximumColumn);
+			return Double.isNaN(pooled) ? value : Math.max(pooled,value);
+		}
+		public int observedFamilies(){return observed;}
+		public void verify()throws java.io.IOException{inputs.verify();}
+		/** A bound check only; it neither aligns nor counts accepted negative queries. */
+		public int boundViolations(LoadedClassifier classifier){
+			require(boundTo(classifier),"Maximum-bound audit requires the same roster and scorer");
+			int count=0;
+			for(int i=0;i<maximum.length;i++){
+				if(!Double.isNaN(maximum[i]) && classifier.familyIdentityGateAt(i)<FamilyGateCodec.roundUpper(maximum[i])){count++;}
+			}
+			return count;
+		}
+		private boolean boundTo(LoadedClassifier classifier){
+			return classifier!=null && classifier.config.families==families && classifier.config.alignmentMetric.same(metric);
+		}
+		private final FamilyReference[] families;
+		private final FamilyAlignmentMetric metric;
+		private final double[] maximum;
+		private final int observed;
+		private final DDLFamilySearch.StructuralInputs inputs;
+		private static final String[] PANELS={"k5","shadow","reversed","shuffled"};
+	}
+
 	/** Immutable alternate thresholds; reference records and all ranking data remain unchanged. */
 	private static final class EvaluationMargins{
 		EvaluationMargins(SearchConfig config,double scale_){
 			this(config,scale_,false);
 		}
 		EvaluationMargins(SearchConfig config,double value,boolean memberMultiplier_){
+			negativePercentile=false;
+			identityMaxima=null;identityGlobalOnly=false;
+			scaledPodsum=false;identityScale=scoreScale=1;identityLower=null;
 			scale=memberMultiplier_ ? 1 : value; memberMultiplier=memberMultiplier_ ? value : Double.NaN;
 			memberMultiplierMode=memberMultiplier_;
 			identity=new double[config.families.length];blosum=new double[identity.length];
@@ -1001,6 +1758,70 @@ public final class FamilyTailCascade{
 				}
 			}
 		}
+		/** Scale already effective parent gates, including its floors and retained margin, once. */
+		EvaluationMargins(LoadedClassifier parent,double identityScale_,double scoreScale_){
+			negativePercentile=false;
+			identityMaxima=null;identityGlobalOnly=false;
+			scaledPodsum=true;identityScale=identityScale_;scoreScale=scoreScale_;
+			scale=parent.evaluationMarginScale();memberMultiplier=0;memberMultiplierMode=false;
+			identity=new double[parent.familyCount()];blosum=new double[identity.length];
+			identityLower=new float[identity.length];
+			for(int i=0;i<identity.length;i++){
+				identity[i]=parent.familyIdentityGateAt(i)*identityScale;
+				blosum[i]=parent.familyBlosumGateAt(i)*scoreScale;
+				identityLower[i]=FamilyGateCodec.lower(parent.familyEffectiveIdentityLowerAt(i)*identityScale);
+				require(Double.isFinite(identity[i]) && Double.isFinite(blosum[i]) && identity[i]>=identityLower[i],
+					"Scaled evaluation gates must remain finite and preserve upper/lower ordering at family "+i);
+			}
+		}
+		/** Terminal identity-only overlay on the already selected original margin. */
+		EvaluationMargins(LoadedClassifier parent,IdentityMaxima maxima,double buffer,double minimum){
+			negativePercentile=false;
+			identityMaxima=maxima;identityGlobalOnly=false;scaledPodsum=false;identityScale=scoreScale=1;identityLower=null;
+			scale=parent.evaluationMarginScale();memberMultiplier=Double.NaN;memberMultiplierMode=false;
+			identity=new double[parent.familyCount()];blosum=new double[identity.length];
+			for(int i=0;i<identity.length;i++){
+				final double old=parent.familyIdentityGateAt(i),maximum=maxima.maximum[i];
+				identity[i]=Math.max(old,minimum);
+				if(!Double.isNaN(maximum)){identity[i]=Math.max(identity[i],FamilyGateCodec.roundUpper(maximum+buffer));}
+				blosum[i]=parent.familyBlosumGateAt(i);
+				assert(identity[i]>=old && identity[i]>=minimum) :
+					"Identity overlays can only raise the original after-margin gate and must retain the global minimum";
+			}
+		}
+		/** Separate baseline bypasses only the identity upper, never the lower or score gate. */
+		EvaluationMargins(LoadedClassifier parent,double minimum){
+			negativePercentile=false;
+			identityMaxima=null;identityGlobalOnly=true;scaledPodsum=false;identityScale=scoreScale=1;identityLower=null;
+			scale=parent.evaluationMarginScale();memberMultiplier=Double.NaN;memberMultiplierMode=false;
+			identity=new double[parent.familyCount()];blosum=new double[identity.length];
+			Arrays.fill(identity,minimum);
+			for(int i=0;i<identity.length;i++){blosum[i]=parent.familyBlosumGateAt(i);}
+		}
+		/** Detached two-metric gates; the global lower also removes the old score-route veto. */
+		EvaluationMargins(LoadedClassifier parent,float lower,float[] identity_,float[] score_){
+			this(parent,lower,null,identity_,score_);
+		}
+		/** Buffered member starts replace the old identity precheck family by family. */
+		EvaluationMargins(LoadedClassifier parent,float lower,float[] starts,float[] identity_,float[] score_){
+			negativePercentile=true;identityMaxima=null;identityGlobalOnly=false;scaledPodsum=false;
+			identityScale=scoreScale=scale=1;memberMultiplier=0;memberMultiplierMode=false;
+			require(Float.isFinite(lower) && lower>=0 && lower<=100 && identity_!=null && score_!=null &&
+				identity_.length==parent.familyCount() && score_.length==identity_.length,
+				"Negative-percentile gates require one ordered pair per live family and a global lower within0..100 percent");
+			identity=new double[identity_.length];blosum=new double[identity.length];
+			require(starts==null || starts.length==identity.length,"Buffered identity starts must cover the live roster");
+			identityLower=starts==null ? new float[identity.length] : starts.clone();
+			if(starts==null){Arrays.fill(identityLower,lower);}
+			for(int i=0;i<identity.length;i++){
+				require(Float.isFinite(identityLower[i]) && identityLower[i]>=lower && identityLower[i]<=100 &&
+					Float.isFinite(identity_[i]) && identity_[i]>=identityLower[i] &&
+					Float.isFinite(score_[i]) && score_[i]>=0,
+					"Negative-percentile gates must be finite, identity>=global lower and score>=0 at live ordinal "+i);
+				identity[i]=identity_[i];blosum[i]=score_[i];
+				if(!parent.familyAlignmentEnabledAt(i)){alignmentUnavailableFamilies++;}
+			}
+		}
 		private static int binding(float lower,float floor,double multiplier){
 			final double member=lower*multiplier;
 			return Double.compare(floor,member)>=0 ? 1 : 0;
@@ -1008,12 +1829,24 @@ public final class FamilyTailCascade{
 		final double scale,memberMultiplier;
 		final double[] identity,blosum;
 		final boolean memberMultiplierMode;
+		final boolean scaledPodsum;
+		final double identityScale,scoreScale;
+		final float[] identityLower;
+		final IdentityMaxima identityMaxima;
+		final boolean identityGlobalOnly;
+		final boolean negativePercentile;
 		int identityFloorBinding,blosumFloorBinding,zeroMemberFamilies,alignmentUnavailableFamilies;
 	}
 
 	public static final class LoadedClassifier{
 		LoadedClassifier(SearchConfig config_,FamilyReferenceCodec.Header header_,FamilyReference[] all_){
+			this(config_,header_,all_,new Object());
+		}
+		private LoadedClassifier(SearchConfig config_,FamilyReferenceCodec.Header header_,FamilyReference[] all_,Object lineage_){
+			preparationLineage=lineage_;
 			require(config_!=null && header_!=null && all_!=null,"Callable classifier requires a loaded reference package");
+			config_.alignmentMetric.scoring.requireAlignmentIdentity();
+			header_.alignmentMetric.scoring.requireAlignmentIdentity();
 			require(config_.width==header_.width && config_.k==header_.k && config_.seed==header_.seed,
 				"Callable query geometry must agree with the reference header before workers allocate their sketches");
 			require(all_.length==header_.totalFamilies && config_.families.length==header_.liveFamilies,
@@ -1021,6 +1854,9 @@ public final class FamilyTailCascade{
 			config=config_; header=header_; all=all_;
 			liveToPhysical=liveToPhysical(config.families,all);
 		}
+		/** Only actual calibration updates inherit this constant-size lineage capability. */
+		boolean samePreparation(LoadedClassifier parent){return parent!=null && preparationLineage==parent.preparationLineage;}
+		private final Object preparationLineage;
 		/** Immutable loaded package; callers may create one worker per consuming thread. */
 		public Worker newWorker(){return new Worker(config);}
 		/** Caller-only evidence on the unchanged pinned alignment path. */
@@ -1036,7 +1872,22 @@ public final class FamilyTailCascade{
 		}
 		/** Opt-in timed worker for benchmark diagnostics; scientific scoring stays identical. */
 		public Worker newWorker(boolean stageCpu){return new Worker(config,stageCpu);}
+		/** Opt-in retained pre-X/Y diagnostics for ordinary shared assignment panel capture. */
+		public Worker newWorker(boolean stageCpu,boolean retainPreXy){
+			return new Worker(config,stageCpu,null,retainPreXy);
+		}
 		public int familyCount(){return config.families.length;}
+		/** Lazily identifies this decoded model and live numbering, independently of caller policy.
+		 * Output-disabled callers never invoke this method and pay no hashing cost. Compute at
+		 * package load, not in workers or GFF writers. Derived margin views have identical tokens;
+		 * calibration updates carry new physical records and receive their own identity.
+		 */
+		public synchronized FamilyReferenceSnapshot familySnapshot(){
+			if(familySnapshot==null){
+				familySnapshot=FamilyReferenceSnapshot.fromReferences(header, all, liveToPhysical);
+			}
+			return familySnapshot;
+		}
 		/** Read-only statistics from this classifier's actual live-family index. */
 		public DDLFamilySearch.Index.PostingStatistics postingStatistics(){return config.index.postingStatistics();}
 		/** Roster metadata uses live-family ordinals; original ranks may contain empty-model gaps. */
@@ -1051,33 +1902,155 @@ public final class FamilyTailCascade{
 		}
 		/** Effective strict identity-acceptance gate after global floors and margin scaling. */
 		public double familyIdentityGateAt(int ordinal){
+			require(config.fixedOrdinaryPolicy==null,"Fixed ordinary policy has no strict identity-upper acceptance gate");
 			return config.margins==null ? Math.max(config.families[ordinal].identityUpper,config.identityFloor) :
 				config.margins.identity[ordinal];
 		}
 		/** Effective strict BLOSUM-acceptance gate after global floors and margin scaling. */
 		public double familyBlosumGateAt(int ordinal){
+			require(config.fixedOrdinaryPolicy==null,"Read fixed ordinary policy and its explicit comparison rule, not a fitted strict gate");
 			return config.margins==null ? Math.max(config.families[ordinal].blosumFinal,config.blosumFloor) :
 				config.margins.blosum[ordinal];
 		}
 		/** Effective inclusive lower gate used before the BLOSUM route. */
 		public float familyEffectiveIdentityLowerAt(int ordinal){
-			return effectiveIdentityLower(config.families[ordinal],config.identityFloor,config.identityLowerReduction);
+			require(config.fixedOrdinaryPolicy==null,"Read the explicit fixed ordinary identity lower without fitted-floor reinterpretation");
+			return effectiveIdentityLower(config.families[ordinal],ordinal,config.identityFloor,
+				config.identityLowerReduction,config.margins);
 		}
 		/** Pinned alignment mode and span of the loaded package. */
 		public String alignmentModeName(){return config.alignmentMetric.name();}
 		public int alignmentMinimumSpan(){return config.alignmentMetric.minimumSpan;}
 		public int alignmentMinimumPaired(){return config.alignmentMetric.minimumPaired;}
+		/** True when workers can reuse FamilyAssignment's exhaustive strict-shortlist diagnostics. */
+		public boolean sharedAssignment(){return config.sharedAssignment;}
 		/** Effective score identity used by every worker; diagnostic swaps retain separate calibrated gates. */
 		public ProteinSubstitutionMatrix alignmentMatrix(){return config.alignmentMetric.matrix;}
 		/** Original score identity retained by the immutable reference/calibration header. */
 		public ProteinSubstitutionMatrix calibrationMatrix(){return header.alignmentMetric.matrix;}
+		/** Original calibration and effective scoring remain separately identifiable. */
+		public FamilyAlignmentScoring alignmentScoring(){return config.alignmentMetric.scoring;}
+		public FamilyAlignmentScoring calibrationScoring(){return header.alignmentMetric.scoring;}
+		public boolean usesScaledPodsumEvaluation(){return config.margins!=null && config.margins.scaledPodsum;}
+		public boolean usesIdentityEffectiveFloors(){return config.margins!=null && config.margins.identityMaxima!=null;}
+		public boolean usesIdentityGlobalMinimumOnly(){return config.margins!=null && config.margins.identityGlobalOnly;}
+		/** True only for the explicitly bound two-metric replacement; absent sidecars retain the old path. */
+		public boolean usesNegativePercentileGates(){return config.margins!=null && config.margins.negativePercentile;}
+		/** Evaluation-only HEADS overlap. The validated parent roster, shortlist and
+		 * fitted gates remain identical; only terminal-gap geometry changes. This is
+		 * deliberately separate from loading, calibration and caller defaults.
+		 */
+		public LoadedClassifier withHeadFreeEndEvaluation(){
+			require(config.sharedAssignment && hasAlignmentOnlyAcceptance() &&
+				config.alignmentMetric.mode==FamilyAlignmentMetric.Mode.PIN_LEFT_TRIM_RIGHT_ALIGNED_QUERY &&
+				config.alignmentMetric.scoring.kind==FamilyAlignmentScoring.Kind.PODSUM &&
+				config.alignmentMetric.same(header.alignmentMetric),
+				"Free-end evaluation requires the unchanged left-pinned PODSUM HEADS parent and shared assignment");
+			require(config.heuristicRanking!=null && config.heuristicRanking.minQueryLength()==100 &&
+				config.heuristicRanking.maxQueryLength()==100 && config.lengthPolicy==null &&
+				!config.union && !config.candidateOnly,
+				"This free-end experiment retains exact100 HEADS, fixed gates and ordinary family search");
+			final FamilyAlignmentMetric metric=new FamilyAlignmentMetric(
+				FamilyAlignmentMetric.Mode.FREE_END_OVERHANG_ALIGNED_QUERY,
+				config.alignmentMetric.minimumSpan, config.alignmentMetric.scoring, config.alignmentMetric.minimumPaired);
+			return new LoadedClassifier(new SearchConfig(config, metric, true), header, all);
+		}
+		/** The package reader validates evidence/roster binding before calling this terminal boundary.
+		 * Arrays are copied; unavailable families, raw-score rules and candidate policy stay unchanged.
+		 */
+		LoadedClassifier withNegativePercentileGates(float lower,float[] identity,float[] score){
+			return withNegativePercentileGates(lower,null,identity,score,null);
+		}
+		/** Uses the same terminal boundary with an explicitly bound per-family recruitment precheck. */
+		LoadedClassifier withNegativePercentileGates(float lower,float[] starts,float[] identity,float[] score){
+			return withNegativePercentileGates(lower,starts,identity,score,null);
+		}
+		/** Uses the same terminal boundary plus optional base/M90 comparison gates. */
+		LoadedClassifier withNegativePercentileGates(float lower,float[] starts,float[] identity,float[] score,
+				AlignmentGateComparison comparison){
+			require(config.margins==null && hasAlignmentOnlyAcceptance() &&
+				config.alignmentMetric.same(header.alignmentMetric) && config.lengthPolicy==null &&
+				config.hitFloors==null && config.familyAdmission==null && !config.lengthScaledShortAdmission &&
+				config.lengthRanking==null && config.inverseRarityRanking==null && config.memberScalarMeans==null &&
+				config.identityLowerReduction==0 && !config.floorAudit && !config.union && !config.candidateOnly &&
+				config.truth==null,
+				"Negative-percentile replacement requires the original calibrated alignment-only parent without gate/admission overrides");
+			final SearchConfig derived=new SearchConfig(config,config.families,
+				new EvaluationMargins(this,lower,starts,identity,score));
+			derived.gateComparison=comparison;
+			return new LoadedClassifier(derived,header,all);
+		}
+		/** Borrowed immutable records for the package-local evidence reader, in physical order. */
+		FamilyReference[] percentileReferences(){return all.clone();}
+		/** Apply last, after selecting the original margin. All subsequent policy copies fail closed. */
+		public LoadedClassifier withIdentityEffectiveFloors(IdentityMaxima maxima,double buffer,double minimum){
+			require(maxima!=null && maxima.boundTo(this),"Effective identity floors require a matching original classifier");
+			require(Double.isFinite(buffer) && buffer>=0 && Double.isFinite(minimum) && minimum>=0 && minimum<=100,
+				"Identity floor buffer is nonnegative and finite; minimum must be within0..100 percent");
+			requireIdentityEvaluationParent();
+			final LoadedClassifier result=new LoadedClassifier(new SearchConfig(config,config.families,
+				new EvaluationMargins(this,maxima,buffer,minimum)),header,all);
+			require(maxima.boundViolations(result)==0,"Effective identity floor failed its retained maximum-bound check");
+			return result;
+		}
+		/** Explicit baseline: identity upper equals minimum; original after-margin score and lower stay intact. */
+		public LoadedClassifier withIdentityGlobalMinimumOnly(double minimum){
+			require(Double.isFinite(minimum) && minimum>=0 && minimum<=100,"Global-only identity minimum must be within0..100 percent");
+			requireIdentityEvaluationParent();
+			return new LoadedClassifier(new SearchConfig(config,config.families,new EvaluationMargins(this,minimum)),header,all);
+		}
+		private void requireIdentityEvaluationParent(){
+			require(!usesIdentityEffectiveFloors() && !usesIdentityGlobalMinimumOnly() &&
+				!usesScaledPodsumEvaluation() && !evaluationMemberMultiplierMode(),
+				"Combined maxima and global-only identity evaluation are mutually exclusive terminal views");
+			require(hasAlignmentOnlyAcceptance() && config.alignmentMetric.same(header.alignmentMetric) &&
+				config.lengthPolicy==null && config.hitFloors==null && config.familyAdmission==null && config.sumAdmission==null &&
+				!config.lengthScaledShortAdmission && config.lengthRanking==null && config.inverseRarityRanking==null &&
+				config.memberScalarMeans==null && config.familyGcPenalty==null && config.identityLowerReduction==0 &&
+				!config.floorAudit && !config.union && !config.candidateOnly && config.truth==null,
+				"Identity maximum evaluation preserves ordinary calibrated scoring and admission without competing experimental views");
+		}
+
+		/** Evaluation-only conversion of a validated residue parent; no calibration or reference rewrite.
+		 * Apply the parent's dimensionless margin first. All effective identity gates and
+		 * normalized-score acceptance gates are then multiplied exactly once. The inclusive
+		 * lower remains float32 and rounds downward once, matching the lower-gate codec.
+		 */
+		public LoadedClassifier withScaledPodsumEvaluation(final FamilyAlignmentScoring scoring,
+				final double identityScale,final double scoreScale){
+			require(!usesScaledPodsumEvaluation() && config.alignmentMetric.same(header.alignmentMetric) &&
+				header.alignmentMetric.scoring.kind==FamilyAlignmentScoring.Kind.RESIDUE20,
+				"Scaled PODSUM evaluation requires the unchanged validated residue parent, never a second conversion");
+			require(scoring!=null && scoring.kind==FamilyAlignmentScoring.Kind.PODSUM &&
+				(scoring.dimerMatrix.alphabetSize==400 && !scoring.dimerMatrix.reduced() ||
+					scoring.dimerMatrix.alphabetSize==200 && scoring.dimerMatrix.reduced()) && scoring.gap==32 &&
+				scoring.identityUnit==FamilyAlignmentScoring.alignmentIdentity(scoring.dimerMatrix) &&
+				scoring.spanUnit==FamilyAlignmentScoring.SpanUnit.RESIDUE_BOUNDING_INTERVAL &&
+				scoring.ambiguityPolicy==FamilyAlignmentScoring.AmbiguityPolicy.FAIL_INVALID_SYMBOL,
+				"Scaled PODSUM evaluation requires explicit Full400 or reduced200 scores, alignment-alphabet identity, gap32 and residue bounds");
+			require(Double.isFinite(identityScale) && identityScale>0 && identityScale<=1 &&
+				Double.isFinite(scoreScale) && scoreScale>0 && scoreScale<=1,
+				"Evaluation conversion factors must be finite in (0,1]");
+			require(hasAlignmentOnlyAcceptance() && !evaluationMemberMultiplierMode() &&
+				config.alignmentMetric.mode==FamilyAlignmentMetric.Mode.PIN_RIGHT_TRIM_LEFT_ALIGNED_QUERY &&
+				config.lengthPolicy==null && config.hitFloors==null && config.familyAdmission==null && config.sumAdmission==null &&
+				!config.lengthScaledShortAdmission && config.lengthRanking==null && config.inverseRarityRanking==null &&
+				config.memberScalarMeans==null && config.familyGcPenalty==null && !config.floorAudit &&
+				!config.union && !config.candidateOnly && config.truth==null,
+				"Scaled PODSUM evaluation preserves ordinary fixed admission/ranking without competing experimental views");
+			final FamilyAlignmentMetric metric=new FamilyAlignmentMetric(config.alignmentMetric.mode,
+				config.alignmentMetric.minimumSpan,scoring,config.alignmentMetric.minimumPaired);
+			final EvaluationMargins converted=new EvaluationMargins(this,identityScale,scoreScale);
+			return new LoadedClassifier(new SearchConfig(new SearchConfig(config,metric),config.families,converted),header,all);
+		}
 		/** Explicit diagnostic swap after ordinary package validation; never rewrites empirical gates.
 		 * Fresh workers rebuild their scorer and selected-matrix normalization scratch.
 		 * Only explicitly released band/blend names are admitted; the original
 		 * matrix is also allowed as an exact-parity control. No fitted gate is changed.
 		 */
 		public LoadedClassifier withUncalibratedMatrix(final ProteinSubstitutionMatrix matrix){
-			require(matrix!=null && "pairwise40".equals(header.alignmentMetric.matrix.name),
+			require(matrix!=null && header.alignmentMetric.scoring.kind==FamilyAlignmentScoring.Kind.RESIDUE20 &&
+					"pairwise40".equals(header.alignmentMetric.matrix.name),
 				"Uncalibrated matrix comparison requires the original pairwise40 reference binding");
 			require(config.alignmentMetric.same(header.alignmentMetric),
 				"Apply a diagnostic matrix once to the original validated alignment metric");
@@ -1091,7 +2064,7 @@ public final class FamilyTailCascade{
 				"Uncalibrated swap must preserve the frozen caller formula's score and gap units");
 			require(hasAlignmentOnlyAcceptance() &&
 				config.alignmentMetric.mode==FamilyAlignmentMetric.Mode.PIN_RIGHT_TRIM_LEFT_ALIGNED_QUERY &&
-				config.lengthPolicy==null && config.hitFloors==null && config.familyAdmission==null &&
+				config.lengthPolicy==null && config.hitFloors==null && config.familyAdmission==null && config.sumAdmission==null &&
 				!config.lengthScaledShortAdmission &&
 				!config.union && !config.candidateOnly,
 				"Matrix diagnostic preserves fixed admission and pinned alignment; fitted/union/length-policy "+
@@ -1138,11 +2111,13 @@ public final class FamilyTailCascade{
 				ids.length==config.families.length && ranks.length==ids.length && rows.length==ids.length,
 				"Replacement profiles require one named/ranked row per live family and positive workers");
 			require(!config.index.usesPruning() && !config.index.usesDirectCompletion() &&
-				config.lengthRanking==null && config.hitFloors==null && config.familyAdmission==null &&
+				config.lengthRanking==null && config.hitFloors==null && config.familyAdmission==null && config.sumAdmission==null &&
 				config.lengthPolicy==null && !config.lengthScaledShortAdmission && config.memberScalarMeans==null &&
-				config.inverseRarityRanking==null && !config.union && config.truth==null && !config.candidateOnly,
+				config.consensusIndex==null && config.overlayIndex==null &&
+				config.inverseRarityRanking==null && !config.union &&
+				config.truth==null && !config.candidateOnly,
 				"Profile-only comparison preserves ordinary complete-index policy; fitted admission and diagnostic "+
-					"policies need separate bindings");
+				"policies, including overlay-max, need separate bindings");
 			FamilyBlacklistBinding.validateGeometry(filter,config.geometry);
 			final char[][] copy=new char[rows.length][];
 			for(int i=0; i<rows.length; i++){
@@ -1161,10 +2136,15 @@ public final class FamilyTailCascade{
 		public boolean usesEarlyRejection(){return config.index.usesPruning() && !config.index.usesDirectCompletion();}
 		/** Margin-based caller evidence requires every accepted family to have alignment measurements. */
 		public boolean hasAlignmentOnlyAcceptance(){
-			return config.ddlAccept>config.width && config.cosineMode!=CosineMode.FULL;
+			return config.ddlAccept>config.maxDdlScore() && config.cosineMode!=CosineMode.FULL;
 		}
 		/** Absolute scale relative to the frozen parent gates, never compounded with a previous evaluation view. */
 		public LoadedClassifier withEvaluationMarginScale(double scale){
+			if(usesNegativePercentileGates()){
+				require(scale==1,"Negative-percentile gates are final thresholds; a margin override would change the fitted policy");
+				return this;
+			}
+			require(!usesScaledPodsumEvaluation(),"Apply the retained parent margin before PODSUM conversion, never afterward");
 			require(Double.isFinite(scale) && scale>=0,"Evaluation margin scale must be finite and nonnegative");
 			if(scale==1 && config.margins==null){return this;}
 			require(config.lengthPolicy==null,
@@ -1174,6 +2154,7 @@ public final class FamilyTailCascade{
 		}
 		/** Optional replay view using stored member-derived lowers scaled by a finite nonnegative multiplier. */
 		public LoadedClassifier withMemberCutoffMultiplier(double multiplier){
+			require(!usesScaledPodsumEvaluation(),"Scaled PODSUM gates cannot be replaced with member-multiplier gates");
 			require(Double.isFinite(multiplier) && multiplier>=0,"Member cutoff multiplier must be finite and nonnegative");
 			require(config.lengthPolicy==null,
 				"Length policy is a terminal deployment view and cannot change its frozen effective gates");
@@ -1190,6 +2171,17 @@ public final class FamilyTailCascade{
 			return new LoadedClassifier(new SearchConfig(config,config.families,config.margins,config.lengthRanking,
 				config.lengthMode,config.memberScalarMeans,config.heuristicRanking,config.lengthScaledShortAdmission,
 				config.familyAdmission,config.hitFloors,config.index,config.blacklist,percentagePoints),header,all);
+		}
+		/** Optional terminal query-span guard; route mode selects identity-only or both-route enforcement. */
+		public LoadedClassifier withQueryCoverage(double minimum,FamilyAssignmentOptions.QueryCoverageRoutes routes){
+			require(Double.isFinite(minimum) && minimum>=0 && minimum<=1,
+				"Query coverage must be finite in [0,1]");
+			require(routes!=null,"Query coverage routes are required");
+			if(minimum==config.queryCoverage && routes==config.queryCoverageRoutes){return this;}
+			final SearchConfig derived=new SearchConfig(config,minimum,routes);
+			require(minimum<=0 || derived.sharedAssignment && Searcher.runtimeAssignmentOptions(derived)!=null,
+				"Positive querycoverage requires sharedassignment=t on a supported runtime classifier");
+			return new LoadedClassifier(derived,header,all);
 		}
 		/** Explicit short-query experiment; the parent index, arrays and reference gates remain immutable.
 		 * Query lengths are checked after terminal-stop normalization, before either admission decision. */
@@ -1265,6 +2257,8 @@ public final class FamilyTailCascade{
 				config.lengthMode,config.memberScalarMeans,binding),header,all);
 		}
 		public boolean usesHeuristicRanking(){return config.heuristicRanking!=null;}
+		/** Measured K4 reference-row attachment only, excluding model/index loading. */
+		public long diagonalRowBuildNanos(){return config.diagonalRowBuildNanos;}
 		/** Attach immutable family means to the released pivot. Every worker call must
 		 * then supply query GC availability explicitly, including neutral missing values.
 		 * This transient API does not authorize exporting or recalibrating its binding. */
@@ -1282,9 +2276,24 @@ public final class FamilyTailCascade{
 			require(config.heuristicRanking!=null && !config.alignmentMetric.same(FamilyAlignmentMetric.LEGACY),
 				"GC ranking requires the released metric-bound common-pivot classifier");
 			binding.requireRoster(this);
+			if(binding.policy().mode==FamilyGcPolicy.Mode.CORRECTED_POOLED_VARIANCE ||
+				binding.policy().corrected() && binding.hasMeanLengths()){
+				require(binding.hasMeanLengths(), "Corrected GC must retain measured member lengths for the actual classifier");
+				for(int i=0; i<config.families.length; i++){
+					final FamilyReference family=config.families[i];
+					require(Double.doubleToLongBits(binding.meanLengthAt(i))==
+						Double.doubleToLongBits(family.residues/(double)family.members),
+						"Corrected GC member lengths differ from the classifier roster at ordinal "+i);
+				}
+			}
 			return new LoadedClassifier(new SearchConfig(config,binding,recipeBound),header,all);
 		}
 		public boolean usesFamilyGcPenalty(){return config.familyGcPenalty!=null;}
+		/** Actual immutable GC power, for recipe reporting and binding validation. */
+		public double familyGcExponent(){
+			require(config.familyGcPenalty!=null,"GC exponent is defined only for a GC-bound classifier");
+			return config.familyGcPenalty.exponent();
+		}
 		public void verifyHeuristicRanking()throws Exception{
 			if(config.heuristicRanking!=null){config.heuristicRanking.verify();}
 		}
@@ -1345,7 +2354,7 @@ public final class FamilyTailCascade{
 					"Calibration update changed the live roster order or family identity");
 				physical[liveToPhysical[i]]=family;
 			}
-			return new LoadedClassifier(config.withFamilies(live),header,physical);
+			return new LoadedClassifier(config.withFamilies(live),header,physical,preparationLineage);
 		}
 		void writeReferences(Path out){
 			writeReferences(out, Long.MAX_VALUE);
@@ -1366,6 +2375,14 @@ public final class FamilyTailCascade{
 				"Reference serialization does not retain a transient inverse-rarity ranking binding");
 			require(!config.alignmentMetric.same(FamilyAlignmentMetric.LEGACY) || config.heuristicRanking==null,
 				"Reference serialization does not retain an external caller ranking binding");
+			return writeReferences(out,maxBytes,header);
+		}
+		/** Direct package relocation may narrow only the existing loaded reference payload fields. */
+		long writeScaled24References(Path out, long maxBytes){
+			final FamilyReferenceCodec.Header scaled=FamilyReferenceCodec.scaled24Header(header,all);
+			return writeReferences(out,maxBytes,scaled);
+		}
+		private long writeReferences(Path out,long maxBytes,FamilyReferenceCodec.Header outputHeader){
 			require(maxBytes>0, "Decoded preparation output exceeds maxoutputbytes before final references");
 			require(out!=null && !Files.exists(out) && !Files.isSymbolicLink(out),
 				"Calibration reference output exists or is a symbolic link: "+out);
@@ -1374,12 +2391,12 @@ public final class FamilyTailCascade{
 			long bytes=0;
 			writer.start();
 			try{
-				FamilyReferenceCodec.appendHeader(header,buffer);
+				FamilyReferenceCodec.appendHeader(outputHeader,buffer);
 				bytes=buffer.length();
 				require(bytes<=maxBytes, "Decoded preparation output exceeds maxoutputbytes in final reference header");
 				writer.print(buffer);
 				for(FamilyReference family:all){
-					FamilyReferenceCodec.appendFiveLines(family,buffer.clear(),header);
+					FamilyReferenceCodec.appendFiveLines(family,buffer.clear(),outputHeader);
 					bytes=Math.addExact(bytes, buffer.length());
 					require(bytes<=maxBytes, "Decoded preparation output exceeds maxoutputbytes in final references");
 					writer.print(buffer);
@@ -1393,7 +2410,12 @@ public final class FamilyTailCascade{
 		/** Only GC attachment may retain an existing evaluation margin. All calibration
 		 * and export callers use the no-argument guard and still reject that view. */
 		private void requireCalibrationUpdatesAllowed(boolean allowEvaluationMargins){
-			require(config.alignmentMetric.matrix.same(header.alignmentMetric.matrix),
+			require(config.alignmentMetric.mode!=FamilyAlignmentMetric.Mode.FREE_END_OVERHANG_ALIGNED_QUERY,
+				"Free-end HEADS evaluation cannot be calibrated or exported as the pinned parent package");
+			require(!usesNegativePercentileGates(),
+				"Negative-percentile replacement cannot be retightened or exported as ordinary member-bounded references");
+			require(!usesScaledPodsumEvaluation(),"Scaled PODSUM evaluation is not a recalibrated or exportable reference package");
+			require(config.alignmentMetric.scoring.same(header.alignmentMetric.scoring),
 				"An uncalibrated evaluation-matrix swap cannot be refitted or exported as calibrated references");
 			require(config.familyGcPenalty==null || config.familyGcRecipeBound,
 				"Transient GC ranking cannot be exported or recalibrated until its family resources "+
@@ -1446,6 +2468,7 @@ public final class FamilyTailCascade{
 		private final FamilyReferenceCodec.Header header;
 		private final FamilyReference[] all;
 		private final int[] liveToPhysical;
+		private FamilyReferenceSnapshot familySnapshot;
 	}
 
 	/** One index/model binding shared by all panel workers and all three ranking modes. */
@@ -1555,11 +2578,22 @@ public final class FamilyTailCascade{
 		Worker(SearchConfig config_){this(config_,false);}
 		Worker(SearchConfig config_,boolean stageCpu_){this(config_,stageCpu_,null);}
 		Worker(SearchConfig config_,boolean stageCpu_,FamilyMatchInformation.Binding information){
+			this(config_,stageCpu_,information,false);
+		}
+		Worker(SearchConfig config_,boolean stageCpu_,FamilyMatchInformation.Binding information,
+				boolean retainPreXy){
+			require(!retainPreXy || config_.sharedAssignment,
+				"Pre-X/Y retention is only available through the shared FamilyAssignment scorer");
 			require(!stageCpu_ || information==null,
 				"Information timing needs an explicitly bound worker; do not silently discard its binding");
+			require(!stageCpu_ || !config_.sharedAssignment,
+				"Shared assignment does not yet expose partitioned StageCPU counters");
+			require(information==null || !config_.sharedAssignment,
+				"Shared assignment does not yet expose exact-match information");
 			config=config_;
 			timing=stageCpu_ ? new StageCpu() : null;
-			searcher=timing==null ? new Searcher(config_,false,information) : new TimedSearcher(config_,timing);
+			searcher=timing==null ? new Searcher(config_,false,information,retainPreXy) :
+				new TimedSearcher(config_,timing);
 		}
 		/** Single-threaded scratch owner; do not share one worker across caller threads. */
 		public Assignment assign(String id,byte[] raw){
@@ -1570,6 +2604,127 @@ public final class FamilyTailCascade{
 		public Assignment assign(String id,byte[] raw,boolean gcAvailable,double queryGc){
 			score(id,raw,gcAvailable,queryGc);
 			return new Assignment(result,config);
+		}
+		/** Shared FamilyAssignment runtime adapter, exposed for source-level parity fixtures. */
+		public void assignShared(String id,byte[] raw,FamilyAssignment.Result out){
+			requireNoQueryGc();assignShared(id,raw,false,0,out);
+		}
+		/** Explicit measured/neutral GC for the shared FamilyAssignment runtime adapter. */
+		public void assignShared(String id,byte[] raw,boolean gcAvailable,double queryGc,
+				FamilyAssignment.Result out){
+			assignShared(id,raw,gcAvailable,queryGc,out,null);
+		}
+		/** Explicit acceptance policy; ordinary observer callbacks never enter this overload implicitly. */
+		public void assignShared(String id,byte[] raw,FamilyAssignment.Result out,FamilyAssignment.Acceptance refinement){
+			requireNoQueryGc();assignShared(id,raw,false,0,out,refinement);
+		}
+		public void assignShared(String id,byte[] raw,boolean gcAvailable,double queryGc,
+				FamilyAssignment.Result out,FamilyAssignment.Acceptance refinement){
+			require(out!=null && !active,"Shared assignment cannot reenter its worker");
+			final long start=timing==null ? 0 : timing.now();
+			active=true;
+			try{
+				final ProteinSequence query=new ProteinSequence(id,raw);
+				final byte[] clipped=query.length()==raw.length ? raw : Arrays.copyOf(raw,query.length());
+				searcher.assignShared(query,clipped,gcAvailable,queryGc,sharedAssignmentWork,out,refinement);
+				if(out.familyId>=0){counters.assigned++;}else{counters.rejected++;}
+			}finally{
+				active=false;
+				if(timing!=null){counters.stageWorkerNanos+=timing.now()-start;}
+			}
+		}
+		/** Shared FamilyAssignment runtime adapter that also returns the immutable old carrier. */
+		public Assignment assignSharedAssignment(String id,byte[] raw,FamilyAssignment.Result out){
+			requireNoQueryGc();return assignSharedAssignment(id,raw,false,0,out);
+		}
+		/** Explicit measured/neutral GC for shared assignment plus immutable old carrier caching. */
+		public Assignment assignSharedAssignment(String id,byte[] raw,boolean gcAvailable,double queryGc,
+				FamilyAssignment.Result out){
+			return assignSharedAssignment(id,raw,gcAvailable,queryGc,out,null);
+		}
+		public Assignment assignSharedAssignment(String id,byte[] raw,FamilyAssignment.Result out,
+				FamilyAssignment.Acceptance refinement){
+			requireNoQueryGc();return assignSharedAssignment(id,raw,false,0,out,refinement);
+		}
+		/** Refinement can veto ordinary passes; returned evidence still describes the selected ordinary alignment.
+		 * The explicit callback path accounts for every accepted pair, including nonwinners in legacy grid mode.
+		 * Bind Result.firstPassingWinner when diagnostics must retain the ordinary first-passing decision.
+		 */
+		public Assignment assignSharedAssignment(String id,byte[] raw,boolean gcAvailable,double queryGc,
+				FamilyAssignment.Result out,FamilyAssignment.Acceptance refinement){
+			require(out!=null && !active,"Shared assignment cannot reenter its worker");
+			final long start=timing==null ? 0 : timing.now();
+			final long gcCheckedBefore=counters.gcPairsChecked,gcRemovedBefore=counters.gcPairsRemoved;
+			active=true;
+			try{
+				final ProteinSequence query=new ProteinSequence(id,raw);
+				final byte[] clipped=query.length()==raw.length ? raw : Arrays.copyOf(raw,query.length());
+				searcher.assignShared(query,clipped,gcAvailable,queryGc,searcher.assignmentWork,out,refinement);
+				searcher.mapShared(out,result,counters,searcher.assignmentWork.candidates.collectedCount());
+				if(refinement!=null){searcher.countAdditionalRefinementAccepts(out,result,counters);}
+				result.gcPairsChecked=counters.gcPairsChecked-gcCheckedBefore;
+				result.gcPairsRemoved=counters.gcPairsRemoved-gcRemovedBefore;
+				if(result.assigned()){counters.assigned++;}else{counters.rejected++;}
+				return new Assignment(result,config);
+			}finally{
+				active=false;
+				if(timing!=null){counters.stageWorkerNanos+=timing.now()-start;}
+			}
+		}
+
+		/** Borrowed result from the last ordinary shared assign/assignObserve call on this worker. */
+		public FamilyAssignment.Result lastSharedAssignment(){
+			return searcher.lastSharedAssignment();
+		}
+		/** Summarizes the exhaustive strict-shortlist measurements from the last supplied result. */
+		public SharedMeasurementSummary summarizeSharedMeasurements(final FamilyAssignment.Result out){
+			require(config.fixedOrdinaryPolicy==null,
+				"Fixed ordinary diagnostics use raw shared observations; legacy summaries assume calibrated OR/strict margins");
+			require(out!=null && out.measurements!=null,
+				"Shared measurement summaries require an exhaustive FamilyAssignment result");
+			require(config.lengthPolicy==null,
+				"Shared measurement summaries do not retain traceback spans for length-penalty gates");
+			final FamilyAssignment.PairMeasurements measurements=out.measurements;
+			MeasuredFamily best=null, runnerUp=null;
+			for(int rank=0; rank<measurements.size(); rank++){
+				if(measurements.state(rank)!=FamilyAlignmentMetric.State.MEASURED){continue;}
+				final int family=measurements.familyId(rank);
+				final double identityGate=config.margins==null ?
+					Math.max(searcher.assignmentFamilies[family].identityUpper,config.identityFloor) :
+					config.margins.identity[family];
+				final double blosumGate=config.margins==null ?
+					Math.max(searcher.assignmentFamilies[family].blosumFinal,config.blosumFloor) :
+					config.margins.blosum[family];
+				final double activeMargin=Assignment.normalizedAlignmentMargin(
+					measurements.assignmentIdentity(rank), measurements.ratio(rank), identityGate, blosumGate);
+				final double activeShortfall=alignmentShortfall(
+					measurements.assignmentIdentity(rank), measurements.ratio(rank), identityGate, blosumGate);
+				final AlignmentGateComparison comparison=config.gateComparison;
+				final double baseIdentityGate=comparison==null ? identityGate : comparison.baseIdentity[family];
+				final double baseBlosumGate=comparison==null ? blosumGate : comparison.baseBlosum[family];
+				final double baseMargin=Assignment.normalizedAlignmentMargin(
+					measurements.assignmentIdentity(rank), measurements.ratio(rank), baseIdentityGate, baseBlosumGate);
+				final double baseShortfall=alignmentShortfall(
+					measurements.assignmentIdentity(rank), measurements.ratio(rank), baseIdentityGate, baseBlosumGate);
+				final boolean m90Available=comparison!=null && comparison.m90Identity!=null;
+				final double m90Margin=m90Available ? Assignment.normalizedAlignmentMargin(
+					measurements.assignmentIdentity(rank), measurements.ratio(rank),
+					comparison.m90Identity[family], comparison.m90Blosum[family]) : 0;
+				final double m90Shortfall=m90Available ? alignmentShortfall(
+					measurements.assignmentIdentity(rank), measurements.ratio(rank),
+					comparison.m90Identity[family], comparison.m90Blosum[family]) : 0;
+				final MeasuredFamily current=new MeasuredFamily(searcher.assignmentFamilies[family].id, family,
+					measurements.assignmentIdentity(rank), measurements.ratio(rank),
+					measurements.rawScore(rank), measurements.alignmentCallsThrough(rank),
+					activeMargin, activeShortfall, baseMargin, baseShortfall,
+					m90Margin, m90Shortfall, m90Available);
+				if(best==null || betterMeasured(current,best)){
+					runnerUp=best; best=current;
+				}else if(runnerUp==null || betterMeasured(current,runnerUp)){
+					runnerUp=current;
+				}
+			}
+			return new SharedMeasurementSummary(best, runnerUp);
 		}
 		/** Development-only primary alignment counts without another alignment or path clone.
 		 * The callback runs once per query, with measured counts only for an accepted winner.
@@ -1583,6 +2738,7 @@ public final class FamilyTailCascade{
 		public void assignResidues(String id,byte[] raw,boolean gcAvailable,double queryGc,ResidueObserver observer){
 			require(observer!=null && !active && searcher.residueCounts==null,
 				"Residue observation cannot reenter or replace an active classifier query");
+			require(!config.sharedAssignment,"Shared assignment does not yet expose residue traceback counts");
 			require(config.ddlAccept>config.width && config.cosineMode!=CosineMode.FULL &&
 				!config.alignmentMetric.same(FamilyAlignmentMetric.LEGACY) && !config.union &&
 				!config.candidateOnly && config.truth==null,
@@ -1613,6 +2769,7 @@ public final class FamilyTailCascade{
 		public Assignment assignTrace(String id,byte[] raw,boolean gcAvailable,double queryGc,CandidateObserver observer){
 			require(observer!=null && !active && searcher.candidateObserver==null,
 				"Candidate tracing needs an observer and cannot reenter or replace an active query");
+			require(!config.sharedAssignment,"Shared assignment does not yet expose candidate trace callbacks");
 			require(!config.index.usesPruning() && !config.index.usesDirectCompletion() &&
 				!config.union && config.truth==null && !config.candidateOnly &&
 				config.cosineMode!=CosineMode.FULL && config.ddlAccept>config.width,
@@ -1637,6 +2794,7 @@ public final class FamilyTailCascade{
 		public Selection selectTrace(String id,byte[] raw,boolean gcAvailable,double queryGc,CandidateObserver observer){
 			require(observer!=null && !active && searcher.candidateObserver==null,
 				"Candidate selection needs an observer and cannot reenter or replace an active query");
+			require(!config.sharedAssignment,"Shared assignment does not yet expose selection-only callbacks");
 			require(!config.index.usesPruning() && !config.index.usesDirectCompletion() &&
 				!config.union && config.truth==null && !config.candidateOnly &&
 				config.cosineMode!=CosineMode.FULL && config.ddlAccept>config.width,
@@ -1684,6 +2842,8 @@ public final class FamilyTailCascade{
 			require(observer!=null && !active && searcher.rawHitObserver==null,
 				"An assignment observer is required and callbacks cannot reenter their worker");
 			if(rawObserver!=null){
+				require(!config.sharedAssignment,
+					"Shared assignment does not yet expose an unweighted raw-hit histogram stream");
 				require(!config.index.usesPruning() && !config.index.usesDirectCompletion() &&
 					!config.union && config.truth==null && !config.candidateOnly,
 					"Uncensored raw-hit observation requires one ordinary exhaustive-index query, "+
@@ -1694,8 +2854,10 @@ public final class FamilyTailCascade{
 			try{length=score(id,raw,gcAvailable,queryGc);}finally{searcher.rawHitObserver=null;}
 			active=true;
 			try{
+				final double maxDdl=config.sharedAssignment ?
+					config.width*(config.assignmentMemberWeight+config.assignmentConsensusWeight) : config.width;
 				if(!Float.isFinite(result.identity) || result.identity<0 || result.identity>100 ||
-						!Float.isFinite(result.blosum) || result.ddl< -1 || result.ddl>config.width ||
+						!Float.isFinite(result.blosum) || result.ddl< -1 || result.ddl>maxDdl ||
 						result.family< -1 || result.family>=config.families.length){
 					throw new IllegalStateException("Observed assignment contains invalid family or numeric state");
 				}
@@ -1707,8 +2869,9 @@ public final class FamilyTailCascade{
 					observer.acceptingRank(result.family,result.rankedPosition);
 				}
 				final boolean measuredWinner=result.assigned() && result.alignmentState==FamilyAlignmentMetric.State.MEASURED;
-				observer.accept(length,result.terminal,result.family,result.ddl,result.identity,result.blosum,result.alignmentState,
-					measuredWinner ? result.querySpan : 0,measuredWinner ? result.referenceSpan : 0);
+				observer.accept(length,result.terminal,result.family,result.ddl,result.ddlScore,
+					result.identity,result.blosum,result.alignmentState,measuredWinner ? result.querySpan : 0,
+					measuredWinner ? result.referenceSpan : 0);
 			}finally{active=false;}
 		}
 		private int score(String id,byte[] raw){
@@ -1720,12 +2883,16 @@ public final class FamilyTailCascade{
 		private int score(String id,byte[] raw,boolean gcAvailable,double queryGc){
 			require(!active,"Classifier callbacks cannot reenter their worker or replace its current query workspace");
 			final long start=timing==null ? 0 : timing.now();
+			final long gcCheckedBefore=counters.gcPairsChecked,gcRemovedBefore=counters.gcPairsRemoved;
 			active=true;
 			try{
 				searcher.setQueryGc(gcAvailable,queryGc);
 				final ProteinSequence query=new ProteinSequence(id,raw);
 				final byte[] clipped=query.length()==raw.length ? raw : Arrays.copyOf(raw,query.length());
 				searcher.search(clipped,query,result,counters,null);
+				// These are existing worker-counter deltas, not reconstructed filter outcomes.
+				result.gcPairsChecked=counters.gcPairsChecked-gcCheckedBefore;
+				result.gcPairsRemoved=counters.gcPairsRemoved-gcRemovedBefore;
 				if(result.assigned()){counters.assigned++;}else{counters.rejected++;}
 				return query.length();
 			}finally{
@@ -1735,15 +2902,26 @@ public final class FamilyTailCascade{
 		}
 		/** Cumulative ordinary-search candidate visits to the alignment stage. */
 		public long alignmentAttempts(){return counters.candidateDp;}
+		/** Actual DP calls from shared assignment, excluding unavailable and short-input visits. */
+		public long sharedAlignmentCalls(){
+			require(config.sharedAssignment,"Shared alignment work requires sharedassignment=t");
+			return counters.sharedAlignmentCalls;
+		}
+		/** Shared candidate visits skipped before DP because either input is shorter than the span. */
+		public long sharedAlignmentInputSkips(){
+			require(config.sharedAssignment,"Shared alignment work requires sharedassignment=t");
+			return counters.sharedAlignmentInputSkips;
+		}
 		/** Visits skipped because the family lacks enabled alignment calibration. */
 		public long alignmentUnavailable(){return counters.candidateAlignmentUnavailable;}
-		/** Alignment calls which returned no usable measurement, including short spans. */
+		/** Failed measurement visits, including short-input skips as well as failed DP calls. */
 		public long alignmentFailures(){return counters.candidateAlignmentFailed;}
 		/** Opt-in frozen-panel diagnostics add one baseline DP per actual overhang DP.
 		 * Enable before scoring; never enable during fitting or for cached providers. */
 		public void enableOverhangDiagnostics(){
 			require(!active && counters.candidateDp==0 && searcher.overhangOnly && !config.union,
 				"Overhang diagnostics require a fresh non-union overhang worker");
+			require(!config.sharedAssignment,"Shared assignment does not yet expose overhang diagnostic counters");
 			searcher.overhangDiagnostics=true;
 		}
 		public long overhangCompared(){return searcher.overhangCompared;}
@@ -1766,6 +2944,7 @@ public final class FamilyTailCascade{
 		private boolean active;
 		private FamilyAlignmentCounts residueScratch;
 		private final Result result=new Result();
+		private final FamilyAssignment.Workspace sharedAssignmentWork=new FamilyAssignment.Workspace();
 		private final Counters counters=new Counters();
 	}
 
@@ -1774,7 +2953,7 @@ public final class FamilyTailCascade{
 	public static final class Selection{
 		private Selection(int queryLength_,Result result){
 			queryLength=queryLength_;terminal=result.terminal;
-			rawHitFloor=result.admissionFloor;rawHitFloorMax=result.admissionFloorMax;
+			rawHitFloor=(int)Math.ceil(result.admissionFloor);rawHitFloorMax=(int)Math.ceil(result.admissionFloorMax);
 			admittedFamilies=result.ddlActive;selectedFamilies=result.dpShortlist;
 		}
 		public final int queryLength,rawHitFloor,rawHitFloorMax,admittedFamilies,selectedFamilies;
@@ -1824,15 +3003,28 @@ public final class FamilyTailCascade{
 	public interface CandidateObserver extends AssignmentObserver{
 		/** One touched family after complete index scoring; all untouched families have zero hits. */
 		default void rawCandidate(int familyOrdinal,int rawHits,int admissionFloor){}
+		default void rawCandidate(int familyOrdinal,double rawScore,double admissionFloor){
+			rawCandidate(familyOrdinal,(int)rawScore,(int)admissionFloor);
+		}
 		/** Complete raw-admitted inverse-rarity feature pool before strict top truncation.
 		 * Arrays are borrowed worker scratch; read during this callback only. */
 		default void fullAdmittedFeatures(String queryId,int queryLength,int size,int[] ordinals,int[] physicalRanks,
 				int[] hits,double[] rarity,double[] lengthFactor,double[] combinedCosine,double[] hydrophobicitySimilarity,
 				int[] scalarFailureMask){}
+		/** Consensus-only stop-relative diagonal hits for fixed side tolerances and the accepted window. */
+		default void consensusDiagonalCandidate(int familyOrdinal,int hits0,int hits1,int hits2,int hits4,
+				int center,int low,int high){}
+		default void consensusDiagonalCandidate(int familyOrdinal,int hits0,int hits1,int hits2,int hits4,
+				int center,int low,int high,int consensusSpan){
+			consensusDiagonalCandidate(familyOrdinal,hits0,hits1,hits2,hits4,center,low,high);
+		}
 		/** Positions are one-based within the admitted raw order and the ranked window.
 		 * The latter precedes scalar filtering; selected marks the strict top cap without backfill.
 		 * Below-floor families have only raw events, not fabricated ranking positions. */
 		default void rankedCandidate(int familyOrdinal,int rawHits,int rawPosition,int rankedPosition,boolean selected){}
+		default void rankedCandidate(int familyOrdinal,double rawScore,int rawPosition,int rankedPosition,boolean selected){
+			rankedCandidate(familyOrdinal,(int)rawScore,rawPosition,rankedPosition,selected);
+		}
 		/** Actual scalar check for a selected candidate. Zero means no enabled/defined gate failed.
 		 * No event means unchecked; bits use the same five-scalar ordering as scalarFailureMask. */
 		default void scalarCandidate(int familyOrdinal,int rankedPosition,int failureMask){}
@@ -1877,6 +3069,10 @@ public final class FamilyTailCascade{
 				FamilyAlignmentMetric.State alignmentState,int querySpan,int referenceSpan){
 			accept(queryLength,terminal,liveFamilyOrdinal,ddlMatches,identity,blosum,alignmentState);
 		}
+		default void accept(int queryLength,String terminal,int liveFamilyOrdinal,int ddlMatches,double ddlScore,
+				float identity,float blosum,FamilyAlignmentMetric.State alignmentState,int querySpan,int referenceSpan){
+			accept(queryLength,terminal,liveFamilyOrdinal,ddlMatches,identity,blosum,alignmentState,querySpan,referenceSpan);
+		}
 		/** Untrimmed raw-hit-admitted pool and actual DP attempts, including rejected queries.
 		 * Called once before accept; the default preserves existing observers and lambdas. */
 		default void admission(int queryLength,int rawHitFloor,int admittedFamilies,int dpAttempts){}
@@ -1885,26 +3081,109 @@ public final class FamilyTailCascade{
 		default void admission(int queryLength,int minimumFloor,int maximumFloor,int admittedFamilies,int dpAttempts){
 			admission(queryLength,minimumFloor,admittedFamilies,dpAttempts);
 		}
+		default void admission(int queryLength,double minimumFloor,double maximumFloor,int admittedFamilies,int dpAttempts){
+			admission(queryLength,(int)Math.ceil(minimumFloor),(int)Math.ceil(maximumFloor),
+				admittedFamilies,dpAttempts);
+		}
+	}
+
+	/** Best measured families from one exhaustive shared-assignment strict shortlist. */
+	public static final class SharedMeasurementSummary{
+		private SharedMeasurementSummary(final MeasuredFamily bestMeasured_,
+				final MeasuredFamily runnerUpMeasured_){
+			bestMeasured=bestMeasured_;
+			runnerUpMeasured=runnerUpMeasured_;
+		}
+		public final MeasuredFamily bestMeasured, runnerUpMeasured;
+	}
+
+	/** One measured family ranked by assignment compatibility order. */
+	public static final class MeasuredFamily{
+		private MeasuredFamily(final String familyId_, final int liveFamilyOrdinal_,
+				final double identity_, final double blosum_, final int rawScore_,
+				final int alignmentCallsThrough_, final double activeMargin_,
+				final double activeShortfall_, final double baseMargin_,
+				final double baseShortfall_, final double m90Margin_,
+				final double m90Shortfall_, final boolean m90GateAvailable_){
+			familyId=familyId_; liveFamilyOrdinal=liveFamilyOrdinal_;
+			identity=identity_; blosum=blosum_; rawScore=rawScore_;
+			alignmentCallsThrough=alignmentCallsThrough_; activeMargin=activeMargin_;
+			activeShortfall=activeShortfall_; baseMargin=baseMargin_;
+			baseShortfall=baseShortfall_; m90Margin=m90Margin_;
+			m90Shortfall=m90Shortfall_; m90GateAvailable=m90GateAvailable_;
+		}
+		public final String familyId;
+		public final int liveFamilyOrdinal, rawScore, alignmentCallsThrough;
+		public final double identity, blosum, activeMargin, activeShortfall;
+		public final double baseMargin, baseShortfall, m90Margin, m90Shortfall;
+		public final boolean m90GateAvailable;
+	}
+
+	/** Base and M90 gates aligned to the active live-family roster. */
+	static final class AlignmentGateComparison{
+		AlignmentGateComparison(final float[] baseIdentity_, final float[] baseBlosum_,
+				final float[] m90Identity_, final float[] m90Blosum_){
+			require(baseIdentity_!=null && baseBlosum_!=null && baseIdentity_.length==baseBlosum_.length,
+				"Base comparison gates must cover one live roster");
+			require((m90Identity_==null)==(m90Blosum_==null) &&
+				(m90Identity_==null || m90Identity_.length==baseIdentity_.length &&
+				m90Blosum_.length==baseIdentity_.length),
+				"M90 comparison gates must be absent or cover the base live roster");
+			baseIdentity=baseIdentity_.clone(); baseBlosum=baseBlosum_.clone();
+			m90Identity=m90Identity_==null ? null : m90Identity_.clone();
+			m90Blosum=m90Blosum_==null ? null : m90Blosum_.clone();
+		}
+		final float[] baseIdentity, baseBlosum, m90Identity, m90Blosum;
+	}
+
+	/** Same compatibility order used for accepted shared-assignment winners. */
+	private static boolean betterMeasured(final MeasuredFamily a, final MeasuredFamily b){
+		int comparison=Double.compare(a.blosum,b.blosum);
+		if(comparison!=0){return comparison>0;}
+		comparison=Double.compare(a.identity,b.identity);
+		if(comparison!=0){return comparison>0;}
+		if(a.rawScore!=b.rawScore){return a.rawScore>b.rawScore;}
+		return a.liveFamilyOrdinal<b.liveFamilyOrdinal;
+	}
+
+	/** Positive normalized distance to the nearest enabled OR acceptance gate, zero if accepted. */
+	private static double alignmentShortfall(double identity,double blosum,double identityGate,double blosumGate){
+		require(Double.isFinite(identity) && identity>=0 && identity<=100 && Double.isFinite(blosum) &&
+			Double.isFinite(identityGate) && Double.isFinite(blosumGate),
+			"Alignment shortfalls need finite measured scores and applied gates");
+		final double shortfall=Math.max(0,Math.min((identityGate-identity)/100,blosumGate-blosum));
+		require(Double.isFinite(shortfall),"Alignment gate subtraction overflowed the finite shortfall");
+		return shortfall;
 	}
 
 	public static final class Assignment{
 		Assignment(Result result,SearchConfig config){
-			rawHitFloor=result.admissionFloor; rawHitFloorMax=result.admissionFloorMax;
+			require(config.fixedOrdinaryPolicy==null,
+				"Fixed ordinary policy returns FamilyAssignment.Result; legacy Assignment assumes calibrated OR/strict margins");
+			rawHitFloor=(int)Math.ceil(result.admissionFloor); rawHitFloorMax=(int)Math.ceil(result.admissionFloorMax);
 			familyMeanAdmission=config.familyAdmission!=null; admittedFamilies=result.ddlActive;
 			familyHitFloorAdmission=config.hitFloors!=null;
 			terminal=result.terminal; ddlMatches=result.ddl; ddlPosition=result.ddlPosition;
 			dpAttempt=result.dpAttempt; dpAttempts=result.dpAttempts;
 			shortlistCandidates=result.shortlistCandidates;alignmentCalls=result.alignmentCalls;
+			hitAdmittedFamilies=result.hitAdmittedFamilies;
+			collectedFamilies=result.collectedFamilies;hitRejectedFamilies=result.hitRejectedFamilies;
 			alignmentAccepts=result.alignmentAccepts;alignmentInputSkips=result.alignmentInputSkips;
 			alignmentUnavailable=result.alignmentUnavailable;alignmentProviderCalls=result.alignmentProviderCalls;
+			refinementCalls=result.refinementCalls;refinementRejected=result.refinementRejected;
+			refinementSkipped=result.refinementSkipped;
+			gcPairsChecked=result.gcPairsChecked;gcPairsRemoved=result.gcPairsRemoved;
 			identity=result.identity; blosum=result.blosum; alignmentState=result.alignmentState;
 			scoreMeasured=result.combinedMeasured || result.cosineMeasured;
 			identityMeasured=blosumMeasured=alignmentState==FamilyAlignmentMetric.State.MEASURED;
 			score=result.combinedMeasured ? result.combinedCosine : result.cosineMeasured ? result.cosine : 0;
 			if(result.assigned()){
 				final FamilyReference family=config.families[result.family];
-				familyId=family.id; rosterRank=family.rank;
-			}else{familyId=null; rosterRank=-1;}
+				familyId=family.id; rosterRank=family.rank; liveFamilyOrdinal=result.family;
+				familyMembers=family.members;
+				familyMedianLength=config.heuristicRanking==null ? -1 :
+					config.heuristicRanking.familyMedianAt(result.family);
+			}else{familyId=null; rosterRank=liveFamilyOrdinal=-1; familyMembers=-1; familyMedianLength=0;}
 			alignmentMarginMeasured=result.assigned() && identityMeasured && blosumMeasured;
 			informationMeasured=result.assigned() && result.informationMeasured;
 			informationRatio=informationMeasured ? result.informationRatio : 0;
@@ -1912,6 +3191,17 @@ public final class FamilyTailCascade{
 			denominatorSelf=alignmentMarginMeasured ? result.denominatorSelf : 0;
 			querySpan=alignmentMarginMeasured ? result.querySpan : 0;
 			referenceSpan=alignmentMarginMeasured ? result.referenceSpan : 0;
+			alignmentIntervalAvailable=alignmentMarginMeasured && result.queryStart>=0;
+			queryStart=alignmentIntervalAvailable ? result.queryStart : -1;
+			queryEnd=alignmentIntervalAvailable ? result.queryEnd : -1;
+			referenceStart=alignmentIntervalAvailable ? result.referenceStart : -1;
+			referenceEnd=alignmentIntervalAvailable ? result.referenceEnd : -1;
+			if(alignmentIntervalAvailable){
+				require(queryEnd>=queryStart && referenceStart>=0 && referenceEnd>=referenceStart &&
+					queryEnd-queryStart+1==querySpan && referenceEnd-referenceStart+1==referenceSpan &&
+					referenceEnd<config.families[result.family].consensus.length(),
+					"Winning alignment residue endpoints must match its measured spans and family reference");
+			}
 			if(alignmentMarginMeasured){
 				final FamilyReference family=config.families[result.family];
 				final double identityGate=config.margins==null ?
@@ -1936,6 +3226,21 @@ public final class FamilyTailCascade{
 			return margin;
 		}
 		public boolean assigned(){return familyId!=null;}
+		/** Raw H-admitted list size before X/Y, topN and scalar/GC filters; legacy searches are unsupported. */
+		public int hitAdmittedFamilyCount(){
+			require(hitAdmittedFamilies>=0,"Raw H-admitted counts require the shared assignment path; legacy counts are unavailable");
+			return hitAdmittedFamilies;
+		}
+		/** Unique collected rows before the hit floor; retained across evidence-cache reuse. */
+		public int collectedFamilyCount(){
+			require(collectedFamilies>=0,"Collected-family counts require the shared assignment path; legacy counts are unavailable");
+			return collectedFamilies;
+		}
+		/** Collected rows rejected by the hit floor, before diagonal/rank/scalar/GC filtering. */
+		public int hitRejectedFamilyCount(){
+			require(hitRejectedFamilies>=0,"Hit-rejected counts require the shared assignment path; legacy counts are unavailable");
+			return hitRejectedFamilies;
+		}
 		/** Shared production/replay score contribution; a rejected query contributes zero. */
 		public float stopBonus(float scale,boolean marginMode){
 			require(Float.isFinite(scale) && scale>=0,"Stop bonus scale must be finite and nonnegative");
@@ -1960,9 +3265,15 @@ public final class FamilyTailCascade{
 		}
 		private void validate(){
 			if(rawHitFloor<0 || rawHitFloorMax<rawHitFloor || admittedFamilies<0 || terminal==null ||
+					gcPairsChecked<0 || gcPairsRemoved<0 || gcPairsRemoved>gcPairsChecked ||
 					ddlMatches<-1 || ddlMatches>1024 || ddlPosition<0 || dpAttempt<0 || dpAttempts<0 ||
 					!Double.isFinite(score) || score<0 || score>1025 || !Float.isFinite(identity) ||
 					identity<0 || identity>100 || !Float.isFinite(blosum) || (familyId==null)!=(rosterRank<0) ||
+					(familyId==null)!=(liveFamilyOrdinal<0) || familyMembers<-1 ||
+					(liveFamilyOrdinal<0 && familyMembers!=-1) ||
+					(familyId!=null && !(familyMedianLength==-1 ||
+						Double.isFinite(familyMedianLength) && familyMedianLength>0)) ||
+					(familyId==null && familyMedianLength!=0) ||
 					denominatorSelf<0 || (!alignmentMarginMeasured && (rawScore!=0 || denominatorSelf!=0)) ||
 					(alignmentMarginMeasured && denominatorSelf<=0) ||
 					querySpan<0 || referenceSpan<0 || (querySpan==0)!=(referenceSpan==0) ||
@@ -1972,14 +3283,28 @@ public final class FamilyTailCascade{
 			}
 		}
 		public final String terminal, familyId;
-		public final int rosterRank, ddlMatches, ddlPosition, dpAttempt, dpAttempts;
+		public final int rosterRank, liveFamilyOrdinal, ddlMatches, ddlPosition, dpAttempt, dpAttempts;
+		/** Number of proteins in the winning live family, or -1 when no family was assigned. */
+		public final long familyMembers;
+		/** Median member amino-acid length of the winning live family, -1 if unavailable, or zero when unassigned. */
+		public final double familyMedianLength;
 		/** Ordinary-search work only; copied once before worker scratch is reused.
 		 * shortlistCandidates is the ranked top cap before scalar filtering.
 		 * Calls exclude unavailable calibration, short-input skips and cached providers.
-		 * Search returns at the first accepted alignment, hence accepts is zero or one.
+		 * Ordinary first-passing search has zero or one accept. The explicit callback adapter's
+		 * exhaustive/best-selected mode counts every callback-accepted pair, including nonwinners.
 		 */
 		public final int shortlistCandidates,alignmentCalls,alignmentAccepts,alignmentInputSkips,
 			alignmentUnavailable,alignmentProviderCalls;
+		/** Explicit decision-callback work, separate from ordinary alignments and optional diagnostics. */
+		public final int refinementCalls,refinementRejected,refinementSkipped;
+		/** Before-cap H admission from shared assignment; -1 explicitly marks the unsupported legacy path. */
+		public final int hitAdmittedFamilies;
+		/** Raw pool and hit-floor rejection counts; -1 marks unsupported legacy searches. */
+		public final int collectedFamilies,hitRejectedFamilies;
+		/** Existing post-scalar GC filter visits/removals for this search, not unique families.
+		 * Visits include neutral small/missing-GC rows; cached policy replay adds no visits. */
+		public final long gcPairsChecked,gcPairsRemoved;
 		/** Configured minimum/maximum floors and exact admitted pool before ranking or scalar gates.
 		 * A family-dependent policy has no single query floor; each candidate uses its own bound. */
 		public final int rawHitFloor,rawHitFloorMax,admittedFamilies;
@@ -1998,6 +3323,13 @@ public final class FamilyTailCascade{
 		public final int rawScore, denominatorSelf;
 		/** Actual measured traceback span; zero only when no real DP alignment was assigned. */
 		public final int querySpan, referenceSpan;
+		/** True only when the accepted winner retained actual alignment residue bounds.
+		 * A score-only provider or sketch shortcut cannot supply interval evidence. */
+		public final boolean alignmentIntervalAvailable;
+		/** Zero-based inclusive amino-acid residue bounds, or -1 when unavailable.
+		 * These bound the alignment, including gaps; PODSUM token paths retain residue bounds,
+		 * not a claim that every residue within the interval was paired. */
+		public final int queryStart, queryEnd, referenceStart, referenceEnd;
 	}
 
 	private static final class CascadeAccumulator implements Accumulator<ProcessThread>{
@@ -2184,7 +3516,7 @@ public final class FamilyTailCascade{
 				if(lp.terms()!=2){throw new IllegalArgumentException("Malformed truth row: require two tokens");}
 				final String query=lp.parseString(0),family=lp.parseString(1);
 				truthToken(query); truthToken(family);
-				final Integer ordinal=ordinals.get(family);
+			final Integer ordinal=ordinals.get(family);
 				if(result.put(query,new Truth(family,ordinal==null ? -1 : ordinal.intValue()))!=null){
 					throw new IllegalArgumentException("Duplicate truth query ID: "+query);
 				}
@@ -2202,7 +3534,7 @@ public final class FamilyTailCascade{
 
 	static final class SearchConfig{
 		SearchConfig(DDLFamilySearch.Index index_,FamilyReference[] families_,int top_,
-				int ddlReject_,int ddlAccept_,ProteinKmerGeometry geometry_,long seed_,int width_,
+				double ddlReject_,int ddlAccept_,ProteinKmerGeometry geometry_,long seed_,int width_,
 				CosineMode cosineMode_,RankingFeatures features_,HashMap<String,Truth> truth_,
 				ScalarBounds scalarBounds_,boolean union_,boolean scalarGates_,float identityFloor_,
 				float blosumFloor_,boolean floorAudit_,boolean candidateOnly_,boolean positional_,
@@ -2213,7 +3545,7 @@ public final class FamilyTailCascade{
 				blacklist_,compactFamilyReferences_);
 		}
 		SearchConfig(DDLFamilySearch.Index index_,FamilyReference[] families_,int top_,
-				int ddlReject_,int ddlAccept_,ProteinKmerGeometry geometry_,long seed_,int width_,
+				double ddlReject_,int ddlAccept_,ProteinKmerGeometry geometry_,long seed_,int width_,
 				CosineMode cosineMode_,RankingFeatures features_,HashMap<String,Truth> truth_,
 				ScalarBounds scalarBounds_,boolean union_,boolean scalarGates_,float identityFloor_,
 				float blosumFloor_,boolean floorAudit_,boolean candidateOnly_,
@@ -2225,7 +3557,7 @@ public final class FamilyTailCascade{
 		}
 		/** All-hit diagnostic views retain the same optional scalar binding as their source classifier. */
 		SearchConfig(DDLFamilySearch.Index index_,FamilyReference[] families_,int top_,
-				int ddlReject_,int ddlAccept_,ProteinKmerGeometry geometry_,long seed_,int width_,
+				double ddlReject_,int ddlAccept_,ProteinKmerGeometry geometry_,long seed_,int width_,
 				CosineMode cosineMode_,RankingFeatures features_,HashMap<String,Truth> truth_,
 				ScalarBounds scalarBounds_,boolean union_,boolean scalarGates_,float identityFloor_,
 				float blosumFloor_,boolean floorAudit_,boolean candidateOnly_,
@@ -2236,7 +3568,7 @@ public final class FamilyTailCascade{
 				blacklist_,compactFamilyReferences_,memberScalarMeans_,FamilyAlignmentMetric.LEGACY);
 		}
 		SearchConfig(DDLFamilySearch.Index index_,FamilyReference[] families_,int top_,
-				int ddlReject_,int ddlAccept_,ProteinKmerGeometry geometry_,long seed_,int width_,
+				double ddlReject_,int ddlAccept_,ProteinKmerGeometry geometry_,long seed_,int width_,
 				CosineMode cosineMode_,RankingFeatures features_,HashMap<String,Truth> truth_,
 				ScalarBounds scalarBounds_,boolean union_,boolean scalarGates_,float identityFloor_,
 				float blosumFloor_,boolean floorAudit_,boolean candidateOnly_,
@@ -2252,6 +3584,16 @@ public final class FamilyTailCascade{
 			features=features_; truth=truth_;
 			scalarBounds=scalarBounds_;
 			memberScalarMeans=memberScalarMeans_;
+			consensusIndex=null; overlayIndex=null; consensusRows=consensusPositions=null;
+			directConsensusRows=null; directConsensusLongRows=null; diagonalRowGeometry=null;
+			consensusDiagonal=false; consensusGraded=false;
+			consensusDiagonalTolerance=2;
+			assignmentMemberWeight=1; assignmentConsensusWeight=1; assignmentDiagonalWeight=0;
+			diagonalFilterHits=diagonalFilterSpan=0;
+			diagonalStreakMode=DDLDimerDiagonal.Mode.GRADED_ALL_PAIRS;
+			diagonalGraduated=DDLDimerDiagonal.DEFAULT_GRADUATED;
+			diagonalFilterTiered=false; diagonalFilterBelowHits=0;
+			queryCoverage=0; queryCoverageRoutes=FamilyAssignmentOptions.QueryCoverageRoutes.IDENTITY; sharedAssignment=false;
 			union=union_; unionQueries=union ? new java.util.concurrent.ConcurrentHashMap<String,Boolean>() : null;
 			scalarGates=scalarGates_;
 			candidateOnly=candidateOnly_;
@@ -2263,6 +3605,7 @@ public final class FamilyTailCascade{
 			identityFloor=identityFloor_; blosumFloor=blosumFloor_; floorAudit=floorAudit_;
 			identityLowerReduction=0;
 			margins=null;
+			gateComparison=null;
 			lengthRanking=null;lengthMode=FamilyLengthScore.Mode.OFF;heuristicRanking=null;inverseRarityRanking=null;
 			familyGcPenalty=null;
 			familyGcRecipeBound=false;
@@ -2310,6 +3653,16 @@ public final class FamilyTailCascade{
 				source.heuristicRanking,source.inverseRarityRanking,source.lengthScaledShortAdmission,source.familyAdmission,
 				source.hitFloors,source.index,source.blacklist,source.identityLowerReduction,source.lengthPolicy,
 				source.alignmentMetric,source.lengthAmplitude,penalty,recipeBound);
+		}
+		private SearchConfig(SearchConfig source,double queryCoverage_,
+				FamilyAssignmentOptions.QueryCoverageRoutes queryCoverageRoutes_){
+			this(source,source.families,source.margins,source.lengthRanking,source.lengthMode,source.memberScalarMeans,
+				source.heuristicRanking,source.inverseRarityRanking,source.lengthScaledShortAdmission,
+				source.familyAdmission,source.hitFloors,source.index,source.blacklist,source.identityLowerReduction,
+				source.lengthPolicy,source.alignmentMetric,source.lengthAmplitude,source.familyGcPenalty,
+				source.familyGcRecipeBound);
+			queryCoverage=queryCoverage_;
+			queryCoverageRoutes=queryCoverageRoutes_;
 		}
 		private SearchConfig(SearchConfig source,FamilyLengthScore binding,FamilyLengthScore.Mode mode){
 			this(source,source.families,source.margins,binding,mode);
@@ -2374,10 +3727,15 @@ public final class FamilyTailCascade{
 		}
 		/** Reuse matrix-independent index/ranking arrays, retaining every original gate and policy. */
 		private SearchConfig(SearchConfig source,FamilyAlignmentMetric metric){
+			this(source, metric, false);
+		}
+		/** Only the explicit HEADS experiment may retain terminal fitted gates across a geometry change. */
+		private SearchConfig(SearchConfig source,FamilyAlignmentMetric metric,boolean headFreeEnd){
 			this(source,source.families,source.margins,source.lengthRanking,source.lengthMode,source.memberScalarMeans,
 				source.heuristicRanking,source.inverseRarityRanking,source.lengthScaledShortAdmission,
 				source.familyAdmission,source.hitFloors,
-				source.index,source.blacklist,source.identityLowerReduction,source.lengthPolicy,metric,source.lengthAmplitude);
+				source.index,source.blacklist,source.identityLowerReduction,source.lengthPolicy,metric,source.lengthAmplitude,
+				source.familyGcPenalty,source.familyGcRecipeBound,headFreeEnd);
 		}
 		private SearchConfig(SearchConfig source,FamilyLengthPolicy lengthPolicy_){
 			this(source,lengthPolicy_,lengthPolicy_.amplitude());
@@ -2388,7 +3746,7 @@ public final class FamilyTailCascade{
 				source.familyAdmission,source.hitFloors,source.index,
 				source.blacklist,source.identityLowerReduction,lengthPolicy_,
 				new FamilyAlignmentMetric(source.alignmentMetric.mode,FamilyLengthAcceptance.MIN_OVERLAP,
-					source.alignmentMetric.matrix,source.alignmentMetric.minimumPaired),lengthAmplitude_);
+					source.alignmentMetric.scoring,source.alignmentMetric.minimumPaired),lengthAmplitude_);
 		}
 		private SearchConfig(SearchConfig source,FamilyReference[] families_,EvaluationMargins margins_,
 				FamilyLengthScore binding,FamilyLengthScore.Mode mode,FamilyMemberScalarMeans memberScalarMeans_,
@@ -2428,6 +3786,28 @@ public final class FamilyTailCascade{
 				float identityLowerReduction_,FamilyLengthPolicy lengthPolicy_,FamilyAlignmentMetric alignmentMetric_,
 				float lengthAmplitude_,FamilyGcPenalty familyGcPenalty_,
 				boolean familyGcRecipeBound_){
+			this(source,families_,margins_,binding,mode,memberScalarMeans_,heuristicRanking_,inverseRarityRanking_,
+				lengthScaledShortAdmission_,familyAdmission_,hitFloors_,index_,blacklist_,identityLowerReduction_,
+				lengthPolicy_,alignmentMetric_,lengthAmplitude_,familyGcPenalty_,familyGcRecipeBound_,false);
+		}
+		/** Copies the existing immutable search state; the narrow free-end view preserves even terminal gates. */
+		private SearchConfig(SearchConfig source,FamilyReference[] families_,EvaluationMargins margins_,
+				FamilyLengthScore binding,FamilyLengthScore.Mode mode,FamilyMemberScalarMeans memberScalarMeans_,
+				FamilyHeuristicScore heuristicRanking_,FamilyInverseRarityScore inverseRarityRanking_,
+				boolean lengthScaledShortAdmission_,FamilyLengthAdmission familyAdmission_,
+				FamilyHitFloorVector hitFloors_,DDLFamilySearch.Index index_,DDLPentamerBlacklist blacklist_,
+				float identityLowerReduction_,FamilyLengthPolicy lengthPolicy_,FamilyAlignmentMetric alignmentMetric_,
+				float lengthAmplitude_,FamilyGcPenalty familyGcPenalty_,boolean familyGcRecipeBound_,boolean headFreeEnd){
+			require(!headFreeEnd || source.alignmentMetric.mode==FamilyAlignmentMetric.Mode.PIN_LEFT_TRIM_RIGHT_ALIGNED_QUERY &&
+				alignmentMetric_.mode==FamilyAlignmentMetric.Mode.FREE_END_OVERHANG_ALIGNED_QUERY &&
+				alignmentMetric_.scoring.same(source.alignmentMetric.scoring) &&
+				alignmentMetric_.minimumSpan==source.alignmentMetric.minimumSpan &&
+				alignmentMetric_.minimumPaired==source.alignmentMetric.minimumPaired &&
+				families_==source.families && margins_==source.margins && index_==source.index,
+				"Free-end derivation preserves the actual parent families, gates, index and score/span units");
+			require(headFreeEnd || source.margins==null || !source.margins.scaledPodsum && source.margins.identityMaxima==null &&
+				!source.margins.identityGlobalOnly && !source.margins.negativePercentile,
+				"Converted scoring and identity-maximum evaluation are terminal views; apply other policies to the parent first");
 			require(Float.isFinite(identityLowerReduction_) && identityLowerReduction_>=0,
 				"Identity lower reduction must be finite and nonnegative");
 			index=index_; families=families_; top=source.top; ddlReject=source.ddlReject;
@@ -2435,6 +3815,37 @@ public final class FamilyTailCascade{
 			cosineMode=source.cosineMode; features=source.features; truth=source.truth;
 			scalarBounds=source.scalarBounds;
 			memberScalarMeans=memberScalarMeans_;
+			consensusIndex=source.consensusIndex;
+			consensusRows=source.consensusRows;
+			consensusPositions=source.consensusPositions;
+			directConsensusRows=source.directConsensusRows;
+			directConsensusLongRows=source.directConsensusLongRows;
+			diagonalRowGeometry=source.diagonalRowGeometry;
+			pseudoRank=source.pseudoRank;pseudoWeight=source.pseudoWeight;
+			diagonalRowBuildNanos=source.diagonalRowBuildNanos;
+			overlayIndex=source.overlayIndex;
+			sumAdmission=source.sumAdmission;
+			if(sumAdmission!=null){
+				require(index==source.index && families.length==sumAdmission.size() &&
+					familyAdmission_==null && hitFloors_==null && !lengthScaledShortAdmission_,
+					"Summed occupancy floors retain their indexed roster and cannot combine admission policies");
+			}
+			consensusDiagonal=source.consensusDiagonal;
+			consensusGraded=source.consensusGraded;
+			consensusDiagonalTolerance=source.consensusDiagonalTolerance;
+			assignmentMemberWeight=source.assignmentMemberWeight;
+			assignmentConsensusWeight=source.assignmentConsensusWeight;
+			assignmentDiagonalWeight=source.assignmentDiagonalWeight;
+			diagonalFilterHits=source.diagonalFilterHits;
+			diagonalFilterSpan=source.diagonalFilterSpan;
+			diagonalStreakMode=source.diagonalStreakMode;
+			diagonalGraduated=source.diagonalGraduated;
+			diagonalFilterTiered=source.diagonalFilterTiered;
+			diagonalFilterBelowHits=source.diagonalFilterBelowHits;
+			queryCoverage=source.queryCoverage;
+			queryCoverageRoutes=source.queryCoverageRoutes;
+			sharedAssignment=source.sharedAssignment;
+			fixedOrdinaryPolicy=source.fixedOrdinaryPolicy;
 			union=source.union; unionQueries=union ? new java.util.concurrent.ConcurrentHashMap<String,Boolean>() : null;
 			scalarGates=source.scalarGates;
 			candidateOnly=source.candidateOnly;
@@ -2446,6 +3857,7 @@ public final class FamilyTailCascade{
 			identityFloor=source.identityFloor; blosumFloor=source.blosumFloor; floorAudit=source.floorAudit;
 			identityLowerReduction=identityLowerReduction_;
 			margins=margins_;
+			gateComparison=source.gateComparison;
 			lengthRanking=binding;lengthMode=mode;
 			heuristicRanking=heuristicRanking_==null || index==source.index ?
 				heuristicRanking_ : heuristicRanking_.rebindIndex(this);
@@ -2542,6 +3954,7 @@ public final class FamilyTailCascade{
 			return positionMode==ProteinPositionMode.PLAIN ||
 				positionMode.fixedCoordinates() && partitions==4 && overlap==2;
 		}
+		private int maxDdlScore(){return consensusIndex==null ? width : 2*width;}
 		/** Build immutable normalized family vectors once; query scalar arithmetic is unchanged. */
 		private void fillCombined(){
 			require(memberScalarMeans==null || scalarBounds!=null && features==RankingFeatures.COMBINED25 &&
@@ -2564,6 +3977,8 @@ public final class FamilyTailCascade{
 			}
 		}
 		SearchConfig withFamilies(FamilyReference[] families_){
+			require(alignmentMetric.mode!=FamilyAlignmentMetric.Mode.FREE_END_OVERHANG_ALIGNED_QUERY,
+				"Free-end evaluation cannot replace its frozen family references");
 			require(hitFloors==null,"Family-floor views cannot replace their frozen reference gates or membership");
 			require(lengthPolicy==null,"A length-penalty deployment view cannot replace its frozen reference gates");
 			require(familyAdmission==null,
@@ -2579,9 +3994,21 @@ public final class FamilyTailCascade{
 			return new SearchConfig(this,families_,null);
 		}
 		final DDLFamilySearch.Index index;
+		DDLFamilySearch.Index consensusIndex;
+		DDLFamilySearch.Index overlayIndex;
+		char[][] consensusRows,consensusPositions;
+		int[][] directConsensusRows;
+		FamilyAssignmentOptions.PseudoRank pseudoRank=FamilyAssignmentOptions.PseudoRank.OFF;
+		double pseudoWeight;
+		long diagonalRowBuildNanos;
+		long[][] directConsensusLongRows;
+		ProteinKmerGeometry diagonalRowGeometry;
+		/** Immutable formula-derived cache, initialized before publication and preserved by policy views. */
+		FamilySumAdmission sumAdmission;
 		final FamilyReference[] families;
 		final ProteinKmerGeometry geometry;
-		final int top, ddlReject, ddlAccept, k, width, partitions, overlap;
+		final int top, ddlAccept, k, width, partitions, overlap;
+		final double ddlReject;
 		final DDLPentamerBlacklist blacklist;
 		final FamilyAlignmentMetric alignmentMetric;
 		final long seed;
@@ -2595,9 +4022,24 @@ public final class FamilyTailCascade{
 		final RankingFeatures features;
 		final HashMap<String,Truth> truth;
 		final boolean union,scalarGates,floorAudit,candidateOnly,positional;
+		boolean consensusDiagonal;
+		boolean consensusGraded;
+		int consensusDiagonalTolerance;
+		double assignmentMemberWeight,assignmentConsensusWeight,assignmentDiagonalWeight;
+		/** Null on every existing fitted/default path; installed only by resident structural loading. */
+		FixedOrdinaryPolicy fixedOrdinaryPolicy;
+		int diagonalFilterHits,diagonalFilterSpan;
+		DDLDimerDiagonal.Mode diagonalStreakMode;
+		DDLDimerDiagonal.GraduatedParameters diagonalGraduated;
+		boolean diagonalFilterTiered;
+		double diagonalFilterBelowHits;
+		double queryCoverage;
+		FamilyAssignmentOptions.QueryCoverageRoutes queryCoverageRoutes;
+		boolean sharedAssignment;
 		final ProteinPositionMode positionMode;
 		final float identityFloor,blosumFloor,identityLowerReduction;
 		final EvaluationMargins margins;
+			AlignmentGateComparison gateComparison;
 		final FamilyLengthScore lengthRanking;
 		final FamilyLengthScore.Mode lengthMode;
 		final FamilyHeuristicScore heuristicRanking;
@@ -2694,9 +4136,14 @@ public final class FamilyTailCascade{
 			candidateRows+=c.candidateRows; queryCandidates+=c.queryCandidates;
 			if(c.unionStats!=null){unionStats.add(c.unionStats);}
 			candidateIdentityUpper+=c.candidateIdentityUpper;
-			candidateIdentityLow+=c.candidateIdentityLow; candidateBlosumUpper+=c.candidateBlosumUpper;
+			candidateIdentityLow+=c.candidateIdentityLow; candidateQueryCoverage+=c.candidateQueryCoverage;
+			candidateBlosumUpper+=c.candidateBlosumUpper;
 			candidateBlosumLower+=c.candidateBlosumLower; candidateBlosumReject+=c.candidateBlosumReject;
 			candidateAlignmentUnavailable+=c.candidateAlignmentUnavailable; candidateAlignmentFailed+=c.candidateAlignmentFailed;
+			sharedAlignmentCalls+=c.sharedAlignmentCalls;
+			sharedAlignmentInputSkips+=c.sharedAlignmentInputSkips;
+			refinementCalls+=c.refinementCalls;candidateRefinementRejected+=c.candidateRefinementRejected;
+			candidateRefinementSkipped+=c.candidateRefinementSkipped;
 			batches+=c.batches; processNanos+=c.processNanos;
 			rankFamilies+=c.rankFamilies; rankCosines+=c.rankCosines;
 			rankZeroNorm+=c.rankZeroNorm; rankBoundSkips+=c.rankBoundSkips;
@@ -2712,8 +4159,9 @@ public final class FamilyTailCascade{
 			return candidateDdlLow+candidateDdlHigh+candidateCosineUpper+candidateCosineLow+
 				scalarPairsRemoved+candidateDp;
 		}
-		long dpPartition(){return candidateIdentityUpper+candidateIdentityLow+candidateBlosumUpper+
-			candidateBlosumLower+candidateBlosumReject+candidateAlignmentUnavailable+candidateAlignmentFailed+candidateUnion;}
+		long dpPartition(){return candidateIdentityUpper+candidateIdentityLow+candidateQueryCoverage+
+			candidateBlosumUpper+candidateBlosumLower+candidateBlosumReject+
+			candidateAlignmentUnavailable+candidateAlignmentFailed+candidateUnion+candidateRefinementRejected+candidateRefinementSkipped;}
 		/** Original DDL order is descending matches, then roster rank, before top/tie trimming.
 		 * DP order is the 1-based actual attempt after cosine filtering/reranking; zero means no DP. */
 		void winner(final int stage,final int ddlPosition,final int dpPosition){
@@ -2724,7 +4172,7 @@ public final class FamilyTailCascade{
 			winnerCount[stage]++; winnerDdlPositionSum[stage]+=ddlPosition;
 			winnerDpPositionSum[stage]+=dpPosition;
 		}
-		void printAccounting(int ddlReject){
+		void printAccounting(double ddlReject){
 			validate();
 			if(gcPairsChecked>0){System.out.println("FAMILY_TAIL_CASCADE_GC_COUNTS pairs_checked="+gcPairsChecked+
 				" pairs_removed="+gcPairsRemoved+" all_pruned_queries="+queryGcAllPruned);}
@@ -2734,7 +4182,7 @@ public final class FamilyTailCascade{
 				" exhausted_after_dp="+queryExhaustedAfterDp+" cosine_exhausted="+queryCosineAllPruned+
 				" scalar_exhausted="+queryScalarAllPruned+
 				(gcPairsChecked>0 ? " gc_exhausted="+queryGcAllPruned : ""));
-			System.out.println("FAMILY_TAIL_CASCADE_DDL_COUNTS threshold="+ddlReject+" untrimmed_all_sum="+ddlActiveAllSum+
+			System.out.println("FAMILY_TAIL_CASCADE_DDL_COUNTS threshold="+formatDdlFloor(ddlReject)+" untrimmed_all_sum="+ddlActiveAllSum+
 				" all_queries="+reads+" untrimmed_post_ddl_sum="+ddlActivePostDdlSum+" post_ddl_queries="+postDdlQueries);
 			for(int i=0; i<WINNER_STAGES.length; i++){
 				System.out.println("FAMILY_TAIL_CASCADE_WINNER_"+WINNER_STAGES[i]+" count="+winnerCount[i]+
@@ -2843,8 +4291,11 @@ public final class FamilyTailCascade{
 		final long[] winnerCount=new long[4],winnerDdlPositionSum=new long[4],winnerDpPositionSum=new long[4];
 		static final String[] WINNER_STAGES={"DDL","COSINE","IDENTITY","BLOSUM"};
 		long candidateDdlLow,candidateDdlHigh,candidateCosineUpper,candidateCosineLow,candidateCosineSurvive,candidateDp;
-		long candidateIdentityUpper,candidateIdentityLow,candidateBlosumUpper,candidateBlosumLower,candidateBlosumReject;
+		long candidateIdentityUpper,candidateIdentityLow,candidateQueryCoverage;
+		long candidateBlosumUpper,candidateBlosumLower,candidateBlosumReject;
 		long candidateAlignmentUnavailable,candidateAlignmentFailed;
+		long sharedAlignmentCalls,sharedAlignmentInputSkips;
+		long refinementCalls,candidateRefinementRejected,candidateRefinementSkipped;
 		long candidateUnion;
 		UnionStats unionStats;
 		long batches,processNanos,rankFamilies,rankCosines,rankZeroNorm,rankBoundSkips,gateCosines;
@@ -2888,7 +4339,7 @@ public final class FamilyTailCascade{
 		final StageCpu timing;
 	}
 
-	static class Searcher{
+	static class Searcher implements DDLFamilySearch.DiagonalObserver{
 		Searcher(final SearchConfig config){
 			this(config,false);
 		}
@@ -2898,8 +4349,44 @@ public final class FamilyTailCascade{
 			this(config,captureTop,null);
 		}
 		Searcher(final SearchConfig config,final boolean captureTop,final FamilyMatchInformation.Binding information_){
+			this(config,captureTop,information_,false);
+		}
+		Searcher(final SearchConfig config,final boolean captureTop,
+				final FamilyMatchInformation.Binding information_,final boolean retainPreXy){
+			config.alignmentMetric.scoring.requireAlignmentIdentity();
 			information=information_;
-			index=config.index; families=config.families;
+			index=config.index;
+			crossingList=Boolean.parseBoolean(System.getProperty("bbgap.assignment.crossingList","true")) && config.sharedAssignment &&
+				config.assignmentMemberWeight==1 && config.consensusIndex==null && config.overlayIndex==null &&
+				config.sumAdmission==null && config.familyAdmission==null && config.hitFloors==null &&
+				!config.lengthScaledShortAdmission && config.inverseRarityRanking==null && index.supportsFloorCrossings();
+			// Freeze roster slots for this worker. Final consensus/enc references make nonempty validation durable;
+			// no deep-copy or immutability claim is made for residue, spectrum or other payload contents.
+			families=config.families;
+			assignmentFamilies=crossingList ? families.clone() : families;
+			if(crossingList){
+				require(assignmentFamilies.length==index.families(),"Crossing collection must bind the exact indexed roster size");
+				for(int i=0; i<assignmentFamilies.length; i++){
+					final FamilyReference family=assignmentFamilies[i];
+					require(family!=null && family.consensus!=null && family.consensus.enc!=null && family.consensus.enc.length>0,
+						"Crossing collection requires a captured nonempty consensus for every indexed family, including rejected rows");
+					// replacementNames binds every runtime CSR row using the tail: namespace.
+					require(("tail:"+family.id).equals(index.names[i]),
+						"Crossing collection must preserve the index-to-family ordinal mapping at worker capture");
+				}
+			}
+			consensusIndex=config.consensusIndex;
+			consensusRows=config.consensusRows;
+			consensusPositions=config.consensusPositions;
+			directConsensusRows=config.directConsensusRows;
+			directConsensusLongRows=config.directConsensusLongRows;
+			diagonalRowGeometry=config.diagonalRowGeometry;
+			diagonalStreakMode=config.diagonalStreakMode;
+			diagonalGraduated=config.diagonalGraduated;
+			overlayIndex=config.overlayIndex;
+			consensusDiagonal=config.consensusDiagonal;
+			consensusGraded=config.consensusGraded;
+			consensusDiagonalTolerance=config.consensusDiagonalTolerance;
 			indexPruned=index.usesPruning(); indexDirect=index.usesDirectCompletion(); indexOrder=index.scanOrder();
 			keyOrder=indexPruned && indexOrder==0 ? new int[config.width] : null;
 			occupied=indexPruned && indexOrder==0 ? new int[config.width] : null;
@@ -2915,6 +4402,7 @@ public final class FamilyTailCascade{
 			partitions=config.partitions; overlap=config.overlap;
 			blacklist=config.blacklist;
 			legacyAlignment=config.alignmentMetric.same(FamilyAlignmentMetric.LEGACY);
+			podsumAlignment=config.alignmentMetric.scoring.kind==FamilyAlignmentScoring.Kind.PODSUM;
 			overhangOnly=config.alignmentMetric.mode==FamilyAlignmentMetric.Mode.PIN_RIGHT_OVERHANG_ONLY_ALIGNED_QUERY;
 			scalarGates=config.scalarGates;
 			identityFloor=config.identityFloor; blosumFloor=config.blosumFloor;
@@ -2935,6 +4423,10 @@ public final class FamilyTailCascade{
 			useCosine=config.cosineMode!=CosineMode.OFF; gateCosine=config.cosineMode==CosineMode.FULL;
 			top=config.top; ddlReject=config.ddlReject; ddlAccept=config.ddlAccept; k=config.k; seed=config.seed;
 			sketch=new char[config.width]; comparisons=new Comparison[families.length];
+			consensusQueryPositions=(consensusIndex!=null && (consensusDiagonal || consensusGraded)) ||
+				consensusRows!=null ?
+				new char[config.width] : null;
+			consensusOrigins=consensusQueryPositions==null ? null : new ddl.DDLQueryOrigins(config.width);
 			for(int i=0; i<comparisons.length; i++){
 				comparisons[i]=new Comparison(i,families[i],
 					centered ? centeredSpectra[i] : monomer ? monomerSpectra[i] : families[i].spectrum,
@@ -2952,6 +4444,226 @@ public final class FamilyTailCascade{
 			metrics=new FamilyCalibration.Metrics();
 			alignment=config.alignmentMetric.newWorker(information==null ? null : information.background);
 			observation=new FamilyAlignmentMetric.Observation();
+			assignmentOptions=runtimeAssignmentOptions(config);
+			require(config.queryCoverage<=0 || config.sharedAssignment && assignmentOptions!=null,
+				"Positive querycoverage requires sharedassignment=t on a supported runtime classifier");
+			require(!config.sharedAssignment || assignmentOptions!=null,
+				"sharedassignment requested an unsupported classifier shape");
+			if(config.sharedAssignment){
+				assignmentMemberWork=new DDLFamilySearch.Workspace(index.families());
+				assignmentConsensusWork=new DDLFamilySearch.Workspace(index.families());
+				assignmentDiagonalWork=new DDLFamilySearch.Workspace(index.families());
+				assignmentDiagonalOffsets=new int[config.width];
+				assignmentDimerWork=directConsensusRows==null && directConsensusLongRows==null ?
+					null : new DDLDimerDiagonal.Workspace();
+				assignmentSeen=new DDLFamilySearch.Workspace(index.families());
+				assignmentSource=new RuntimeCandidateSource();
+				assignmentDescriptors=new RuntimeFamilyDescriptors(config,assignmentFamilies);
+				assignmentWork=new FamilyAssignment.Workspace();
+				assignmentResult=new FamilyAssignment.Result(false,false,retainPreXy);
+			}else{
+				assignmentMemberWork=assignmentConsensusWork=assignmentDiagonalWork=assignmentSeen=null;
+				assignmentDiagonalOffsets=null;
+				assignmentDimerWork=null;
+				assignmentSource=null;
+				assignmentDescriptors=null;
+				assignmentWork=null;
+				assignmentResult=null;
+			}
+		}
+		private static FamilyAssignmentOptions runtimeAssignmentOptions(final SearchConfig config){
+			if(config.heuristicRanking==null || config.scalarBounds==null || config.combinedSpectra==null ||
+					config.combinedNorms==null || !config.heuristicRanking.armName().equals("hitfourth_h020_c150") ||
+					config.lengthRanking!=null ||
+					config.inverseRarityRanking!=null || config.lengthPolicy!=null ||
+					config.lengthScaledShortAdmission || config.familyAdmission!=null || config.hitFloors!=null ||
+					config.union || config.truth!=null || config.candidateOnly || config.floorAudit ||
+					config.index.usesPruning() || config.index.usesDirectCompletion() ||
+					config.cosineMode!=CosineMode.RANKING || config.features!=RankingFeatures.COMBINED25){
+				return null;
+			}
+			final boolean gc=config.familyGcPenalty!=null;
+			final FamilyAssignmentOptions options=new FamilyAssignmentOptions(config.assignmentMemberWeight,config.assignmentConsensusWeight,
+				config.assignmentDiagonalWeight,config.ddlReject,config.top,
+				false,config.scalarGates,gc,config.scalarBounds,config.alignmentMetric,.2,
+				gc ? config.familyGcPenalty.coefficient() : 0,
+				config.queryCoverage,config.queryCoverageRoutes,
+				config.heuristicRanking.minQueryLength(),config.heuristicRanking.maxQueryLength())
+				.withGcPolicy(gc ? config.familyGcPenalty.policy() : FamilyGcPolicy.disabled())
+				.withDiagonalFilter(config.diagonalFilterHits,config.diagonalFilterSpan)
+				.withPseudoRanking(config.pseudoRank,config.pseudoWeight);
+			return config.diagonalFilterTiered ?
+				options.withDiagonalFilterBelow(config.diagonalFilterBelowHits) : options;
+		}
+		void assignShared(final ProteinSequence query,final byte[] raw,final boolean gcAvailable,final double queryGc,
+				final FamilyAssignment.Workspace work,final FamilyAssignment.Result out){
+			assignShared(query,raw,gcAvailable,queryGc,work,out,null);
+		}
+		void assignShared(final ProteinSequence query,final byte[] raw,final boolean gcAvailable,final double queryGc,
+				final FamilyAssignment.Workspace work,final FamilyAssignment.Result out,final FamilyAssignment.Acceptance refinement){
+			require(assignmentOptions!=null,
+				"This runtime configuration is not bound to the shared FamilyAssignment adapter");
+			require(raw!=null && raw.length==query.length(),"Shared runtime adapter needs exact clipped query bytes");
+			assignmentRaw=raw;
+			try{
+				assignmentConsensusSketched=false;
+				FamilyAssignment.assign(query,gcAvailable,queryGc,assignmentSource,assignmentDescriptors,
+					assignmentOptions,work,out,refinement);
+			}finally{assignmentRaw=null;}
+		}
+		FamilyAssignment.Result lastSharedAssignment(){
+			require(sharedSearchRan && assignmentResult!=null,
+				"No ordinary shared assignment result is available from this worker");
+			return assignmentResult;
+		}
+		private void searchShared(final byte[] raw,final ProteinSequence query,final Result result,
+				final Counters counters){
+			assignmentResult.clear();sharedSearchRan=true;
+			assignShared(query,raw,queryGcAvailable,queryGc,assignmentWork,assignmentResult);
+			mapShared(assignmentResult,result,counters,assignmentWork.candidates.collectedCount());
+		}
+		private void mapShared(final FamilyAssignment.Result shared,final Result result,final Counters counters,final int collected){
+			result.clear();
+			final FamilySumAdmission sum=assignmentDescriptors.sumAdmission;
+			result.admissionFloor=sum==null ? assignmentOptions.hitFloor : sum.minimum;
+			result.admissionFloorMax=sum==null ? assignmentOptions.hitFloor : sum.maximum;
+			result.ddlActive=shared.admitted;
+			result.hitAdmittedFamilies=shared.admitted+shared.diagonalRejected;
+			result.collectedFamilies=collected;result.hitRejectedFamilies=shared.hitRejected;
+			assert(result.collectedFamilies==result.hitRejectedFamilies+result.hitAdmittedFamilies) :
+				"FamilyAssignment.assign partitions every collected row into hit rejection or H admission before diagonal filtering";
+			assert(result.hitAdmittedFamilies>=shared.admitted && result.hitAdmittedFamilies<=families.length) :
+				"FamilyAssignment partitions unique H-admitted candidates into X/Y-rejected and admitted families before topN";
+			result.shortlistCandidates=shared.shortlist;
+			result.dpShortlist=shared.eligible;
+			result.dpAttempts=shared.attempted;
+			result.alignmentCalls=shared.alignmentCalls;
+			result.alignmentInputSkips=shared.inputSkips;
+			result.alignmentUnavailable=shared.alignmentUnavailable;
+			result.identityRejects=shared.identityRejected;
+			result.blosumRejects=shared.scoreRejected;
+			result.refinementCalls=shared.refinementCalls;result.refinementRejected=shared.refinementRejected;
+			result.refinementSkipped=shared.refinementSkipped;
+			counters.ddlActiveAllSum+=shared.admitted;
+			if(shared.admitted==0){
+				if(shared.hitRejected==0){counters.queryDdlEmpty++;counters.queryExhausted++;}
+				else{result.terminal="ddl_reject";counters.queryDdlReject++;}
+				return;
+			}
+			counters.postDdlQueries++;
+			counters.ddlActivePostDdlSum+=shared.admitted;
+			counters.rankFamilies+=shared.admitted;
+			counters.rankCosines+=shared.admitted;
+			countSharedFilters(shared,counters);
+			if(shared.eligible==0){
+				if(shared.gcRejected>0){result.terminal="gc_reject";counters.queryGcAllPruned++;}
+				else{result.terminal="scalar_reject";counters.queryScalarAllPruned++;}
+				counters.queryExhausted++;return;
+			}
+			counters.candidateDp+=shared.attempted;
+			counters.sharedAlignmentCalls+=shared.alignmentCalls;
+			counters.sharedAlignmentInputSkips+=shared.inputSkips;
+			counters.candidateAlignmentUnavailable+=shared.alignmentUnavailable;
+			counters.candidateAlignmentFailed+=shared.alignmentFailed;
+			counters.candidateIdentityLow+=shared.identityRejected;
+			counters.candidateQueryCoverage+=shared.queryCoverageRejected;
+			counters.candidateBlosumReject+=shared.scoreRejected;
+			counters.refinementCalls+=shared.refinementCalls;
+			counters.candidateRefinementRejected+=shared.refinementRejected;
+			counters.candidateRefinementSkipped+=shared.refinementSkipped;
+			if(shared.attempted>0){counters.queryReachingDp++;}
+			if(shared.accepted>0){
+				//TODO: Legacy exhaustive/best-aligned results can have accepted>1, but mapSharedWinner counts
+				// only the winner in dpPartition. Null-callback behavior is retained; the new explicit callback
+				// adapter accounts for other accepted outcomes with countAdditionalRefinementAccepts.
+				mapSharedWinner(shared,result,counters);return;
+			}
+			result.terminal=sharedTerminal(shared.terminalOutcome,shared.terminalAlignmentState);
+			result.alignmentState=shared.terminalAlignmentState;
+			result.clearAssignment();
+			if(shared.terminalAlignmentState!=FamilyAlignmentMetric.State.MEASURED){
+				result.alignmentState=shared.terminalAlignmentState;
+			}
+			counters.queryExhausted++;
+			counters.queryExhaustedAfterDp++;
+		}
+		/** Query acceptance/winner statistics are already counted once; add only nonwinning pair outcomes. */
+		private void countAdditionalRefinementAccepts(final FamilyAssignment.Result shared,final Result result,
+				final Counters counters){
+			if(shared.accepted<=1){return;}
+			int counted=1;
+			for(int rank=0;rank<shared.shortlist;rank++){
+				if(rank==shared.winnerRank-1){continue;}
+				final FamilyAssignment.Outcome outcome=shared.rankedOutcomeAt(rank);
+				if(outcome==FamilyAssignment.Outcome.IDENTITY_ACCEPT){counters.candidateIdentityUpper++;counted++;}
+				else if(outcome==FamilyAssignment.Outcome.SCORE_ACCEPT){counters.candidateBlosumUpper++;counted++;}
+			}
+			assert(counted==shared.accepted) : "FamilyAssignment.accepted counts callback-passing rank outcomes; runtime pair partition must match";
+			result.alignmentAccepts=shared.accepted;
+		}
+		private void countSharedFilters(final FamilyAssignment.Result shared,final Counters counters){
+			if(scalarGates){
+				counters.scalarPairsChecked+=shared.shortlist;
+				counters.scalarPairsRemoved+=shared.scalarRejected;
+				counters.scalarPairsKept+=shared.shortlist-shared.scalarRejected;
+				for(int rank=0;rank<shared.shortlist;rank++){
+					final int family=shared.rankedFamilyIdAt(rank);
+					final int failures=shared.rankedScalarFailuresAt(rank);
+					for(int s=0;s<5;s++){
+						final int bit=1<<s;
+						if((families[family].scalarMask&bit)==0){counters.scalarDisabled[s]++;}
+						else if((assignmentWork.queryScalarMask&bit)==0){counters.scalarQueryUndefined[s]++;}
+						else{counters.scalarTested[s]++;if((failures&bit)!=0){counters.scalarFailed[s]++;}}
+					}
+				}
+			}
+			if(familyGcPenalty!=null && familyGcPenalty.filterEnabled()){
+				counters.gcPairsChecked+=shared.eligible+shared.gcRejected;
+				counters.gcPairsRemoved+=shared.gcRejected;
+			}
+		}
+		private void mapSharedWinner(final FamilyAssignment.Result shared,final Result result,final Counters counters){
+			final int rank=shared.winnerRank-1;
+			result.family=shared.familyId;
+			result.ddlScore=shared.rankedHitsAt(rank);
+			result.ddl=(int)result.ddlScore;
+			result.ddlPosition=result.rankedPosition=shared.winnerRank;
+			result.dpAttempt=shared.winnerAttempt;
+			result.combinedCosine=shared.rankedCosineAt(rank);
+			result.combinedMeasured=true;
+			result.identity=(float)shared.identity;
+			result.blosum=(float)shared.ratio;
+			result.alignmentState=FamilyAlignmentMetric.State.MEASURED;
+			result.rawScore=shared.rawScore;
+			result.denominatorSelf=shared.denominatorSelf;
+			result.querySpan=shared.queryEnd-shared.queryStart+1;
+			result.referenceSpan=shared.referenceEnd-shared.referenceStart+1;
+			result.setAlignmentInterval(shared.queryStart, shared.queryEnd, shared.referenceStart, shared.referenceEnd);
+			if(shared.winnerOutcome==FamilyAssignment.Outcome.IDENTITY_ACCEPT){
+				result.terminal="identity_accept";
+				result.alignmentAccepts++;
+				counters.candidateIdentityUpper++;
+				counters.queryIdentityAccept++;
+				counters.winner(2,shared.winnerRank,shared.winnerAttempt);
+			}else{
+				assert(shared.winnerOutcome==FamilyAssignment.Outcome.SCORE_ACCEPT) :
+					"A measured winner must be an identity or score accept";
+				result.terminal="blosum_accept";
+				result.alignmentAccepts++;
+				counters.candidateBlosumUpper++;
+				counters.queryBlosumUpperAccept++;
+				counters.winner(3,shared.winnerRank,shared.winnerAttempt);
+			}
+		}
+		private static String sharedTerminal(final FamilyAssignment.Outcome outcome,
+				final FamilyAlignmentMetric.State state){
+			if(outcome==FamilyAssignment.Outcome.ALIGNMENT_UNAVAILABLE){return "alignment_unavailable";}
+			if(outcome==FamilyAssignment.Outcome.ALIGNMENT_FAILED){return alignmentTerminal(state);}
+			if(outcome==FamilyAssignment.Outcome.IDENTITY_REJECT){return "identity_reject";}
+			if(outcome==FamilyAssignment.Outcome.QUERY_COVERAGE_REJECT){return "query_coverage_reject";}
+			if(outcome==FamilyAssignment.Outcome.SCORE_REJECT){return "blosum_reject";}
+			if(outcome==FamilyAssignment.Outcome.REFINEMENT_REJECT){return "refinement_reject";}
+			throw new IllegalStateException("Unsupported terminal shared assignment outcome: "+outcome);
 		}
 		/** Shared production candidate preparation. Grid reuse changes only the reject threshold;
 		 * the scored DDL workspace is still for this exact query. No post-rerank pool is reused. */
@@ -2990,7 +4702,7 @@ public final class FamilyTailCascade{
 			}
 			rankedTopSize=0;
 			result.clear();
-			final int admissionFloor=hitFloors!=null ? hitFloors.minimum : familyAdmission!=null ? familyAdmission.minimum :
+			final double admissionFloor=hitFloors!=null ? hitFloors.minimum : familyAdmission!=null ? familyAdmission.minimum :
 				lengthScaledShortAdmission ? ShortQueryAdmission.rejectFloor(query.length()) : ddlReject;
 			result.admissionFloor=admissionFloor;
 			result.admissionFloorMax=hitFloors!=null ? hitFloors.maximum :
@@ -3000,16 +4712,19 @@ public final class FamilyTailCascade{
 			dirty.clear();
 			shortlist.clear();
 			if(!reuseScores){
+				clearConsensusEvents();
 				scoreIndex(raw);
-			}
+			}else{replayConsensusEvents();}
 			if(rawHitObserver!=null){
 				require(!reuseScores,"A raw-hit observation counts each query once, never a reused grid score");
 				rawHitObserver.accept(work.touched,work.scores,work.size);
 			}
-			int maxDdl=0, ddlActive=0;
+			double maxDdl=0;
+			int ddlActive=0;
 			for(int i=0; i<work.size; i++){
-				final int family=work.touched[i], score=work.scores[family];
-				final int floor=rawHitFloor(family,admissionFloor);
+				final int family=work.touched[i];
+				final double score=score(family);
+				final double floor=rawHitFloor(family,admissionFloor);
 				if(candidateObserver!=null){candidateObserver.rawCandidate(family,score,floor);}
 				maxDdl=Math.max(maxDdl,score);
 				if(score>=floor){ddlActive++;}
@@ -3020,10 +4735,11 @@ public final class FamilyTailCascade{
 			if(belowAdmission && inverseRarityRanker!=null && candidateObserver!=null){fullAdmittedFeatures(query,scalarGates);}
 			if(belowAdmission && truth==null){result.terminal="ddl_reject"; counters.queryDdlReject++; return false;}
 			for(int i=0; i<work.size; i++){
-				final int family=work.touched[i], ddl=work.scores[family];
+				final int family=work.touched[i];
+				final double ddl=score(family);
 				if(ddl>=rawHitFloor(family,admissionFloor)){
 					final Comparison c=comparisons[family];
-					c.ddlHits=ddl; shortlist.add(c); dirty.add(c);
+					c.ddlScore=ddl; c.ddlHits=(int)ddl; c.fractionalScore=work.fractional; shortlist.add(c); dirty.add(c);
 				}
 			}
 			Collections.sort(shortlist,DDL_ORDER);
@@ -3035,7 +4751,7 @@ public final class FamilyTailCascade{
 				counters.queryDdlEmpty++; counters.queryExhausted++; return false;
 			}
 			Comparison best=shortlist.get(0);
-			if(best.ddlHits>=ddlAccept){
+			if(best.ddlScore>=ddlAccept){
 				best.ddlPosition=1;
 				result.set(best); counters.candidateDdlHigh++; counters.queryDdlAccept++;
 				result.terminal="ddl_accept";
@@ -3048,8 +4764,8 @@ public final class FamilyTailCascade{
 			int limit=learned || heuristic ? shortlist.size() : Math.min(top,shortlist.size());
 			if(useCosine){
 				if(shortlist.size()>limit){
-					final int cutoff=shortlist.get(limit-1).ddlHits;
-					while(limit<shortlist.size() && shortlist.get(limit).ddlHits==cutoff){limit++;}
+					final double scoreCutoff=shortlist.get(limit-1).ddlScore;
+					while(limit<shortlist.size() && shortlist.get(limit).ddlScore==scoreCutoff){limit++;}
 				}
 				queryCounts.clear(); queryCounts.add(raw); l1(queryCounts,querySpectrum);
 				result.cosineWindow=limit;
@@ -3074,14 +4790,15 @@ public final class FamilyTailCascade{
 							queryCombinedNorm,combinedNorms[c.ordinal]);
 						c.combinedMeasured=true;
 						if(learned){
-							final float f=lengthRanker.predict(raw.length,c.ordinal,c.ddlHits,c.combinedCosine,lengthGeneration);
-							c.lengthScore=mode==FamilyLengthScore.Mode.MULTIPLY ? c.ddlHits*(double)f : c.ddlHits+(double)f;
+							final float f=lengthRanker.predict(raw.length,c.ordinal,c.ddlScore,c.combinedCosine,lengthGeneration);
+							c.lengthScore=mode==FamilyLengthScore.Mode.MULTIPLY ? c.ddlScore*(double)f : c.ddlScore+(double)f;
 						}
 						if(inverseRarityRanker!=null){
 							c.inverseLengthFactor=inverseRarityRanker.lengthFactor(raw.length,c.ordinal);
 							c.inverseHydrophobicity=inverseRarityRanker.hydrophobicitySimilarity(queryScalars[0],c.ordinal);
 						}else if(heuristicRanker!=null){
-							c.heuristicScore=heuristicRanker.score(raw.length,c.ordinal,c.ddlHits,c.combinedCosine,queryScalars[0]);
+							c.heuristicScore=heuristicRanker.score(raw.length,c.ordinal,c.ddlScore,c.combinedCosine,
+								queryScalars[0]);
 							if(familyGcPenalty!=null){
 								c.heuristicScore=familyGcPenalty.score(c.heuristicScore,c.ordinal,queryGcAvailable,queryGc);
 							}
@@ -3132,7 +4849,7 @@ public final class FamilyTailCascade{
 			if(candidateObserver!=null){
 				for(int i=0;i<shortlist.size();i++){
 					final Comparison c=shortlist.get(i);
-					candidateObserver.rankedCandidate(c.ordinal,c.ddlHits,c.ddlPosition,i+1,i<result.dpShortlist);
+					candidateObserver.rankedCandidate(c.ordinal,c.ddlScore,c.ddlPosition,i+1,i<result.dpShortlist);
 				}
 			}
 			if(rankedTop!=null){
@@ -3196,9 +4913,9 @@ public final class FamilyTailCascade{
 			for(int i=0;i<size;i++){
 				final Comparison c=shortlist.get(i);
 				if(inverseRarityScratch!=null){
-					inverseRarityScratch[i]=FamilyInverseRarityScore.rarityRatio(c.ddlHits,inverseRarityScores[c.ordinal]);
+					inverseRarityScratch[i]=FamilyInverseRarityScore.rarityRatio(c.ddlScore,inverseRarityScores[c.ordinal]);
 				}
-				final double baseline=FamilyInverseRarityScore.scorePrepared(c.ddlHits, c.inverseLengthFactor,
+				final double baseline=FamilyInverseRarityScore.scorePrepared(c.ddlScore, c.inverseLengthFactor,
 					c.combinedCosine, c.inverseHydrophobicity);
 				if(baselineBest==null || baseline>baselineBest.heuristicScore ||
 						(baseline==baselineBest.heuristicScore && c.family.rank<baselineBest.family.rank)){
@@ -3209,22 +4926,47 @@ public final class FamilyTailCascade{
 			final double median=inverseRarityScratch==null ? 1 : FamilyInverseRarityScore.median(inverseRarityScratch, size);
 			for(int i=0;i<size;i++){
 				final Comparison c=shortlist.get(i);
-				c.heuristicScore=inverseRarityRanker.scorePrepared(c.ddlHits, inverseRarityScores[c.ordinal],
+				c.heuristicScore=inverseRarityRanker.scorePrepared(c.ddlScore, inverseRarityScores[c.ordinal],
 					c.inverseLengthFactor, c.combinedCosine, c.inverseHydrophobicity, median);
 				c.heuristicProtected=inverseRarityRanker.protectsBaselineRankOne() && c==baselineBest;
 				c.heuristicMeasured=true;
 			}
 		}
 		/** Both pool counting and shortlist insertion must consult the same immutable vector. */
-		private int rawHitFloor(final int family,final int queryFloor){
+		private double rawHitFloor(final int family,final double queryFloor){
 			return hitFloors!=null ? hitFloors.floor(family) :
 				familyAdmission!=null ? familyAdmission.floor(family) : queryFloor;
 		}
 		void scoreIndex(final byte[] raw){
 			if(!indexPruned){
-				sketchDdl(raw,geometry,seed,positionMode,partitions,overlap,blacklist,sketch);
+				if(consensusIndex!=null && consensusDiagonal){
+					DDLFamilyProfiles.sketchPositional(raw,geometry,seed,partitions,overlap,sketch,blacklist,
+						consensusOrigins,positionMode);
+					for(int b=0; b<sketch.length; b++){
+						if(sketch[b]!=0){
+							final int packed=stopRelativePosition(raw.length,consensusOrigins.first[b]);
+							require(packed>0 && packed<=Character.MAX_VALUE,
+								"Query origin exceeds the packed diagonal coordinate width");
+							consensusQueryPositions[b]=(char)packed;
+						}
+						else{consensusQueryPositions[b]=0;}
+					}
+				}else{
+					sketchDdl(raw,geometry,seed,positionMode,partitions,overlap,blacklist,sketch);
+				}
 				work.rarityScores=inverseRarityScores;
 				index.score(sketch,work);
+				if(consensusIndex!=null){
+					if(consensusGraded){
+						consensusIndex.scoreAdditiveGradedDiagonal(sketch,consensusQueryPositions,work,
+							candidateObserver==null ? null : this);
+					}else if(consensusDiagonal){
+						consensusIndex.scoreAdditiveDiagonal(sketch,consensusQueryPositions,work,
+							consensusDiagonalTolerance,candidateObserver==null ? null : this);
+					}else{
+						consensusIndex.scoreAdditive(sketch,work);
+					}
+				}
 				return;
 			}
 			if(indexOrder==3){
@@ -3242,6 +4984,390 @@ public final class FamilyTailCascade{
 				final int[] order=keyOrigins.orderQuadrants(sketch,indexOrder==2);
 				index.scorePruned(sketch,work,order,keyOrigins.size,keyOrigins.keysAt[1],indexDirect);
 			}
+		}
+		@Override
+		public void accept(int family,int hits0,int hits1,int hits2,int hits4,int center,int low,int high){
+			accept(family,hits0,hits1,hits2,hits4,center,low,high,high-low);
+		}
+		@Override
+		public void accept(int family,int hits0,int hits1,int hits2,int hits4,int center,int low,int high,
+				int consensusSpan){
+			addConsensusEvent(family,hits0,hits1,hits2,hits4,center,low,high,consensusSpan);
+			candidateObserver.consensusDiagonalCandidate(family,hits0,hits1,hits2,hits4,center,low,high,
+				consensusSpan);
+		}
+		/** Retains consensus-window telemetry so reused grid floors can emit the same callbacks. */
+		private void addConsensusEvent(int family,int hits0,int hits1,int hits2,int hits4,int center,int low,
+				int high,int consensusSpan){
+			if(consensusEventCount>=consensusEventFamilies.length){
+				final int next=consensusEventFamilies.length*2+16;
+				consensusEventFamilies=Arrays.copyOf(consensusEventFamilies,next);
+				consensusEventValues=Arrays.copyOf(consensusEventValues,next*8);
+			}
+			final int event=consensusEventCount++, offset=event*8;
+			consensusEventFamilies[event]=family;
+			consensusEventValues[offset]=hits0;
+			consensusEventValues[offset+1]=hits1;
+			consensusEventValues[offset+2]=hits2;
+			consensusEventValues[offset+3]=hits4;
+			consensusEventValues[offset+4]=center;
+			consensusEventValues[offset+5]=low;
+			consensusEventValues[offset+6]=high;
+			consensusEventValues[offset+7]=consensusSpan;
+		}
+		/** Replays window telemetry when a later floor reuses the already-scored query grid. */
+		private void replayConsensusEvents(){
+			if(candidateObserver==null){return;}
+			for(int event=0;event<consensusEventCount;event++){
+				final int offset=event*8;
+				candidateObserver.consensusDiagonalCandidate(consensusEventFamilies[event],
+					consensusEventValues[offset],consensusEventValues[offset+1],
+					consensusEventValues[offset+2],consensusEventValues[offset+3],
+					consensusEventValues[offset+4],consensusEventValues[offset+5],
+					consensusEventValues[offset+6],consensusEventValues[offset+7]);
+			}
+		}
+		/** Drops the previous query's cached window telemetry before a fresh index pass. */
+		private void clearConsensusEvents(){consensusEventCount=0;}
+		private double score(final int family){return work.fractional ? work.fractionalScores[family] : work.scores[family];}
+		private static double score(final DDLFamilySearch.Workspace work,final int family){
+			return work.fractional ? work.fractionalScores[family] : work.scores[family];
+		}
+		/** Reset only the rows touched by the last lookup so split member/consensus workspaces stay reusable. */
+		private static void clear(final DDLFamilySearch.Workspace work){
+			for(int i=0;i<work.size;i++){
+				final int family=work.touched[i];
+				work.scores[family]=0;
+				if(work.rawScores!=null){work.rawScores[family]=0;}
+				if(work.fractionalScores!=null){work.fractionalScores[family]=0;}
+				if(work.rarityScores!=null){work.rarityScores[family]=0;}
+			}
+			work.size=0;work.postings=0;work.comparedRegisters=0;work.fractional=false;
+		}
+		private void scoreMemberIndex(final byte[] raw,final DDLFamilySearch.Workspace target){
+			if(indexPruned){
+				if(indexOrder==3){
+					sketchDdl(raw,geometry,seed,positionMode,partitions,overlap,blacklist,sketch);
+					index.scorePruned(sketch,target,null,sketch.length,sketch.length/2,indexDirect);
+				}else if(indexOrder==0){
+					sketchDdl(raw,geometry,seed,positionMode,partitions,overlap,blacklist,sketch);
+					int keys=0;
+					for(int bin=0;bin<sketch.length;bin++){if(sketch[bin]!=0){occupied[keys++]=bin;}}
+					final int half=(keys+1)/2;
+					for(int i=0;i<keys;i++){keyOrder[i]=occupied[i<half ? 2*i : 2*(i-half)+1];}
+					index.scorePruned(sketch,target,keyOrder,keys,half,indexDirect);
+				}else{
+					DDLFamilyProfiles.sketchPositional(raw,geometry,seed,partitions,overlap,sketch,blacklist,
+						keyOrigins,positionMode);
+					final int[] order=keyOrigins.orderQuadrants(sketch,indexOrder==2);
+					index.scorePruned(sketch,target,order,keyOrigins.size,keyOrigins.keysAt[1],indexDirect);
+				}
+			}else{
+				sketchDdl(raw,geometry,seed,positionMode,partitions,overlap,blacklist,sketch);
+				target.rarityScores=inverseRarityScores;
+				index.score(sketch,target);
+			}
+		}
+		private void sketchConsensus(final byte[] raw){
+			if(directConsensusRows!=null){
+				directConsensusQuerySize=DDLDimerDiagonal.fillRow(raw,diagonalRowGeometry,assignmentDimerWork);
+			}else if(directConsensusLongRows!=null){
+				directConsensusQuerySize=DDLDimerDiagonal.fillRowLong(raw,diagonalRowGeometry,
+					assignmentDimerWork);
+			}
+			if(consensusQueryPositions!=null){
+				DDLFamilyProfiles.sketchPositional(raw,geometry,seed,partitions,overlap,sketch,blacklist,
+					consensusOrigins,positionMode);
+				for(int b=0;b<sketch.length;b++){
+					if(sketch[b]!=0){
+						final int packed=stopRelativePosition(raw.length,consensusOrigins.first[b]);
+						require(packed>0 && packed<=Character.MAX_VALUE,
+							"Query origin exceeds the packed diagonal coordinate width");
+						consensusQueryPositions[b]=(char)packed;
+					}else{consensusQueryPositions[b]=0;}
+				}
+			}else if(consensusIndex!=null){sketchDdl(raw,geometry,seed,positionMode,partitions,overlap,blacklist,sketch);}
+			assignmentConsensusSketched=true;
+		}
+		private void scoreDiagonalConsensus(final DDLFamilySearch.Workspace target){
+			if(consensusGraded){consensusIndex.scoreAdditiveGradedDiagonal(sketch,consensusQueryPositions,target,null);}
+			else{consensusIndex.scoreAdditiveDiagonal(sketch,consensusQueryPositions,target,consensusDiagonalTolerance,null);}
+		}
+		private void merge(FamilyAssignment.Candidates out,int family,int member,int consensus,double diagonal,
+				DDLFamilySearch.Workspace seen){
+			int slot=seen.scores[family]-1;
+			if(slot<0){
+				slot=out.size;seen.scores[family]=slot+1;seen.touched[seen.size++]=family;
+				out.add(family,member,consensus,diagonal,assignmentFamilies[family]);
+			}else{
+				out.memberHits[slot]+=member;
+				out.consensusHits[slot]+=consensus;
+				out.diagonalScores[slot]+=diagonal;
+			}
+		}
+		private void mergeMax(FamilyAssignment.Candidates out,int family,int hits,DDLFamilySearch.Workspace seen){
+			int slot=seen.scores[family]-1;
+			if(slot<0){
+				slot=out.size;seen.scores[family]=slot+1;seen.touched[seen.size++]=family;
+				out.add(family,hits,0,0,assignmentFamilies[family]);
+			}else if(hits>out.memberHits[slot]){
+				out.memberHits[slot]=hits;
+			}
+		}
+		/** Runtime split-hit adapter for the shared construction/runtime assignment function. */
+		private final class RuntimeCandidateSource implements FamilyAssignment.CandidateSource{
+			@Override
+			public void collect(final ProteinSequence query,final FamilyAssignment.Candidates out){
+				final byte[] raw=assignmentRaw;
+				require(raw!=null && raw.length==query.length(),"Shared runtime collection is missing clipped raw bytes");
+				clear(assignmentSeen);
+				if(out.allowPreAddRejection && assignmentDescriptors.sumAdmission==null){
+					collectBeforeMaterialization(raw,out);
+					return;
+				}
+				if(overlayIndex!=null){
+					scoreMemberIndex(raw,assignmentMemberWork);
+					sketchDdl(raw,geometry,seed,positionMode,partitions,overlap,blacklist,sketch);
+					overlayIndex.score(sketch,assignmentConsensusWork);
+					for(int i=0;i<assignmentMemberWork.size;i++){
+						final int family=assignmentMemberWork.touched[i];
+						mergeMax(out,family,assignmentMemberWork.scores[family],assignmentSeen);
+					}
+					for(int i=0;i<assignmentConsensusWork.size;i++){
+						final int family=assignmentConsensusWork.touched[i];
+						mergeMax(out,family,assignmentConsensusWork.scores[family],assignmentSeen);
+					}
+					return;
+				}
+				if(assignmentOptions.memberWeightA!=0){
+					scoreMemberIndex(raw,assignmentMemberWork);
+					for(int i=0;i<assignmentMemberWork.size;i++){
+						final int family=assignmentMemberWork.touched[i];
+						merge(out,family,assignmentMemberWork.scores[family],0,0,assignmentSeen);
+					}
+				}
+				if(consensusIndex==null){return;}
+				sketchConsensus(raw);
+				if(assignmentOptions.consensusWeightB!=0){
+					clear(assignmentConsensusWork);
+					consensusIndex.scoreAdditive(sketch,assignmentConsensusWork);
+					for(int i=0;i<assignmentConsensusWork.size;i++){
+						final int family=assignmentConsensusWork.touched[i];
+						merge(out,family,0,assignmentConsensusWork.scores[family],0,assignmentSeen);
+					}
+				}
+				if(assignmentOptions.diagonalWeightC==0 || (!consensusDiagonal && !consensusGraded)){return;}
+				clear(assignmentDiagonalWork);
+				scoreDiagonalConsensus(assignmentDiagonalWork);
+				for(int i=0;i<assignmentDiagonalWork.size;i++){
+					final int family=assignmentDiagonalWork.touched[i];
+					merge(out,family,0,0,score(assignmentDiagonalWork,family),assignmentSeen);
+				}
+			}
+			/** Finish every active hit stream before applying the certified global floor.
+			 * Existing dense score arrays hold the union evidence; no per-row pending objects are needed. */
+			private void collectBeforeMaterialization(final byte[] raw,final FamilyAssignment.Candidates out){
+				if(crossingList){
+					sketchDdl(raw,geometry,seed,positionMode,partitions,overlap,blacklist,sketch);
+					index.scoreFloorCrossings(sketch,assignmentMemberWork,assignmentOptions.hitFloor);
+					final int admitted=assignmentMemberWork.crossingCount();
+					out.rejectBeforeAdd(assignmentOptions.hitFloor,assignmentMemberWork.size-admitted);
+					for(int i=0; i<admitted; i++){
+						final int family=assignmentMemberWork.crossingFamilyAt(i);
+						out.add(family,assignmentMemberWork.scores[family],0,0,assignmentFamilies[family]);
+					}
+					return;
+				}
+				final boolean overlay=overlayIndex!=null;
+				final boolean member=overlay || assignmentOptions.memberWeightA!=0;
+				final boolean consensus=overlay || consensusIndex!=null && assignmentOptions.consensusWeightB!=0;
+				final boolean diagonal=!overlay && consensusIndex!=null && assignmentOptions.diagonalWeightC!=0 &&
+					(consensusDiagonal || consensusGraded);
+				if(member){scoreMemberIndex(raw,assignmentMemberWork);}
+				if(overlay){
+					sketchDdl(raw,geometry,seed,positionMode,partitions,overlap,blacklist,sketch);
+					overlayIndex.score(sketch,assignmentConsensusWork);
+				}else if(consensusIndex!=null){
+					sketchConsensus(raw);
+					if(consensus){
+						clear(assignmentConsensusWork);
+						consensusIndex.scoreAdditive(sketch,assignmentConsensusWork);
+					}
+					if(diagonal){
+						clear(assignmentDiagonalWork);scoreDiagonalConsensus(assignmentDiagonalWork);
+					}
+				}
+				// A single indexed stream already has unique first-touch order; avoid a redundant union pass.
+				final DDLFamilySearch.Workspace pending;
+				if(member && !consensus && !diagonal){pending=assignmentMemberWork;}
+				else{
+					if(member){unionTouched(assignmentMemberWork);}
+					if(consensus){unionTouched(assignmentConsensusWork);}
+					if(diagonal){unionTouched(assignmentDiagonalWork);}
+					pending=assignmentSeen;
+				}
+				emitHitUnion(out,pending,member,consensus,diagonal,overlay);
+			}
+
+			/** Emit only after complete union; each pending ordinal has one fully accumulated row. */
+			private void emitHitUnion(final FamilyAssignment.Candidates out,final DDLFamilySearch.Workspace pending,
+					final boolean member,final boolean consensus,final boolean diagonal,final boolean overlay){
+				for(int i=0;i<pending.size;i++){
+					final int family=pending.touched[i];
+					require(family>=0 && family<assignmentFamilies.length,"Indexed family must belong to the captured runtime roster");
+					final int m=member ? assignmentMemberWork.scores[family] : 0;
+					final int c=consensus ? assignmentConsensusWork.scores[family] : 0;
+					final int memberHits=overlay ? Math.max(m,c) : m,consensusHits=overlay ? 0 : c;
+					final double d=diagonal ? score(assignmentDiagonalWork,family) : 0;
+					require(m>=0 && c>=0 && Double.isFinite(d) && d>=0 && assignmentFamilies[family]!=null,
+						"Pre-add evidence must preserve Candidates.add's finite nonnegative values and captured token");
+					final double hits=assignmentOptions.memberWeightA*memberHits+assignmentOptions.consensusWeightB*consensusHits;
+					require(Double.isFinite(hits) && hits>=0,"Weighted evidence must be finite and nonnegative before rejection");
+					if(hits<assignmentOptions.hitFloor &&
+							assignmentDescriptors.validateGlobalFloorRejection(family,assignmentFamilies[family])){
+						out.rejectBeforeAdd(assignmentOptions.hitFloor);
+					}else{out.add(family,memberHits,consensusHits,d,assignmentFamilies[family]);}
+				}
+			}
+
+			/** Dense marks deduplicate stream unions while retaining the original first-touch ordering. */
+			private void unionTouched(final DDLFamilySearch.Workspace source){
+				for(int i=0;i<source.size;i++){
+					final int family=source.touched[i];
+					if(assignmentSeen.scores[family]==0){
+						assignmentSeen.scores[family]=1;assignmentSeen.touched[assignmentSeen.size++]=family;
+					}
+				}
+			}
+			@Override
+			public void afterHitAdmission(final ProteinSequence query,
+					final FamilyAssignment.Candidates out,final int index){
+				if(assignmentOptions.pseudoRank!=FamilyAssignmentOptions.PseudoRank.OFF){
+					if(!assignmentConsensusSketched){sketchConsensus(assignmentRaw);}
+					out.pseudoQueryRow=assignmentDimerWork.entries;
+					out.pseudoQueryRowSize=directConsensusQuerySize;
+					return;
+				}
+				scoreConsensusRow(out,index);
+			}
+			private void scoreConsensusRow(final FamilyAssignment.Candidates out,final int index){
+				if(consensusRows==null && directConsensusRows==null && directConsensusLongRows==null){return;}
+				if(!assignmentConsensusSketched){sketchConsensus(assignmentRaw);}
+				final DDLFamilySearch.DiagonalResult result=assignmentDiagonalResult;
+				final int family=out.familyIds[index];
+				if(directConsensusRows==null && directConsensusLongRows==null){
+					DDLFamilySearch.scoreGradedDiagonal(sketch,consensusQueryPositions,
+						consensusRows[family],consensusPositions[family],assignmentOptions.diagonalFilterSpan,
+						assignmentDiagonalOffsets,result);
+				}else if(directConsensusRows!=null && assignmentOptions.diagonalWeightC!=0 &&
+						diagonalStreakMode!=DDLDimerDiagonal.Mode.GRADED_ALL_PAIRS){
+					DDLDimerDiagonal.scoreWithLegacySort(assignmentDimerWork.entries,directConsensusQuerySize,
+						directConsensusRows[family],assignmentOptions.diagonalFilterSpan,
+						diagonalStreakMode,0,diagonalGraduated,assignmentDimerWork,result);
+				}else if(directConsensusRows!=null){
+					DDLDimerDiagonal.score(assignmentDimerWork.entries,directConsensusQuerySize,
+						directConsensusRows[family],assignmentOptions.diagonalFilterSpan,
+						diagonalStreakMode,0,diagonalGraduated,assignmentDimerWork,result);
+				}else{
+					DDLDimerDiagonal.score(assignmentDimerWork.longEntries,directConsensusQuerySize,
+						directConsensusLongRows[family],assignmentOptions.diagonalFilterSpan,
+						diagonalStreakMode,0,diagonalGraduated,assignmentDimerWork,result);
+				}
+				out.setDiagonal(index,result);
+			}
+		}
+		/** Borrow FamilyReference data into FamilyAssignment's versioned immutable descriptor view. */
+		private static final class RuntimeFamilyDescriptors implements FamilyAssignment.FamilyDescriptors{
+			RuntimeFamilyDescriptors(final SearchConfig config,final FamilyReference[] captured){
+				families=captured;combinedSpectra=config.combinedSpectra;combinedNorms=config.combinedNorms;
+				fixedPolicy=config.fixedOrdinaryPolicy;
+				pseudoRows=config.pseudoRank==FamilyAssignmentOptions.PseudoRank.OFF ? null : config.directConsensusRows;
+				sumAdmission=config.sumAdmission;
+				heuristicRanking=config.heuristicRanking;familyGcPenalty=config.familyGcPenalty;
+				identityFloor=config.identityFloor;identityLowerReduction=config.identityLowerReduction;
+				blosumFloor=config.blosumFloor;margins=config.margins;
+				requirePositiveScore=
+					config.alignmentMetric.mode==FamilyAlignmentMetric.Mode.PIN_RIGHT_OVERHANG_ONLY_ALIGNED_QUERY;
+				require(heuristicRanking!=null && combinedSpectra!=null && combinedNorms!=null,
+					"Runtime shared assignment needs the released combined25 heuristic binding");
+			}
+			/** Fixed-floor rejection keeps token/consensus validation without clearing or filling a view. */
+			@Override
+			public boolean validateGlobalFloorRejection(final int familyId,final FamilyAssignment.ModelVersion token){
+				if(sumAdmission!=null){return false;}
+				final byte[] consensus=capturedFamily(familyId,token).consensus.enc;
+				require(consensus!=null && consensus.length>0,
+					"A captured descriptor must expose its actual nonempty encoded consensus");
+				return true;
+			}
+
+			/** Admission needs only the captured consensus and optional occupancy-derived floor. */
+			@Override
+			public boolean loadAdmission(final int familyId,final FamilyAssignment.ModelVersion token,
+					final FamilyAssignment.FamilyView out){
+				final FamilyReference family=capturedFamily(familyId,token);
+				out.consensusEncoded=family.consensus.enc;
+				if(sumAdmission!=null){out.hasHitFloor=true;out.hitFloor=sumAdmission.floorAt(familyId);}
+				return false;
+			}
+
+			/** Both descriptor paths must validate the identical roster token before reading any fields. */
+			private FamilyReference capturedFamily(final int familyId,final FamilyAssignment.ModelVersion token){
+				if(familyId<0 || familyId>=families.length || token!=families[familyId]){
+					throw new IllegalArgumentException("Runtime family token does not match the live roster");
+				}
+				return families[familyId];
+			}
+			@Override
+			public void load(final int familyId,final FamilyAssignment.ModelVersion token,
+					final FamilyAssignment.FamilyView out){
+				final FamilyReference family=capturedFamily(familyId,token);
+				if(sumAdmission!=null){out.hasHitFloor=true;out.hitFloor=sumAdmission.floorAt(familyId);}
+				out.consensusEncoded=family.consensus.enc;out.combined25=combinedSpectra[familyId];
+				out.pseudoK4Row=pseudoRows==null ? null : pseudoRows[familyId];
+				out.combinedNorm=combinedNorms[familyId];out.tieOrdinal=family.rank;
+				out.medianLength=heuristicRanking.familyMedianAt(familyId);
+				out.meanHydrophobicity=heuristicRanking.usesHydrophobicity() ?
+					heuristicRanking.familyHydrophobicityAt(familyId) : 0;
+				out.scalarGateMask=family.scalarMask;out.scalarBounds=family.scalarBounds;
+				out.alignmentEnabled=family.alignmentCalibration==FamilyReference.AlignmentCalibration.ENABLED;
+				out.identityUnits=FamilyAssignment.IdentityUnits.PERCENT;out.floatMeasurements=true;
+				out.identityLower=effectiveIdentityLower(family,familyId,identityFloor,identityLowerReduction,margins);
+				out.hasIdentityUpper=true;
+				out.independentIdentityUpper=margins!=null && margins.identityGlobalOnly;
+				out.identityUpper=margins==null ? Math.max(family.identityUpper,identityFloor) :
+					margins.identity[familyId];
+				out.scoreCutoff=margins==null ? Math.max(family.blosumFinal,blosumFloor) :
+					margins.blosum[familyId];
+				out.strictScoreCutoff=true;out.requirePositiveScore=requirePositiveScore;
+				if(fixedPolicy!=null){
+					// These gates belong to the explicit policy, never to the unavailable calibration fields.
+					out.alignmentEnabled=true;out.floatMeasurements=false;
+					out.identityLower=fixedPolicy.identityLower;out.hasIdentityUpper=false;out.independentIdentityUpper=false;
+					out.identityUpper=0;out.scoreCutoff=fixedPolicy.scoreCutoff;
+					out.strictScoreCutoff=fixedPolicy.strictScoreCutoff;out.requirePositiveScore=fixedPolicy.requirePositiveScore;
+				}
+				out.gcPolicy=familyGcPenalty==null ? FamilyGcPolicy.disabled() : familyGcPenalty.policy();
+				if(familyGcPenalty!=null && familyGcPenalty.meanAvailableAt(familyId)){
+					out.gcAvailable=true;out.gcMean=familyGcPenalty.meanAt(familyId);
+					if(familyGcPenalty.filterEnabledAt(familyId)){
+						out.gcFilterEnabled=true;
+						out.gcLower=familyGcPenalty.lowerAt(familyId);
+						out.gcUpper=familyGcPenalty.upperAt(familyId);
+					}
+				}
+			}
+			private final FamilyReference[] families;
+			private final FixedOrdinaryPolicy fixedPolicy;
+			final int[][] pseudoRows;
+			final FamilySumAdmission sumAdmission;
+			final double[][] combinedSpectra;
+			final double[] combinedNorms;
+			final FamilyHeuristicScore heuristicRanking;
+			final FamilyGcPenalty familyGcPenalty;
+			final boolean requirePositiveScore;
+			final float identityFloor,identityLowerReduction,blosumFloor;
+			final EvaluationMargins margins;
 		}
 		private void fullAdmittedFeatures(ProteinSequence query,boolean scalarGates){
 			final int size=shortlist.size();
@@ -3265,6 +5391,7 @@ public final class FamilyTailCascade{
 		}
 		void search(final byte[] raw, final ProteinSequence query, final Result result,
 				final Counters counters, final ByteBuilder pairs){
+			if(assignmentResult!=null){searchShared(raw,query,result,counters);return;}
 			if(!prepare(raw,query,result,counters,pairs,false)){return;}
 			alignPrepared(query,result,counters,pairs);
 		}
@@ -3281,7 +5408,7 @@ public final class FamilyTailCascade{
 			require(provider==null || !overhangDiagnostics,"Overhang diagnostics cannot compare aggregate cached providers");
 			// Calibration visits the full SAME ranked DDL top+ties window. Deployment cap remains top.
 			final int alignmentLimit=union ? shortlist.size() : result.dpShortlist;
-			final int self=ProteinSearcher.selfScore(query);
+			final int self=podsumAlignment ? 0 : ProteinSearcher.selfScore(query);
 			for(int i=0; i<alignmentLimit; i++){
 				final Comparison c=shortlist.get(i);
 				result.set(c);
@@ -3326,6 +5453,8 @@ public final class FamilyTailCascade{
 					metrics.blosum=observation.blosum();
 					result.querySpan=observation.queryEnd-observation.queryStart+1;
 					result.referenceSpan=observation.referenceEnd-observation.referenceStart+1;
+					result.setAlignmentInterval(observation.queryStart, observation.queryEnd,
+						observation.referenceStart, observation.referenceEnd);
 					result.rawScore=observation.rawScore;
 					result.denominatorSelf=observation.denominatorSelf;
 					if(information!=null){
@@ -3351,7 +5480,7 @@ public final class FamilyTailCascade{
 					Math.max(c.family.identityUpper,identityFloor) : chosenMargins.identity[c.ordinal];
 				final double blosumGate=chosenMargins==null ?
 					Math.max(c.family.blosumFinal,blosumFloor) : chosenMargins.blosum[c.ordinal];
-				final float identityLower=effectiveIdentityLower(c.family,identityFloor,identityLowerReduction);
+				final float identityLower=effectiveIdentityLower(c.family,c.ordinal,identityFloor,identityLowerReduction,chosenMargins);
 				if(candidateObserver!=null){
 					candidateObserver.alignedCandidate(c.ordinal,i+1,result.identity,result.blosum,
 						identityGate,blosumGate,identityLower,result.querySpan,result.referenceSpan);
@@ -3375,7 +5504,10 @@ public final class FamilyTailCascade{
 					counters.candidateIdentityUpper++; counters.queryIdentityAccept++;
 					counters.winner(2,c.ddlPosition,i+1); return;
 				}
-				if(result.deferredFamily<0 && result.identity>c.family.identityUpper){
+				// This legacy diagnostic compares residue scores with the old stored coordinate.
+				// It has no cross-alphabet meaning in the explicit converted evaluation view.
+				if((chosenMargins==null || !chosenMargins.scaledPodsum && !chosenMargins.negativePercentile) &&
+						result.deferredFamily<0 && result.identity>c.family.identityUpper){
 					// First suppressed old identity winner; preserve it even if later candidates recover.
 					assert(result.identity>=identityLower) :
 						"Frozen identity upper includes member lower; a deferred accept must reach BLOSUM";
@@ -3434,8 +5566,8 @@ public final class FamilyTailCascade{
 			else{result.boundary=2;}
 			int limit=Math.min(top,shortlist.size());
 			if(limit>0){
-				final int cutoff=shortlist.get(limit-1).ddlHits;
-				while(limit<shortlist.size() && shortlist.get(limit).ddlHits==cutoff){limit++;}
+				final double cutoff=shortlist.get(limit-1).ddlScore;
+				while(limit<shortlist.size() && shortlist.get(limit).ddlScore==cutoff){limit++;}
 			}
 			result.windowSize=limit;
 			int position=-1;
@@ -3468,27 +5600,31 @@ public final class FamilyTailCascade{
 			if(position>=0 && position<limit){
 				final Comparison target=shortlist.get(position);
 				result.truthRanks[0]=position+1; result.truthRanks[1]=result.truthRanks[2]=result.truthRanks[3]=1;
-				final float targetDimer=target.ddlHits+target.diagnosticDimer,targetMonomer=target.ddlHits+target.diagnosticMonomer;
-				final float targetCentered=target.ddlHits+target.diagnosticCentered;
+				final double targetDimer=target.ddlScore+target.diagnosticDimer,
+					targetMonomer=target.ddlScore+target.diagnosticMonomer;
+				final double targetCentered=target.ddlScore+target.diagnosticCentered;
 				if(combined){result.truthRanks[4]=1;}
 				for(int i=0; i<limit; i++){
 					final Comparison c=shortlist.get(i);
-					if(precedes(c.ddlHits+c.diagnosticDimer,c.family.rank,targetDimer,target.family.rank)){result.truthRanks[1]++;}
-					if(precedes(c.ddlHits+c.diagnosticMonomer,c.family.rank,targetMonomer,target.family.rank)){result.truthRanks[2]++;}
-					if(precedes(c.ddlHits+c.diagnosticCentered,c.family.rank,targetCentered,target.family.rank)){
+					if(precedes(c.ddlScore+c.diagnosticDimer,c.family.rank,targetDimer,target.family.rank)){result.truthRanks[1]++;}
+					if(precedes(c.ddlScore+c.diagnosticMonomer,c.family.rank,targetMonomer,target.family.rank)){result.truthRanks[2]++;}
+					if(precedes(c.ddlScore+c.diagnosticCentered,c.family.rank,targetCentered,target.family.rank)){
 						result.truthRanks[3]++;
 					}
-					if(combined && precedes(c.ddlHits+c.diagnosticCombined,c.family.rank,
-							target.ddlHits+target.diagnosticCombined,target.family.rank)){result.truthRanks[4]++;}
+					if(combined && precedes(c.ddlScore+c.diagnosticCombined,c.family.rank,
+							target.ddlScore+target.diagnosticCombined,target.family.rank)){result.truthRanks[4]++;}
 				}
 			}
 			for(int mode=0; mode<(combined ? 5 : 4); mode++){counters.truthStatus[mode][truthStatus(result,mode,top)]++;}
 		}
 		final DDLFamilySearch.Index index;
 		final FamilyReference[] families;
+		private final FamilyReference[] assignmentFamilies;
+		/** Experimental constant-floor collector; deliberately off unless selected before worker creation. */
+		private final boolean crossingList;
 		final ProteinKmerGeometry geometry;
 		final int top, ddlAccept, k, partitions, overlap;
-		int ddlReject;
+		double ddlReject;
 		final DDLPentamerBlacklist blacklist;
 		final float identityFloor,blosumFloor,identityLowerReduction;
 		final EvaluationMargins margins;
@@ -3496,6 +5632,16 @@ public final class FamilyTailCascade{
 		final FamilyLengthScore.Mode lengthMode;
 		final FamilyHeuristicScore heuristicRanker;
 		final FamilyGcPenalty familyGcPenalty;
+		final FamilyAssignmentOptions assignmentOptions;
+		final RuntimeCandidateSource assignmentSource;
+		final RuntimeFamilyDescriptors assignmentDescriptors;
+		final DDLFamilySearch.Workspace assignmentMemberWork,assignmentConsensusWork,assignmentDiagonalWork,assignmentSeen;
+		final FamilyAssignment.Workspace assignmentWork;
+		final FamilyAssignment.Result assignmentResult;
+		byte[] assignmentRaw;
+		boolean assignmentConsensusSketched;
+		int directConsensusQuerySize;
+		boolean sharedSearchRan;
 		private boolean queryGcInitialized,queryGcAvailable;
 		private double queryGc;
 		/** Reject stale/malformed values before any early-return scoring branch. */
@@ -3519,7 +5665,7 @@ public final class FamilyTailCascade{
 			queryScalarMask=ConsensusScalars.computeScalarMask(raw,raw.length,queryScalars,0);
 			queryScalarsReady=true; counters.scalarComputations++;
 		}
-		final boolean useCosine,gateCosine,centered,combined,union,scalarGates,candidateOnly,positional,legacyAlignment;
+		final boolean useCosine,gateCosine,centered,combined,union,scalarGates,candidateOnly,positional,legacyAlignment,podsumAlignment;
 		final ProteinPositionMode positionMode;
 		final double[] queryScalars=new double[5];
 		int queryScalarMask;
@@ -3555,6 +5701,23 @@ public final class FamilyTailCascade{
 		final FamilyAlignmentMetric.Worker alignment;
 		final FamilyAlignmentMetric.Observation observation;
 		final FamilyMatchInformation.Binding information;
+		final DDLFamilySearch.Index consensusIndex;
+		final DDLFamilySearch.Index overlayIndex;
+		final char[][] consensusRows,consensusPositions;
+		final int[][] directConsensusRows;
+		final long[][] directConsensusLongRows;
+		final ProteinKmerGeometry diagonalRowGeometry;
+		final boolean consensusDiagonal,consensusGraded;
+		final int consensusDiagonalTolerance;
+		final char[] consensusQueryPositions;
+		final ddl.DDLQueryOrigins consensusOrigins;
+		final int[] assignmentDiagonalOffsets;
+		final DDLDimerDiagonal.Workspace assignmentDimerWork;
+		final DDLDimerDiagonal.Mode diagonalStreakMode;
+		final DDLFamilySearch.DiagonalResult assignmentDiagonalResult=new DDLFamilySearch.DiagonalResult();
+		final DDLDimerDiagonal.GraduatedParameters diagonalGraduated;
+		int consensusEventCount;
+		int[] consensusEventFamilies=new int[16],consensusEventValues=new int[128];
 	}
 
 	private static String alignmentTerminal(FamilyAlignmentMetric.State state){
@@ -3566,17 +5729,22 @@ public final class FamilyTailCascade{
 
 	static final class Result{
 		void clear(){clearAssignment(); dpAttempts=windowSize=0; boundary=0; truth=null; Arrays.fill(truthRanks,0);
+			refinementCalls=refinementRejected=refinementSkipped=0;
+			gcPairsChecked=gcPairsRemoved=0;
+			hitAdmittedFamilies=collectedFamilies=hitRejectedFamilies=-1;
 			shortlistCandidates=alignmentCalls=alignmentAccepts=alignmentInputSkips=alignmentUnavailable=
 				alignmentProviderCalls=0;
 			deferredFamily=-1; deferredIdentity=deferredBlosum=0; deferredBlosumPass=false;
 			terminal="no_hit";
-			admissionFloor=admissionFloorMax=ddlActive=cosineWindow=dpShortlist=identityRejects=blosumRejects=0;
+			admissionFloor=admissionFloorMax=0;
+			ddlActive=cosineWindow=dpShortlist=identityRejects=blosumRejects=0;
 		}
 		void clearAssignment(){
 			informationRatio=0;informationMeasured=false;
 			rawScore=denominatorSelf=0;
 			querySpan=referenceSpan=0;
-			family=-1; ddl=-1; cosine=identity=blosum=0; combinedCosine=0;
+			queryStart=queryEnd=referenceStart=referenceEnd=-1;
+			family=-1; ddl=-1; ddlScore=-1; cosine=identity=blosum=0; combinedCosine=0;
 			cosineMeasured=combinedMeasured=false; ddlPosition=dpAttempt=0; rankedPosition=-1;
 			alignmentState=FamilyAlignmentMetric.State.NO_ALIGNMENT;
 		}
@@ -3584,17 +5752,27 @@ public final class FamilyTailCascade{
 			informationRatio=0;informationMeasured=false;
 			rawScore=denominatorSelf=0;
 			querySpan=referenceSpan=0;
-			family=c.ordinal; ddl=c.ddlHits; cosine=c.cosine; identity=blosum=0;
+			queryStart=queryEnd=referenceStart=referenceEnd=-1;
+			family=c.ordinal; ddl=c.ddlHits; ddlScore=c.ddlScore; cosine=c.cosine; identity=blosum=0;
 			combinedCosine=c.combinedCosine;
 			cosineMeasured=c.cosineMeasured; combinedMeasured=c.combinedMeasured;
 			ddlPosition=c.ddlPosition; rankedPosition=c.rankedPosition; dpAttempt=0; alignmentState=c.alignmentState;
 		}
 		boolean assigned(){return family>=0;}
+		/** Copy only already measured bounds; unavailable observations retain four explicit sentinels. */
+		void setAlignmentInterval(final int qStart, final int qEnd, final int rStart, final int rEnd){
+			require(qStart==-1 && qEnd==-1 && rStart==-1 && rEnd==-1 ||
+				qStart>=0 && qEnd>=qStart && rStart>=0 && rEnd>=rStart,
+				"Alignment endpoints must be complete inclusive residue intervals or all unavailable");
+			queryStart=qStart;queryEnd=qEnd;referenceStart=rStart;referenceEnd=rEnd;
+		}
 		double informationRatio;
 		boolean informationMeasured;
 		int rawScore,denominatorSelf;
 		int querySpan,referenceSpan;
-		int family=-1, ddl=-1;
+		int queryStart=-1,queryEnd=-1,referenceStart=-1,referenceEnd=-1;
+			int family=-1, ddl=-1;
+			double ddlScore=-1;
 		int deferredFamily=-1;
 		float deferredIdentity,deferredBlosum;
 		boolean deferredBlosumPass;
@@ -3606,9 +5784,12 @@ public final class FamilyTailCascade{
 		int rankedPosition=-1;
 		int shortlistCandidates,alignmentCalls,alignmentAccepts,alignmentInputSkips,alignmentUnavailable,
 			alignmentProviderCalls;
+		int refinementCalls,refinementRejected,refinementSkipped;
+		int hitAdmittedFamilies=-1,collectedFamilies=-1,hitRejectedFamilies=-1;
+		long gcPairsChecked,gcPairsRemoved;
 		String terminal="no_hit";
 		int ddlActive,cosineWindow,dpShortlist,identityRejects,blosumRejects;
-		int admissionFloor,admissionFloorMax;
+		double admissionFloor,admissionFloorMax;
 		Truth truth;
 		final int[] truthRanks=new int[RANK_MODES.length];
 	}
@@ -3618,12 +5799,14 @@ public final class FamilyTailCascade{
 			ordinal=ordinal_; family=family_; rankingSpectrum=rankingSpectrum_; rankingNorm=rankingNorm_;
 		}
 		void reset(){
-			ddlHits=-1; ddlPosition=0; rankedPosition=-1; cosine=identity=blosum=0; combinedCosine=heuristicScore=0;
+			ddlScore=ddlHits=-1; ddlPosition=0; rankedPosition=-1; cosine=identity=blosum=0;
+			combinedCosine=heuristicScore=0;
 			inverseLengthFactor=inverseHydrophobicity=0;
 			cosineMeasured=combinedMeasured=heuristicMeasured=heuristicProtected=false;
+			fractionalScore=false;
 			alignmentState=FamilyAlignmentMetric.State.NO_ALIGNMENT;
 		}
-		float rank(){return ddlHits+cosine;}
+		double rank(){return fractionalScore ? ddlScore+cosine : ddlHits+cosine;}
 		final int ordinal;
 		final FamilyReference family;
 		final float[] rankingSpectrum;
@@ -3632,8 +5815,9 @@ public final class FamilyTailCascade{
 		int rankedPosition=-1;
 		float cosine,identity,blosum;
 		float diagnosticDimer,diagnosticMonomer,diagnosticCentered;
-		double combinedCosine,diagnosticCombined,lengthScore,heuristicScore,inverseLengthFactor,inverseHydrophobicity;
+		double ddlScore,combinedCosine,diagnosticCombined,lengthScore,heuristicScore,inverseLengthFactor,inverseHydrophobicity;
 		boolean cosineMeasured,combinedMeasured,heuristicMeasured,heuristicProtected;
+		boolean fractionalScore;
 		FamilyAlignmentMetric.State alignmentState=FamilyAlignmentMetric.State.NO_ALIGNMENT;
 	}
 
@@ -3821,6 +6005,14 @@ public final class FamilyTailCascade{
 		return ddl+cosine;
 	}
 
+	/** Fractional assignment evidence retains the qualified unbounded weighted-hit domain. */
+	public static double combinedRankingScore(double ddl,double cosine){
+		assert(Double.isFinite(ddl) && ddl>=0 && Double.isFinite(cosine) && cosine>=0 && cosine<=1) :
+			"Ranking requires finite nonnegative evidence and clamped cosine; FamilyAssignment weights hits "+
+			"without a fixed width ceiling: ddl="+ddl+" cosine="+cosine;
+		return ddl+cosine;
+	}
+
 	public static double combinedCosine(double[] query,double[] reference,double qNorm,double rNorm){
 		assert(query!=null && reference!=null && query.length==COMBINED_WIDTH && reference.length==COMBINED_WIDTH &&
 			finite(qNorm) && finite(rNorm) && qNorm>=0 && rNorm>=0) :
@@ -3891,15 +6083,15 @@ public final class FamilyTailCascade{
 	private static final Comparator<Comparison> DDL_ORDER=new Comparator<Comparison>(){
 		@Override
 		public int compare(Comparison a,Comparison b){
-			final int ddl=Integer.compare(b.ddlHits,a.ddlHits);
-			return ddl==0 ? Integer.compare(a.family.rank,b.family.rank) : ddl;
+			final int score=Double.compare(b.ddlScore,a.ddlScore);
+			return score==0 ? Integer.compare(a.family.rank,b.family.rank) : score;
 		}
 	};
 
 	private static final Comparator<Comparison> RANKING_ORDER=new Comparator<Comparison>(){
 		@Override
 		public int compare(Comparison a,Comparison b){
-			final int score=Float.compare(b.rank(),a.rank());
+			final int score=Double.compare(b.rank(),a.rank());
 			return score==0 ? Integer.compare(a.family.rank,b.family.rank) : score;
 		}
 	};
@@ -3909,8 +6101,8 @@ public final class FamilyTailCascade{
 		public int compare(Comparison a,Comparison b){
 			assert(a.combinedMeasured && b.combinedMeasured) :
 				"Combined25 ranking must score the whole top+ties window before ordering candidates";
-			final int score=Double.compare(combinedRankingScore(b.ddlHits,b.combinedCosine),
-				combinedRankingScore(a.ddlHits,a.combinedCosine));
+			final int score=Double.compare(combinedRankingScore(b.ddlScore,b.combinedCosine),
+				combinedRankingScore(a.ddlScore,a.combinedCosine));
 			return score==0 ? Integer.compare(a.family.rank,b.family.rank) : score;
 		}
 	};
@@ -4118,7 +6310,7 @@ public final class FamilyTailCascade{
 					final double identity=FamilyGateCodec.readUpper(lp,5);
 					final double blosum=FamilyGateCodec.readFinalBlosum(lp,6);
 					if(!finite(cosine) || cosine<0 ||
-							!finite(identity) || identity<0 || identity>Math.nextUp(110f) || !finite(blosum)){
+							!finite(identity) || identity<0 || !finite(blosum)){
 						throw new IllegalArgumentException("Malformed A48 upper row: "+id);
 					}
 					final Gate gate=gates.get(id);
@@ -4232,6 +6424,51 @@ public final class FamilyTailCascade{
 		return early || direct;
 	}
 
+	private enum ConsensusLookup{
+		OFF(false,false), SUM(false,false), DIAGONAL(true,false), GRADED(true,true), OVERLAY_MAX(false,false);
+
+		ConsensusLookup(boolean needsPositions_,boolean graded_){
+			needsPositions=needsPositions_;
+			diagonal=needsPositions_;
+			graded=graded_;
+		}
+
+		private static ConsensusLookup parse(String value){
+			final String lower=value.toLowerCase(Locale.ROOT);
+			if(lower.equals("off") || lower.equals("false") || lower.equals("f")){return OFF;}
+			if(lower.equals("sum") || lower.equals("true") || lower.equals("t")){return SUM;}
+			if(lower.equals("diagonal")){return DIAGONAL;}
+			if(lower.equals("graded")){return GRADED;}
+			if(lower.equals("overlaymax") || lower.equals("overlay_max")){return OVERLAY_MAX;}
+			throw new IllegalArgumentException("consensuslookup must be off, sum, diagonal, graded, or overlaymax");
+		}
+
+		final boolean needsPositions,diagonal,graded;
+	}
+
+	/** Brian's 2026-12-02 rule: suppressed members are valid only with an active consensus-bearing lookup.
+	 * Unindexed diagonal rows do not restore missing consensus keys to candidate discovery.
+	 */
+	static boolean consensusCompanionEnabled(final HashMap<String,String> options){
+		assert(options!=null) : "Suppression validation requires the effective callable options";
+		final ConsensusLookup lookup=ConsensusLookup.parse(options.getOrDefault("consensuslookup","off"));
+		if(lookup==ConsensusLookup.OFF){return false;}
+		if(lookup==ConsensusLookup.OVERLAY_MAX){return true;}
+		// The legacy search always adds its consensus stream; shared assignment uses explicit weights.
+		return !optionalBoolean(options,"sharedassignment",false) ||
+			nonnegativeDouble(options,"consensusweight",1)>0 ||
+			lookup.needsPositions && nonnegativeDouble(options,"diagonalweight",0)>0;
+	}
+
+	/** Check declared metadata, including when the caller omitted the suppression or lookup option. */
+	static void requireConsensusCompanion(final boolean suppressed,final boolean enabled,final String source){
+		if(suppressed && !enabled){
+			throw new IllegalArgumentException("Brian's 2026-12-02 dual-only rule: consensus-suppressed member profiles "+
+				"require an enabled second lookup sketch containing consensus keys; off/omitted lookup or "+
+				"an inactive consensus stream is invalid: "+source);
+		}
+	}
+
 	/** The default early-rejection index retains no supplementary packed family rows. */
 	static DDLFamilySearch.Index loadReplacementIndex(FamilyReference[] families,Path list,
 			int threads,boolean positional,int partitions,int overlap,DDLPentamerBlacklist blacklist,
@@ -4256,7 +6493,8 @@ public final class FamilyTailCascade{
 		}
 		final int width=options.containsKey("width") ? integer(options,"width") : 1024;
 		return replacementIndex(families,
-			loadReplacementRows(families,list,geometry,positionMode,partitions,overlap,blacklist,width),
+			loadReplacementRows(families,list,geometry,positionMode,partitions,overlap,blacklist,width,null,
+				false,consensusCompanionEnabled(options)),
 			threads,positionMode,partitions,options);
 	}
 
@@ -4309,11 +6547,28 @@ public final class FamilyTailCascade{
 			structuralInputs);
 	}
 
-	private static char[][] loadReplacementRows(FamilyReference[] families,Path list,ProteinKmerGeometry geometry,
+	static char[][] loadReplacementRows(FamilyReference[] families,Path list,ProteinKmerGeometry geometry,
 			ProteinPositionMode positionMode,int partitions,int overlap,DDLPentamerBlacklist blacklist,int width,
 			DDLFamilySearch.StructuralInputs structuralInputs) throws Exception{
+		return loadReplacementRows(families,list,geometry,positionMode,partitions,overlap,blacklist,width,
+			structuralInputs,false);
+	}
+
+	static char[][] loadReplacementRows(FamilyReference[] families,Path list,ProteinKmerGeometry geometry,
+			ProteinPositionMode positionMode,int partitions,int overlap,DDLPentamerBlacklist blacklist,int width,
+			DDLFamilySearch.StructuralInputs structuralInputs,boolean requireConsensusSuppressed) throws Exception{
+		// The explicit true overload is the fixed-profile dual preparation contract; defaults remain single.
+		return loadReplacementRows(families,list,geometry,positionMode,partitions,overlap,blacklist,width,
+			structuralInputs,requireConsensusSuppressed,requireConsensusSuppressed);
+	}
+
+	/** Preserve suppression proof separately from whether the consuming lookup actually uses consensus. */
+	static char[][] loadReplacementRows(FamilyReference[] families,Path list,ProteinKmerGeometry geometry,
+			ProteinPositionMode positionMode,int partitions,int overlap,DDLPentamerBlacklist blacklist,int width,
+			DDLFamilySearch.StructuralInputs structuralInputs,boolean requireConsensusSuppressed,
+			boolean consensusCompanion) throws Exception{
 		assert(families!=null && list!=null) : "Replacement needs the accepted live roster and a pinned profile list";
-		require(width==512 || width==1024,"Replacement profiles require validated width512 or1024");
+		require(DDLFamilyProfiles.validProfileWidth(width),"Replacement profiles require a supported power-of-two width");
 		require(positionMode!=null,"Replacement profile identity requires an explicit coordinate mode");
 		for(FamilyReference family:families){
 			require(family!=null && family.members>0 && family.ddl.length==width,
@@ -4334,10 +6589,27 @@ public final class FamilyTailCascade{
 			}
 		}
 		final char[][] rows=new char[families.length][];
+		final char[] consensus=new char[width];
 		for(int i=0;i<families.length;i++){
 			final String name="tail:"+families[i].id;
 			final Integer ordinal=ordinals.remove(name);
 			if(ordinal==null){throw new IllegalArgumentException("Missing positional profile for packaged family: "+name);}
+			if(requireConsensusSuppressed && !source.consensusBound(ordinal.intValue())){
+				throw new IllegalArgumentException("Overlay MAX needs a consensus-suppressed member profile for "+name);
+			}
+			if(source.consensusBound(ordinal.intValue())){
+				requireConsensusCompanion(true,consensusCompanion,name);
+				sketchDdl(families[i].consensusRaw,geometry,0,positionMode,partitions,overlap,blacklist,consensus);
+				final int expectedKeys=source.consensusKeyCount(ordinal.intValue());
+				final long expectedSignature=source.consensusKeySignatureV1(ordinal.intValue());
+				final int actualKeys=DDLFamilyProfiles.consensusKeyCount(consensus);
+				final long actualSignature=DDLFamilyProfiles.consensusKeySignatureV1(consensus);
+				if(expectedKeys!=actualKeys || expectedSignature!=actualSignature){
+					throw new IllegalArgumentException("Consensus-bound member profile no longer matches runtime consensus for "+
+						name+": expected keys="+expectedKeys+" signature="+Long.toHexString(expectedSignature)+
+						", observed keys="+actualKeys+" signature="+Long.toHexString(actualSignature));
+				}
+			}
 			rows[i]=source.profileCopy(ordinal.intValue());
 		}
 		if(!ordinals.isEmpty()){throw new IllegalArgumentException("Extra positional families outside the accepted package");}
@@ -4348,6 +6620,162 @@ public final class FamilyTailCascade{
 		final String[] names=new String[families.length];
 		for(int i=0;i<families.length;i++){names[i]="tail:"+families[i].id;}
 		return names;
+	}
+
+	/** Build the exact runtime consensus rows once for the SUM index and its occupancy rule. */
+	private static char[][] consensusRows(final FamilyReference[] families,final ProteinKmerGeometry geometry,
+			final long seed,final int width,final ProteinPositionMode positionMode,final int partitions,
+			final int overlap,final DDLPentamerBlacklist blacklist){
+		require(families!=null && width==FamilySumAdmission.WIDTH,
+			"Summed admission derives occupancy from the same width-512 rows as its index");
+		final char[][] rows=new char[families.length][width];
+		for(int i=0;i<rows.length;i++){
+			sketchDdl(families[i].consensusRaw,geometry,seed,positionMode,partitions,overlap,blacklist,rows[i]);
+		}
+		return rows;
+	}
+
+	private static DDLFamilySearch.Index consensusIndex(FamilyReference[] families,ProteinKmerGeometry geometry,
+			long seed,int width,ProteinPositionMode positionMode,int partitions,int overlap,
+			DDLPentamerBlacklist blacklist,int threads,boolean diagonal){
+		require(positionMode!=null && (!diagonal || positionMode.positional()),
+			"Diagonal consensus lookup requires positional profiles");
+		final char[][] rows=new char[families.length][width];
+		final char[][] positions=diagonal ? new char[families.length][width] : null;
+		final ddl.DDLQueryOrigins origins=diagonal ? new ddl.DDLQueryOrigins(width) : null;
+		for(int i=0; i<families.length; i++){
+			final byte[] raw=families[i].consensusRaw;
+			if(diagonal){
+				DDLFamilyProfiles.sketchPositional(raw,geometry,seed,partitions,overlap,rows[i],blacklist,
+					origins,positionMode);
+				for(int b=0; b<width; b++){
+					if(rows[i][b]==0){continue;}
+					final int packed=stopRelativePosition(raw.length,origins.first[b]);
+					require(packed>0 && packed<=Character.MAX_VALUE,
+						"Consensus origin exceeds the packed diagonal coordinate width");
+					positions[i][b]=(char)packed;
+				}
+			}else{
+				sketchDdl(raw,geometry,seed,positionMode,partitions,overlap,blacklist,rows[i]);
+			}
+		}
+		return DDLFamilySearch.Index.parallel(replacementNames(families),rows,null,positions,threads);
+	}
+
+	private static ConsensusDiagonalRows consensusDiagonalRows(FamilyReference[] families,ProteinKmerGeometry geometry,
+			long seed,int width,ProteinPositionMode positionMode,int partitions,int overlap,
+			DDLPentamerBlacklist blacklist){
+		require(families!=null && positionMode!=null && positionMode.positional(),
+			"Row-scan diagonal consensus requires positional profiles");
+		final char[][] rows=new char[families.length][width];
+		final char[][] positions=new char[families.length][width];
+		final ddl.DDLQueryOrigins origins=new ddl.DDLQueryOrigins(width);
+		for(int i=0;i<families.length;i++){
+			final byte[] raw=families[i].consensusRaw;
+			DDLFamilyProfiles.sketchPositional(raw,geometry,seed,partitions,overlap,rows[i],blacklist,
+				origins,positionMode);
+			for(int b=0;b<width;b++){
+				if(rows[i][b]==0){continue;}
+				final int packed=stopRelativePosition(raw.length,origins.first[b]);
+				require(packed>0 && packed<=Character.MAX_VALUE,
+					"Consensus origin exceeds the packed diagonal coordinate width");
+				positions[i][b]=(char)packed;
+			}
+		}
+		return new ConsensusDiagonalRows(rows,positions);
+	}
+
+	/** Validate the optional ranking policy before a loaded configuration is published. */
+	private static void bindPseudoRanking(final SearchConfig config,final HashMap<String,String> options){
+		final FamilyAssignmentOptions.PseudoRank mode=FamilyAssignmentOptions.PseudoRank.parse(options.get("pseudorank"));
+		final double weight=nonnegativeDouble(options,"pseudoweight",0);
+		require(mode==FamilyAssignmentOptions.PseudoRank.ADDITIVE || weight==0,
+			"Only additive pseudo ranking accepts a nonzero pseudoweight");
+		require(mode==FamilyAssignmentOptions.PseudoRank.OFF ||
+			optionalBoolean(options,"sharedassignment",false) && config.directConsensusRows!=null &&
+			config.alignmentMetric.scoring.kind==FamilyAlignmentScoring.Kind.PODSUM &&
+			nonnegativeDouble(options,"diagonalweight",0)==0 &&
+			!options.containsKey("diagonalfilterbelow") &&
+			(!options.containsKey("diagonalfilterhits") || integer(options,"diagonalfilterhits")==0),
+			"Pseudo ranking requires shared PODSUM K4 rows without a diagonal ranking/filter policy");
+		config.pseudoRank=mode;config.pseudoWeight=weight;
+	}
+
+	private static ProteinKmerGeometry directDimerRowGeometry(final ProteinKmerGeometry geometry,
+			final int rowK){
+		final String name=geometry.name();
+		final String prefix="dimer6+1,3,5+";
+		require(name.startsWith(prefix),
+			"diagonalrowk=4/5 requires a K6 dimer geometry with 1,3,5 starts");
+		final ProteinKmerGeometry rowGeometry=ProteinKmerGeometry.dimers(rowK,
+			rowK==4 ? "1,3" : "1,3,4", name.substring(prefix.length()));
+		require(rowK==4 && rowGeometry.denseDimerKeySpace()==14400 ||
+			rowK==5 && rowGeometry.denseDimerKeySpace()==1728000,
+			"Direct dimer row geometry requires K4 120^2 or K5 120^3 dense keys");
+		return rowGeometry;
+	}
+
+	private static int[][] directConsensusRows(final FamilyReference[] families,
+			final ProteinKmerGeometry diagonalRowGeometry){
+		final int[][] rows=new int[families.length][];
+		for(int i=0;i<families.length;i++){
+			rows[i]=DDLDimerDiagonal.makeRow(families[i].consensusRaw,diagonalRowGeometry);
+		}
+		return rows;
+	}
+
+	private static long[][] directConsensusLongRows(final FamilyReference[] families,
+			final ProteinKmerGeometry diagonalRowGeometry){
+		final long[][] rows=new long[families.length][];
+		for(int i=0;i<families.length;i++){
+			rows[i]=DDLDimerDiagonal.makeRowLong(families[i].consensusRaw,diagonalRowGeometry);
+		}
+		return rows;
+	}
+
+	private static final class ConsensusDiagonalRows{
+		ConsensusDiagonalRows(char[][] rows_,char[][] positions_){rows=rows_;positions=positions_;}
+		final char[][] rows,positions;
+	}
+
+	private static DDLFamilySearch.Index overlayIndex(FamilyReference[] families,char[][] memberRows,
+			ProteinKmerGeometry geometry,long seed,int width,ProteinPositionMode positionMode,int partitions,int overlap,
+			DDLPentamerBlacklist blacklist,int threads){
+		return DDLFamilySearch.Index.parallel(replacementNames(families),
+			overlayRows(families,memberRows,geometry,seed,width,positionMode,partitions,overlap,blacklist),
+			null,threads);
+	}
+
+	static char[][] overlayRows(FamilyReference[] families,char[][] memberRows,ProteinKmerGeometry geometry,
+			long seed,int width,ProteinPositionMode positionMode,int partitions,int overlap,
+			DDLPentamerBlacklist blacklist){
+		require(families!=null && memberRows!=null && families.length==memberRows.length,
+			"Overlay rows require one consensus-suppressed member row per live family");
+		final char[][] rows=new char[families.length][width];
+		final char[] consensus=new char[width];
+		for(int i=0;i<families.length;i++){
+			require(memberRows[i]!=null && memberRows[i].length==width,
+				"Overlay rows require member rows at the configured width");
+			sketchDdl(families[i].consensusRaw,geometry,seed,positionMode,partitions,overlap,blacklist,consensus);
+			for(int b=0;b<width;b++){
+				final char key=consensus[b];
+				require(key==0 || memberRows[i][b]!=key,
+					"Consensus key survived member suppression for "+families[i].id+" bucket "+b);
+				rows[i][b]=key==0 ? memberRows[i][b] : key;
+			}
+			Arrays.fill(consensus,(char)0);
+		}
+		return rows;
+	}
+
+	/** Convert a selected zero-based left start to a one-based stop-relative coordinate.
+	 * Equal C-terminally aligned keys have equal coordinates even in unequal-length sequences.
+	 */
+	private static int stopRelativePosition(int sequenceLength,int zeroBasedStart){
+		require(zeroBasedStart>=0 && zeroBasedStart<sequenceLength,
+			"Occupied positional DDL register must record an in-sequence origin; origin="+zeroBasedStart+
+			", length="+sequenceLength);
+		return sequenceLength-zeroBasedStart;
 	}
 
 	static long sketchDdl(byte[] raw,int k,long seed,boolean positional,int partitions,int overlap,
@@ -4936,6 +7364,21 @@ public final class FamilyTailCascade{
 
 	private static int integer(HashMap<String,String> o,String key){return Math.toIntExact(number(o,key));}
 
+	private static double nonnegativeDouble(HashMap<String,String> o,String key,double defaultValue){
+		final String value=o.get(key);
+		final double parsed=value==null ? defaultValue : Double.parseDouble(value);
+		if(!Double.isFinite(parsed) || parsed<0){
+			throw new IllegalArgumentException(key+" must be finite and nonnegative");
+		}
+		return parsed;
+	}
+
+	private static double coverageFraction(HashMap<String,String> o,String key,double defaultValue){
+		final double parsed=nonnegativeDouble(o,key,defaultValue);
+		if(parsed>1){throw new IllegalArgumentException(key+" must be in [0,1]");}
+		return parsed;
+	}
+
 	private static int nonnegativeInt(LineParser1 lp,int term){
 		final int length=lp.setBounds(term);
 		if(length<1 || length>10){throw new IllegalArgumentException("A48 count/rank must fit a nonnegative int");}
@@ -4993,6 +7436,22 @@ public final class FamilyTailCascade{
 			throw new IllegalArgumentException(
 				"Compact 20-coordinate familyreferences support only combined25 ranking without rankout/truth diagnostics");
 		}
+	}
+
+	private static void validateCosineAvailability(FamilyReference[] families,CosineMode cosineMode){
+		if(cosineMode==CosineMode.RANKING){return;}
+		for(FamilyReference family:families){
+			if(family.cosineCalibration==FamilyReference.CosineCalibration.UNAVAILABLE){
+				throw new IllegalArgumentException("References with omitted raw cosine support only cosine=ranking: "+family.id);
+			}
+		}
+	}
+
+	private static boolean hasUnavailableCosine(FamilyReference[] families){
+		for(FamilyReference family:families){
+			if(family.explicitCosineCalibration){return true;}
+		}
+		return false;
 	}
 
 	/** Omitted cosine uses ranking only; explicit boolean aliases retain their historical gates. */
@@ -5214,8 +7673,7 @@ public final class FamilyTailCascade{
 				throw new IllegalArgumentException("Invalid final cosine gate");
 			}
 			cosineUpper=cosineUpper_;
-			if(!finite(identityUpper_) || identityUpper_<Math.max(identityLower,30) ||
-					identityUpper_>Math.nextUp(110f)){
+			if(!finite(identityUpper_) || identityUpper_<Math.max(identityLower,30)){
 				throw new IllegalArgumentException("Final identity gate must preserve30percent floor and member lower");
 			}
 			identityUpper=identityUpper_;
@@ -5281,7 +7739,11 @@ public final class FamilyTailCascade{
 		"alignmentmode","alignmentminspan","alignmentminpaired","blacklistk","blacklistmode",
 		"blacklistwords","blacklistprovenance","gridaxes","gridcohort","gridwitnessout",
 		"gridoffset","gridwitnessselected","indexearlyreject","indexdirect","indexorder",
-		"minmemberaa","maxmemberaa");
+		"minmemberaa","maxmemberaa","consensuslookup","consensusdiagtolerance",
+		"memberweight","consensusweight","diagonalweight","consensusrowscan",
+		"diagonalfilterhits","diagonalfilterspan","diagonalfilterbelow","diagonalrowk","diagonalstreak",
+		"diagonalgraduated",
+		"querycoverage","querycoverageroutes","sharedassignment","sumadmission");
 	private static final String[] CALLABLE_OPTIONS={"familyreferences","familyreferencessha80","top","k","seed","width",
 		"ddlreject","ddlaccept","cosine","rankingfeatures","aabits","aapartition",
 		"scalarbounds","scalarboundssha80","scalarscale","scalargates","scalarz",
@@ -5289,10 +7751,19 @@ public final class FamilyTailCascade{
 		"ddlprofilessha80","partitions","overlap","blacklist","blacklistsha80","blacklistk",
 		"blacklistmode","blacklistwords","blacklistprovenance","indexearlyreject",
 		"indexdirect","indexorder","alignmentmode","alignmentminspan","alignmentminpaired",
-		"minmemberaa","maxmemberaa","matrix","matrixfile","matrixfilesha80","matrixbinding",
-		"heuristic","minqueryaa","maxqueryaa","familygclambda","gcfilter","gc_z"};
+		"minmemberaa","maxmemberaa","matrix","matrixfile","matrixfilesha80","matrixbinding","scoringbinding",
+		"heuristic","minqueryaa","maxqueryaa","familygclambda","familygcp","gcfilter","gc_z",
+		"consensuslookup","consensusdiagtolerance",
+		"memberweight","consensusweight","diagonalweight","consensusrowscan",
+		"diagonalfilterhits","diagonalfilterspan","diagonalfilterbelow","diagonalrowk","diagonalstreak",
+		"diagonalgraduated","pseudorank","pseudoweight",
+		"querycoverage","querycoverageroutes","sharedassignment","sumadmission"};
+	private static final String[] RESIDENT_FILE_OPTIONS={"familyreferences","familyreferencessha80",
+		"scalarbounds","scalarboundssha80","ddlprofiles","ddlprofilessha80","blacklist",
+		"matrix","matrixfile","matrixfilesha80","matrixbinding","scoringbinding",
+		"heuristic","minqueryaa","maxqueryaa","familygclambda","familygcp","gcfilter","gc_z"};
 	private static final String[] COMPACT_EMBEDDED_OPTIONS={
-		"heuristic","minqueryaa","maxqueryaa","familygclambda","gcfilter","gc_z"};
+		"heuristic","minqueryaa","maxqueryaa","familygclambda","familygcp","gcfilter","gc_z"};
 	private static final int DIMER_WIDTH=400,MONOMER_WIDTH=20,COMBINED_WIDTH=25;
 	private static final String[] SCALAR_NAMES={"hydrophobicity","net_charge","aromaticity","fraction_small","pI_tail"};
 	private static final String[] GATE_KEYS={"schema","raw_lower_sha80","raw_upper_sha80","cutoffs.tsv",

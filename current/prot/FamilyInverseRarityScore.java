@@ -48,6 +48,14 @@ public final class FamilyInverseRarityScore{
 			hydrophobicitySimilarity(queryMean, ordinal));
 	}
 
+	/** Weighted evidence keeps its fractional value through the double overload. */
+	public double score(final int queryLength, final int ordinal, final double hits, final double rarity,
+			final double cosine, final double queryMean){
+		require(mode==Mode.LINEAR, "Sort-grid modes need a complete admitted pool, not one-at-a-time scoring");
+		return scorePrepared(x, y, hits, rarity, lengthFactor(queryLength, ordinal), cosine,
+			hydrophobicitySimilarity(queryMean, ordinal));
+	}
+
 	/** Prepared once per query/family and reusable across the finite coefficient grid. */
 	public double lengthFactor(final int queryLength, final int ordinal){
 		heuristic.validateQueryLength(queryLength);
@@ -94,8 +102,34 @@ public final class FamilyInverseRarityScore{
 		return score;
 	}
 
+	/** Fractional scoring is separate from the legacy integer descriptor. */
+	public double scorePrepared(final double hits, final double rarity, final double lengthFactor,
+			final double cosine, final double similarity, final double queryMedian){
+		if(mode==Mode.LINEAR){return scorePrepared(x, y, hits, rarity, lengthFactor, cosine, similarity);}
+		final double base=scorePrepared(hits, lengthFactor, cosine, similarity);
+		final double ratio=rarityRatio(hits, rarity);
+		final double bonus;
+		if(mode==Mode.MEDIAN){
+			final double centered=(ratio-queryMedian)/(ratio+queryMedian);
+			final double evidence=hits/(hits+kappa);
+			bonus=alpha*evidence*(centered<-1 ? -1 : centered>1 ? 1 : centered);
+		}else{
+			bonus=alpha*Math.min(1, ratio/saturation);
+		}
+		final double score=base+bonus;
+		require(Double.isFinite(score), "Sort-grid inverse-rarity score overflowed");
+		return score;
+	}
+
 	public static double rarityRatio(final int hits, final double rarity){
 		if(hits<=0 || hits>1024 || !Double.isFinite(rarity) || rarity<=0){
+			throw new IllegalArgumentException("Raw-admitted uint16 candidates need positive raw hits and inverse-rarity sum: hits="+hits+", rarity="+rarity);
+		}
+		return rarity/hits;
+	}
+
+	public static double rarityRatio(final double hits, final double rarity){
+		if(!Double.isFinite(hits) || hits<=0 || hits>2048 || !Double.isFinite(rarity) || rarity<=0){
 			throw new IllegalArgumentException("Raw-admitted uint16 candidates need positive raw hits and inverse-rarity sum: hits="+hits+", rarity="+rarity);
 		}
 		return rarity/hits;
@@ -127,6 +161,17 @@ public final class FamilyInverseRarityScore{
 			final double lengthFactor, final double cosine, final double similarity){
 		validateCoefficients(x, y);
 		if(hits<=0 || hits>1024 || !Double.isFinite(rarity) || rarity<=0){
+			throw new IllegalArgumentException("Raw-admitted uint16 candidates need positive raw hits and inverse-rarity sum: hits="+hits+", rarity="+rarity);
+		}
+		final double weighted=x*hits+y*rarity;
+		return scorePrepared(weighted, lengthFactor, cosine, similarity);
+	}
+
+	/** Weighted grid inputs keep the qualified fractional domain and arithmetic. */
+	public static double scorePrepared(final double x, final double y, final double hits, final double rarity,
+			final double lengthFactor, final double cosine, final double similarity){
+		validateCoefficients(x, y);
+		if(!Double.isFinite(hits) || hits<=0 || hits>2048 || !Double.isFinite(rarity) || rarity<=0){
 			throw new IllegalArgumentException("Raw-admitted uint16 candidates need positive raw hits and inverse-rarity sum: hits="+hits+", rarity="+rarity);
 		}
 		final double weighted=x*hits+y*rarity;

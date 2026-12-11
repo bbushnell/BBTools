@@ -124,7 +124,7 @@ public final class FamilyCalibration{
 		for(Family f : rows){if(f.spectrum!=null){f.spectrum.validate(); f.norm=ProteinSpectrum.norm(f.spectrum);}}
 		final long spectrumEnd=System.nanoTime();
 		if(retainScores){Files.createDirectory(out);}
-		final int scoreShards=runFamilies(rows,threads,false,maxOutput,retainScores ? out : null);
+		final int scoreShards=runFamilies(rows,threads,false,maxOutput,retainScores ? out : null,memberRange);
 		final long scoreEnd=System.nanoTime();
 		for(String key : new String[]{"families","chunks","references"}){input(options,key);}
 		if(consensus==null){input(options,"models");}else{input(options,"consensus");}
@@ -197,7 +197,7 @@ public final class FamilyCalibration{
 		final MemberLengthRange memberRange=MemberLengthRange.from(options);
 		readMembers(parts,rows,bucket,buckets,cap,false,false,memberRange);
 		final long loaded=System.nanoTime();
-		runFamilies(rows,threads,true,maxOutput,null,sketch,partitions,overlap,blacklist,geometry);
+		runFamilies(rows,threads,true,maxOutput,null,sketch,partitions,overlap,blacklist,geometry,memberRange);
 		Files.createDirectory(out);
 		final ByteStreamWriter profiles=writer(out.resolve("profiles.tsv")), spectra=writer(out.resolve("spectra.tsv")), census=writer(out.resolve("members.tsv"));
 		final ByteBuilder line=new ByteBuilder();
@@ -304,21 +304,29 @@ public final class FamilyCalibration{
 			require(required(options,key).equals(recipe.get(key)),"Reference input binding differs: "+key);
 		}
 		final LinkedHashMap<String,ProteinSpectrum.Spectrum> spectra=ProteinSpectrum.load(files.get("spectra.tsv").toString());
-		final java.util.List<String> census=Files.readAllLines(files.get("members.tsv"),StandardCharsets.US_ASCII); int index=1;
-		require(!census.isEmpty() && census.get(0).equals("roster_rank\tfamily_id\tmembers\tresidues\tvalid_words"),"Wrong reference census header");
-		for(Family f : rows){
-			if(!f.selected){continue;}
-			require(index<census.size(),"Missing reference census family");
-			final String[] fields=census.get(index++).split("\t",-1);
-			require(fields.length==5 && Integer.parseInt(fields[0])==f.rank && fields[1].equals(f.id) && Integer.parseInt(fields[2])==f.assigned,"Reference census differs from assigned roster");
-			final long bases=Long.parseLong(fields[3]), words=Long.parseLong(fields[4]);
-			require(memberRange.containsTotal(f.assigned,bases) && words>=0 &&
-				words<=bases-(geometry.span()-1L)*f.assigned,"Reference census residues/words invalid");
-			if(f.assigned==0){continue;}
-			f.spectrum=spectra.remove("tail:"+f.id);
-			require(f.spectrum!=null && f.spectrum.k==2 && f.spectrum.total<=bases-f.assigned,"Missing/invalid full-member dimer spectrum: "+f.id);
-		}
-		require(spectra.isEmpty() && index==census.size(),"Extra family spectra/census rows outside bound population");
+		final ByteFile census=ByteFile.makeByteFile1(files.get("members.tsv").toString(),false);
+		final LineParser1 censusFields=new LineParser1('\t');
+		try{
+			header(census,"roster_rank\tfamily_id\tmembers\tresidues\tvalid_words");
+			for(Family f : rows){
+				if(!f.selected){continue;}
+				final byte[] line=census.nextLine();
+				require(line!=null,"Missing reference census family");
+				for(byte value : line){require(value>=0,"Reference census must be US-ASCII");}
+				censusFields.set(line);
+				// Keep the JDK parsers' malformed-number/overflow rejection; byte Parse methods do not check overflow.
+				require(censusFields.terms()==5 && Integer.parseInt(censusFields.parseString(0))==f.rank &&
+					censusFields.termEquals(f.id,1) && Integer.parseInt(censusFields.parseString(2))==f.assigned,
+					"Reference census differs from assigned roster");
+				final long bases=Long.parseLong(censusFields.parseString(3)), words=Long.parseLong(censusFields.parseString(4));
+				require(memberRange.containsTotal(f.assigned,bases) && words>=0 &&
+					words<=bases-(geometry.span()-1L)*f.assigned,"Reference census residues/words invalid");
+				if(f.assigned==0){continue;}
+				f.spectrum=spectra.remove("tail:"+f.id);
+				require(f.spectrum!=null && f.spectrum.k==2 && f.spectrum.total<=bases-f.assigned,"Missing/invalid full-member dimer spectrum: "+f.id);
+			}
+			require(spectra.isEmpty() && census.nextLine()==null,"Extra family spectra/census rows outside bound population");
+		}finally{require(!census.close(),"Reference census read failed");}
 		input(options,"references");
 	}
 
@@ -518,12 +526,25 @@ public final class FamilyCalibration{
 		STRUCTURAL
 	}
 
+	/** Canonical preparation rows from one coordinator-owned, single-use bucket session.
+	 * Returned arrays are detached and caller-owned; complete consumption precedes publication.
+	 * maxBytes bounds owned bucket storage; file sources additionally retain their decoded-record cap.
+	 */
+	public interface MemberInputSource{
+		int familyCount();
+		long memberCount();
+		int bucketCount();
+		MemberLengthRange memberRange();
+		MemberInput[] loadBucket(int bucket, long maxMembers, long maxBytes);
+		void verifyComplete();
+	}
+
 	/** Preparation inputs sharing the canonical CLI readers. One coordinator loads each
 	 * bucket once; returned member/consensus arrays are detached and owned by the caller.
 	 * The caller releases a bucket after preparation and calls verifyComplete before publishing.
 	 * Decoded/retained member caps exclude other workers, prepared features, panels and JVM overhead.
 	 */
-	public static final class MemberInputs{
+	public static final class MemberInputs implements MemberInputSource{
 		public MemberInputs(Path families, String familyPin, Path chunks, String chunkPin,
 				Path consensus, String consensusPin, int expectedFamilies, long expectedMembers,
 				int buckets_, int batches_, int maxReference){
@@ -552,8 +573,9 @@ public final class FamilyCalibration{
 				"Preparation requires the family, chunk and consensus paths with their fingerprints");
 			require(Shared.AMINO_IN, "Configure amino-acid input before opening preparation inputs");
 			require(expectedFamilies>0 && expectedMembers>=0 && buckets_>0 && batches_>0 &&
-				(long)buckets_*batches_<=Integer.MAX_VALUE && maxReference>0 && maxReference<=1000,
-				"Preparation dimensions must fit the canonical chunk grid and1..1000-AA consensus contract");
+				(long)buckets_*batches_<=Integer.MAX_VALUE && maxReference>0 && maxReference<=Integer.MAX_VALUE-8,
+				"Preparation dimensions must fit the canonical chunk grid and an explicit array-sized consensus bound");
+			maxReferenceAa=maxReference;
 			paths=new Path[]{families, chunks, consensus}; pins=new String[]{familyPin, chunkPin, consensusPin};
 			for(int i=0; i<paths.length; i++){verifyInput(paths[i], pins[i], verificationMode, structural);}
 			buckets=buckets_; batches=batches_; members=expectedMembers; loaded=new boolean[buckets];
@@ -565,6 +587,9 @@ public final class FamilyCalibration{
 			for(int i=0; i<paths.length; i++){verifyInput(paths[i], pins[i], verificationMode, structural);}
 		}
 		public int familyCount(){return rows.length;}
+		public long memberCount(){return members;}
+		public int bucketCount(){return buckets;}
+		public MemberLengthRange memberRange(){return memberRange;}
 		/** Preserves ascending physical ranks and canonical per-family order. A failed read invalidates
 		 * this input session so a partial bucket cannot later be mistaken for completed preparation.
 		 */
@@ -587,7 +612,7 @@ public final class FamilyCalibration{
 				final MemberInput[] result=new MemberInput[count]; int slot=0;
 				for(Family row:rows){
 					if(!row.selected){continue;}
-					result[slot++]=new MemberInput(row.rank, row.id, row.sequences, row.consensusRaw);
+					result[slot++]=ownedMemberInput(row.rank, row.id, row.sequences, row.consensusRaw,maxReferenceAa);
 					row.sequences=null; row.consensusRaw=null;
 				}
 				assert(slot==count) : "Every selected family, including empty families, must transfer exactly once";
@@ -641,9 +666,26 @@ public final class FamilyCalibration{
 		private final Path[] paths;
 		private final String[] pins;
 		private final boolean[] loaded;
+		private final int maxReferenceAa;
 		private final StructuralInputs structural;
 		private long decodedMemberBytes;
 		private boolean failed;
+	}
+
+	/** Transfers already detached arrays without another member copy; adapters relinquish their aliases. */
+	static MemberInput ownedMemberInput(final int rank, final String id, final byte[][] members, final byte[] consensus){
+		return ownedMemberInput(rank,id,members,consensus,1000);
+	}
+
+	/** The external input session supplies the same reference cap used by its FASTA reader. */
+	static MemberInput ownedMemberInput(final int rank,final String id,final byte[][] members,final byte[] consensus,
+			final int maxReference){
+		require(rank>=0 && id!=null && id.matches("[A-Za-z0-9_.-]+") && members!=null &&
+			maxReference>0 && maxReference<=Integer.MAX_VALUE-8 &&
+			consensus!=null && consensus.length>0 && consensus.length<=maxReference,
+			"Canonical preparation rows need physical rank, safe ID, explicit members and bounded consensus");
+		for(byte[] member:members){require(member!=null,"Every transferred member payload must be present");}
+		return new MemberInput(rank,id,members,consensus);
 	}
 
 	/** One canonical family input, including explicit empty members and the original consensus bytes. */
@@ -776,7 +818,7 @@ public final class FamilyCalibration{
 	private static long readMembers(ArrayList<Chunk> parts,Family[] rows,int bucket,int buckets,long cap,boolean lower,boolean retainIds,
 			MemberLengthRange memberRange,VerificationMode verificationMode,StructuralInputs structural){
 		final int[] ordinals=new int[rows.length];
-		final HashSet<String> genomes=new HashSet<String>(); final Buffers buffers=new Buffers();
+		final HashSet<String> genomes=new HashSet<String>(); final Buffers buffers=new Buffers(memberRange);
 		long bytes=0,retained=0;
 		for(Family f : rows){if(f.selected){
 			retained=Math.addExact(retained,24L+8L*f.assigned);
@@ -834,17 +876,13 @@ public final class FamilyCalibration{
 	}
 
 	/** Dispatch once per whole family. Workers own raw-score shards; the coordinator writes aggregate tables. */
-	private static int runFamilies(Family[] rows,int threads,boolean references,long maxOutput,Path rawOut){
+	private static int runFamilies(Family[] rows,int threads,boolean references,long maxOutput,Path rawOut,MemberLengthRange range){
 		return runFamilies(rows,threads,references,maxOutput,rawOut,DDLFamilyProfiles.SKETCH_PLAIN,
-			DDLFamilyProfiles.POSITIONAL_QUADRANTS,DDLFamilyProfiles.POSITIONAL_OVERLAP,null);
-	}
-
-	private static int runFamilies(Family[] rows,int threads,boolean references,long maxOutput,Path rawOut,String sketchMode,int partitions,int overlap,DDLPentamerBlacklist blacklist){
-		return runFamilies(rows,threads,references,maxOutput,rawOut,sketchMode,partitions,overlap,blacklist,ProteinKmerGeometry.exact(5));
+			DDLFamilyProfiles.POSITIONAL_QUADRANTS,DDLFamilyProfiles.POSITIONAL_OVERLAP,null,ProteinKmerGeometry.exact(5),range);
 	}
 
 	private static int runFamilies(Family[] rows,int threads,boolean references,long maxOutput,Path rawOut,String sketchMode,int partitions,int overlap,DDLPentamerBlacklist blacklist,
-			ProteinKmerGeometry geometry){
+			ProteinKmerGeometry geometry,MemberLengthRange range){
 		require(threads>0 && maxOutput>0,"Positive worker/output bounds required");
 		final ProteinPositionMode mode=ProteinPositionMode.fromSketch(sketchMode);
 		if(mode.positional()){DDLFamilyProfiles.validatePositionalLayout(partitions,overlap,geometry,mode);}
@@ -854,7 +892,7 @@ public final class FamilyCalibration{
 		final AtomicInteger next=new AtomicInteger(); final AtomicLong outputBytes=new AtomicLong();
 		final ArrayList<ProcessThread> workers=new ArrayList<ProcessThread>();
 		for(int i=0;i<Math.min(threads,tasks.length);i++){
-			workers.add(new ProcessThread(tasks,next,outputBytes,references,maxOutput,i,rawOut,sketchMode,partitions,overlap,blacklist,geometry));
+			workers.add(new ProcessThread(tasks,next,outputBytes,references,maxOutput,i,rawOut,sketchMode,partitions,overlap,blacklist,geometry,range));
 		}
 		try{ThreadWaiter.startThreads(workers);}
 		finally{
@@ -873,13 +911,14 @@ public final class FamilyCalibration{
 	/** Each family is mutated by only its claiming worker; scratch and metrics never cross workers. */
 	private static final class ProcessThread extends Thread{
 		ProcessThread(Family[] tasks_,AtomicInteger next_,AtomicLong bytes_,boolean references_,long maxOutput_,int id,Path rawOut,String sketchMode_,int partitions_,int overlap_,DDLPentamerBlacklist blacklist_,
-				ProteinKmerGeometry geometry_){
+				ProteinKmerGeometry geometry_,MemberLengthRange range){
 			super("family-calibration-"+id);
 			assert(tasks_!=null && next_!=null && bytes_!=null && maxOutput_>0) : "Dispatch and output bounds must outlive all family workers";
 			tasks=tasks_; next=next_; outputBytes=bytes_; references=references_; maxOutput=maxOutput_;
 			positionMode=ProteinPositionMode.fromSketch(sketchMode_);
 			partitions=partitions_; overlap=overlap_; geometry=geometry_;
 			blacklist=blacklist_;
+			buffers=new Buffers(range);
 			rawPath=rawOut==null ? null : rawOut.resolve("raw_scores_"+id+".tsv");
 		}
 		@Override public void run(){
@@ -959,7 +998,7 @@ public final class FamilyCalibration{
 		private final ProteinKmerGeometry geometry;
 		private final Path rawPath;private ByteStreamWriter rawWriter;
 		private final char[] sketch=new char[1024]; private final ByteBuilder line=new ByteBuilder();
-		private final Buffers buffers=new Buffers(); private final Metrics metrics=new Metrics();
+		private final Buffers buffers; private final Metrics metrics=new Metrics();
 		private final ProteinSpectrum.Spectrum querySpectrum=new ProteinSpectrum.Spectrum(2);
 		boolean success; Throwable failure;
 	}
@@ -981,15 +1020,26 @@ public final class FamilyCalibration{
 
 	/** Capacity-only scratch; the owning reader validates its narrower package member range first. */
 	static final class Buffers{
-		final byte[][] bytes=new byte[201][]; final ProteinSequence[] queries=new ProteinSequence[201];
-		byte[] raw(int length){require(length>=40 && length<=200,"Joined-tail scratch supports40..200 residues"); if(bytes[length]==null){bytes[length]=new byte[length];} return bytes[length];}
+		Buffers(){this(MemberLengthRange.LEGACY_CAPACITY);}
+		Buffers(MemberLengthRange range_){
+			require(range_!=null,"Member scratch must retain its reader's declared length interval");
+			range=range_;bytes=new byte[range.max+1][];queries=new ProteinSequence[range.max+1];
+		}
+		byte[] raw(int length){
+			if(!range.contains(length)){throw new IllegalArgumentException("Member scratch length outside declared interval "+range+": "+length);}
+			if(bytes[length]==null){bytes[length]=new byte[length];} return bytes[length];
+		}
 		void validate(byte[] raw){for(byte b : raw){require(ENCODING[b&255]>=0,"Illegal joined protein residue");}}
 		ProteinSequence encode(byte[] raw){
+			if(raw==null || !range.contains(raw.length)){throw new IllegalArgumentException("Encoded member must fit its declared scratch interval "+range);}
 			ProteinSequence q=queries[raw.length];
 			if(q==null){q=new ProteinSequence("calibration_query",raw); queries[raw.length]=q;}
 			else{for(int i=0;i<raw.length;i++){final int e=ENCODING[raw[i]&255]; require(e>=0,"Illegal joined protein residue"); q.enc[i]=(byte)e;}}
 			return q;
 		}
+		final MemberLengthRange range;
+		final byte[][] bytes;
+		final ProteinSequence[] queries;
 	}
 
 	private static byte[] encoding(){

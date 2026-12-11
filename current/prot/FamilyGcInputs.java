@@ -21,6 +21,15 @@ public final class FamilyGcInputs{
 	/** Compact family resources fold map-validated sense-tail GC rows into the live roster. */
 	public static FamilyGcPenalty fromCompact(FamilyReference[] families,int[] stable,long[] measured,
 			double[] means,double[] sampleSd,double coefficient,boolean filter,double z){
+		return fromCompact(families,stable,measured,means,sampleSd,
+			FamilyGcPolicy.legacy(coefficient,1,filter,z,30));
+	}
+
+	/** Complete policies reuse stored residue/member means; singleton SD remains unavailable zero storage. */
+	public static FamilyGcPenalty fromCompact(FamilyReference[] families,int[] stable,long[] measured,
+			double[] means,double[] sampleSd,FamilyGcPolicy policy){
+		require(policy!=null && policy.enabled() && policy.complete(), "Compact GC requires one complete enabled policy");
+		policy.requireExecutable();
 		require(families!=null && stable!=null && measured!=null && means!=null && sampleSd!=null,
 			"Compact GC binding requires families, stable IDs, measured counts, means and sample SD");
 		final int n=families.length;
@@ -30,19 +39,39 @@ public final class FamilyGcInputs{
 		final String[] ids=new String[n];
 		final long[] members=new long[n];
 		final boolean[] available=new boolean[n];
+		final double[] lengths=policy.corrected() ? new double[n] : null;
 		for(int i=0; i<n; i++){
 			final FamilyReference family=families[i];
 			require(family!=null && family.members>0,"Compact GC can only bind live families");
 			require(measured[i]==family.members,"Compact GC measured count differs from family members");
 			ranks[i]=family.rank; ids[i]=family.id; members[i]=family.members; available[i]=true;
+			if(policy.corrected()){
+				lengths[i]=family.residues/(double)family.members;
+				require(family.residues>=Math.multiplyExact((long)policy.minimumAa,family.members) &&
+					family.residues<=Math.multiplyExact((long)policy.maximumAa,family.members),
+					"Compact GC observations must lie within the complete policy interval");
+			}
 		}
-		return new FamilyGcPenalty(stable,ranks,ids,members,available,means,sampleSd,coefficient,filter,z,30);
+		return policy.corrected() ? new FamilyGcPenalty(stable,ranks,ids,members,available,means,sampleSd,lengths,policy) :
+			new FamilyGcPenalty(stable,ranks,ids,members,available,means,sampleSd,
+				policy.lambda,policy.filterEnabled(),policy.z,policy.minimumMembers).withExponent(policy.exponent);
 	}
 
 	/** Current caller statistics: every assigned member, actual sense DNA, stop excluded.
 	 * A coverage deficit is an input failure, never a silently reduced population. */
 	public static FamilyGcPenalty loadTailStats(Path report,Path familyMap,int expectedFamilies,long expectedMembers,
 		int minAa,int maxAa,double coefficient,boolean filter,double z,StructuralInputs tracked)throws IOException{
+		return loadTailStats(report, familyMap, expectedFamilies, expectedMembers, minAa, maxAa,
+			FamilyGcPolicy.legacy(coefficient, 1, filter, z, 30), tracked);
+	}
+
+	/** Explicit policy route retains the same actual residue/member means used to build the prior. */
+	public static FamilyGcPenalty loadTailStats(Path report, Path familyMap, int expectedFamilies, long expectedMembers,
+			int minAa, int maxAa, FamilyGcPolicy policy, StructuralInputs tracked)throws IOException{
+		require(policy!=null && policy.enabled() && policy.complete(), "GC inputs require one complete enabled policy");
+		policy.requireExecutable();
+		require(!policy.corrected() || policy.minimumAa==minAa && policy.maximumAa==maxAa,
+			"GC observation interval must match the bound policy interval");
 		require(report!=null && familyMap!=null && tracked!=null,"Tail GC requires a report, map and stability tracker");
 		require(expectedFamilies>0 && expectedMembers>=expectedFamilies,"Tail GC requires declared full-roster counts");
 		require(minAa==40 && maxAa==99 || minAa==100 && maxAa==100,"Tail GC is defined for SHORT40..99 or LONG100");
@@ -51,7 +80,7 @@ public final class FamilyGcInputs{
 		final String[] ids=new String[expectedFamilies];
 		final long[] members=new long[expectedFamilies];
 		final boolean[] available=new boolean[expectedFamilies];
-		final double[] means=new double[expectedFamilies],sd=new double[expectedFamilies];
+		final double[] means=new double[expectedFamilies],sd=new double[expectedFamilies],lengths=new double[expectedFamilies];
 		final ByteFile rf=ByteFile.makeByteFile1(rp.toString(),false);
 		ByteFile mf=null;
 		final LineParser1 r=new LineParser1('\t'),m=new LineParser1('\t');
@@ -75,6 +104,7 @@ public final class FamilyGcInputs{
 					"GC member residues do not match the requested view");
 				require(r.parseInt(8)==minAa && r.parseInt(9)==maxAa,"GC interval differs from requested sense-tail view");
 				available[rows]=true;means[rows]=exactFraction(r,6);sd[rows]=exactFraction(r,7);
+				lengths[rows]=residues/(double)members[rows];
 				require(measured>1 || sd[rows]==0,"Singleton SD must use zero storage");
 				total=Math.addExact(total,measured);rows++;
 			}
@@ -85,7 +115,7 @@ public final class FamilyGcInputs{
 		}
 		require(rows==expectedFamilies && total==expectedMembers,"Tail GC does not conserve declared population");
 		tracked.verify();
-		return new FamilyGcPenalty(stable,ranks,ids,members,available,means,sd,coefficient,filter,z,30);
+		return new FamilyGcPenalty(stable,ranks,ids,members,available,means,sd,lengths,policy);
 	}
 
 	/** The caller retains the tracker and verifies it before/after downstream work.

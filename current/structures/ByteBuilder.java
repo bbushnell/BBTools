@@ -1046,6 +1046,29 @@ public final class ByteBuilder implements Serializable, CharSequence{
 		return appendA48(retained>>>shift);
 	}
 
+	/** Appends finite high-24-bit values with CellNet's existing truncation and nonzero preservation. */
+	public ByteBuilder appendFloatA48High24(final float f){return appendFloatA48HighBits(f, 24);}
+
+	/** Keeps the package codec separate from appendFloatA48's existing rounding contract.
+	 * Precision18 rounds nearest-even; precision24 truncates. Nonzero underflows stay nonzero.
+	 */
+	public ByteBuilder appendFloatA48HighBits(final float f, final int precision){
+		if(precision!=18 && precision!=24){throw new IllegalArgumentException("A48 high-bit float precision must be 18 or 24");}
+		if(!Float.isFinite(f)){throw new IllegalArgumentException("Cannot encode a nonfinite high-bit A48 float");}
+		final int raw=Float.floatToRawIntBits(f);
+		final int shift=32-precision, signBit=1<<(precision-1), signlessMask=signBit-1;
+		int bits=raw>>>shift;
+		if(precision==18){
+			bits=(raw+0x1fff+((raw>>>14)&1))>>>14;
+			if((bits&signlessMask)>=(signlessMask&~0x1FF)){
+				throw new IllegalArgumentException("18-bit A48 rounding overflows a finite float: "+f);
+			}
+		}
+		if(f!=0 && (bits&signlessMask)==0){bits=(bits&signBit)|1;}
+		assert(f==0 || (bits&signlessMask)!=0) : "High-bit A48 encoding must retain nonzero finite float values";
+		return appendA48(bits);
+	}
+
 	/** Appends double raw bits in A48, preserving signed zero, infinities and quiet-NaN payloads. */
 	public ByteBuilder appendDoubleA48(double d){return appendA48(Double.doubleToRawLongBits(d));}
 

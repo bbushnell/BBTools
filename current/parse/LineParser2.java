@@ -151,6 +151,14 @@ public final class LineParser2 implements LineParser{
 		return parseFloatA48Next(precision);
 	}
 
+	/** Reads canonical high-24-bit package values without changing the existing width-aware readers. */
+	public static float parseFloatA48High24(final byte[] line, final int a, final int b){
+		assert(line!=null && a>=0 && a<=b && b<=line.length) :
+			"Compact family readers must supply one bounded A48 field before decoding";
+		if(b-a>1 && line[a]=='0'){throw new IllegalArgumentException("Noncanonical A48 float24");}
+		return Parse.parseFloatA48(line, a, b, 24);
+	}
+
 	/** Advances to the next field and parses it as a double.
 	 * @return The double value of the next field */
 	public double parseDouble(){

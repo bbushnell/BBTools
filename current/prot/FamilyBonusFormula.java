@@ -1,31 +1,70 @@
 package prot;
 
+import java.math.BigDecimal;
 import java.util.HashSet;
 import java.util.Locale;
 
+import parse.Parse;
 import prot.FamilyMatchInformation.View;
 import structures.ByteBuilder;
 
 /** Immutable stop-tail bonus formula for replay sweeps over one measured assignment.
  * The formula returns an absolute caller score contribution; callers must not multiply it
  * by the legacy tailbonus scale.
- * @author Yelan
+ * @author Yelan, Fischl
  */
 public final class FamilyBonusFormula{
 
+	/** Freeze the selected formula and derive ratio bounds once, outside candidate scoring. */
 	private FamilyBonusFormula(Form form_,Signal signal_,LengthMode lengthMode_,
 			double a_,double b_,double x_,double y_,double z_,double scale_,double cap_,double outer_,
 			double shortA_,double shortB_,double shortScale_,double shortOuter_,
-			double i0_,double longI0_,double shortI0_,boolean automaticI0_,int boundMatrixScale_){
-		form=form_;signal=signal_;lengthMode=lengthMode_;a=a_;b=b_;x=x_;y=y_;z=z_;scale=scale_;cap=cap_;i0=i0_;
-		outer=outer_;shortA=shortA_;shortB=shortB_;shortScale=shortScale_;shortOuter=shortOuter_;
-		longI0=longI0_;shortI0=shortI0_;
-		automaticI0=automaticI0_;boundMatrixScale=boundMatrixScale_;
+			double i0_,double longI0_,double shortI0_,boolean automaticI0_,int boundMatrixScale_,
+			boolean shortBoost_,double shortMultiplier_,int shortL1_,int shortL2_,boolean zeroFloor_,
+			double shortRescue_,boolean shortRescueFloor_,double shortRescueHalfWidth_,RescueShape shortRescueShape_){
+		form=form_;
+		signal=signal_;
+		lengthMode=lengthMode_;
+		a=a_;
+		b=b_;
+		x=x_;
+		y=y_;
+		z=z_;
+		scale=scale_;
+		cap=cap_;
+		i0=i0_;
+		outer=outer_;
+		shortA=shortA_;
+		shortB=shortB_;
+		shortScale=shortScale_;
+		shortOuter=shortOuter_;
+		longI0=longI0_;
+		shortI0=shortI0_;
+		automaticI0=automaticI0_;
+		boundMatrixScale=boundMatrixScale_;
+		shortBoost=shortBoost_;
+		shortMultiplier=shortMultiplier_;
+		shortL1=shortL1_;
+		shortL2=shortL2_;
+		zeroFloor=zeroFloor_;
+		shortRescue=shortRescue_;
+		shortRescueFloor=shortRescueFloor_;
+		shortRescueHalfWidth=shortRescueHalfWidth_;
+		shortRescueShape=shortRescueShape_;
+		// Decimal recipe endpoints avoid 1-.9 rounding below the intended .1 boundary.
+		// This one-time conversion adds no per-candidate allocation or arithmetic.
+		final BigDecimal width=BigDecimal.valueOf(shortRescueHalfWidth);
+		shortRescueLower=BigDecimal.ONE.subtract(width).doubleValue();
+		shortRescueUpper=BigDecimal.ONE.add(width).doubleValue();
 	}
 
 	public boolean requiresInformation(){return signal!=null && signal.information;}
 	public boolean requiresView(){return form==Form.SQRT_RATIO && longI0>0;}
 	public boolean requiresFamilySetView(){return requiresView() || lengthMode==LengthMode.VIEW_STEP;}
+	/** Capture of the original bonus requires every experimental adjustment to be disabled. */
+	public boolean adjustsBonus(){return shortBoost || zeroFloor || shortRescue>0;}
+	public boolean shortRescueEnabled(){return shortRescue>0;}
+	public boolean floorsShortRescue(){return shortRescue>0 && shortRescueFloor;}
 	public boolean usesRawAlignmentScore(){return signal==Signal.BLOSUM_RAW;}
 
 	/** Resolve an omitted raw divisor without mutating the requested formula.
@@ -42,7 +81,8 @@ public final class FamilyBonusFormula{
 			if(boundMatrixScale==0){
 				return new FamilyBonusFormula(form,signal,lengthMode,a,b,x,y,z,scale,cap,outer,
 					shortA,shortB,shortScale,shortOuter,
-					matrixScale,longI0,shortI0,true,matrixScale);
+					matrixScale,longI0,shortI0,true,matrixScale,
+					shortBoost,shortMultiplier,shortL1,shortL2,zeroFloor,shortRescue,shortRescueFloor,shortRescueHalfWidth,shortRescueShape);
 			}
 		}
 		requireRawScoreI0(matrixScale,view,binding,explicitOverride);
@@ -95,6 +135,14 @@ public final class FamilyBonusFormula{
 	/** Score one accepted assignment for a candidate ORF. candidateAaLength is the
 	 * translated CDS length in amino acids, excluding a real terminal stop codon. */
 	public float score(FamilyTailCascade.Assignment assignment,FamilyMatchInformation.View view,int candidateAaLength){
+		final float base=baseScore(assignment,view,candidateAaLength);
+		return assignment.assigned() ? adjustBonus(base,candidateAaLength,view,assignment.familyMedianLength) : base;
+	}
+
+	/** Original signed contribution, before optional flooring or positive-part boosting.
+	 * Keeping this float boundary preserves the disabled caller's exact score and
+	 * lets sign diagnostics observe the original penalty without evaluating it twice. */
+	public float baseScore(FamilyTailCascade.Assignment assignment,View view,int candidateAaLength){
 		require(assignment!=null,"Formula scoring requires an assignment");
 		if(!assignment.assigned()){return 0;}
 		final double value;
@@ -121,6 +169,100 @@ public final class FamilyBonusFormula{
 			form.signed ? "Signed formula bonus must be finite and within the caller float range" :
 			"Formula bonus must be finite, nonnegative and within the caller float range");
 		return (float)value;
+	}
+
+	/** Apply the released positive-part length multiplier or the separate zero floor.
+	 * The length is the full translated candidate, never an aligned span or DP overlap.
+	 * Disabled and multiplier-one paths return the original float without arithmetic. */
+	public float adjustBonus(final float base,final int candidateAaLength){
+		require(!shortRescueEnabled(),"SHORT rescue requires the winning view and actual family member median");
+		require(Float.isFinite(base),"Bonus adjustment requires a finite original caller contribution");
+		if(zeroFloor){return Math.max(base,0f);}
+		if(!shortBoost){return base;}
+		require(candidateAaLength>0,"Enabled short boost requires the full positive candidate amino-acid length");
+		if(shortMultiplier==1 || base<=0 || candidateAaLength>=shortL2){return base;}
+		final double weight=candidateAaLength<=shortL1 ? 1 :
+			(shortL2-candidateAaLength)/(double)(shortL2-shortL1);
+		final double value=base+(shortMultiplier-1)*weight*base;
+		require(Double.isFinite(value) && value<=Float.MAX_VALUE,
+			"Positive-part boost exceeds the finite caller score range");
+		return (float)value;
+	}
+
+	/** Add the selected SHORT-only rescue after the original float bonus boundary.
+	 * The optional floor affects every matched SHORT base, including zero-weight ratios.
+	 * LONG and disabled paths preserve the original contribution exactly. */
+	public float adjustBonus(final float base,final int candidateAaLength,final View view,
+			final double memberMedian){
+		if(!shortRescueEnabled()){return adjustBonus(base,candidateAaLength);}
+		require(Float.isFinite(base),"SHORT rescue requires a finite original caller contribution");
+		final double term=shortRescueTerm(view,candidateAaLength,memberMedian);
+		if(view==View.LONG){return base;}
+		final float adjustedBase=shortRescueFloor ? Math.max(base,0f) : base;
+		if(term==0){return adjustedBase;}
+		final double value=adjustedBase+term;
+		require(Double.isFinite(value) && value<=Float.MAX_VALUE && value>=-Float.MAX_VALUE,
+			"SHORT rescue exceeds the finite caller score range");
+		return (float)value;
+	}
+
+	/** Mathematical added term, before float rounding, for scoring and optional counters.
+	 * Assignment.familyMedianLength is a prepared member statistic; no substitute
+	 * denominator or absolute candidate-length cutoff is used. Flat rescue is
+	 * independent of ratio and deliberately does not inspect length or median. */
+	public double shortRescueTerm(final View view,final int candidateAaLength,final double memberMedian){
+		if(!shortRescueEnabled()){return 0;}
+		require(view!=null,"SHORT rescue requires the actual winning family view");
+		if(view!=View.SHORT){return 0;}
+		if(shortRescueShape==RescueShape.FLAT){return shortRescue;}
+		require(candidateAaLength>0 && Double.isFinite(memberMedian) && memberMedian>0,
+			"SHORT rescue requires positive candidate length and a finite positive family member median");
+		final double ratio=candidateAaLength/memberMedian;
+		if(shortRescueShape==RescueShape.LOG_QUADRATIC || shortRescueShape==RescueShape.TILTED_TRIANGLE){
+			return fittedShortRescue(ratio);
+		}
+		final double weight;
+		if(shortRescueShape==RescueShape.TRAPEZOID){
+			// Fixed released breakpoints: zero outside .3..1.7, flat across .7..1.3.
+			if(ratio<=0.3 || ratio>=1.7){return 0;}
+			if(ratio>=0.7 && ratio<=1.3){return shortRescue;}
+			weight=ratio<0.7 ? (ratio-0.3)/0.4 : (1.7-ratio)/0.4;
+		}else if(shortRescueHalfWidth==0.5){
+			// Preserve the qualified original arithmetic, including its double rounding.
+			if(ratio<=0.5 || ratio>=1.5){return 0;}
+			weight=ratio<1 ? 2*ratio-1 : 3-2*ratio;
+		}else{
+			// Widths below an ulp can round both endpoints to one; the peak remains exact.
+			if(ratio==1){return shortRescue;}
+			if(ratio<=shortRescueLower || ratio>=shortRescueUpper){return 0;}
+			// Subtract the nearby endpoint, not one: 1-abs(r-1)/width can round
+			// an immediately interior ratio to zero at the new .1 lower endpoint.
+			weight=ratio<1 ? (ratio-shortRescueLower)/shortRescueHalfWidth :
+				(shortRescueUpper-ratio)/shortRescueHalfWidth;
+		}
+		assert(weight>0 && weight<=1) : "Interior rescue slopes between their guarded endpoints must stay in (0,1]";
+		return shortRescue*weight;
+	}
+
+	/** Evaluate the joint conditional-start fit's ratio component at an empirical amplitude.
+	 * These are model-guided caller experiments, not probabilities or native-score conversions.
+	 * The compact variant retains the original .5..1.5 support; neither splices at100 aa. */
+	private double fittedShortRescue(final double ratio){
+		final double weight;
+		if(shortRescueShape==RescueShape.LOG_QUADRATIC){
+			final double centered=Math.log(ratio)-FITTED_RATIO_LINEAR/(2*FITTED_RATIO_CURVATURE);
+			weight=Math.exp(-FITTED_RATIO_CURVATURE*centered*centered);
+		}else{
+			assert(shortRescueShape==RescueShape.TILTED_TRIANGLE) :
+				"Only the two joint-fit shapes may enter fittedShortRescue; shape="+shortRescueShape;
+			if(ratio<=0.5 || ratio>=1.5){return 0;}
+			final double q=Math.log(ratio), triangle=ratio<1 ? 2*ratio-1 : 3-2*ratio;
+			weight=triangle*Math.exp(FITTED_RATIO_LINEAR*q-FITTED_RATIO_CURVATURE*q*q);
+		}
+		assert(Double.isFinite(weight) && weight>=0 && weight<=1) :
+			"The normalized log-quadratic and fixed fitted triangle are bounded by the empirical amplitude; ratio="+
+			ratio+" weight="+weight;
+		return shortRescue*weight;
 	}
 
 	private double ratio(FamilyTailCascade.Assignment assignment){
@@ -194,6 +336,30 @@ public final class FamilyBonusFormula{
 			out.append("x\t").append(Double.toString(x)).nl().append("y\t").append(Double.toString(y)).nl()
 				.append("z\t").append(Double.toString(z)).nl();
 		}else{throw new AssertionError("Unhandled bonus formula: "+form);}
+		if(shortBoost){
+			out.append("tailshortboost\ttrue\ntailshortboostmultiplier\t").appendSlow(shortMultiplier).nl()
+				.append("tailshortboostl1\t").append(shortL1).nl()
+				.append("tailshortboostl2\t").append(shortL2).nl();
+		}
+		if(zeroFloor){out.append("tailbonuszerofloor\ttrue\n");}
+		if(shortRescueEnabled()){
+			out.append("tailshortrescue\t").append(Double.toString(shortRescue)).nl()
+				.append("tailshortrescuefloor\t").append(shortRescueFloor).nl();
+			if(shortRescueShape!=RescueShape.TRIANGLE){
+				out.append("tailshortrescueshape\t").append(shortRescueShape.label).nl();
+			}
+			if(shortRescueShape==RescueShape.TRAPEZOID){
+				out.append("tailshortrescuebreakpoints\t0.3,0.7,1.3,1.7\n");
+			}
+			if(shortRescueShape==RescueShape.LOG_QUADRATIC || shortRescueShape==RescueShape.TILTED_TRIANGLE){
+				out.append("tailshortrescuefit\tjoint_conditional_start_20261207\n")
+					.append("tailshortrescueloglinear\t").append(Double.toString(FITTED_RATIO_LINEAR)).nl()
+					.append("tailshortrescuelogcurvature\t").append(Double.toString(FITTED_RATIO_CURVATURE)).nl();
+			}
+			if(shortRescueShape==RescueShape.TRIANGLE && shortRescueHalfWidth!=0.5){
+				out.append("tailshortrescuehalfwidth\t").append(Double.toString(shortRescueHalfWidth)).nl();
+			}
+		}
 		return out;
 	}
 
@@ -223,6 +389,15 @@ public final class FamilyBonusFormula{
 			else if(key.equals("i0")){i0=positive(value,key);}
 			else if(key.equals("longi0")){longI0=positive(value,key);}
 			else if(key.equals("shorti0")){shortI0=positive(value,key);}
+			else if(key.equals("shortboost")){shortBoost=Parse.parseBoolean(value);}
+			else if(key.equals("shortboostmultiplier")){shortMultiplier=positive(value,key);}
+			else if(key.equals("shortboostl1")){shortL1=Integer.parseInt(value);}
+			else if(key.equals("shortboostl2")){shortL2=Integer.parseInt(value);}
+			else if(key.equals("bonuszerofloor")){zeroFloor=Parse.parseBoolean(value);}
+			else if(key.equals("shortrescue")){shortRescue=nonnegative(value,key);}
+			else if(key.equals("shortrescuefloor")){shortRescueFloor=Parse.parseBoolean(value);}
+			else if(key.equals("shortrescuehalfwidth")){shortRescueHalfWidth=positive(value,key);}
+			else if(key.equals("shortrescueshape")){shortRescueShape=RescueShape.parse(value);}
 			else{throw new AssertionError("Unhandled formula option: "+key);}
 			return true;
 		}
@@ -237,7 +412,9 @@ public final class FamilyBonusFormula{
 				require(a>=0 && b>=0,"AXplusB requires nonnegative a and b");
 			}else if(form==Form.BLOSUM_RATIO){
 				only("form","signal","scale","cap","outer","shortscale","shortouter",
-					"i0","a","b","shorta","shortb","formulalengthmode");
+					"i0","a","b","shorta","shortb","formulalengthmode",
+					"shortboost","shortboostmultiplier","shortboostl1","shortboostl2","bonuszerofloor",
+					"shortrescue","shortrescuefloor","shortrescuehalfwidth","shortrescueshape");
 				require(seen.contains("scale") && seen.contains("cap"),"BLOSUMratio requires scale and cap");
 				if(lengthMode==null){lengthMode=LengthMode.OFF;}
 				final boolean shortEndpoint=seen.contains("shortscale") || seen.contains("shortouter") ||
@@ -265,8 +442,29 @@ public final class FamilyBonusFormula{
 			}else{throw new AssertionError("Unhandled bonus formula: "+form);}
 			final boolean automatic=signal==Signal.BLOSUM_RAW && !seen.contains("i0") && !seen.contains("longi0");
 			if(lengthMode==null){lengthMode=LengthMode.OFF;}
+			require(!shortBoost || !zeroFloor,"Short boost and zero-floor-only are separate experimental treatments");
+			require(!shortRescueFloor || shortRescue>0,
+				"SHORT rescue floor requires a positive tailshortrescue amplitude");
+			require(shortRescueHalfWidth<=1,
+				"SHORT rescue halfwidth must be at most one so the lower ratio endpoint is nonnegative");
+			require(shortRescueShape==RescueShape.TRIANGLE || !seen.contains("shortrescuehalfwidth"),
+				"An explicit SHORT rescue halfwidth applies only to the triangle shape");
+			require(shortRescue==0 || !(shortBoost || zeroFloor),
+				"SHORT rescue cannot combine with the previous boost or global zero-floor treatments");
+			final boolean boostParameters=seen.contains("shortboostmultiplier") ||
+				seen.contains("shortboostl1") || seen.contains("shortboostl2");
+			require(!boostParameters || seen.contains("shortboost"),
+				"Short boost parameters require an explicit tailshortboost setting");
+			if(shortBoost || boostParameters){
+				require(seen.contains("shortboostmultiplier") && seen.contains("shortboostl1") &&
+					seen.contains("shortboostl2") && shortMultiplier>=1 && shortL1>0 && shortL1<shortL2,
+					"Short boost requires finite multiplier>=1 and positive integer L1<L2");
+			}
+			require(!(shortBoost || zeroFloor || shortRescue>0) || form==Form.BLOSUM_RATIO && lengthMode==LengthMode.VIEW_STEP,
+				"Experimental bonus adjustments require the existing BLOSUMratio familyset_view_step formula");
 			return new FamilyBonusFormula(form,signal,lengthMode,a,b,x,y,z,scale,cap,outer,
-				shortA,shortB,shortScale,shortOuter,i0,longI0,shortI0,automatic,0);
+				shortA,shortB,shortScale,shortOuter,i0,longI0,shortI0,automatic,0,
+				shortBoost,shortMultiplier,shortL1,shortL2,zeroFloor,shortRescue,shortRescueFloor,shortRescueHalfWidth,shortRescueShape);
 		}
 		private void only(String... allowed){
 			for(String key:seen){
@@ -279,6 +477,27 @@ public final class FamilyBonusFormula{
 		private Signal signal;
 		private double a,b,x,y,z,scale,cap,outer=1,shortA,shortB,shortScale,shortOuter,i0,longI0,shortI0;
 		private LengthMode lengthMode;
+		private boolean shortBoost,zeroFloor,shortRescueFloor;
+		private double shortRescue;
+		private double shortRescueHalfWidth=0.5;
+		private RescueShape shortRescueShape=RescueShape.TRIANGLE;
+		private double shortMultiplier=1;
+		private int shortL1,shortL2;
+	}
+
+	/** Experimental alternatives have fixed semantics; only the original triangle has a width option. */
+	private enum RescueShape{
+		TRIANGLE("triangle"), FLAT("flat"), TRAPEZOID("trapezoid"),
+		LOG_QUADRATIC("log_quadratic"), TILTED_TRIANGLE("tilted_triangle");
+		RescueShape(String label_){label=label_;}
+		/** Reject unknown spellings instead of silently falling back to the original shape. */
+		static RescueShape parse(String value){
+			for(RescueShape shape:values()){
+				if(shape.label.equalsIgnoreCase(value)){return shape;}
+			}
+			throw new IllegalArgumentException("Unknown SHORT rescue shape: "+value);
+		}
+		final String label;
 	}
 
 	private enum Form{
@@ -362,7 +581,11 @@ public final class FamilyBonusFormula{
 			key.equals("cap") || key.equals("outer") || key.equals("i0") ||
 			key.equals("longi0") || key.equals("shorti0") || key.equals("shorta") ||
 			key.equals("shortb") || key.equals("shortscale") || key.equals("shortouter") ||
-			key.equals("formulalengthmode");
+			key.equals("formulalengthmode") || key.equals("shortboost") ||
+			key.equals("shortboostmultiplier") || key.equals("shortboostl1") ||
+			key.equals("shortboostl2") || key.equals("bonuszerofloor") ||
+			key.equals("shortrescue") || key.equals("shortrescuefloor") || key.equals("shortrescuehalfwidth") ||
+			key.equals("shortrescueshape");
 	}
 	private static double finite(String text,String name){
 		final double value=Double.parseDouble(text);
@@ -388,4 +611,16 @@ public final class FamilyBonusFormula{
 	private final double shortA,shortB,shortScale,shortOuter;
 	private final boolean automaticI0;
 	private final int boundMatrixScale;
+	private final boolean shortBoost,zeroFloor,shortRescueFloor;
+	private final double shortRescue;
+	private final double shortRescueHalfWidth;
+	private final double shortRescueLower,shortRescueUpper;
+	private final RescueShape shortRescueShape;
+	private final double shortMultiplier;
+	private final int shortL1,shortL2;
+
+	// Joint conditional-start ratio coefficients; see Q285_BONUS_STATISTICAL_DESIGN_20261206.md.
+	// Positive curvature here is the magnitude of the fitted negative quadratic coefficient.
+	private static final double FITTED_RATIO_LINEAR=0.38612717991467294;
+	private static final double FITTED_RATIO_CURVATURE=1.397218721418569;
 }

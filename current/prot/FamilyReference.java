@@ -5,11 +5,19 @@ import dna.AminoAcid;
 /** Published family data. Arrays are transferred to this object and must not be mutated.
  * @author Sayu
  */
-public final class FamilyReference{
+public final class FamilyReference implements FamilyAssignment.ModelVersion{
 
 	/** Empty roster entries have no gates or payloads; their unused numeric fields are finite zeros. */
 	public static FamilyReference empty(String id,int rank){
 		return new FamilyReference(id,rank,0,0,0,null,null,null,0,0,0,0,0,0);
+	}
+
+	/** Explicitly records whether a live family has a measured cosine accept gate. */
+	public enum CosineCalibration{
+		ENABLED("cosine_enabled"),
+		UNAVAILABLE("cosine_unavailable");
+		CosineCalibration(String label_){label=label_;}
+		public final String label;
 	}
 
 	public FamilyReference(String id,int rank,long members,long residues,long validWords,
@@ -34,7 +42,7 @@ public final class FamilyReference{
 			int scalarMask,double[] scalarBounds){
 		this(id,rank,members,residues,validWords,consensus,ddl,spectrum,cosineLower,identityLower,
 			blosumLower,cosineAccept,identityUpper,blosumFinal,consensusRaw,scalarMask,scalarBounds,
-			AlignmentCalibration.ENABLED,false);
+			AlignmentCalibration.ENABLED,CosineCalibration.ENABLED,false,false);
 	}
 
 	/** Explicitly records whether a live family has measured identity/BLOSUM member cutoffs. */
@@ -43,16 +51,41 @@ public final class FamilyReference{
 			float blosumLower,float cosineAccept,float identityUpper,float blosumFinal,byte[] consensusRaw,
 			int scalarMask,double[] scalarBounds,AlignmentCalibration alignmentCalibration){
 		this(id,rank,members,residues,validWords,consensus,ddl,spectrum,cosineLower,identityLower,
-			blosumLower,cosineAccept,identityUpper,blosumFinal,consensusRaw,scalarMask,scalarBounds,alignmentCalibration,true);
+			blosumLower,cosineAccept,identityUpper,blosumFinal,consensusRaw,scalarMask,scalarBounds,
+			alignmentCalibration,CosineCalibration.ENABLED,true,false);
+	}
+
+	/** Explicitly records whether live family cosine and alignment gates were measured. */
+	public FamilyReference(String id,int rank,long members,long residues,long validWords,
+			ProteinSequence consensus,char[] ddl,float[] spectrum,float cosineLower,float identityLower,
+			float blosumLower,float cosineAccept,float identityUpper,float blosumFinal,byte[] consensusRaw,
+			int scalarMask,double[] scalarBounds,AlignmentCalibration alignmentCalibration,
+			CosineCalibration cosineCalibration){
+		this(id,rank,members,residues,validWords,consensus,ddl,spectrum,cosineLower,identityLower,
+			blosumLower,cosineAccept,identityUpper,blosumFinal,consensusRaw,scalarMask,scalarBounds,
+			alignmentCalibration,cosineCalibration,true);
+	}
+
+	FamilyReference(String id,int rank,long members,long residues,long validWords,
+			ProteinSequence consensus,char[] ddl,float[] spectrum,float cosineLower,float identityLower,
+			float blosumLower,float cosineAccept,float identityUpper,float blosumFinal,byte[] consensusRaw,
+			int scalarMask,double[] scalarBounds,AlignmentCalibration alignmentCalibration,
+			CosineCalibration cosineCalibration,boolean explicitCosineCalibration){
+		this(id,rank,members,residues,validWords,consensus,ddl,spectrum,cosineLower,identityLower,
+			blosumLower,cosineAccept,identityUpper,blosumFinal,consensusRaw,scalarMask,scalarBounds,
+			alignmentCalibration,cosineCalibration,true,explicitCosineCalibration);
 	}
 
 	private FamilyReference(String id,int rank,long members,long residues,long validWords,
 			ProteinSequence consensus,char[] ddl,float[] spectrum,float cosineLower,float identityLower,
 			float blosumLower,float cosineAccept,float identityUpper,float blosumFinal,byte[] consensusRaw,
 			int scalarMask,double[] scalarBounds,AlignmentCalibration alignmentCalibration,
-			boolean explicitAlignmentCalibration){
+			CosineCalibration cosineCalibration,
+			boolean explicitAlignmentCalibration,boolean explicitCosineCalibration_){
 		require(alignmentCalibration!=null,"Missing alignment calibration availability: "+id);
+		require(cosineCalibration!=null,"Missing cosine calibration availability: "+id);
 		this.alignmentCalibration=alignmentCalibration; this.explicitAlignmentCalibration=explicitAlignmentCalibration;
+		this.cosineCalibration=cosineCalibration; this.explicitCosineCalibration=explicitCosineCalibration_;
 		require(scalarMask>=0 && scalarMask<32 && scalarBounds!=null && scalarBounds.length==10,
 			"Scalar gates require a five-bit mask and ten bounds");
 		for(int i=0;i<5;i++){
@@ -98,17 +131,21 @@ public final class FamilyReference{
 			}
 			require(ddl!=null && FamilyReferenceCodec.validDdlWidth(ddl.length) && spectrum!=null &&
 				(spectrum.length==FamilyReferenceCodec.SPECTRUM_WIDTH || spectrum.length==FamilyReferenceCodec.MONOMER_WIDTH),
-				"Reference requires 512/1024 DDL registers and 400 dimers or 20 projected monomers: "+id);
+				"Reference requires a supported declared DDL width and 400 dimers or 20 projected monomers: "+id);
 			require(Float.isFinite(cosineLower) && cosineLower>=0 && cosineLower<=1 &&
-				Float.isFinite(cosineAccept) && (double)cosineAccept>=0.72 && cosineAccept>=cosineLower,
-				"Invalid cosine gates: "+id);
+				Float.isFinite(cosineAccept),"Invalid cosine gates: "+id);
+			if(cosineCalibration==CosineCalibration.ENABLED){
+				require((double)cosineAccept>=0.72 && cosineAccept>=cosineLower,"Invalid measured cosine gate: "+id);
+			}else{require(cosineAccept==0,"Unavailable cosine accept gate must be an inert zero: "+id);}
 			if(alignmentCalibration==AlignmentCalibration.ENABLED){
 				require(Float.isFinite(identityLower) && identityLower>=0 && identityLower<=100 && Float.isFinite(blosumLower),
 					"Invalid lower alignment gates: "+id);
-				require(upper(identityUpper,Math.nextUp(110f)) && Float.isFinite(blosumFinal) &&
+				// identityUpper stores the inverse-margin coordinate; it is not a raw percent measurement.
+				require(Float.isFinite(identityUpper) && Float.isFinite(blosumFinal) &&
 					blosumFinal>=0 && blosumFinal>=blosumLower,"Invalid upper/final alignment gates: "+id);
-				require(identityUpper>=Math.max(identityLower,30f),
-					"Final identity acceptance must preserve the30percent floor and member lower: "+id);
+				// Metric/formula-specific floors are validated with the package header by the codec/loader.
+				require(identityUpper>=identityLower,
+					"Final identity acceptance must preserve the measured member lower: "+id);
 			}else{
 				require(identityLower==0 && blosumLower==0 && identityUpper==0 && blosumFinal==0,
 					"Unavailable alignment gates must be explicit inert zeros: "+id);
@@ -155,6 +192,8 @@ public final class FamilyReference{
 	/** Explicit state is serialized only by v11/v12 live payloads. */
 	public final AlignmentCalibration alignmentCalibration;
 	final boolean explicitAlignmentCalibration;
+	public final CosineCalibration cosineCalibration;
+	final boolean explicitCosineCalibration;
 	public final long members,residues,validWords;
 	public final ProteinSequence consensus;
 	public final byte[] consensusRaw;

@@ -30,7 +30,17 @@ public class BgzfInputStream extends InputStream{
 	 * @param in Compressed input owned and closed by this reader
 	 */
 	public BgzfInputStream(InputStream in){
+		this(in, false);
+	}
+
+	/** Require BGZF members when a consumer relies on physical/virtual block offsets.
+	 * The existing one-argument constructor retains ordinary-gzip fallback.
+	 * @param in Compressed input owned and closed by this reader
+	 * @param requireBgzf Reject headers without a usable BGZF BC size subfield
+	 */
+	public BgzfInputStream(InputStream in, boolean requireBgzf){
 		this.in=in;
+		this.requireBgzf=requireBgzf;
 		this.inflater=new Inflater(true); // true = nowrap mode for raw deflate
 	}
 
@@ -276,6 +286,7 @@ public class BgzfInputStream extends InputStream{
 	 * @throws IOException If the gzip wrapper cannot read its header
 	 */
 	private void enterPlainGzip(byte[] header, byte[] xlenBytes, byte[] extra) throws IOException{
+		if(requireBgzf){throw new IOException("BGZF framing required for indexed input; ordinary gzip is unsupported");}
 		if(plainGzipMode){return;}
 		byte[] prefix=buildPrefix(header, xlenBytes, extra);
 		plainGzipStream=new GZIPInputStream(new PrefixedInputStream(prefix, in), uncompressedBuffer.length);
@@ -414,6 +425,8 @@ public class BgzfInputStream extends InputStream{
 
 	/** Owned source of compressed bytes. */
 	private final InputStream in;
+	/** Index-aware consumers must not silently lose their compressed-offset contract. */
+	private final boolean requireBgzf;
 	/** Reusable raw-DEFLATE inflater for BGZF blocks. */
 	private final Inflater inflater;
 	/** Reusable storage for decoded BGZF blocks or plain-gzip chunks. */

@@ -100,11 +100,12 @@ public final class DDLFamilyProfiles{
 			throw new IllegalArgumentException("Irregular amino-acid partitions are currently 16-bit only");
 		}
 		if(positionMode.positional() && (registerBits!=16 || seed!=0 ||
-				widths.length!=1 || widths[0]!=POSITIONAL_BUCKETS)){
-			throw new IllegalArgumentException("Positional sketch v1 requires registerbits=16 seed=0 widths=1024");
+				widths.length!=1 || !validProfileWidth(widths[0]))){
+			throw new IllegalArgumentException("Positional sketches require registerbits=16 seed=0 and one power-of-two width128.."+MAX_BUCKETS);
 		}
-		if(positions && (!positionMode.positional() || registerBits!=16)){
-			throw new IllegalArgumentException("Position payloads require positional 16-bit profiles");
+		if(positions && (!positionMode.positional() || registerBits!=16 || widths.length!=1 ||
+				widths[0]!=POSITIONAL_BUCKETS || !geometry.isExact(POSITIONAL_K))){
+			throw new IllegalArgumentException("Legacy position payloads require one positional1024-register exact-K5 profile");
 		}
 		final Path manifestPath=Paths.get(manifest).toAbsolutePath();
 		final byte[] hashBuffer=new byte[65536];
@@ -342,6 +343,10 @@ public final class DDLFamilyProfiles{
 	public static final int MAX_BUCKETS=16384;
 	public static final String ENCODING32="uint32-decimal";
 	public static final String HEADER16="namespace\tfamily_id\tbuckets\tmembers\tresidues\tvalid_words\tmode\tvalues\tsupport\toccupancy";
+	/** Bound rows require matching runtime consensus keys before member-index use. */
+	public static final String HEADER16_CONSENSUS_BOUND=HEADER16+"\tconsensus_keys\tconsensus_key_signature_v1";
+	/** Byte recipe for consensus_key_signature_v1; the serialized value is unsigned hexadecimal. */
+	public static final String CONSENSUS_KEY_SIGNATURE_VERSION="fnv1a64-width32le-keys16le-v1";
 	public static final String HEADER32=HEADER16+"\tversion\tregisterbits\tk\tseed\texponent\tencoding";
 	public static final String SKETCH_PLAIN="plain";
 	public static final String SKETCH_POSITIONAL="positional-v1";
@@ -354,11 +359,52 @@ public final class DDLFamilyProfiles{
 	public static final String HEADER16_POSITIONS=HEADER16+"\tpositions";
 	public static final String RELATIVE_POSITION_BASIS="residue-length";
 
+	/** Counts retained consensus winners, including each occupied bucket exactly once. */
+	public static int consensusKeyCount(final char[] keys){
+		validateConsensusBindingRow(keys);
+		int count=0;
+		for(char key:keys){if(key!=0){count++;}}
+		return count;
+	}
+
+	/** Small compatibility signature of the exact retained consensus row, not a file digest.
+	 * FNV-1a64 consumes width as four little-endian bytes, then every uint16 key as
+	 * two little-endian bytes in bucket order, including empty buckets. Arithmetic
+	 * deliberately wraps modulo 2^64. This detects accidental binding mismatches;
+	 * it is not a cryptographic identity proof. Suppression loaders also check width
+	 * and key count because the member row excluded this same consensus sketch.
+	 */
+	public static long consensusKeySignatureV1(final char[] keys){
+		validateConsensusBindingRow(keys);
+		long hash=0xcbf29ce484222325L;
+		for(int shift=0;shift<32;shift+=8){
+			hash=(hash^((keys.length>>>shift)&255L))*0x100000001b3L;
+		}
+		for(char key:keys){
+			hash=(hash^(key&255L))*0x100000001b3L;
+			hash=(hash^(key>>>8))*0x100000001b3L;
+		}
+		return hash;
+	}
+
+	/** Binding fields describe the complete validated bucket domain, never a partial row. */
+	private static void validateConsensusBindingRow(final char[] keys){
+		if(keys==null || keys.length<1 || keys.length>MAX_BUCKETS || Integer.bitCount(keys.length)!=1){
+			throw new IllegalArgumentException("Consensus binding requires a complete power-of-two row up to "+MAX_BUCKETS+
+				" buckets; suppressed member keys depend on the exact runtime consensus sketch");
+		}
+	}
+
 	/** Width changes only the bucket mask; absolute uint16 scores and positional tags stay unchanged. */
 	public static void validatePositionalWidth(final int width){
-		if(width!=512 && width!=POSITIONAL_BUCKETS){
-			throw new IllegalArgumentException("Positional sketches require 512 or 1024 registers: "+width);
+		if(!validProfileWidth(width)){
+			throw new IllegalArgumentException("Positional sketches require a power-of-two width128.."+MAX_BUCKETS+": "+width);
 		}
+	}
+
+	/** Public profile range matches the existing CLI and signed bucket/value index representation. */
+	public static boolean validProfileWidth(final int width){
+		return width>=128 && width<=MAX_BUCKETS && Integer.bitCount(width)==1;
 	}
 
 	/** Positional summary columns; fixed-profile headers remain byte-identical. */
@@ -372,6 +418,7 @@ public final class DDLFamilyProfiles{
 	public static String positionMetadataValues(ProteinPositionMode mode,int partitions,int overlap,ProteinKmerGeometry geometry){
 		if(mode==null){throw new IllegalArgumentException("Profile metadata requires a position mode");}
 		if(!mode.positional()){return "";}
+		if(geometry.borderDivisorAa()!=0){throw new IllegalArgumentException("Fixed-border file metadata cannot describe a length-scaled resident profile");}
 		validatePositionalLayout(partitions,overlap,geometry,mode);
 		return "\t"+partitions+"\t"+overlap+"\t"+positionalTagBits(partitions)+"\t"+
 			(mode.fixedCoordinates() ? Integer.toString(positionalSegmentWords(partitions,geometry)) : RELATIVE_POSITION_BASIS);
@@ -425,8 +472,8 @@ public final class DDLFamilyProfiles{
 			throw new IllegalArgumentException("Positional layout requires an explicit positional mode");
 		}
 		validatePositionalLayout(partitions,overlap,geometry);
-		if(mode==ProteinPositionMode.FIXED_QUADRANT && partitions!=4){
-			throw new IllegalArgumentException("Fixed-quadrant bucket placement requires exactly four partitions: "+partitions);
+		if(mode.sectorInBucket() && partitions!=4){
+			throw new IllegalArgumentException("Quadrant bucket placement requires exactly four partitions: "+partitions);
 		}
 	}
 
@@ -603,16 +650,30 @@ public final class DDLFamilyProfiles{
 		return sketchPositionalSequence(sequence,geometry,seed,partitions,overlap,out,blacklist,true,mode);
 	}
 
+	/** Encoded consensus origin tracing uses the same winning keys as encoded family sketches. */
+	public static long sketchPositionalEncoded(byte[] sequence,ProteinKmerGeometry geometry,long seed,int partitions,int overlap,
+			char[] out,DDLPentamerBlacklist blacklist,DDLQueryOrigins origins,ProteinPositionMode mode){
+		return sketchPositionalSequence(sequence,geometry,seed,partitions,overlap,out,blacklist,true,mode,origins);
+	}
+
 	/** Shared positional loop; relative mode normalizes stop-relative distances by residue length. */
 	private static long sketchPositionalSequence(byte[] sequence,ProteinKmerGeometry geometry,long seed,int partitions,int overlap,char[] out,
 			DDLPentamerBlacklist blacklist,boolean encoded,ProteinPositionMode mode){
+		return sketchPositionalSequence(sequence,geometry,seed,partitions,overlap,out,blacklist,encoded,mode,null);
+	}
+
+	/** Shared positional loop; relative mode normalizes stop-relative distances by residue length. */
+	private static long sketchPositionalSequence(byte[] sequence,ProteinKmerGeometry geometry,long seed,int partitions,int overlap,char[] out,
+			DDLPentamerBlacklist blacklist,boolean encoded,ProteinPositionMode mode,DDLQueryOrigins origins){
 		if(sequence==null || geometry==null || out==null || mode==null || !mode.positional()){
 			throw new IllegalArgumentException("Positional sketches require sequence, geometry, output and an explicit fixed or relative mode");
 		}
 		validatePositionalWidth(out.length);
 		validatePositionalLayout(partitions,overlap,geometry,mode);
+		overlap=geometry.effectiveOverlap(overlap,sequence.length);
 		blacklist=ProteinBlacklistPolicy.resolve(geometry,blacklist);
 		Arrays.fill(out, (char)0);
+		if(origins!=null){origins.reset(out.length);}
 		final int lastStart=sequence.length-geometry.span();
 		if(lastStart<0){return 0;}
 		final int segmentWords=positionalSegmentWords(partitions,geometry), tagBits=positionalTagBits(partitions);
@@ -628,8 +689,20 @@ public final class DDLFamilyProfiles{
 			if(++valid<geometry.span()){continue;}
 			final int ordinal=lastStart-(pos-geometry.span()+1);
 			if(blacklist==null || !blacklist.contains(blacklist.rawWord(geometry, word))){
-				storePositional(geometry.word(word),seed,ordinal,maxQuadrant,partitions,segmentWords,tagBits,overlap,out,out.length-1,
-					sequence.length,mode);
+					final int q=positionTag(ordinal,sequence.length,partitions,segmentWords,mode);
+					final long lower=positionBoundary(q,sequence.length,partitions,segmentWords,mode);
+					final long upper=positionBoundary(q+1,sequence.length,partitions,segmentWords,mode);
+					assert(q<=maxQuadrant) : "Tail length clips the occupied stop-relative tags";
+					final long hashWord=geometry.word(word);
+					if(origins==null){
+						storePositional(hashWord,seed,ordinal,maxQuadrant,partitions,segmentWords,tagBits,overlap,out,out.length-1,
+							sequence.length,mode);
+					}else{
+						final int start=pos-geometry.span()+1;
+						storeOrigin(positionalWord(hashWord,q,tagBits,mode),seed,out,origins,start,q,mode);
+						if(ordinal-lower<overlap && q>0){storeOrigin(positionalWord(hashWord,q-1,tagBits,mode),seed,out,origins,start,q-1,mode);}
+						if(upper-ordinal<=overlap && q<maxQuadrant){storeOrigin(positionalWord(hashWord,q+1,tagBits,mode),seed,out,origins,start,q+1,mode);}
+					}
 			}
 			validWords++;
 		}
@@ -661,6 +734,7 @@ public final class DDLFamilyProfiles{
 			throw new IllegalArgumentException("All-key enumeration requires sequence, geometry, mode and output");
 		}
 		if(mode.positional()){validatePositionalWidth(output.width());validatePositionalLayout(partitions,overlap,geometry,mode);}
+		if(mode.positional()){overlap=geometry.effectiveOverlap(overlap,sequence.length);}
 		blacklist=ProteinBlacklistPolicy.resolve(geometry,blacklist);output.clear();
 		final int lastStart=sequence.length-geometry.span();
 		if(lastStart<0){return 0;}
@@ -679,12 +753,12 @@ public final class DDLFamilyProfiles{
 			if(!mode.positional()){observeKey(encodedWord,seed,output,0,mode);continue;}
 			final int ordinal=lastStart-(pos-geometry.span()+1);
 			final int tag=positionTag(ordinal,sequence.length,partitions,segment,mode);
-			observeKey((encodedWord<<tagBits)|tag,seed,output,tag,mode);
+			observeKey(positionalWord(encodedWord,tag,tagBits,mode),seed,output,tag,mode);
 			if(ordinal-positionBoundary(tag,sequence.length,partitions,segment,mode)<overlap && tag>0){
-				observeKey((encodedWord<<tagBits)|(tag-1),seed,output,tag-1,mode);
+				observeKey(positionalWord(encodedWord,tag-1,tagBits,mode),seed,output,tag-1,mode);
 			}
 			if(positionBoundary(tag+1,sequence.length,partitions,segment,mode)-ordinal<=overlap && tag<maxTag){
-				observeKey((encodedWord<<tagBits)|(tag+1),seed,output,tag+1,mode);
+				observeKey(positionalWord(encodedWord,tag+1,tagBits,mode),seed,output,tag+1,mode);
 			}
 		}
 		return validWords;
@@ -730,6 +804,7 @@ public final class DDLFamilyProfiles{
 		}
 		validatePositionalWidth(out.length);
 		validatePositionalLayout(partitions,overlap,geometry,mode);
+		overlap=geometry.effectiveOverlap(overlap,sequence.length);
 		blacklist=ProteinBlacklistPolicy.resolve(geometry,blacklist);
 		Arrays.fill(out,(char)0); origins.reset(out.length);
 		final int lastStart=sequence.length-geometry.span();
@@ -753,9 +828,9 @@ public final class DDLFamilyProfiles{
 				final long upper=positionBoundary(q+1,sequence.length,partitions,segmentWords,mode);
 				assert(q<=maxQuadrant) : "Tail length clips the occupied stop-relative tags";
 				final long hashWord=geometry.word(word);
-				storeOrigin((hashWord<<tagBits)|q,seed,out,origins,start,q,mode);
-				if(ordinal-lower<overlap && q>0){storeOrigin((hashWord<<tagBits)|(q-1),seed,out,origins,start,q-1,mode);}
-				if(upper-ordinal<=overlap && q<maxQuadrant){storeOrigin((hashWord<<tagBits)|(q+1),seed,out,origins,start,q+1,mode);}
+				storeOrigin(positionalWord(hashWord,q,tagBits,mode),seed,out,origins,start,q,mode);
+				if(ordinal-lower<overlap && q>0){storeOrigin(positionalWord(hashWord,q-1,tagBits,mode),seed,out,origins,start,q-1,mode);}
+				if(upper-ordinal<=overlap && q<maxQuadrant){storeOrigin(positionalWord(hashWord,q+1,tagBits,mode),seed,out,origins,start,q+1,mode);}
 			}
 			validWords++;
 		}
@@ -780,19 +855,24 @@ public final class DDLFamilyProfiles{
 		assert(maxQuadrant>=0 && maxQuadrant<partitions) : "Tail length clips the highest populated segment";
 		final int q=positionTag(ordinal,length,partitions,segmentWords,mode);
 		assert(q<=maxQuadrant) : "A valid word ordinal cannot exceed the clipped maximum quadrant";
-		store((word<<tagBits)|q,seed,out,bucketMask,q,mode);
+		store(positionalWord(word,q,tagBits,mode),seed,out,bucketMask,q,mode);
 		final long lower=positionBoundary(q,length,partitions,segmentWords,mode);
 		final long upper=positionBoundary(q+1,length,partitions,segmentWords,mode);
-		if(ordinal-lower<overlap && q>0){store((word<<tagBits)|(q-1),seed,out,bucketMask,q-1,mode);}
-		if(upper-ordinal<=overlap && q<maxQuadrant){store((word<<tagBits)|(q+1),seed,out,bucketMask,q+1,mode);}
+		if(ordinal-lower<overlap && q>0){store(positionalWord(word,q-1,tagBits,mode),seed,out,bucketMask,q-1,mode);}
+		if(upper-ordinal<=overlap && q<maxQuadrant){store(positionalWord(word,q+1,tagBits,mode),seed,out,bucketMask,q+1,mode);}
+	}
+
+	/** Bucket-only layouts use the sector only after hashing, leaving the raw word unchanged. */
+	private static long positionalWord(long word,int tag,int tagBits,ProteinPositionMode mode){
+		return mode.sectorInKey() ? (word<<tagBits)|tag : word;
 	}
 
 	/** Residue-coordinate primary tag. Long arithmetic preserves long-protein distances. */
 	private static int positionTag(int ordinal,int length,int partitions,int segmentWords,ProteinPositionMode mode){
 		assert(ordinal>=0 && ordinal<length && mode!=null && mode.positional()) :
 			"Positional tags require an in-sequence stop distance and a positional mode";
-		return mode==ProteinPositionMode.RELATIVE ? (int)((long)ordinal*partitions/length) :
-			Tools.min(partitions-1,ordinal/segmentWords);
+		return mode.fixedCoordinates() ? Tools.min(partitions-1,ordinal/segmentWords) :
+			(int)((long)ordinal*partitions/length);
 	}
 
 	/** First integer distance in a band: ceiling(boundary*length/partitions) for relative mode.
@@ -800,7 +880,7 @@ public final class DDLFamilyProfiles{
 	 */
 	private static long positionBoundary(int boundary,int length,int partitions,int segmentWords,ProteinPositionMode mode){
 		assert(boundary>=0 && boundary<=partitions) : "A positional border must bound one configured band";
-		return mode==ProteinPositionMode.RELATIVE ? ((long)boundary*length+partitions-1)/partitions : (long)boundary*segmentWords;
+		return mode.fixedCoordinates() ? (long)boundary*segmentWords : ((long)boundary*length+partitions-1)/partitions;
 	}
 
 	/** Same absolute 6e/10m encoding as DynamicDemiLog; no cardinality machinery.
@@ -822,9 +902,9 @@ public final class DDLFamilyProfiles{
 
 	/** Shared by winners, origins and all-key enumeration: replace only the top two selector bits. */
 	private static int sketchBucket(long hash,int bucketMask,int tag,ProteinPositionMode mode){
-		if(mode!=ProteinPositionMode.FIXED_QUADRANT){return (int)(hash&bucketMask);}
-		assert(tag>=0 && tag<4 && (bucketMask==511 || bucketMask==1023)) :
-			"Fixed-quadrant placement requires four tags and a validated 512/1024-register width; tag="+tag+" mask="+bucketMask;
+		if(!mode.sectorInBucket()){return (int)(hash&bucketMask);}
+		assert(tag>=0 && tag<4 && validProfileWidth(bucketMask+1)) :
+			"Fixed-quadrant placement needs four disjoint quarters of a validated power-of-two row; tag="+tag+" mask="+bucketMask;
 		return ((int)hash&(bucketMask>>>2)) | tag*((bucketMask+1)>>>2);
 	}
 
@@ -958,38 +1038,66 @@ public final class DDLFamilyProfiles{
 		public void writePackedValues(DDLKeyTieBreak.PolicyContext context,long familySeed,
 				DDLKeyTieBreak.KeySet consensus,DDLKeyTieBreak.Workspace scratch,
 				DDLKeyTieBreak.Diagnostics diagnostics,char[] out){
+			writePackedValues(context,familySeed,consensus,scratch,diagnostics,null,out);
+		}
+
+		/** Excludes one nonzero key per bucket BEFORE choosing among real-member candidates.
+		 * Null preserves ordinary selection; zero in the exclusion row excludes nothing.
+		 * The caller binds this read-only row to its exact runtime consensus sketch.
+		 * Keep the full consensus membership for existing tie rules: consensus keys that
+		 * lost their runtime bin remain eligible. Counts, occupancy and legacy modes are
+		 * unchanged; obtain selected support with memberSupport, not modal votes.
+		 * Exclusion cannot be combined with a consensus bonus. Output must not alias it.
+		 * Brian, 2026-12-02: suppression is permitted only when the consumer enables
+		 * a second lookup sketch containing consensus keys; single/off defaults remain
+		 * unsuppressed.
+		 */
+		public void writePackedValues(DDLKeyTieBreak.PolicyContext context,long familySeed,
+				DDLKeyTieBreak.KeySet consensus,DDLKeyTieBreak.Workspace scratch,
+				DDLKeyTieBreak.Diagnostics diagnostics,char[] excludedKeyByBucket,char[] out){
 			if(rarity!=null || context==null || context.width!=mode.length || scratch==null || scratch.candidates.length!=mode.length ||
 				out==null || out.length!=mode.length ||
-				context.policy==DDLKeyTieBreak.Policy.RAW_TAIL_RARITY && context.rawCounts.width()!=mode.length ||
-				(context.policy==DDLKeyTieBreak.Policy.CONSENSUS_DIVERSITY || context.consensusMemberBonus>0) &&
+				context.policy.needsRawCounts() && context.rawCounts.width()!=mode.length ||
+				(context.policy.needsConsensusMembership() || context.consensusMemberBonus>0) &&
 				(consensus==null || consensus.width()!=mode.length)){
 				throw new IllegalArgumentException("Packed live selection requires matching policy and worker scratch");
+			}
+			if(excludedKeyByBucket!=null && (excludedKeyByBucket.length!=mode.length || excludedKeyByBucket==out ||
+					excludedKeyByBucket==scratch.keys || excludedKeyByBucket==scratch.keyScratch ||
+					context.consensusMemberBonus!=0)){
+				throw new IllegalArgumentException("Consensus exclusion requires a distinct matching-width read-only row and zero bonus; "+
+					"suppressed bins must choose only remaining real-member keys without changing the exclusion row");
 			}
 			if(context.consensusMemberBonus>0){scratch.collect(counts,consensus);}
 			else{scratch.collect(counts);}
 			Arrays.fill(out,(char)0);
 			for(int bucket=0;bucket<mode.length;bucket++){
 				final java.util.BitSet candidates=scratch.candidates[bucket];
+				if(excludedKeyByBucket!=null && excludedKeyByBucket[bucket]!=0){candidates.clear(excludedKeyByBucket[bucket]);}
 				final int size=candidates.cardinality();scratch.capacity(size);int i=0;
 				for(int key=candidates.nextSetBit(1);key>=0;key=candidates.nextSetBit(key+1)){
 					final int votes=Math.max(0,counts.get((bucket<<16)|key));
 					final boolean inConsensus=consensus!=null && consensus.contains(bucket,key);
 					assert(votes<=members && (votes>0 || context.consensusMemberBonus>0 && inConsensus)) :
 						"Only a positive bonus admits consensus-only keys; member votes remain actual observations";
-					if(context.policy==DDLKeyTieBreak.Policy.RAW_TAIL_RARITY && context.rawCounts.count(bucket,key)<votes){
+					if(context.policy.needsRawCounts() && context.rawCounts.count(bucket,key)<votes){
 						throw new IllegalArgumentException("Incomplete raw view: bucket="+bucket+" key="+key+
 							" member_votes="+votes+" raw_count="+context.rawCounts.count(bucket,key));
 					}
-					final int signal=context.policy==DDLKeyTieBreak.Policy.RAW_TAIL_RARITY ? context.rawCounts.raritySignal(bucket,key) :
+					final int signal=context.policy.needsRawCounts() ? context.rawCounts.raritySignal(bucket,key) :
 						DDLKeyTieBreak.tieSignal(context.policy,key,0,familySeed,
-							context.policy==DDLKeyTieBreak.Policy.CONSENSUS_DIVERSITY && inConsensus);
+							context.policy.needsConsensusMembership() && inConsensus);
 					final long selectionScore=Math.addExact((long)votes,inConsensus ? context.consensusMemberBonus : 0L);
 					scratch.keys[i]=(char)key;scratch.pivots[i]=DDLKeyTieBreak.pack(selectionScore,signal);i++;
 				}
 				DDLKeyTieBreak.sortDescending(scratch.pivots,scratch.keys,size,scratch.pivotScratch,scratch.keyScratch,scratch.bins);
 				if(size>0){out[bucket]=scratch.keys[0];}
-				assert(context.consensusMemberBonus!=0 || context.policy!=DDLKeyTieBreak.Policy.SMALLEST || out[bucket]==mode[bucket]) :
-					"W0 default mode must preserve the legacy streaming winner";
+				assert(context.consensusMemberBonus!=0 || context.policy!=DDLKeyTieBreak.Policy.SMALLEST || out[bucket]==mode[bucket] ||
+					excludedKeyByBucket!=null && excludedKeyByBucket[bucket]==mode[bucket]) :
+					"W0 default mode must preserve the legacy streaming winner unless that winner was explicitly excluded";
+				assert(excludedKeyByBucket==null || out[bucket]==0 || out[bucket]!=excludedKeyByBucket[bucket] &&
+					memberSupport(bucket,out[bucket])>0) :
+					"Suppressed member rows must remain disjoint from retained consensus keys and preserve real-member support; bucket="+bucket;
 				if(diagnostics!=null){diagnostics.observe(scratch.pivots,scratch.keys,size);}
 			}
 		}

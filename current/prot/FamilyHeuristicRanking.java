@@ -93,7 +93,15 @@ public final class FamilyHeuristicRanking{
 	/** The new coefficient comparison shares production raw-hit admission; old diagnostics stay reproducible. */
 	public static boolean isPivotMode(String mode){return "pivotcompare".equals(mode);}
 	public boolean usesRawAdmission(){return rawAdmission;}
-	public int minimumHits(){return rawAdmission ? original.ddlReject : 1;}
+	/** Legacy register-count API cannot silently narrow a fractional threshold. */
+	public int minimumHits(){
+		final double value=minimumWeightedHits();
+		require(value==Math.rint(value) && value>=Integer.MIN_VALUE && value<=Integer.MAX_VALUE,
+			"minimumHits preserves integer register counts; use minimumWeightedHits for a fractional threshold: "+value);
+		return (int)value;
+	}
+	/** Weighted admission retains the exact threshold without rounding or truncation. */
+	public double minimumWeightedHits(){return rawAdmission ? original.ddlReject : 1;}
 	/** Exact active weight order for run provenance, including the unchanged zero-weight control. */
 	public String hydrophobicityWeights(){
 		require(familyHydrophobicity!=null,"Weight provenance requires a bound member-H comparison");
@@ -144,11 +152,37 @@ public final class FamilyHeuristicRanking{
 		}
 	}
 
-	/** The existing combined25 contribution is additive in raw-hit units. */
+	/** Public register-count overload retains its original1..1024 domain. */
 	public static double score(int arm,int hits,double cosine,int queryLength,double familyMedian){
 		require(arm>=0 && arm<8 && hits>0 && hits<=1024 && Double.isFinite(cosine) && cosine>=0 && cosine<=1 &&
 			queryLength>0 && Double.isFinite(familyMedian) && familyMedian>0,
 			"Rank scores need finite hits, cosine and positive lengths");
+		return score(arm,(double)hits,cosine,queryLength,familyMedian);
+	}
+
+	/** Public hydrophobicity overload keeps integer validation and operation order. */
+	public static double score(int arm,int hits,double cosine,int queryLength,double familyMedian,double hydroSimilarity){
+		if(arm<8){return score(arm,hits,cosine,queryLength,familyMedian);}
+		require(arm<ALL_ARMS && Double.isFinite(hydroSimilarity) && hydroSimilarity>=0 && hydroSimilarity<=1,
+			"Hydrophobicity arms require a measured similarity in0..1, never an unavailable-value substitute");
+		if(arm>=15){
+			require(Double.isFinite(cosine) && cosine>=0 && cosine<=1,
+				"Cosine multipliers require the measured combined25 cosine in0..1");
+			return cosineScore(arm,score(6,hits,0,queryLength,familyMedian),cosine,hydroSimilarity);
+		}
+		return score(6,hits,cosine,queryLength,familyMedian)+HYDRO_WEIGHTS[arm-8]*hydroSimilarity;
+	}
+
+	/** Fractional combined25 contribution is additive in weighted-hit units. */
+	public static double score(int arm,double hits,double cosine,int queryLength,double familyMedian){
+		// FamilyAssignment weights member/consensus hits; profile width is not a bound on that sum.
+		if(!(arm>=0 && arm<8 && Double.isFinite(hits) && hits>0 &&
+			Double.isFinite(cosine) && cosine>=0 && cosine<=1 &&
+			queryLength>0 && Double.isFinite(familyMedian) && familyMedian>0)){
+			throw new IllegalArgumentException("Rank scores require finite positive weighted hits, cosine in[0,1] "+
+				"and positive lengths; arm="+arm+" hits="+hits+" cosine="+cosine+
+				" queryLength="+queryLength+" familyMedian="+familyMedian);
+		}
 		final double ratio=Math.min(queryLength,familyMedian)/Math.max(queryLength,familyMedian);
 		switch(arm){
 			case 0:return (hits+cosine)*ratio;
@@ -164,7 +198,7 @@ public final class FamilyHeuristicRanking{
 	}
 
 	/** New arms add a bounded similarity to the selected fourth-root score; old forms stay exact. */
-	public static double score(int arm,int hits,double cosine,int queryLength,double familyMedian,double hydroSimilarity){
+	public static double score(int arm,double hits,double cosine,int queryLength,double familyMedian,double hydroSimilarity){
 		if(arm<8){return score(arm,hits,cosine,queryLength,familyMedian);}
 		require(arm<ALL_ARMS && Double.isFinite(hydroSimilarity) && hydroSimilarity>=0 && hydroSimilarity<=1,
 			"Hydrophobicity arms require a measured similarity in0..1, never an unavailable-value substitute");
@@ -272,36 +306,37 @@ public final class FamilyHeuristicRanking{
 				require(search.queryScalarsReady && (search.queryScalarMask&1)!=0,
 					"Combined25 preparation must supply this query's measured hydrophobicity "+
 					"before ranking its positive-hit families");
-				for(Comparison candidate:search.shortlist){
+			for(Comparison candidate:search.shortlist){
 					hydroSimilarities[candidate.ordinal]=
 						hydrophobicitySimilarity(search.queryScalars[0],familyHydrophobicity[candidate.ordinal]);
 					if(cosineLengthScores==null){
 						hydroBaseScores[candidate.ordinal]=
-							score(6,candidate.ddlHits,candidate.combinedCosine,raw.length,lengths[candidate.ordinal]);
+							score(6,candidate.ddlScore,candidate.combinedCosine,raw.length,lengths[candidate.ordinal]);
 					}else{
 						require(candidate.combinedMeasured && Double.isFinite(candidate.combinedCosine) &&
 							candidate.combinedCosine>=0 && candidate.combinedCosine<=1,
 							"Cosine-weight arms must use measured combined25 scores from this query's all-hit preparation");
-						final double lengthScore=score(6,candidate.ddlHits,0,raw.length,lengths[candidate.ordinal]);
+						final double lengthScore=score(6,candidate.ddlScore,0,raw.length,lengths[candidate.ordinal]);
 						cosineLengthScores[candidate.ordinal]=lengthScore;
 						hydroBaseScores[candidate.ordinal]=lengthScore+candidate.combinedCosine;
 					}
 				}
 			}
 			Arrays.fill(sizes,0);Arrays.fill(ranks,0);
-			int eligible=0,cutoff=original.ddlReject;
+			int eligible=0;
+			double cutoff=original.ddlReject;
 			Comparison target=null;
 			for(Comparison candidate:search.shortlist){
-				require(candidate.combinedMeasured && candidate.ddlHits>0,
+				require(candidate.combinedMeasured && candidate.ddlScore>0,
 					"All-hit preparation must provide combined25 for each positive-hit candidate");
-				if(candidate.ddlHits>=original.ddlReject){eligible++;}
-				if(candidate.ddlPosition==50){cutoff=Math.max(cutoff,candidate.ddlHits);}
+				if(candidate.ddlScore>=original.ddlReject){eligible++;}
+				if(candidate.ddlPosition==50){cutoff=Math.max(cutoff,candidate.ddlScore);}
 				if(candidate.ordinal==truth){target=candidate;}
 			}
 			final boolean oracle=truth<0;
 			for(Comparison candidate:search.shortlist){
 				for(int arm=0;arm<activeArms.length;arm++){
-					if(activeArms[arm]==CURRENT && candidate.ddlHits<cutoff){continue;}
+					if(activeArms[arm]==CURRENT && candidate.ddlScore<cutoff){continue;}
 					if(oracle){offer(arm,candidate,raw.length);}
 					else if(sizes[arm]<TOP){sizes[arm]++;}
 				}
@@ -330,7 +365,8 @@ public final class FamilyHeuristicRanking{
 				if(targetOrdinal>=0){target=search.comparisons[targetOrdinal];}
 			}
 			final int hits=target==null ? 0 : target.ddlHits;
-			final boolean window=hits>0 && hits>=cutoff;
+			final double hitScore=target==null ? 0 : target.ddlScore;
+			final boolean window=hitScore>0 && hitScore>=cutoff;
 			if(target!=null){
 				for(int arm=0;arm<activeArms.length;arm++){
 					if(activeArms[arm]==CURRENT && !window){continue;}
@@ -339,14 +375,14 @@ public final class FamilyHeuristicRanking{
 				for(Comparison candidate:search.shortlist){
 					if(candidate.ordinal==targetOrdinal){continue;}
 					for(int arm=0;arm<activeArms.length;arm++){
-						if(ranks[arm]==0 || activeArms[arm]==CURRENT && candidate.ddlHits<cutoff){continue;}
+						if(ranks[arm]==0 || activeArms[arm]==CURRENT && candidate.ddlScore<cutoff){continue;}
 						if(better(value(arm,candidate,raw.length),candidate.ordinal,
 								targetScores[arm],targetOrdinal)){ranks[arm]++;}
 					}
 				}
 			}
 			observer.accept(ordinal,id,raw.length,targetOrdinal,oracle,hits,
-				targetOrdinal<0 ? 0 : lengths[targetOrdinal],hits>0 && hits>=original.ddlReject,window,
+				targetOrdinal<0 ? 0 : lengths[targetOrdinal],hitScore>0 && hitScore>=original.ddlReject,window,
 				search.shortlist.size(),eligible,unionSize,oracle ? unionSize : 0,ranks,sizes);
 		}
 		private double value(int arm,Comparison candidate,int length){
@@ -359,7 +395,7 @@ public final class FamilyHeuristicRanking{
 				}
 				return form==6 ? base : base+HYDRO_WEIGHTS[form-8]*hydroSimilarities[candidate.ordinal];
 			}
-			return score(form,candidate.ddlHits,candidate.combinedCosine,length,lengths[candidate.ordinal]);
+			return score(form,candidate.ddlScore,candidate.combinedCosine,length,lengths[candidate.ordinal]);
 		}
 		/** Worst-first fixed heap: O(log50) insertion and no per-candidate allocation. */
 		private void offer(int arm,Comparison candidate,int length){

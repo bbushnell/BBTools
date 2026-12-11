@@ -10,8 +10,8 @@ import java.util.Map;
 public final class MemberLengthRange{
 
 	public MemberLengthRange(int minimum, int maximum){
-		if(minimum<40 || maximum>200 || minimum>maximum){
-			throw new IllegalArgumentException("Member range requires40<=minmemberaa<=maxmemberaa<=200: "+minimum+".."+maximum);
+		if(minimum<1 || maximum>Integer.MAX_VALUE-9 || minimum>maximum){
+			throw new IllegalArgumentException("Member range must be positive and leave room for its length-indexed array: "+minimum+".."+maximum);
 		}
 		min=minimum; max=maximum;
 	}
@@ -29,6 +29,10 @@ public final class MemberLengthRange{
 	}
 
 	public boolean contains(int length){return length>=min && length<=max;}
+	/** The exact middle pair may yield a half integer, never an imputed or nonfinite length. */
+	public boolean containsMedian(double length){
+		return Double.isFinite(length) && length>=min && length<=max && length*2==Math.rint(length*2);
+	}
 
 	/** Tests the aggregate before allocation; overflow is an invalid census, never a wrapped bound. */
 	public boolean containsTotal(long members, long residues){
@@ -55,4 +59,6 @@ public final class MemberLengthRange{
 	public final int min, max;
 	public static final String MIN_KEY="minmemberaa", MAX_KEY="maxmemberaa";
 	public static final MemberLengthRange LEGACY=new MemberLengthRange(100, 200);
+	/** Capacity of existing short/tail metadata APIs that predate explicit member bounds. */
+	public static final MemberLengthRange LEGACY_CAPACITY=new MemberLengthRange(40, 200);
 }

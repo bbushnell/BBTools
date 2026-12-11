@@ -31,8 +31,8 @@ public final class FamilyCompactCodec{
 	public static final int LINES_PER_RECORD=10,LINES_PER_BATCH=200,FAMILIES_PER_BATCH=20;
 	/** Fixed uint16 register payload and stored monomer-vector dimensions. */
 	public static final int DDL_WIDTH=512,DDL_BYTES=3*DDL_WIDTH,MONOMER_WIDTH=20;
-	/** Exact first-line magic and supported format version. */
-	public static final String MAGIC="#bbgap_family_compact",VERSION="1";
+	/** Exact first-line magic and supported format versions. */
+	public static final String MAGIC="#bbgap_family_compact",VERSION_1="1",VERSION="2";
 
 	/** Explicit alignment-calibration availability, independent of scalar-gate bits. */
 	public enum AlignmentCalibration{
@@ -40,6 +40,13 @@ public final class FamilyCompactCodec{
 		UNAVAILABLE("alignment_unavailable");
 		/** Stores the exact wire token. */
 		AlignmentCalibration(String label_){label=label_;}
+		public final String label;
+	}
+	/** Compact-local cosine availability labels mirror FamilyReference. */
+	public enum CosineCalibration{
+		ENABLED("cosine_enabled"),
+		UNAVAILABLE("cosine_unavailable");
+		CosineCalibration(String label_){label=label_;}
 		public final String label;
 	}
 
@@ -51,7 +58,11 @@ public final class FamilyCompactCodec{
 	public static final class Header{
 		/** Copies and checks lexical field constraints without retaining the supplied map. */
 		public Header(Map<String,String> fields_){
-			require(fields_!=null && !fields_.isEmpty(),"Compact header requires metadata fields");
+			this(fields_, VERSION_1);
+		}
+		public Header(Map<String,String> fields_, String version_){
+			require((VERSION_1.equals(version_) || VERSION.equals(version_)) &&
+				fields_!=null && !fields_.isEmpty(),"Compact header requires metadata fields and a supported version");
 			final LinkedHashMap<String,String> copy=new LinkedHashMap<String,String>();
 			for(Map.Entry<String,String> entry : fields_.entrySet()){
 				final String key=entry.getKey(),value=entry.getValue();
@@ -60,9 +71,11 @@ public final class FamilyCompactCodec{
 				require(copy.put(key,value)==null,"Duplicate compact header key");
 			}
 			fields=Collections.unmodifiableMap(copy);
+			version=version_;
 		}
 		/** Returns the stored value, or null when the key is absent. */
 		public String get(String key){return fields.get(key);}
+		public final String version;
 		public final Map<String,String> fields;
 	}
 
@@ -80,10 +93,22 @@ public final class FamilyCompactCodec{
 				AlignmentCalibration alignmentCalibration_,double[] scalarBounds_,
 				double lengthMedian_,double kdMean_,long measured_,double meanGc_,double sampleSd_,
 				byte[] consensusRaw_,char[] ddl_,float[] monomers_){
+			this(familyId_,rank_,stableId_,members_,residues_,validWords_,cosineLower_,identityLower_,
+				blosumLower_,cosineAccept_,CosineCalibration.ENABLED,identityUpper_,blosumFinal_,
+				scalarMask_,alignmentCalibration_,scalarBounds_,lengthMedian_,kdMean_,measured_,meanGc_,
+				sampleSd_,consensusRaw_,ddl_,monomers_);
+		}
+		/** Stores metadata and array references without copying, normalization or validation. */
+		public Record(String familyId_,int rank_,int stableId_,long members_,long residues_,long validWords_,
+				float cosineLower_,float identityLower_,float blosumLower_,float cosineAccept_,
+				CosineCalibration cosineCalibration_,float identityUpper_,float blosumFinal_,int scalarMask_,
+				AlignmentCalibration alignmentCalibration_,double[] scalarBounds_,
+				double lengthMedian_,double kdMean_,long measured_,double meanGc_,double sampleSd_,
+				byte[] consensusRaw_,char[] ddl_,float[] monomers_){
 			familyId=familyId_; rank=rank_; stableId=stableId_; members=members_; residues=residues_;
 			validWords=validWords_; cosineLower=cosineLower_; identityLower=identityLower_;
 			blosumLower=blosumLower_; cosineAccept=cosineAccept_; identityUpper=identityUpper_;
-			blosumFinal=blosumFinal_; scalarMask=scalarMask_;
+			blosumFinal=blosumFinal_; scalarMask=scalarMask_; cosineCalibration=cosineCalibration_;
 			alignmentCalibration=alignmentCalibration_; scalarBounds=scalarBounds_;
 			lengthMedian=lengthMedian_; kdMean=kdMean_; measured=measured_; meanGc=meanGc_;
 			sampleSd=sampleSd_; consensusRaw=consensusRaw_; ddl=ddl_; monomers=monomers_;
@@ -92,6 +117,7 @@ public final class FamilyCompactCodec{
 		public final int rank,stableId,scalarMask;
 		public final long members,residues,validWords,measured;
 		public final float cosineLower,identityLower,blosumLower,cosineAccept,identityUpper,blosumFinal;
+		public final CosineCalibration cosineCalibration;
 		public final AlignmentCalibration alignmentCalibration;
 		public final double[] scalarBounds;
 		public final double lengthMedian,kdMean,meanGc,sampleSd;
@@ -112,10 +138,23 @@ public final class FamilyCompactCodec{
 		/** Takes ownership of decoded live payload arrays and scalar metadata. */
 		T live(String familyId,int rank,int stableId,long members,long residues,long validWords,
 				float cosineLower,float identityLower,float blosumLower,float cosineAccept,
-				float identityUpper,float blosumFinal,int scalarMask,
-				AlignmentCalibration alignmentCalibration,double[] scalarBounds,
+				float identityUpper,float blosumFinal,int scalarMask,AlignmentCalibration alignmentCalibration,double[] scalarBounds,
 				double lengthMedian,double kdMean,long measured,double meanGc,double sampleSd,
 				byte[] consensusRaw,char[] ddl,float[] monomers);
+		/** Old sinks retain the original v1 callback. Explicit cosine-state records
+		 * require a state-aware override so availability and provenance are not lost. */
+		default T live(String familyId,int rank,int stableId,long members,long residues,long validWords,
+				float cosineLower,float identityLower,float blosumLower,float cosineAccept,
+				CosineCalibration cosineCalibration,boolean explicitCosine,
+				float identityUpper,float blosumFinal,int scalarMask,AlignmentCalibration alignmentCalibration,double[] scalarBounds,
+				double lengthMedian,double kdMean,long measured,double meanGc,double sampleSd,
+				byte[] consensusRaw,char[] ddl,float[] monomers){
+			require(cosineCalibration==CosineCalibration.ENABLED && !explicitCosine,
+				"Legacy RecordSink.live cannot retain explicit or unavailable cosine state; override the state-aware callback");
+			return live(familyId,rank,stableId,members,residues,validWords,cosineLower,identityLower,blosumLower,
+				cosineAccept,identityUpper,blosumFinal,scalarMask,alignmentCalibration,scalarBounds,
+				lengthMedian,kdMean,measured,meanGc,sampleSd,consensusRaw,ddl,monomers);
+		}
 	}
 
 	/** Header line zero is fixed magic/version; lines one through nine are tab-packed key=value terms.
@@ -129,8 +168,10 @@ public final class FamilyCompactCodec{
 		require(lines!=null && lp!=null && offset>=0 && offset<=lines.length-LINES_PER_RECORD,
 			"Incomplete ten-line compact header");
 		for(int i=0; i<LINES_PER_RECORD; i++){require(lines[offset+i]!=null,"Null compact header line");}
-		lp.set(lines[offset]); require(lp.terms()==2 && lp.termEquals(MAGIC,0) && lp.termEquals(VERSION,1),
+		lp.set(lines[offset]); require(lp.terms()==2 && lp.termEquals(MAGIC,0) &&
+			(lp.termEquals(VERSION_1,1) || lp.termEquals(VERSION,1)),
 			"Expected compact family magic/version");
+		final String version=lp.parseString(1);
 		final LinkedHashMap<String,String> fields=new LinkedHashMap<String,String>();
 		boolean padded=false;
 		for(int line=1; line<LINES_PER_RECORD; line++){
@@ -146,7 +187,7 @@ public final class FamilyCompactCodec{
 				require(fields.put(key,field.substring(equals+1))==null,"Duplicate compact header key");
 			}
 		}
-		return new Header(fields);
+		return new Header(fields,version);
 	}
 
 	/** Appends magic/version, one packed metadata line and eight blank padding lines.
@@ -154,7 +195,7 @@ public final class FamilyCompactCodec{
 	 */
 	public static ByteBuilder appendHeader(Header h,ByteBuilder out){
 		require(h!=null && out!=null,"Missing compact header/output");
-		out.append(MAGIC).tab().append(VERSION).nl();
+		out.append(MAGIC).tab().append(h.version).nl();
 		boolean first=true;
 		for(Map.Entry<String,String> entry : h.fields.entrySet()){
 			if(!first){out.tab();}
@@ -209,15 +250,22 @@ public final class FamilyCompactCodec{
 			return sink.empty(familyId,rank,stableId);
 		}
 
-		lp.set(lines[offset+1]); require(lp.terms()==19 && lp.termEquals("gate",0),"Expected compact gate row");
+		lp.set(lines[offset+1]); final boolean explicitCosine=lp.terms()==20;
+		require((lp.terms()==19 || explicitCosine) && lp.termEquals("gate",0),
+			"Expected compact gate row");
 		final float cosineLower=FamilyGateCodec.readLower(lp,1),identityLower=FamilyGateCodec.readLower(lp,2),
-			blosumLower=FamilyGateCodec.readLower(lp,3),cosineAccept=FamilyGateCodec.readCosineAccept(lp,4),
-			identityUpper=FamilyGateCodec.readUpper(lp,5),blosumFinal=FamilyGateCodec.readFinalBlosum(lp,6);
-		final int scalarMask=integer(lp,7);
-		final AlignmentCalibration alignment=alignmentCalibration(lp,8);
+			blosumLower=FamilyGateCodec.readLower(lp,3),cosineAccept=FamilyGateCodec.readCosineAccept(lp,4);
+		final CosineCalibration cosineCalibration=explicitCosine ? cosineCalibration(lp,5) : CosineCalibration.ENABLED;
+		require(cosineCalibration==CosineCalibration.ENABLED || cosineAccept==0,
+			"Unavailable compact cosine accept gate must be an inert zero");
+		final int identityOffset=explicitCosine ? 6 : 5;
+		final float identityUpper=FamilyGateCodec.readUpper(lp,identityOffset),
+			blosumFinal=FamilyGateCodec.readFinalBlosum(lp,identityOffset+1);
+		final int scalarMask=integer(lp,identityOffset+2);
+		final AlignmentCalibration alignment=alignmentCalibration(lp,identityOffset+3);
 		require(scalarMask>=0 && scalarMask<32,"Compact scalar mask must be five bits");
 		final double[] scalarBounds=new double[10];
-		for(int i=0; i<scalarBounds.length; i++){scalarBounds[i]=readDoubleA48(lp,9+i);}
+		for(int i=0; i<scalarBounds.length; i++){scalarBounds[i]=readDoubleA48(lp,identityOffset+4+i);}
 		for(int i=0; i<5; i++){
 			final double lo=scalarBounds[2*i],hi=scalarBounds[2*i+1];
 			require((scalarMask&(1<<i))!=0 ? members>=30 && lo<hi : lo==0 && hi==0,
@@ -256,7 +304,7 @@ public final class FamilyCompactCodec{
 		reserved(lines[offset+8],"res1");
 		reserved(lines[offset+9],"res2");
 		return sink.live(familyId,rank,stableId,members,residues,validWords,cosineLower,
-			identityLower,blosumLower,cosineAccept,identityUpper,blosumFinal,scalarMask,
+			identityLower,blosumLower,cosineAccept,cosineCalibration,explicitCosine,identityUpper,blosumFinal,scalarMask,
 			alignment,scalarBounds,lengthMedian,kdMean,measured,meanGc,sampleSd,consensus,ddl,monomers);
 	}
 
@@ -266,8 +314,13 @@ public final class FamilyCompactCodec{
 	 * prefix in out. Callers discard or clear failed output before reuse.
 	 */
 	public static ByteBuilder appendRecord(Record r,ByteBuilder out){
+		return appendRecord(r,out,false);
+	}
+	public static ByteBuilder appendRecord(Record r,ByteBuilder out,boolean explicitCosine){
 		require(r!=null && out!=null,"Missing compact record/output");
 		validateRecord(r);
+		require(r.members==0 || explicitCosine || r.cosineCalibration==CosineCalibration.ENABLED,
+			"Compact v1 records cannot flatten unavailable cosine state");
 		out.append("fam").tab().append(r.rank).tab().append(r.familyId).tab().append(r.stableId)
 			.tab().append(r.members).tab().append(r.residues).tab().append(r.validWords).nl();
 		if(r.members==0){return out.append("gate\nrank\ngc\nseq\nddl\nmono\npos\nres1\nres2\n");}
@@ -276,6 +329,7 @@ public final class FamilyCompactCodec{
 		FamilyGateCodec.appendLower(out,r.identityLower).tab();
 		FamilyGateCodec.appendLower(out,r.blosumLower).tab();
 		FamilyGateCodec.appendCosineAccept(out,r.cosineAccept).tab();
+		if(explicitCosine){out.append(r.cosineCalibration.label).tab();}
 		FamilyGateCodec.appendUpper(out,r.identityUpper).tab();
 		FamilyGateCodec.appendFinalBlosum(out,r.blosumFinal).tab().append(r.scalarMask).tab()
 			.append(r.alignmentCalibration.label);
@@ -303,6 +357,9 @@ public final class FamilyCompactCodec{
 			return;
 		}
 		require(r.alignmentCalibration!=null,"Compact alignment calibration is missing");
+		require(r.cosineCalibration!=null,"Compact cosine calibration is missing");
+		require(r.cosineCalibration==CosineCalibration.ENABLED || r.cosineAccept==0,
+			"Unavailable compact cosine accept gate must be an inert zero");
 		require(r.scalarBounds!=null && r.scalarBounds.length==10,"Compact scalar bounds require ten values");
 		require(r.scalarMask>=0 && r.scalarMask<32,"Compact scalar mask must be five bits");
 		for(int i=0; i<5; i++){
@@ -414,6 +471,11 @@ public final class FamilyCompactCodec{
 		}
 		throw new IllegalArgumentException("Unknown compact alignment calibration");
 	}
+	private static CosineCalibration cosineCalibration(LineParser1 lp,int term){
+		if(lp.termEquals(CosineCalibration.ENABLED.label,term)){return CosineCalibration.ENABLED;}
+		if(lp.termEquals(CosineCalibration.UNAVAILABLE.label,term)){return CosineCalibration.UNAVAILABLE;}
+		throw new IllegalArgumentException("Unknown compact cosine calibration");
+	}
 
 	/** Requires a bare tag with no tab or payload, including for empty-family lines. */
 	private static void reserved(byte[] line,String tag){
@@ -521,8 +583,19 @@ public final class FamilyCompactCodec{
 				AlignmentCalibration alignmentCalibration,double[] scalarBounds,
 				double lengthMedian,double kdMean,long measured,double meanGc,double sampleSd,
 				byte[] consensusRaw,char[] ddl,float[] monomers){
+			return live(familyId,rank,stableId,members,residues,validWords,cosineLower,identityLower,blosumLower,
+				cosineAccept,CosineCalibration.ENABLED,false,identityUpper,blosumFinal,scalarMask,
+				alignmentCalibration,scalarBounds,lengthMedian,kdMean,measured,meanGc,sampleSd,consensusRaw,ddl,monomers);
+		}
+		@Override
+		public Record live(String familyId,int rank,int stableId,long members,long residues,
+				long validWords,float cosineLower,float identityLower,float blosumLower,
+				float cosineAccept,CosineCalibration cosineCalibration,boolean explicitCosine,
+				float identityUpper,float blosumFinal,int scalarMask,AlignmentCalibration alignmentCalibration,double[] scalarBounds,
+				double lengthMedian,double kdMean,long measured,double meanGc,double sampleSd,
+				byte[] consensusRaw,char[] ddl,float[] monomers){
 			return new Record(familyId,rank,stableId,members,residues,validWords,cosineLower,
-				identityLower,blosumLower,cosineAccept,identityUpper,blosumFinal,scalarMask,
+				identityLower,blosumLower,cosineAccept,cosineCalibration,identityUpper,blosumFinal,scalarMask,
 				alignmentCalibration,scalarBounds,lengthMedian,kdMean,measured,meanGc,sampleSd,
 				consensusRaw,ddl,monomers);
 		}

@@ -65,6 +65,20 @@ public final class ProteinBlacklistPolicy{
 		return official;
 	}
 
+	/** Verify an already resolved immutable filter without resource lookup or I/O.
+	 * Monomer identity must be the actual cached official object, never a declared label.
+	 * DIMER120 retains resolve's explicit descriptor-only supplied-filter contract.
+	 */
+	public static void requireResolved(ProteinKmerGeometry geometry,DDLPentamerBlacklist supplied){
+		final Descriptor selected=policy(geometry);
+		if(selected==null){throw new IllegalArgumentException("Resolved official validation requires an official geometry");}
+		if(supplied==null){throw new IllegalArgumentException("A resolved "+selected.label+" filter is required");}
+		selected.requireSupplied(supplied);
+		if(selected!=DIMER120 && supplied!=selected.officialFilter && supplied!=selected.structuralFilter){
+			throw new IllegalArgumentException("Resolve "+selected.label+" before binding resident resources");
+		}
+	}
+
 	/** Explicit experimental policies never select a default by class count.
 	 * Structural identity is provenance only; experiment controllers bind exact files.
 	 * Requires an absolute path, structural=true and complete policy metadata; an

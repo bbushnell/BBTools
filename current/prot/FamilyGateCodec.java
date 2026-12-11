@@ -28,15 +28,24 @@ public final class FamilyGateCodec{
 	/** Identity acceptance with an explicit proportional and additive upper margin. */
 	public static float upper(final double originalLower,final double originalUpper,
 			final double multiplier,final double additive){
+		return upper(originalLower,originalUpper,multiplier,additive,30);
+	}
+
+	/** Native-metric preparation supplies its explicit percent floor; historical callers retain30. */
+	public static float upper(final double originalLower,final double originalUpper,
+			final double multiplier,final double additive,final double floor){
 		representable(originalLower);
 		representable(originalUpper);
+		if(!Double.isFinite(floor) || floor<0 || floor>100){
+			throw new IllegalArgumentException("Identity preparation floor must be finite in [0,100]");
+		}
 		if(originalLower<0 || originalLower>100 || originalUpper<0 || originalUpper>100){
 			throw new IllegalArgumentException("Raw identity gates must be percentages in [0,100]");
 		}
 		if(!Double.isFinite(multiplier) || !Double.isFinite(additive) || multiplier<1 || additive<0){
 			throw new IllegalArgumentException("Identity margins require a finite multiplier >= 1 and a finite additive >= 0");
 		}
-		return roundUpper(Math.max(originalLower,Math.max(30,Math.max(multiplier*originalUpper,originalUpper+additive))));
+		return roundUpper(Math.max(originalLower,Math.max(floor,Math.max(multiplier*originalUpper,originalUpper+additive))));
 	}
 
 	/** Least finite float not below a computed bound; refuses overflow rather than emitting infinity. */

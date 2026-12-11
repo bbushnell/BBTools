@@ -75,8 +75,8 @@ public final class DDLFamilySearch{
 		final String sketchMode=positionMode.sketch;
 		DDLFamilyProfiles.validateLayout(registerBits,exponent);
 		if(positionMode.positional() &&
-			(registerBits!=16 || (width!=512 && width!=1024) || seed!=0)){
-			throw new IllegalArgumentException("Positional sketch v1 search requires registerbits=16 buckets=512/1024 seed=0");
+			(registerBits!=16 || !DDLFamilyProfiles.validProfileWidth(width) || seed!=0)){
+			throw new IllegalArgumentException("Positional search requires registerbits=16, power-of-two buckets128.."+DDLFamilyProfiles.MAX_BUCKETS+", seed=0");
 		}
 		final boolean positional=positionMode.positional();
 		final int partitions=Integer.parseInt(options.getOrDefault("partitions","4"));
@@ -192,10 +192,10 @@ public final class DDLFamilySearch{
 					comparedRegisters+=workspace.comparedRegisters;
 					if(found==0){noHits++;}
 				}
-			}
+		}
 			}finally{
 				if(ReadWrite.closeStream(reader)){throw new IllegalStateException("Query I/O failure");}
-			}
+		}
 		}
 		}finally{
 			if(writer!=null && writer.poisonAndWait()){throw new IllegalStateException("Result I/O failure");}
@@ -269,7 +269,7 @@ public final class DDLFamilySearch{
 				final LoadedProfiles loaded=loadEncoded(path,families);
 				elapsed+=System.nanoTime()-start;
 				reference.requireEqual(loaded); loads++;
-			}
+		}
 			pin(path,before);
 			final double duration=elapsed*1e-9;
 			assert(loads>0 && duration>=10) : "Performance evidence requires >=10 seconds of actual repeated loading";
@@ -294,12 +294,12 @@ public final class DDLFamilySearch{
 			if(other==null || width!=other.width || k!=other.k || seed!=other.seed || !mode.equals(other.mode) ||
 				!Arrays.equals(names,other.names) || !Arrays.equals(members,other.members) || (counts==null)!=(other.counts==null)){
 				throw new IllegalArgumentException("Decoded library metadata differs");
-			}
+		}
 			for(int f=0; f<rows.length; f++){
 				if(!Arrays.equals(rows[f],other.rows[f]) || (counts!=null && !Arrays.equals(counts[f],other.counts[f]))){
 					throw new IllegalArgumentException("Decoded registers/counts differ at family "+f);
 				}
-			}
+		}
 		}
 		public final String encoding,mode;
 		public final int width,k;
@@ -325,7 +325,7 @@ public final class DDLFamilySearch{
 				!header[2].startsWith("encoding=") || !header[3].startsWith("width=") || !header[4].equals("registerbits=16") ||
 				!header[5].startsWith("k=") || !header[6].startsWith("seed=") || !header[7].startsWith("mode=")){
 				throw new IOException("Invalid experimental library header");
-			}
+		}
 			final String encoding=header[2].substring(9),mode=header[7].substring(5);
 			final int width=Integer.parseInt(header[3].substring(6)),k=Integer.parseInt(header[5].substring(2));
 			final long seed=Long.parseLong(header[6].substring(5));
@@ -333,7 +333,7 @@ public final class DDLFamilySearch{
 			if(!Arrays.asList("u16","a48-triplet","a48-stream16","a48").contains(encoding) || width<1 || width>DDLFamilyProfiles.MAX_BUCKETS ||
 				k<1 || k>12 || (!mode.equals("literal") && !mode.equals("nonempty")) || (!counted && !header[8].equals("counts=none"))){
 				throw new IOException("Unsupported experimental library recipe");
-			}
+		}
 			final LoadedProfiles result=new LoadedProfiles(encoding,width,k,seed,mode,families,counted);
 			final byte[] binary=encoding.equals("u16") ? new byte[width*2] : null;
 			for(int f=0; f<families; f++){
@@ -365,7 +365,7 @@ public final class DDLFamilySearch{
 					final char[] counts=new char[width]; result.counts[f]=counts;
 					decodeRegisters(line.array,line.length,"a48",counts);
 				}
-			}
+		}
 			if(in.read()!=-1){throw new IOException("Trailing records/bytes beyond expected family count");}
 			return result;
 		}
@@ -385,44 +385,7 @@ public final class DDLFamilySearch{
 
 	/** Strict decoder; variable A48 has TAB separators; fixed formats have none. */
 	public static void decodeRegisters(byte[] input,int length,String encoding,char[] row) throws IOException{
-		if(input==null || row==null || row.length<1 || length<0 || length>input.length){throw new IOException("Invalid decoder buffer");}
-		int cursor=0;
-		if(encoding.equals("u16")){
-			if(length!=row.length*2){throw new IOException("Wrong u16 byte count");}
-			for(int b=0; b<row.length; b++){row[b]=(char)((input[cursor++]&255)|((input[cursor++]&255)<<8));}
-		}else if(encoding.equals("a48-triplet")){
-			if(length!=row.length*3){throw new IOException("Wrong triplet byte count");}
-			for(int b=0; b<row.length; b++){
-				final int high=symbol(input[cursor++]);
-				if(high>15){throw new IOException("Triplet exceeds uint16");}
-				row[b]=(char)((high<<12)|(symbol(input[cursor++])<<6)|symbol(input[cursor++]));
-			}
-		}else if(encoding.equals("a48-stream16")){
-			if(length!=(row.length*16+5)/6){throw new IOException("Wrong packed A48 byte count");}
-			int pending=0,used=0;
-			for(int b=0; b<row.length; b++){
-				while(used<16){pending=(pending<<6)|symbol(input[cursor++]); used+=6;}
-				used-=16; row[b]=(char)(pending>>>used); pending&=(1<<used)-1;
-			}
-			if(pending!=0){throw new IOException("Nonzero final A48 padding");}
-		}else if(encoding.equals("a48")){
-			for(int b=0; b<row.length; b++){
-				int value=0,digits=0;
-				while(cursor<length && input[cursor]!='\t'){
-					if(++digits>3){throw new IOException("Oversized A48 integer");}
-					value=(value<<6)|symbol(input[cursor++]);
-				}
-				if(digits==0 || value>65535){throw new IOException("Missing or oversized A48 value");}
-				row[b]=(char)value;
-				if(b+1<row.length){if(cursor>=length || input[cursor++]!='\t'){throw new IOException("Missing A48 delimiter");}}
-			}
-		}else{throw new IOException("Unknown encoding: "+encoding);}
-		if(cursor!=length){throw new IOException("Trailing register bytes");}
-	}
-	private static int symbol(byte value) throws IOException{
-		final int symbol=value-48;
-		if(symbol<0 || symbol>63){throw new IOException("Invalid A48 symbol");}
-		return symbol;
+		DDLRegisterCodec.decode(input, length, encoding, row);
 	}
 
 	public static Index loadForSearch(Path list,int width,String mode,int k,long seed,boolean indexed,boolean counted,boolean normalized) throws Exception{
@@ -438,8 +401,8 @@ public final class DDLFamilySearch{
 		boolean indexed,boolean counted,boolean normalized) throws Exception{
 		final ProteinPositionMode positionMode=ProteinPositionMode.fromSketch(sketchMode);
 		if(positionMode.positional() &&
-			((width!=512 && width!=1024) || k!=DDLFamilyProfiles.POSITIONAL_K || seed!=0)){
-			throw new IllegalArgumentException("Positional sketch v1 search requires buckets=512/1024 k=5 seed=0");
+			(!DDLFamilyProfiles.validProfileWidth(width) || k!=DDLFamilyProfiles.POSITIONAL_K || seed!=0)){
+			throw new IllegalArgumentException("Legacy positional search requires power-of-two buckets128.."+DDLFamilyProfiles.MAX_BUCKETS+", k=5 seed=0");
 		}
 		return load(list,width,mode,k,seed,sketchMode,indexed,counted,normalized,null,null);
 	}
@@ -517,14 +480,14 @@ public final class DDLFamilySearch{
 			final HashMap<String,String> meta=new HashMap<String,String>();
 			for(int i=0; i<keys.length; i++){
 				if(meta.put(keys[i],values[i])!=null){throw new IllegalArgumentException("Duplicate wide summary field: "+keys[i]);}
-			}
+		}
 			final String namespace=meta.get("namespace");
 			validateBlacklistMetadata(meta,null);
 			if(namespace==null || !namespace.matches("[A-Za-z0-9_-]+") || !"2".equals(meta.get("version")) ||
 				!"32".equals(meta.get("registerbits")) || !DDLFamilyProfiles.ENCODING32.equals(meta.get("encoding")) ||
 				!kText.equals(meta.get("k")) || !seedText.equals(meta.get("seed")) || !exponentText.equals(meta.get("exponent"))){
 				throw new IllegalArgumentException("Wide summary schema/recipe mismatch");
-			}
+		}
 			final ByteFile file=ByteFile.makeByteFile(path.toString(),false);
 			try{
 				final byte[] header=file.nextLine();
@@ -582,7 +545,7 @@ public final class DDLFamilySearch{
 				if(c<'0' || c>'9' || digits>=10){throw new IllegalArgumentException("Unsigned decimal32 required");}
 				value=value*10+c-'0'; digits++;
 				if(value>0xffffffffL){throw new IllegalArgumentException("Unsigned32 overflow");}
-			}
+		}
 		}
 		if(slot!=out.length){throw new IllegalArgumentException("Wide array width mismatch");}
 	}
@@ -630,9 +593,9 @@ public final class DDLFamilySearch{
 		final boolean positional=ProteinPositionMode.fromSketch(sketchMode).positional();
 		if(positional){
 			DDLFamilyProfiles.validatePositionalLayout(partitions,overlap,geometry);
-			if((width!=512 && width!=1024) || seed!=0 || export!=null || formats!=null){
-				throw new IllegalArgumentException("Positional loading requires width512/1024, seed0 and metadata-preserving input");
-			}
+			if(!DDLFamilyProfiles.validProfileWidth(width) || seed!=0 || export!=null || formats!=null){
+				throw new IllegalArgumentException("Positional loading requires power-of-two width128.."+DDLFamilyProfiles.MAX_BUCKETS+", seed0 and metadata-preserving input");
+		}
 		}
 		final ArrayList<char[]> rows=new ArrayList<char[]>();
 		final ArrayList<char[]> weights=counted && !normalized ? new ArrayList<char[]>() : null;
@@ -641,6 +604,8 @@ public final class DDLFamilySearch{
 		final ArrayList<char[]> diskCounts=counted ? new ArrayList<char[]>() : null;
 		final IntList memberCounts=new IntList();
 		final ArrayList<String> names=new ArrayList<String>();
+		final ArrayList<Integer> consensusKeyCounts=retainRows ? new ArrayList<Integer>() : null;
+		final ArrayList<Long> consensusKeySignatures=retainRows ? new ArrayList<Long>() : null;
 		final HashSet<String> unique=new HashSet<String>();
 		final HashSet<String> paths=new HashSet<String>();
 		if(structural!=null){structural.track(list);}
@@ -661,7 +626,7 @@ public final class DDLFamilySearch{
 			final HashMap<String,String> meta=new HashMap<String,String>();
 			for(int i=0; i<namesIn.length; i++){
 				if(meta.put(namesIn[i],valuesIn[i])!=null){throw new IllegalArgumentException("Duplicate summary field: "+namesIn[i]);}
-			}
+		}
 			if(meta.containsKey("registerbits") && !"16".equals(meta.get("registerbits"))){throw new IllegalArgumentException("Legacy reader requires registerbits=16");}
 			if(!Integer.toString(k).equals(meta.get("k")) || !Long.toString(seed).equals(meta.get("seed")) ||
 				!"6".equals(meta.get("exponent"))){throw new IllegalArgumentException("Profile/query sketch recipe mismatch");}
@@ -670,18 +635,63 @@ public final class DDLFamilySearch{
 			if(!profileSketch.equals(sketchMode)){throw new IllegalArgumentException("Profile/query sketch mode mismatch");}
 			validatePositionalMetadata(meta,sketchMode,partitions,overlap,geometry);
 			validateBlacklistMetadata(meta,blacklist);
-			final ByteFile file=ByteFile.makeByteFile(path.toString(),false);
-			Boolean positioned=null;
+			ByteFile file=ByteFile.makeByteFile(path.toString(),false);
+			prot.FamilyProfileA48.Reader compactReader=null;
 			try{
 				final byte[] header=file.nextLine();
-				if(header==null || !new String(header,StandardCharsets.US_ASCII).startsWith("namespace\tfamily_id\tbuckets\t")){
+				final String headerText=header==null ? null : new String(header,StandardCharsets.US_ASCII);
+				final boolean compactProfile=prot.FamilyProfileA48.MAGIC.equals(headerText) ||
+					prot.FamilyProfileBlockA48.recognizes(headerText);
+				if(compactProfile){
+					if(file.close()){throw new IllegalStateException("Failed reading profile header: "+path);}
+					file=null;compactReader=new prot.FamilyProfileA48.Reader(path);
+				}
+				final boolean bound=DDLFamilyProfiles.HEADER16_CONSENSUS_BOUND.equals(headerText);
+				if(bound && !retainRows){
+					throw new IllegalArgumentException("Consensus-bound member profiles require replacement-loader verification: "+path);
+				}
+				final boolean headerPositions=DDLFamilyProfiles.HEADER16_POSITIONS.equals(headerText);
+				final int expectedTerms=bound ? 12 : headerPositions ? 11 : 10;
+				if(header==null || (!compactProfile && !bound && !headerPositions && !DDLFamilyProfiles.HEADER16.equals(headerText))){
 					throw new IllegalArgumentException("Missing profile header: "+path);
 				}
-				for(byte[] bytes=file.nextLine(); bytes!=null; bytes=file.nextLine()){
+				final boolean positioned=headerPositions;
+				for(;;){
+					prot.FamilyProfileA48.Row compact=null;
+					final byte[] bytes;
+					if(compactProfile){compact=compactReader.next();if(compact==null){break;}bytes=null;}
+					else{bytes=file.nextLine();if(bytes==null){break;}}
+					if(compactProfile){
+						final boolean fileNamespace=compact.namespace==null || compact.namespace.isEmpty();
+						if(!fileNamespace && !compact.namespace.equals(meta.get("namespace"))){throw new IllegalArgumentException("Profile namespace mismatch");}
+						if(positional && compact.width!=width){throw new IllegalArgumentException("Positional profile width must match the query width");}
+						if(compact.width!=width || !compact.mode.equals(mode)){continue;}
+						final String namespace=fileNamespace ? meta.get("namespace") : compact.namespace;
+						if(fileNamespace && (namespace==null || !namespace.matches("[A-Za-z0-9_-]+"))){
+							throw new IllegalArgumentException("Key-only profile summary requires a valid namespace");
+						}
+						final String name=namespace+":"+compact.family;
+						if(!unique.add(name)){throw new IllegalArgumentException("Duplicate profile: "+name);}
+						if(compact.support==null && (counted || formats!=null || export!=null)){
+							throw new IllegalArgumentException((counted ? "Counted scoring" :
+								formats!=null ? "Format export" : "Binary export")+
+								" requires count-bearing profiles: "+path);
+						}
+						rows.add(compact.values.clone());names.add(name);memberCounts.add(compact.members);
+						if(retainRows){consensusKeyCounts.add(Integer.valueOf(-1));consensusKeySignatures.add(Long.valueOf(0));}
+						if(counted){
+							final char[] stored=new char[width],weight=normalized ? null : new char[width];
+							for(int b=0;b<width;b++){
+								stored[b]=encodeCount(compact.support[b],compact.members);
+								if(weight!=null){weight[b]=compact.values[b]==0 ? 0 : decodeFrequency(stored[b],compact.members);}
+							}
+							if(normalized){rawSupport.add(compact.support.clone());}else{weights.add(weight);}
+							diskCounts.add(stored);
+						}
+						continue;
+					}
 					final String[] parts=new String(bytes,StandardCharsets.US_ASCII).split("\t",-1);
-					if(parts.length!=10 && parts.length!=11){throw new IllegalArgumentException("Profile field count");}
-					if(positioned==null){positioned=parts.length==11;}
-					else if(positioned.booleanValue()!=(parts.length==11)){throw new IllegalArgumentException("Mixed profile position fields");}
+					if(parts.length!=expectedTerms){throw new IllegalArgumentException("Profile field count");}
 					if(!parts[0].equals(meta.get("namespace"))){throw new IllegalArgumentException("Profile namespace mismatch");}
 					final int rowWidth=Integer.parseInt(parts[2]);
 					if(positional && rowWidth!=width){
@@ -694,7 +704,7 @@ public final class DDLFamilySearch{
 					final String[] values=parts[7].split(",",-1);
 					if(values.length!=width){throw new IllegalArgumentException("Wrong profile width");}
 					final char[] row=new char[width];
-					final char[] position=positioned.booleanValue() ? new char[width] : null;
+					final char[] position=positioned ? new char[width] : null;
 					final char[] weight=counted && !normalized ? new char[width] : null, stored=counted ? new char[width] : null;
 					final int[] raw=normalized ? new int[width] : null;
 					final String[] support=counted ? parts[8].split(",",-1) : null;
@@ -721,16 +731,23 @@ public final class DDLFamilySearch{
 						}
 					}
 					rows.add(row); names.add(name);
+					if(retainRows){
+						consensusKeyCounts.add(Integer.valueOf(bound ? parseBoundConsensusKeyCount(parts[10],width) : -1));
+						consensusKeySignatures.add(Long.valueOf(bound ? parseBoundConsensusSignature(parts[11]) : 0));
+					}
 					memberCounts.add(members);
 					if(position!=null){positions.add(position);}
 					if(counted){if(normalized){rawSupport.add(raw);}else{weights.add(weight);} diskCounts.add(stored);}
 				}
-			}finally{if(file.close()){throw new IllegalStateException("Failed reading profile file: "+path);}}
+			}finally{
+				try{if(compactReader!=null){compactReader.close();}}
+				finally{if(file!=null && file.close()){throw new IllegalStateException("Failed reading profile file: "+path);}}
+			}
 			if(structural==null){
 				pin(path,fields[1]); pin(summary,fields[2]);
 			}else{
 				structural.track(path); structural.track(summary);
-			}
+		}
 		}
 		if(rows.isEmpty()){throw new IllegalArgumentException("No matching profiles");}
 		final String[] nameArray=names.toArray(new String[names.size()]);
@@ -740,10 +757,33 @@ public final class DDLFamilySearch{
 		final Index result=normalized ? new Index(nameArray,rowArray,rawSupport.toArray(new int[rawSupport.size()][]),indexed,true) :
 			new Index(nameArray,rowArray,counted ? weights.toArray(new char[weights.size()][]) : null,
 				positions.isEmpty() ? null : positions.toArray(new char[positions.size()][]),indexed);
-		result.packedBytes=sizes[0]; result.gzipBytes=sizes[1];
+			result.packedBytes=sizes[0]; result.gzipBytes=sizes[1];
 		if(retainRows){result.attributionRows=rowArray;}
+		if(retainRows){
+			final int[] boundCounts=new int[rowArray.length];
+			final long[] boundSignatures=new long[rowArray.length];
+			for(int i=0; i<boundCounts.length; i++){
+				boundCounts[i]=consensusKeyCounts.get(i).intValue();
+				boundSignatures[i]=consensusKeySignatures.get(i).longValue();
+			}
+			result.attributionConsensusKeyCounts=boundCounts;
+			result.attributionConsensusKeySignatures=boundSignatures;
+		}
 		if(structural!=null){structural.verify();}
 		return result;
+	}
+
+	private static int parseBoundConsensusKeyCount(String value,int width){
+		final int count=Integer.parseInt(value);
+		if(count<0 || count>width){throw new IllegalArgumentException("Invalid consensus-bound key count: "+value);}
+		return count;
+	}
+
+	private static long parseBoundConsensusSignature(String value){
+		if(value==null || value.isEmpty()){
+			throw new IllegalArgumentException("Missing consensus-bound key signature");
+		}
+		return Long.parseUnsignedLong(value,16);
 	}
 
 	/** Missing fields denote the historical unfiltered recipe; partial or mismatched fields fail. */
@@ -754,7 +794,7 @@ public final class DDLFamilySearch{
 		if(blacklist==null){
 			if(pin!=null || words!=null || k!=null || mode!=null || provenance!=null){
 				throw new IllegalArgumentException("Blacklisted profiles require the same query blacklist");
-			}
+		}
 		}else if(!blacklist.sha80().equals(pin) || !Integer.toString(blacklist.size()).equals(words)){
 			throw new IllegalArgumentException("Profile/query pentamer blacklist identity or size mismatch");
 		}else{
@@ -765,11 +805,11 @@ public final class DDLFamilySearch{
 			if(present==0 && blacklist.wordLength()==5 && blacklist.matchMode()==DDLPentamerBlacklist.MatchMode.PREFIX &&
 					!blacklist.sha80().equals("unmeasured")){
 				return;
-			}
+		}
 			if(present!=3 || !Integer.toString(blacklist.wordLength()).equals(k) ||
 					!blacklist.matchMode().label().equals(mode) || !blacklist.provenance().equals(provenance)){
 				throw new IllegalArgumentException("Profile/query protein blacklist mode or provenance mismatch");
-			}
+		}
 		}
 	}
 
@@ -791,19 +831,19 @@ public final class DDLFamilySearch{
 			return;
 		}
 		DDLFamilyProfiles.validatePositionalLayout(partitions,overlap,geometry,mode);
-		if(mode==ProteinPositionMode.RELATIVE){
+		if(!mode.fixedCoordinates()){
 			if(present!=3 || meta.containsKey("segment_words") || !DDLFamilyProfiles.RELATIVE_POSITION_BASIS.equals(basis) ||
 					!Integer.toString(partitions).equals(meta.get("partitions")) || !Integer.toString(overlap).equals(meta.get("overlap")) ||
 					!Integer.toString(DDLFamilyProfiles.positionalTagBits(partitions)).equals(meta.get("tag_bits"))){
 				throw new IllegalArgumentException("Relative profile/query layout requires complete residue-length metadata: "+meta);
-			}
+		}
 			return;
 		}
 		if(basis!=null){throw new IllegalArgumentException("Fixed profiles cannot declare a relative position basis");}
 		if(present==0 && mode==ProteinPositionMode.FIXED){
 			if(!geometry.isExact(DDLFamilyProfiles.POSITIONAL_K) || partitions!=4 || overlap!=8){
 				throw new IllegalArgumentException("Legacy positional metadata supports only exact K5 partitions=4 overlap=8");
-			}
+		}
 			return;
 		}
 		if(present!=4 || !Integer.toString(partitions).equals(meta.get("partitions")) ||
@@ -844,7 +884,7 @@ public final class DDLFamilySearch{
 					.append("\tcounts=").append(counts==null ? "none" : "raw-a48-scaled-from-members").nl();
 				long bytes=buffer.length;
 				writer.start();
-				try{
+			try{
 					writer.print(buffer);
 					for(int f=0; f<rows.length; f++){
 						buffer.clear(); buffer.append("#family\t").append(names[f]).append("\tmembers=").append(members.get(f)).nl();
@@ -855,7 +895,7 @@ public final class DDLFamilySearch{
 				}finally{if(writer.poisonAndWait()){throw new IllegalStateException("Packed format export failed");}}
 				stats.append(encoding).append('\t').append(rows[0].length).append('\t').append(rows.length).append('\t')
 					.append(counts!=null).append("\tnative-bgzf-level5\t").append(bytes).append('\t').append(Files.size(path)).append('\n');
-			}
+		}
 		}finally{
 			ReadWrite.FORCE_BGZIP=force; ReadWrite.PREFER_NATIVE_BGZF_OUT=nativeOut;
 			ReadWrite.ALLOW_NATIVE_BGZF=allow; ReadWrite.USE_BGZF=bgzf; ReadWrite.USE_BGZIP=external; ReadWrite.ZIPLEVEL=zip;
@@ -868,31 +908,7 @@ public final class DDLFamilySearch{
 	 * remain little endian and are explicitly distinct from the requested A48 formats.
 	 */
 	public static void encodeRegisters(char[] row,String encoding,ByteBuilder buffer){
-		assert(row!=null && buffer!=null) : "Serialization requires complete register values and an output buffer";
-		if(encoding.equals("a48")){
-			for(int b=0; b<row.length; b++){if(b>0){buffer.tab();} buffer.appendA48((int)row[b]);}
-		}else if(encoding.equals("a48-triplet")){
-			for(char value : row){
-				buffer.append((byte)(48+(value>>>12))).append((byte)(48+((value>>>6)&63))).append((byte)(48+(value&63)));
-			}
-		}else if(encoding.equals("a48-stream16")){
-			long pending=0; int used=0;
-			for(char value : row){
-				pending=(pending<<16)|value; used+=16;
-				while(used>=6){used-=6; buffer.append((byte)(48+((pending>>>used)&63)));}
-				pending&=(1L<<used)-1;
-			}
-			if(used>0){buffer.append((byte)(48+((pending<<(6-used))&63)));}
-		}else{
-			final int bits=encoding.equals("u16") ? 16 : encoding.equals("packed24") ? 24 : encoding.equals("packed18") ? 18 : -1;
-			if(bits<0){throw new IllegalArgumentException("Unknown register encoding: "+encoding);}
-			long pending=0; int used=0;
-			for(char value : row){
-				pending|=(long)value<<used; used+=bits;
-				while(used>=8){buffer.append((byte)pending); pending>>>=8; used-=8;}
-			}
-			if(used>0){buffer.append((byte)pending);}
-		}
+		DDLRegisterCodec.encode(row, encoding, buffer);
 	}
 
 	/** Raw uint16 on disk; scale is derivable from the preserved true divisor. */
@@ -973,24 +989,31 @@ public final class DDLFamilySearch{
 			final Path key=normalize(path);
 			final FileState old=tracked.get(key);
 			if(old!=null){
-				verify(key,old);
+				verify(key,old,"track");
 			}else{
 				tracked.put(key,FileState.snapshot(key));
-			}
+		}
 			return key;
 		}
 
 		public void verify() throws IOException{
 			for(java.util.Map.Entry<Path,FileState> entry:tracked.entrySet()){
-				verify(entry.getKey(),entry.getValue());
-			}
+				verify(entry.getKey(),entry.getValue(),"verify");
+		}
 		}
 
-		private static void verify(Path path,FileState expected) throws IOException{
+		/** Keep the original stability predicate; describe both snapshots only when it fails. */
+		private static void verify(Path path,FileState expected,String boundary) throws IOException{
 			final FileState actual=FileState.snapshot(path);
 			if(actual.size!=expected.size || !actual.modified.equals(expected.modified) || !Objects.equals(actual.key,expected.key)){
-				throw new IllegalStateException("Structural input changed while loading: "+path);
-			}
+				throw new IllegalStateException("Structural input changed while loading: "+path+
+					"; boundary="+boundary+
+					"; sizeChanged="+(actual.size!=expected.size)+
+					"; lastModifiedTimeChanged="+(!actual.modified.equals(expected.modified))+
+					"; fileKeyChanged="+(!Objects.equals(actual.key,expected.key))+
+					"; expected={size="+expected.size+", lastModifiedTime="+expected.modified+", fileKey="+expected.key+"}"+
+					"; actual={size="+actual.size+", lastModifiedTime="+actual.modified+", fileKey="+actual.key+"}");
+		}
 		}
 
 		private static Path normalize(Path path){
@@ -1030,25 +1053,25 @@ public final class DDLFamilySearch{
 					profiles[0]==null || threads<1 || (weights!=null && weights.length!=profiles.length) ||
 					(positions!=null && positions.length!=profiles.length)){
 				throw new IllegalArgumentException("Parallel CSR requires named uint16 rows and positive thread count");
-			}
+		}
 			final int width=profiles[0].length;
 			if(width<1 || width>DDLFamilyProfiles.MAX_BUCKETS || Integer.bitCount(width)!=1){
 				throw new IllegalArgumentException("Invalid parallel CSR width: "+width);
-			}
+		}
 			for(int f=0; f<profiles.length; f++){
 				if(profiles[f]==null || profiles[f].length!=width ||
 						(weights!=null && (weights[f]==null || weights[f].length!=width)) ||
 						(positions!=null && (positions[f]==null || positions[f].length!=width))){
 					throw new IllegalArgumentException("Mixed parallel CSR widths at family "+f);
 				}
-			}
+		}
 			final int workers=Math.min(threads,width);
 			final int[] offsets=new int[(width<<16)+1];
 			final BuildShard[] shards=new BuildShard[workers];
 			for(int i=0; i<workers; i++){
 				shards[i]=new BuildShard(profiles,weights,positions,offsets,
 					(int)((long)width*i/workers),(int)((long)width*(i+1)/workers));
-			}
+		}
 			final long allocated=System.nanoTime();
 			final ExecutorService pool=workers==1 ? null : Executors.newFixedThreadPool(workers);
 			try{
@@ -1094,7 +1117,7 @@ public final class DDLFamilySearch{
 				for(int family=0; family<profiles.length; family++){
 					for(int bin=0; bin<index.width; bin++){index.directRows[family][bin]=(short)profiles[family][bin];}
 				}
-			}
+		}
 			return index;
 		}
 
@@ -1106,7 +1129,7 @@ public final class DDLFamilySearch{
 			if(rows==null || rows.length!=names.length || postingWeights!=null || postingPositions!=null ||
 					offsets==null || postings==null || offsets.length!=(width<<16)+1){
 				return false;
-			}
+		}
 			final int[] expected=new int[Character.MAX_VALUE+1];
 			long total=0;
 			for(int b=0; b<width; b++){
@@ -1128,7 +1151,7 @@ public final class DDLFamilySearch{
 						last=family;
 					}
 				}
-			}
+		}
 			return total==postings.length;
 		}
 
@@ -1159,6 +1182,8 @@ public final class DDLFamilySearch{
 			return !pruned && !directCompletion && wideRows==null && offsets!=null && postings!=null &&
 				postingWeights==null && totalSupport==null;
 		}
+		/** Complete unit-hit CSR traversal can record constant-floor crossings without losing hits. */
+		public boolean supportsFloorCrossings(){return supportsInversePostingRarity();}
 		public int scanOrder(){return scanOrder;}
 
 		/** Every submitted task is joined even after a peer fails or the caller is interrupted. */
@@ -1169,7 +1194,7 @@ public final class DDLFamilySearch{
 				assert(shards.length==1) : "Only the one-worker path executes on the caller thread";
 				if(fill){shards[0].fill(cursor,postings,weights,positions);}else{shards[0].count();}
 				return;
-			}
+		}
 			final ArrayList<Future<?>> jobs=new ArrayList<>(shards.length);
 			Throwable failure=null; boolean interrupted=false;
 			try{
@@ -1184,7 +1209,7 @@ public final class DDLFamilySearch{
 					catch(InterruptedException problem){interrupted=true; if(failure==null){failure=problem;}}
 					catch(ExecutionException problem){done=true; if(failure==null){failure=problem.getCause();}}
 				}
-			}
+		}
 			if(interrupted){Thread.currentThread().interrupt();}
 			if(failure instanceof Error){throw (Error)failure;}
 			if(failure instanceof RuntimeException){throw (RuntimeException)failure;}
@@ -1207,7 +1232,7 @@ public final class DDLFamilySearch{
 				this.threads=threads; setupWallNanos=setup; countPrefixWallNanos=countPrefix;
 				allocationWallNanos=allocate; fillWallNanos=fill; countWorkerNanos=countWork;
 				prefixWorkerNanos=prefixWork; cursorWorkerNanos=cursorWork; fillWorkerNanos=fillWork;
-			}
+		}
 			public final int threads;
 			public final long setupWallNanos,countPrefixWallNanos,allocationWallNanos,fillWallNanos;
 			public final long countWorkerNanos,prefixWorkerNanos,cursorWorkerNanos,fillWorkerNanos;
@@ -1219,7 +1244,7 @@ public final class DDLFamilySearch{
 				assert(firstBucket>=0 && lastBucket>firstBucket && lastBucket<=rows[0].length) : "Bucket partitions must be nonempty and disjoint";
 				this.rows=rows; this.weights=weights; this.positions=positions; this.offsets=offsets;
 				first=firstBucket; last=lastBucket; nonempty=new boolean[rows.length];
-			}
+		}
 			void count(){
 				final long begin=System.nanoTime();
 				for(int f=0; f<rows.length; f++){
@@ -1228,7 +1253,7 @@ public final class DDLFamilySearch{
 					for(int b=first; b<last; b++){
 						if(row[b]>0 && (weight==null || weight[b]>0)){
 							offsets[((b<<16)|row[b])+1]++; count++; present=true;
-						}
+					}
 					}
 					nonempty[f]=present;
 				}
@@ -1240,7 +1265,7 @@ public final class DDLFamilySearch{
 				}
 				assert(sum==count) : "Local prefix sum must conserve this shard's register count";
 				countNanos=counted-begin; prefixNanos=System.nanoTime()-counted;
-			}
+		}
 			void fill(int[] cursor,int[] postings,char[] postingWeights,char[] postingPositions){
 				final long begin=System.nanoTime();
 				final int firstKey=first<<16,lastKey=last<<16;
@@ -1259,11 +1284,11 @@ public final class DDLFamilySearch{
 							postings[p]=f;
 							if(weight!=null){postingWeights[p]=weight[b];}
 							if(position!=null){postingPositions[p]=position[b];}
-						}
+					}
 					}
 				}
 				cursorNanos=prepared-begin; fillNanos=System.nanoTime()-prepared;
-			}
+		}
 			final char[][] rows,weights,positions;
 			final int[] offsets;
 			final int first,last;
@@ -1278,12 +1303,12 @@ public final class DDLFamilySearch{
 			buildTiming=null;
 			if(names==null || profiles==null || names.length==0 || names.length!=profiles.length || profiles[0]==null){
 				throw new IllegalArgumentException("Nonempty named wide profiles required");
-			}
+		}
 			width=profiles[0].length;
 			if(width<1 || width>DDLFamilyProfiles.MAX_BUCKETS || Integer.bitCount(width)!=1 ||
 				(weights!=null && weights.length!=names.length) || (support!=null && support.length!=names.length) || (weights!=null && support!=null)){
 				throw new IllegalArgumentException("Wide dimensions or mutually exclusive weight/support mismatch");
-			}
+		}
 			this.names=names.clone(); wideRows=new int[profiles.length][];
 			wideWeights=weights==null ? null : new char[weights.length][];
 			wideSupport=support==null ? null : new int[support.length][];
@@ -1310,21 +1335,21 @@ public final class DDLFamilySearch{
 					}
 				}
 				if(count==before){empty++;}
-			}
+		}
 			emptyProfiles=empty;
 			if(!indexed){postings=null; meanPostingDepth=0; return;}
 			if(count>Integer.MAX_VALUE-8){throw new IllegalArgumentException("Wide posting count exceeds array capacity");}
 			long nonemptyKeys=0;
 			for(int i=1; i<offsets.length; i++){
 				final int n=offsets[i]; nonemptyKeys+=(n>0 ? 1 : 0); offsets[i]=n+offsets[i-1];
-			}
+		}
 			postings=new int[(int)count]; final int[] cursor=offsets.clone();
 			for(int f=0; f<wideRows.length; f++){
 				for(int b=0; b<width; b++){
 					final int value=wideRows[f][b];
 					if(value!=0 && (wideWeights==null || wideWeights[f][b]!=0)){postings[cursor[(b<<16)|(value>>>16)]++]=f;}
 				}
-			}
+		}
 			assert(offsets[offsets.length-1]==postings.length) : "Wide CSR covers all positive-weight nonempty registers, including prefix0";
 			meanPostingDepth=DDLFamilySearch.meanPostingDepth(count, nonemptyKeys);
 		}
@@ -1335,7 +1360,7 @@ public final class DDLFamilySearch{
 			if(totalSupport!=null && work.rawScores==null){work.rawScores=new long[names.length];}
 			for(int i=0; i<work.size; i++){
 				final int f=work.touched[i]; work.scores[f]=0; if(work.rawScores!=null){work.rawScores[f]=0;}
-			}
+		}
 			work.size=0; work.postings=0; work.comparedRegisters=0;
 			if(offsets==null){
 				for(int f=0; f<names.length; f++){
@@ -1344,7 +1369,7 @@ public final class DDLFamilySearch{
 					else{
 						for(int b=0; b<width; b++){
 							if(query[b]!=0 && query[b]==wideRows[f][b]){sum+=wideSupport!=null ? wideSupport[f][b] : wideWeights!=null ? wideWeights[f][b] : 1;}
-						}
+					}
 					}
 					if(sum>0){
 						if(totalSupport!=null){work.rawScores[f]=sum;}else{work.scores[f]=(int)sum;}
@@ -1366,10 +1391,10 @@ public final class DDLFamilySearch{
 						}else{
 							if(work.scores[f]==0){work.touched[work.size++]=f;}
 							work.scores[f]+=wideWeights==null ? 1 : wideWeights[f][b];
-						}
+					}
 					}
 				}
-			}
+		}
 			assert(work.size<=names.length) : "Only exact nonzero uint32 matches produce unique touched families";
 		}
 
@@ -1406,7 +1431,7 @@ public final class DDLFamilySearch{
 					}
 				}
 				if(!indexed){referenceSupport[f]=support[f].clone();}
-			}
+		}
 		}
 
 		/** The two backends use identical positive scores and ordinal tie breaks. */
@@ -1421,7 +1446,7 @@ public final class DDLFamilySearch{
 			if(width<1 || width>DDLFamilyProfiles.MAX_BUCKETS || Integer.bitCount(width)!=1){throw new IllegalArgumentException("Invalid width");}
 			if((weights!=null && weights.length!=profiles.length) || (positions!=null && positions.length!=profiles.length)){
 				throw new IllegalArgumentException("Weight/position roster mismatch");
-			}
+		}
 			this.names=names.clone();
 			offsets=indexed ? new int[(width<<16)+1] : null;
 			references=indexed ? null : new short[profiles.length][];
@@ -1448,14 +1473,14 @@ public final class DDLFamilySearch{
 					if(position!=null){referencePositions[f]=shorts(position);}
 				}
 				if(count==before){empty++;}
-			}
+		}
 			emptyProfiles=empty;
 			if(!indexed){postings=null; postingWeights=null; postingPositions=null; meanPostingDepth=0; return;}
 			if(count>Integer.MAX_VALUE-8){throw new IllegalArgumentException("Posting count exceeds array capacity");}
 			long nonemptyKeys=0;
 			for(int i=1; i<offsets.length; i++){
 				final int n=offsets[i]; nonemptyKeys+=(n>0 ? 1 : 0); offsets[i]=n+offsets[i-1];
-			}
+		}
 			postings=new int[(int)count];
 			postingWeights=weights==null ? null : new char[(int)count];
 			postingPositions=positions==null ? null : new char[(int)count];
@@ -1471,7 +1496,7 @@ public final class DDLFamilySearch{
 						if(position!=null){postingPositions[p]=position[b];}
 					}
 				}
-			}
+		}
 			assert(offsets[offsets.length-1]==postings.length) : "CSR offsets must cover each positive-weight nonzero register once";
 			meanPostingDepth=DDLFamilySearch.meanPostingDepth(count, nonemptyKeys);
 		}
@@ -1481,15 +1506,16 @@ public final class DDLFamilySearch{
 			final double[] rarityScores=work.rarityScores;
 			if(rarityScores!=null && (rarityScores.length!=names.length || offsets==null || postingWeights!=null || totalSupport!=null)){
 				throw new IllegalArgumentException("Posting-rarity scoring requires the unweighted indexed uint16 CSR path");
-			}
+		}
 			work.clearStaleRarity();
 			if(totalSupport!=null){scoreNormalized(query,work); return;}
 			for(int i=0; i<work.size; i++){
 				final int family=work.touched[i]; work.scores[family]=0;
 				if(work.rawScores!=null){work.rawScores[family]=0;}
 				if(rarityScores!=null){rarityScores[family]=0;}
-			}
+		}
 			work.size=0; work.postings=0; work.comparedRegisters=0;
+			work.fractional=false;
 			if(offsets==null){
 				if(work.queryShorts==null || work.queryShorts.length!=width){work.queryShorts=new short[width];}
 				for(int b=0; b<width; b++){work.queryShorts[b]=(short)query[b];}
@@ -1502,7 +1528,7 @@ public final class DDLFamilySearch{
 				work.comparedRegisters=(long)width*names.length;
 				assert(work.size<=names.length) : "A full scan must add each positive-scoring family at most once";
 				return;
-			}
+		}
 			if(rarityScores==null){
 				for(int b=0; b<width; b++){
 					if(query[b]==0){continue;}
@@ -1528,8 +1554,297 @@ public final class DDLFamilySearch{
 						rarityScores[family]+=rarity;
 					}
 				}
-			}
+		}
 			assert(work.size<=names.length) : "Each candidate enters the touched list once";
+		}
+
+		/** Accumulate every hit, retaining the full touched population for clearing and counters.
+		 * Only qualifying families are sorted, by their first touch rather than their crossing time.
+		 * This separate entry point leaves weighted, normalized, wide, pruned and rarity paths unchanged. */
+		public void scoreFloorCrossings(final char[] query,final Workspace work,final double floor){
+			if(!supportsFloorCrossings() || query==null || query.length!=width || work==null ||
+					work.scores.length!=names.length || work.rarityScores!=null || !Double.isFinite(floor) || floor<0){
+				throw new IllegalArgumentException("Floor crossings require a complete unweighted uint16 CSR, matching workspace and finite nonnegative floor");
+			}
+			work.clearStaleRarity();
+			for(int i=0; i<work.size; i++){
+				final int family=work.touched[i];work.scores[family]=0;
+				if(work.rawScores!=null){work.rawScores[family]=0;}
+			}
+			work.size=0;work.postings=0;work.comparedRegisters=0;work.fractional=false;
+			work.crossingSize=0;
+			if(work.firstTouch==null){work.firstTouch=new int[names.length];}
+			// Each family contributes at most one unit per bin. Floors above width admit nothing.
+			final int threshold=floor>width ? width+1 : Math.max(1,(int)Math.ceil(floor));
+			for(int b=0; b<width; b++){
+				if(query[b]==0){continue;}
+				final int key=(b<<16)|query[b],start=offsets[key],end=offsets[key+1];
+				work.postings+=end-start;
+				for(int p=start; p<end; p++){
+					final int family=postings[p];
+					if(work.scores[family]==0){
+						work.firstTouch[family]=work.size;
+						work.touched[work.size++]=family;
+					}
+					if(++work.scores[family]==threshold){work.addCrossing(family);}
+				}
+			}
+			if(work.crossingSize>1){Arrays.sort(work.crossings,0,work.crossingSize);}
+			assert(work.crossingSize<=work.size && work.size<=names.length) :
+				"Crossings must be a unique subset of touched families so rejected-row subtraction and next-query clearing stay exact";
+		}
+
+		/** Add a second unweighted CSR lookup to an existing score vector.
+		 * The caller owns the first index's clearing; this preserves the union of
+		 * families touched by both indexes before admission floors are applied.
+		 */
+		public void scoreAdditive(char[] query,Workspace work){
+			if(wideRows!=null || offsets==null || postingWeights!=null || totalSupport!=null ||
+					query==null || query.length!=width || work==null || work.scores.length!=names.length){
+				throw new IllegalArgumentException("Additive scoring requires an unweighted uint16 CSR and a matching query");
+		}
+			for(int b=0; b<width; b++){
+				if(query[b]==0){continue;}
+				final int key=(b<<16)|query[b],end=offsets[key+1];
+				work.postings+=end-offsets[key];
+				for(int p=offsets[key]; p<end; p++){
+					final int family=postings[p];
+					if(work.scores[family]==0){work.touched[work.size++]=family;}
+					work.scores[family]++;
+				}
+		}
+			assert(work.size<=names.length) : "Additive lookup must preserve one touched entry per family";
+		}
+
+		/** Add only exact hits whose stop-relative residue coordinates cluster on a shared diagonal. */
+		public void scoreAdditiveDiagonal(char[] query,char[] queryPositions,Workspace work,int tolerance){
+			scoreAdditiveDiagonal(query,queryPositions,work,tolerance,null);
+		}
+
+		/** Add only exact hits whose stop-relative residue coordinates cluster on a shared diagonal.
+		 * Position arrays use zero as absent; positive packed values must use the same
+		 * one-based coordinate basis for query and indexed rows. The reported
+		 * accepted center is the densest query-minus-indexed coordinate offset.
+		 */
+		public void scoreAdditiveDiagonal(char[] query,char[] queryPositions,Workspace work,int tolerance,
+				DiagonalObserver observer){
+			if(wideRows!=null || offsets==null || postingWeights!=null || postingPositions==null ||
+					totalSupport!=null || query==null || query.length!=width || queryPositions==null ||
+					queryPositions.length!=width || work==null || work.scores.length!=names.length ||
+					tolerance<0){
+				throw new IllegalArgumentException("Diagonal consensus scoring requires positions on a matching uint16 CSR");
+			}
+			int hits=0;
+			for(int b=0; b<width; b++){
+				if(query[b]==0 || queryPositions[b]==0){continue;}
+				final int key=(b<<16)|query[b],start=offsets[key],end=offsets[key+1];
+				work.postings+=end-start;
+				if(end-start>Integer.MAX_VALUE-hits){
+					throw new IllegalArgumentException("Consensus diagonal hits exceed array capacity");
+				}
+				if(work.diagonalHits.length<hits+end-start){
+					work.diagonalHits=Arrays.copyOf(work.diagonalHits, Math.max(hits+end-start, work.diagonalHits.length*2+16));
+				}
+				for(int p=start; p<end; p++){
+					if(postingPositions[p]==0){continue;}
+					final int family=postings[p];
+					final int queryPosition=queryPositions[b]&65535;
+					final int offset=queryPosition-(postingPositions[p]&65535);
+					work.diagonalHits[hits++]=gradedPair(family, offset, queryPosition);
+				}
+			}
+			Arrays.sort(work.diagonalHits,0,hits);
+			for(int left=0; left<hits; ){
+				final int family=gradedFamily(work.diagonalHits[left]);
+				int right=left+1;
+				while(right<hits && gradedFamily(work.diagonalHits[right])==family){right++;}
+				final int accepted=densestDiagonal(work.diagonalHits,left,right,tolerance,work.diagonalWindow);
+				final int span=gradedConsensusSpan(work.diagonalHits,left,right,work.diagonalWindow[0],tolerance);
+				if(observer!=null){
+					observer.accept(family,
+						countAround(work.diagonalHits,left,right,work.diagonalWindow[0],0),
+						countAround(work.diagonalHits,left,right,work.diagonalWindow[0],1),
+						countAround(work.diagonalHits,left,right,work.diagonalWindow[0],2),
+						countAround(work.diagonalHits,left,right,work.diagonalWindow[0],4),
+						work.diagonalWindow[0],work.diagonalWindow[1],work.diagonalWindow[2],span);
+				}
+				if(accepted>0){
+					if(work.scores[family]==0){work.touched[work.size++]=family;}
+					work.scores[family]+=accepted;
+				}
+				left=right;
+			}
+			assert(work.size<=names.length) : "Diagonal lookup must preserve one touched entry per family";
+		}
+
+		/** Add a fractional score for consensus hits whose sorted diagonal offsets form a compact run.
+		 * Score is zero for no keys, otherwise one plus 4/(4+gap) for each adjacent
+		 * gap in the signed query-minus-consensus offsets. The same densest +/-2
+		 * set remains observable for telemetry, but does not choose the score.
+		 */
+		public void scoreAdditiveGradedDiagonal(char[] query,char[] queryPositions,Workspace work,
+				DiagonalObserver observer){
+			if(wideRows!=null || offsets==null || postingWeights!=null || postingPositions==null ||
+					totalSupport!=null || query==null || query.length!=width || queryPositions==null ||
+					queryPositions.length!=width || work==null || work.scores.length!=names.length){
+				throw new IllegalArgumentException("Graded diagonal consensus scoring requires positions on a matching uint16 CSR");
+			}
+			int hits=0;
+			for(int b=0; b<width; b++){
+				if(query[b]==0 || queryPositions[b]==0){continue;}
+				final int key=(b<<16)|query[b],start=offsets[key],end=offsets[key+1];
+				work.postings+=end-start;
+				if(end-start>Integer.MAX_VALUE-hits){
+					throw new IllegalArgumentException("Graded consensus hits exceed array capacity");
+				}
+				if(work.diagonalHits.length<hits+end-start){
+					work.diagonalHits=Arrays.copyOf(work.diagonalHits,
+						Math.max(hits+end-start, work.diagonalHits.length*2+16));
+				}
+				final int queryPosition=queryPositions[b]&65535;
+				for(int p=start; p<end; p++){
+					if(postingPositions[p]==0){continue;}
+					final int family=postings[p];
+					final int offset=queryPosition-(postingPositions[p]&65535);
+					work.diagonalHits[hits++]=gradedPair(family, offset, queryPosition);
+				}
+			}
+			work.ensureFractional();
+			Arrays.sort(work.diagonalHits,0,hits);
+			for(int left=0; left<hits; ){
+				final int family=gradedFamily(work.diagonalHits[left]);
+				int right=left+1;
+				while(right<hits && gradedFamily(work.diagonalHits[right])==family){right++;}
+				final double accepted=gradedScore(work.diagonalHits,left,right);
+				final int dense=densestGraded(work.diagonalHits,left,right,2,work.diagonalWindow);
+				final int span=gradedConsensusSpan(work.diagonalHits,left,right,work.diagonalWindow[0],2);
+				if(observer!=null){
+					observer.accept(family,
+						countAroundGraded(work.diagonalHits,left,right,work.diagonalWindow[0],0),
+						countAroundGraded(work.diagonalHits,left,right,work.diagonalWindow[0],1),
+						countAroundGraded(work.diagonalHits,left,right,work.diagonalWindow[0],2),
+						countAroundGraded(work.diagonalHits,left,right,work.diagonalWindow[0],4),
+						work.diagonalWindow[0],work.diagonalWindow[1],work.diagonalWindow[2],span);
+				}
+				if(accepted>0){
+					if(work.scores[family]==0){
+						work.touched[work.size++]=family;
+						work.fractionalScores[family]=0;
+					}
+					work.fractionalScores[family]+=accepted;
+				}
+				assert(dense>0) : "A nonempty graded family must have a densest diagnostic window";
+				left=right;
+			}
+			assert(work.size<=names.length) : "Graded lookup must preserve one touched entry per family";
+		}
+
+		private static long gradedPair(int family,int offset,int queryPosition){
+			if(family<0 || family>=1<<30 || offset<-65535 || offset>65535 ||
+					queryPosition<=0 || queryPosition>Character.MAX_VALUE){
+				throw new IllegalArgumentException("Invalid graded diagonal record");
+			}
+			return ((long)family<<33)|((long)(offset+65535)<<16)|queryPosition;
+		}
+
+		public static double gradedDiagonalScore(final int[] offsets){
+			if(offsets==null){throw new IllegalArgumentException("Graded offsets cannot be null");}
+			if(offsets.length==0){return 0;}
+			final int[] copy=Arrays.copyOf(offsets, offsets.length);
+			Arrays.sort(copy);
+			double score=1;
+			for(int i=1; i<copy.length; i++){
+				final int gap=copy[i]-copy[i-1];
+				if(gap<0){throw new AssertionError("Sorted offsets must not move backward");}
+				score+=4.0/(4+gap);
+			}
+			return score;
+		}
+
+		private static double gradedScore(long[] pairs,int from,int to){
+			if(from>=to){return 0;}
+			double score=1;
+			for(int i=from+1; i<to; i++){score+=4.0/(4+gradedOffset(pairs[i])-gradedOffset(pairs[i-1]));}
+			return score;
+		}
+
+		private static int densestGraded(long[] pairs,int from,int to,int tolerance,int[] window){
+			final int maxSpan=2*tolerance;
+			int bestCount=0,bestCenter=0,bestLow=0,bestHigh=0,bestSpan=Integer.MAX_VALUE,left=from;
+			for(int right=from; right<to; right++){
+				final int high=gradedOffset(pairs[right]);
+				while(high-gradedOffset(pairs[left])>maxSpan){left++;}
+				final int low=gradedOffset(pairs[left]),center=center(low,high,tolerance);
+				final int count=right-left+1,span=high-low;
+				if(count>bestCount || count==bestCount &&
+						(Math.abs(center)<Math.abs(bestCenter) ||
+							(Math.abs(center)==Math.abs(bestCenter) &&
+								(span<bestSpan || span==bestSpan && center<bestCenter)))){
+					bestCount=count; bestCenter=center; bestLow=low; bestHigh=high; bestSpan=span;
+				}
+			}
+			if(window!=null){
+				window[0]=bestCenter; window[1]=bestLow; window[2]=bestHigh;
+			}
+			return bestCount;
+		}
+
+		private static int countAroundGraded(long[] pairs,int from,int to,int center,int tolerance){
+			int count=0;
+			for(int i=from; i<to; i++){if(Math.abs(gradedOffset(pairs[i])-center)<=tolerance){count++;}}
+			return count;
+		}
+
+		private static int gradedConsensusSpan(long[] pairs,int from,int to,int center,int tolerance){
+			int min=Integer.MAX_VALUE,max=Integer.MIN_VALUE;
+			for(int i=from; i<to; i++){
+				if(Math.abs(gradedOffset(pairs[i])-center)>tolerance){continue;}
+				final int position=gradedQueryPosition(pairs[i])-gradedOffset(pairs[i]);
+				if(position<min){min=position;}
+				if(position>max){max=position;}
+			}
+			return min==Integer.MAX_VALUE ? 0 : max-min;
+		}
+
+		private static int gradedFamily(long pair){return (int)(pair>>>33);}
+		private static int gradedOffset(long pair){return (int)((pair>>>16)&0x1ffff)-65535;}
+		private static int gradedQueryPosition(long pair){return (int)(pair&0xffff);}
+
+		private static int densestDiagonal(long[] pairs,int from,int to,int tolerance,int[] window){
+			final int maxSpan=2*tolerance;
+			int bestCount=0,bestCenter=0,bestLow=0,bestHigh=0,bestSpan=Integer.MAX_VALUE,left=from;
+			for(int right=from; right<to; right++){
+				final int high=decodeOffset(pairs[right]);
+				while(high-decodeOffset(pairs[left])>maxSpan){left++;}
+				final int low=decodeOffset(pairs[left]),center=center(low,high,tolerance);
+				final int count=right-left+1,span=high-low;
+				if(count>bestCount || count==bestCount &&
+						(Math.abs(center)<Math.abs(bestCenter) ||
+							(Math.abs(center)==Math.abs(bestCenter) &&
+								(span<bestSpan || span==bestSpan && center<bestCenter)))){
+					bestCount=count; bestCenter=center; bestLow=low; bestHigh=high; bestSpan=span;
+				}
+			}
+			if(window!=null){
+				window[0]=bestCenter; window[1]=bestLow; window[2]=bestHigh;
+			}
+			return bestCount;
+		}
+
+		private static int center(int low,int high,int tolerance){
+			final int min=high-tolerance,max=low+tolerance;
+			return min>0 ? min : max<0 ? max : 0;
+		}
+
+		private static int countAround(long[] pairs,int from,int to,int center,int tolerance){
+			int count=0;
+			for(int i=from; i<to; i++){if(Math.abs(decodeOffset(pairs[i])-center)<=tolerance){count++;}}
+			return count;
+		}
+
+		/** Decodes query-minus-consensus offset from the shared gradedPair() hit record. */
+		private static int decodeOffset(long pair){
+			return gradedOffset(pair);
 		}
 
 		/** Diagnostic-only raw-hit scan in even-occupied-key then odd-occupied-key order.
@@ -1551,11 +1866,11 @@ public final class DDLFamilySearch{
 					work.rarityScores!=null || work.lastRarityScores!=null || offsets==null || wideRows!=null ||
 					totalSupport!=null || postingWeights!=null || truthFamily< -1 || truthFamily>=names.length){
 				throw new IllegalArgumentException("Checkpoints require matching uint16 unweighted CSR/query/workspace and optional valid truth family");
-			}
+		}
 			for(int i=0; i<work.size; i++){
 				final int family=work.touched[i]; work.scores[family]=0;
 				if(work.rawScores!=null){work.rawScores[family]=0;}
-			}
+		}
 			work.size=0; work.postings=0; work.comparedRegisters=0;
 			if(order==null){progress.reset(query);}else{progress.reset(query,order);}
 			if(boundaries!=null){progress.setBoundaries(boundaries);}
@@ -1574,7 +1889,7 @@ public final class DDLFamilySearch{
 					if(score>best || (score==best && (leader<0 || family<leader))){best=score; leader=family;}
 				}
 				progress.capture(work,++consumed,best,leader,twoPlus,truthFamily);
-			}
+		}
 			progress.requireComplete();
 			assert(consumed==progress.keys && work.size<=names.length && best<=width) :
 				"Every occupied query key is visited once; each family contributes at most one hit per register";
@@ -1593,11 +1908,11 @@ public final class DDLFamilySearch{
 					work.rarityScores!=null || work.lastRarityScores!=null || offsets==null || postingWeights!=null ||
 					totalSupport!=null || wideRows!=null || direct && directRows==null){
 				throw new IllegalArgumentException("Pruned search requires raw uint16 CSR, an occupied-bin order and optional retained direct rows");
-			}
+		}
 			for(int i=0; i<work.size; i++){
 				final int family=work.touched[i]; work.scores[family]=0;
 				if(work.rawScores!=null){work.rawScores[family]=0;}
-			}
+		}
 			work.size=0; work.postings=0; work.comparedRegisters=0;
 			int best=0;
 			for(int i=0; i<boundary; i++){
@@ -1612,7 +1927,7 @@ public final class DDLFamilySearch{
 					final int score=++work.scores[family];
 					if(score>best){best=score;}
 				}
-			}
+		}
 			if(direct){
 				if(work.queryShorts==null || work.queryShorts.length!=width){work.queryShorts=new short[width];}
 				for(int bin=0; bin<width; bin++){work.queryShorts[bin]=(short)query[bin];}
@@ -1627,12 +1942,12 @@ public final class DDLFamilySearch{
 				}
 				work.size=survivors; work.comparedRegisters=(long)survivors*width;
 				return false;
-			}
+		}
 			if(best<=3){
 				for(int i=0; i<work.size; i++){work.scores[work.touched[i]]=0;}
 				work.size=0;
 				return true;
-			}
+		}
 			for(int i=boundary; i<keys; i++){
 				final int bin=order==null ? i : order[i];
 				assert(bin>=0 && bin<width && (order==null || query[bin]!=0)) : "The second half visits the remaining permutation or natural bins";
@@ -1644,7 +1959,7 @@ public final class DDLFamilySearch{
 					if(work.scores[family]==0){work.touched[work.size++]=family;}
 					work.scores[family]++;
 				}
-			}
+		}
 			assert(work.size<=names.length) : "Each positive-scoring family appears once in the completed shortlist input";
 			return false;
 		}
@@ -1654,7 +1969,7 @@ public final class DDLFamilySearch{
 			if(wideRows!=null || references==null || totalSupport!=null || query==null ||
 					query.length!=width || family<0 || family>=names.length){
 				throw new IllegalArgumentException("Single-family scoring requires legacy non-indexed raw profiles");
-			}
+		}
 			final short[] weight=referenceWeights==null ? null : referenceWeights[family];
 			final int score=Shared.SIMD ? (weight==null ? SIMDFamilyProfiles.matches(query,references[family]) :
 				SIMDFamilyProfiles.weighted(query,references[family],weight)) : scalar(query,references[family],weight);
@@ -1682,7 +1997,7 @@ public final class DDLFamilySearch{
 				for(int j=Math.min(size,result.length-1); j>rank; j--){result[j]=result[j-1];}
 				result[rank]=family;
 				if(size<result.length){size++;}
-			}
+		}
 			return size;
 		}
 
@@ -1691,7 +2006,7 @@ public final class DDLFamilySearch{
 			if(work.rawScores==null){work.rawScores=new long[names.length];}
 			for(int i=0; i<work.size; i++){
 				final int family=work.touched[i]; work.rawScores[family]=0; work.scores[family]=0;
-			}
+		}
 			work.size=0; work.postings=0; work.comparedRegisters=0;
 			if(offsets==null){
 				for(int f=0; f<names.length; f++){
@@ -1711,7 +2026,7 @@ public final class DDLFamilySearch{
 						work.rawScores[family]+=postingSupport[p];
 					}
 				}
-			}
+		}
 			assert(work.size<=names.length) : "Each positive raw numerator must appear once in the candidate list";
 		}
 
@@ -1727,7 +2042,7 @@ public final class DDLFamilySearch{
 				for(int j=Math.min(size,result.length-1); j>rank; j--){result[j]=result[j-1];}
 				result[rank]=family;
 				if(size<result.length){size++;}
-			}
+		}
 			return size;
 		}
 
@@ -1752,7 +2067,7 @@ public final class DDLFamilySearch{
 			if(offsets==null || postings==null){throw new IllegalStateException("Posting statistics require a materialized CSR index");}
 			if(offsets.length<2 || offsets[0]!=0 || offsets[offsets.length-1]!=postings.length){
 				throw new IllegalStateException("CSR offsets must span exactly the stored posting entries");
-			}
+		}
 			final long[] histogram=new long[names.length+1];
 			long entries=0,squares=0,nonempty=0; int maximum=0;
 			for(int key=0; key<offsets.length-1; key++){
@@ -1764,7 +2079,7 @@ public final class DDLFamilySearch{
 				entries=Math.addExact(entries,length);
 				squares=Math.addExact(squares,Math.multiplyExact((long)length,length));
 				if(length>0){nonempty++;maximum=Math.max(maximum,length);}
-			}
+		}
 			if(entries!=postings.length){throw new IllegalStateException("CSR census must conserve stored entries");}
 			return new PostingStatistics(names.length,offsets.length-1,nonempty,entries,squares,maximum,
 				percentile99(histogram,nonempty,1),percentile99(histogram,offsets.length-1,0));
@@ -1778,7 +2093,7 @@ public final class DDLFamilySearch{
 			for(int length=first; length<histogram.length; length++){
 				cumulative=Math.addExact(cumulative,histogram[length]);
 				if(cumulative>=rank){return length;}
-			}
+		}
 			throw new IllegalStateException("CSR histogram does not cover percentile population "+count);
 		}
 		/** Immutable counts; empty populations have mean and percentile zero. */
@@ -1798,15 +2113,26 @@ public final class DDLFamilySearch{
 				p99All=p99All_;
 				meanNonempty=nonemptyLists==0 ? 0 : entries/(double)nonemptyLists;
 				meanAll=entries/(double)keySlots;
-			}
+		}
 			public final int families,maximum,p99Nonempty,p99All;
 			public final long keySlots,nonemptyLists,entries,sumSquares;
 			public final double meanNonempty,meanAll;
 		}
-		/** Caller gets an independent copy, never a mutable scoring reference. */
-		public char[] profileCopy(int family){
-			if(attributionRows==null){throw new IllegalStateException("Rows were not retained for attribution");}
-			return attributionRows[family].clone();
+			/** Caller gets an independent copy, never a mutable scoring reference. */
+			public char[] profileCopy(int family){
+				if(attributionRows==null){throw new IllegalStateException("Rows were not retained for attribution");}
+				return attributionRows[family].clone();
+		}
+			public boolean consensusBound(int family){
+				return attributionConsensusKeyCounts!=null && attributionConsensusKeyCounts[family]>=0;
+		}
+			public int consensusKeyCount(int family){
+				if(!consensusBound(family)){throw new IllegalStateException("Profile row is not consensus-bound");}
+				return attributionConsensusKeyCounts[family];
+		}
+			public long consensusKeySignatureV1(int family){
+				if(!consensusBound(family)){throw new IllegalStateException("Profile row is not consensus-bound");}
+				return attributionConsensusKeySignatures[family];
 		}
 		private static short[] shorts(char[] values){
 			assert(values!=null) : "Unsigned profile bit patterns must exist before SIMD conversion";
@@ -1822,12 +2148,14 @@ public final class DDLFamilySearch{
 		private final int[] offsets,postings;
 		private final char[] postingWeights,postingPositions;
 		private final short[][] references,referenceWeights,referencePositions;
-		private char[][] attributionRows;
-		public long[] totalSupport;
-		private int[] postingSupport;
-		private int[][] referenceSupport;
-		private int[][] wideRows,wideSupport;
-		private char[][] wideWeights;
+			private char[][] attributionRows;
+			public long[] totalSupport;
+			private int[] postingSupport;
+			private int[][] referenceSupport;
+			private int[][] wideRows,wideSupport;
+			private char[][] wideWeights;
+			private int[] attributionConsensusKeyCounts;
+			private long[] attributionConsensusKeySignatures;
 		/** Null for the historical serial constructors; populated by parallel(). */
 		public final BuildTiming buildTiming;
 		private short[][] directRows;
@@ -1865,7 +2193,22 @@ public final class DDLFamilySearch{
 
 	/** Reused query state: clearing is O(touched families), not O(all families). */
 	public static final class Workspace{
-		public Workspace(int families){scores=new int[families]; touched=new int[families];}
+		public Workspace(int families){scores=new int[families]; touched=new int[families]; diagonalHits=new long[16];}
+		/** Number of qualifying rows from the most recent scoreFloorCrossings invocation. */
+		public int crossingCount(){return crossingSize;}
+		/** Return a qualifying family in original first-touch order, after complete accumulation. */
+		public int crossingFamilyAt(final int ordinal){
+			if(ordinal<0 || ordinal>=crossingSize){throw new IndexOutOfBoundsException("Crossing ordinal outside qualifying rows: "+ordinal);}
+			return (int)crossings[ordinal];
+		}
+		/** Reuse primitive storage; the high word orders survivors without scanning rejected rows. */
+		private void addCrossing(final int family){
+			assert(firstTouch[family]>=0 && firstTouch[family]<size) :
+				"A threshold crossing must retain its already recorded first-touch ordinal";
+			if(crossings==null){crossings=new long[Math.min(16,scores.length)];}
+			else if(crossingSize==crossings.length){crossings=Arrays.copyOf(crossings,Math.min(scores.length,crossings.length*2));}
+			crossings[crossingSize++]=((long)firstTouch[family]<<32)|(family&0xffffffffL);
+		}
 		private void clearStaleRarity(){
 			if(lastRarityScores!=null && lastRarityScores!=rarityScores){
 				for(int i=0; i<size; i++){lastRarityScores[touched[i]]=0;}
@@ -1875,9 +2218,101 @@ public final class DDLFamilySearch{
 		public final int[] scores,touched;
 		public long[] rawScores;
 		public double[] rarityScores;
+		public double[] fractionalScores;
+		private long[] diagonalHits;
+		private final int[] diagonalWindow=new int[3];
 		private double[] lastRarityScores;
+		private int[] firstTouch;
+		private long[] crossings;
+		private int crossingSize;
+		public boolean fractional;
 		public int size;
 		public long postings,comparedRegisters;
 		private short[] queryShorts;
+		private void ensureFractional(){
+			if(fractionalScores==null || fractionalScores.length!=scores.length){
+				fractionalScores=new double[scores.length];
+			}
+			if(fractional){return;}
+			for(int i=0; i<size; i++){
+				final int family=touched[i];
+				fractionalScores[family]=scores[family];
+			}
+			fractional=true;
+		}
+	}
+
+	/** Optional stop-relative consensus diagonal telemetry.
+	 * Low/high are the selected window's endpoint offsets; center is the stable
+	 * query-minus-consensus offset inside that window, preferring zero, narrower
+	 * windows, then the lower signed center when counts tie.
+	 */
+	public interface DiagonalObserver{
+		void accept(int family,int hits0,int hits1,int hits2,int hits4,int center,int low,int high);
+		default void accept(int family,int hits0,int hits1,int hits2,int hits4,int center,int low,int high,
+				int consensusSpan){
+			accept(family,hits0,hits1,hits2,hits4,center,low,high);
+		}
+	}
+
+	/** Score a single query row against one stop-relative consensus row without using a CSR index.
+	 * The caller supplies scratch offsets at least as wide as the DDL rows.
+	 */
+	public static DiagonalResult scoreGradedDiagonal(char[] query,char[] queryPositions,
+			char[] reference,char[] referencePositions,int filterSpan,int[] offsets,DiagonalResult out){
+		if(query==null || queryPositions==null || reference==null || referencePositions==null ||
+				query.length!=reference.length || queryPositions.length!=query.length ||
+				referencePositions.length!=reference.length || filterSpan<0 ||
+				offsets==null || offsets.length<query.length || out==null){
+			throw new IllegalArgumentException("Graded row diagonal scoring requires matching rows and scratch");
+		}
+		int hits=0;
+		for(int b=0;b<query.length;b++){
+			if(query[b]!=0 && query[b]==reference[b]){
+				if(queryPositions[b]==0 || referencePositions[b]==0){
+					throw new IllegalArgumentException("Matched positional registers require both coordinates");
+				}
+				offsets[hits++]=(queryPositions[b]&65535)-(referencePositions[b]&65535);
+			}
+		}
+		Arrays.sort(offsets,0,hits);
+		return fillGradedDiagonalResult(offsets,hits,filterSpan,out);
+	}
+
+	static DiagonalResult fillGradedDiagonalResult(final int[] sortedOffsets,final int length,
+			final int filterSpan,final DiagonalResult out){
+		out.matches=length;
+		out.countY1=difference2Count(sortedOffsets,length,1);
+		out.countY3=difference2Count(sortedOffsets,length,3);
+		out.countY6=difference2Count(sortedOffsets,length,6);
+		out.filterHits=difference2Count(sortedOffsets,length,filterSpan);
+		out.score=gradedDiagonalScore(sortedOffsets,length);
+		out.relativeY0=out.relativeY1=out.relativeY3=-1;
+		out.absoluteY0=out.absoluteY1=out.absoluteY3=-1;
+		out.graduated3_20=out.graduated2_25=-1;
+		out.explicitCounts=false;
+		return out;
+	}
+
+	/** One mutable per-worker diagonal observation; copied into candidate primitive arrays immediately. */
+	public static final class DiagonalResult{
+		public double score;
+		public int matches,countY1,countY3,countY6,filterHits;
+		public int relativeY0,relativeY1,relativeY3,absoluteY0,absoluteY1,absoluteY3;
+		public int graduated3_20,graduated2_25;
+		public boolean explicitCounts;
+	}
+
+	private static double gradedDiagonalScore(final int[] sortedOffsets,final int length){
+		if(length==0){return 0;}
+		double score=1;
+		for(int i=1;i<length;i++){score+=4.0/(4+sortedOffsets[i]-sortedOffsets[i-1]);}
+		return score;
+	}
+
+	private static int difference2Count(final int[] sortedOffsets,final int length,final int y){
+		int count=length>0 ? 1 : 0;
+		for(int i=1;i<length;i++){if(sortedOffsets[i]-sortedOffsets[i-1]<=y){count++;}}
+		return count;
 	}
 }

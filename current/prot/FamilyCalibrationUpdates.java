@@ -7,12 +7,26 @@ package prot;
  */
 public final class FamilyCalibrationUpdates{
 
+	/** Public integer-threshold constructor retains the original30percent identity floor. */
 	public FamilyCalibrationUpdates(FamilyReference[] parent,int reject,int accept,float idFloor,float blFloor,FamilyAlignmentMetric metric_){
-		require(parent!=null && reject>=0 && reject<accept && accept<=1025,
-			"Calibration needs a parent roster and 0<=DDL reject<accept<=1025");
+		this(parent,(double)reject,accept,idFloor,blFloor,metric_);
 		require(Float.isFinite(idFloor) && idFloor>=30 && idFloor<=100 && Float.isFinite(blFloor) && blFloor>=0,
 			"Calibration floors must match finite deployed identity/BLOSUM gates");
+	}
+
+	/** Public legacy constructor keeps its integer descriptor and legacy metric. */
+	public FamilyCalibrationUpdates(FamilyReference[] parent,int reject,int accept,float idFloor,float blFloor){
+		this(parent,reject,accept,idFloor,blFloor,FamilyAlignmentMetric.LEGACY);
+	}
+
+	/** Fractional thresholds and explicitly bound scoring retain the qualified double path. */
+	public FamilyCalibrationUpdates(FamilyReference[] parent,double reject,int accept,float idFloor,float blFloor,FamilyAlignmentMetric metric_){
+		require(parent!=null && reject>=0 && reject<accept && accept<=1025,
+			"Calibration needs a parent roster and 0<=DDL reject<accept<=1025");
 		require(metric_!=null,"Calibration updates must retain the scoring metric");
+		require(Float.isFinite(idFloor) && idFloor>=(metric_.scoring.kind==FamilyAlignmentScoring.Kind.PODSUM ? 0 : 30) &&
+			idFloor<=100 && Float.isFinite(blFloor) && blFloor>=0,
+			"Calibration floors must match finite deployed gates; residue identity retains its30percent minimum");
 		families=parent;ddlReject=reject;ddlAccept=accept;identityFloor=idFloor;blosumFloor=blFloor;
 		metric=metric_;
 		identity=new double[parent.length];blosum=new double[parent.length];
@@ -23,7 +37,7 @@ public final class FamilyCalibrationUpdates{
 	}
 
 	/** Historical callers calibrate the legacy glocal full-query metric. */
-	public FamilyCalibrationUpdates(FamilyReference[] parent,int reject,int accept,float idFloor,float blFloor){
+	public FamilyCalibrationUpdates(FamilyReference[] parent,double reject,int accept,float idFloor,float blFloor){
 		this(parent,reject,accept,idFloor,blFloor,FamilyAlignmentMetric.LEGACY);
 	}
 
@@ -59,6 +73,12 @@ public final class FamilyCalibrationUpdates{
 	 * are converted back into the parent's stored upper-gate coordinate system,
 	 * so the existing immutable publication path retains all other policy fields. */
 	public void observeAtMargin(int ordinal,int stage,int ddl,float identityScore,float blosumScore,
+			FamilyAlignmentMetric.State alignmentState,double marginScale){
+		observeAtMargin(ordinal,stage,(double)ddl,identityScore,blosumScore,alignmentState,marginScale);
+	}
+
+	/** Weighted observations preserve fractional scores without selecting the integer descriptor. */
+	public void observeAtMargin(int ordinal,int stage,double ddl,float identityScore,float blosumScore,
 			FamilyAlignmentMetric.State alignmentState,double marginScale){
 		require(Double.isFinite(marginScale) && marginScale>0,
 			"Calibration observations require their positive finite evaluation margin");
@@ -98,7 +118,8 @@ public final class FamilyCalibrationUpdates{
 
 	/** Package-internal identity check binds maxima to both roster and deployed gates. */
 	boolean boundTo(FamilyTailCascade.SearchConfig config){
-		return config!=null && config.margins==null && families==config.families && ddlReject==config.ddlReject && ddlAccept==config.ddlAccept &&
+		return config!=null && config.margins==null && families==config.families &&
+			Double.compare(ddlReject,config.ddlReject)==0 && ddlAccept==config.ddlAccept &&
 			identityFloor==config.identityFloor && blosumFloor==config.blosumFloor && metric.same(config.alignmentMetric);
 	}
 
@@ -127,10 +148,13 @@ public final class FamilyCalibrationUpdates{
 			final float id=FamilyGateCodec.roundUpper(identity[i]),bl=FamilyGateCodec.roundUpper(blosum[i]);
 			assert(f.members>0 && id>=f.identityUpper && bl>=f.blosumFinal) :
 				"Winner maxima may only raise live-family acceptance gates; lower gates and payloads remain fixed";
+			require(f.explicitAlignmentCalibration || f.cosineCalibration==FamilyReference.CosineCalibration.ENABLED,
+				"Legacy calibration update cannot flatten unavailable cosine: "+f.id);
 			result[i]=f.explicitAlignmentCalibration ?
 				new FamilyReference(f.id,f.rank,f.members,f.residues,f.validWords,f.consensus,f.ddl,f.spectrum,
 					f.cosineLower,f.identityLower,f.blosumLower,f.cosineAccept,id,bl,
-					f.consensusRaw,f.scalarMask,f.scalarBounds,f.alignmentCalibration) :
+					f.consensusRaw,f.scalarMask,f.scalarBounds,f.alignmentCalibration,f.cosineCalibration,
+					f.explicitCosineCalibration) :
 				new FamilyReference(f.id,f.rank,f.members,f.residues,f.validWords,f.consensus,f.ddl,f.spectrum,
 					f.cosineLower,f.identityLower,f.blosumLower,f.cosineAccept,id,bl,
 					f.consensusRaw,f.scalarMask,f.scalarBounds);
@@ -142,6 +166,7 @@ public final class FamilyCalibrationUpdates{
 	private final FamilyReference[] families;
 	private final double[] identity,blosum;
 	private final FamilyAlignmentMetric metric;
-	private final int ddlReject,ddlAccept;
+	private final double ddlReject;
+	private final int ddlAccept;
 	private final float identityFloor,blosumFloor;
 }

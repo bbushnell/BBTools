@@ -3,9 +3,16 @@ package prok;
 import java.io.File;
 import java.io.IOException;
 import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
 
 import dna.AminoAcid;
 import dna.Data;
@@ -67,6 +74,7 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 	 * drivers use this entry so file-cost installation, startup spans, failure
 	 * propagation and final cleanup remain identical to ordinary main(). */
 	public static void runWithSetup(final String[] args, final java.util.function.Consumer<CallGenes> setup){
+		claimConfiguration(false);
 		final CallGenesFileCost costs=CallGenesFileCost.start();
 		fileCost=costs;
 		int exitCode=0;
@@ -105,7 +113,10 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 			verifyTailLengthPolicy();
 			process(timer);
 			verifyTailLengthPolicy();
-		}finally{close();}
+		}finally{
+			try{if(callerTestingMode.enabled()){outstream.print(callerTestingMode.summary("end"));}}
+			finally{close();}
+		}
 	}
 
 	/** Initialize ordinary models/networks/RNA once without calling a control genome.
@@ -149,6 +160,20 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 	 * @param args Command line arguments
 	 */
 	public CallGenes(String[] args){
+		this(args, FamilySearchPolicy.STORED);
+	}
+
+	/** Embedded/product setup selects an explicit search policy before resource loading.
+	 * Ordinary CLI construction retains its stored package policy. Mode/package argument
+	 * resolution remains outside this overload; it never infers a policy from a filename. */
+	public CallGenes(String[] args, final FamilySearchPolicy searchPolicy){
+		this(args, searchPolicy, false);
+	}
+
+	private CallGenes(String[] args, final FamilySearchPolicy searchPolicy, final boolean embedded){
+		if(searchPolicy==null){throw new IllegalArgumentException("A caller requires an explicit family search policy");}
+		claimConfiguration(embedded);
+		if(embedded){outStats=null;}
 		NCRNA_BOUNDARY_NN_OVERRIDE=null;
 		NCRNA_FAMILY_ROOT=null;
 		SAMIV_RESOURCE_ROOT=null;
@@ -173,28 +198,47 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 		ncrnaCallerPolicy=null;
 		
 		{//Preparse block for help, config files, and outstream
-			PreParser pp=new PreParser(args, (args.length>40 ? null : getClass()), false);
+			PreParser pp=new PreParser(args, (embedded || args.length>40 ? null : getClass()), false);
 			args=pp.args;
 			outstream=pp.outstream;
 		}
+		familyModeOptions=FamilyModeOptions.prepare(args);
+		args=familyModeOptions.arguments();
+		familySearchPolicy=familyModeOptions.rowScan() ? FamilySearchPolicy.SHORT_CONSENSUS_K4 : searchPolicy;
 		
 		//Set shared static variables prior to parsing
 		ReadWrite.USE_PIGZ=ReadWrite.USE_UNPIGZ=true;
 		ReadWrite.setZipThreads(Shared.threads());
 		
-		{//Parse the arguments
-			final Parser parser=parse(args);
+		try{
+			final Parser parser=parse(args, embedded);
 			overwrite=parser.overwrite;
 			append=parser.append;
 			
 			outGff=parser.out1;
 			maxReads=parser.maxReads;
+			validateFamilyTrainingOptions();
+			validateFamilySearchPolicy();
+			lengthE1Policy=lengthE1Builder.build();
+			if(embedded){
+				pgmList=Tools.fixExtension(pgmList);
+				validateEmbeddedOptions();
+				checkReadableInputs(callerInputFiles());
+			}else{
+				fixExtensions();
+				checkFileExistence();
+				validateReferenceInputs();
+			}
+			configureProteinSupport();
+		}catch(RuntimeException | Error failure){
+			if(embedded){closeAfterFailedStartup(failure);}
+			throw failure;
 		}
-		
-		fixExtensions(); //Add or remove .gz or .bz2 as needed
-		checkFileExistence(); //Ensure files can be read and written
-		validateReferenceInputs(); //Reject reference-training errors before output writers start
-		loadProteinSupport();
+		outstream.println("Candidate starts per stop: "+GeneCaller.breakLimit);
+		if(lengthE1Policy.enabled){
+			outstream.println("Length e1: short="+lengthE1Policy.shortOffset+" long="+lengthE1Policy.longOffset+
+				" L1="+lengthE1Policy.l1+" L2="+lengthE1Policy.l2+" units=full_candidate_amino_acids");
+		}
 		checkStatics(); //Adjust file-related static fields as needed for this program
 		
 		ffoutGff=FileFormat.testOutput(outGff, FileFormat.GFF, null, true, overwrite, append, ordered);
@@ -227,17 +271,241 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 		}
 		geneHist=geneHistBins>1 ? new long[geneHistBins] : null;
 	}
+
+	private void configureProteinSupport(){
+		final prot.FamilyEval.TestingMode testing=annotationMode.equals("tailcascade") ?
+			prot.FamilyEval.TestingMode.enter(tailCascadeTestMode) : prot.FamilyEval.TestingMode.disabled();
+		boolean loaded=false;
+		try{
+			loadProteinSupport();
+			loaded=true;
+		}finally{
+			try{
+				if(testing.enabled()){
+					if(loaded){
+						recordTailCascadeOverrides(testing);
+						testing.markRuntimeChecked();
+						outstream.print(testing.summary("startup"));
+					}else{outstream.print(testing.summary("end"));}
+				}
+			}finally{callerTestingMode=testing.snapshot();testing.close();}
+		}
+	}
+
+	private void closeAfterFailedStartup(final Throwable failure){
+		try{close();}
+		catch(RuntimeException | Error closeFailure){
+			if(closeFailure!=failure){failure.addSuppressed(closeFailure);}
+		}
+	}
+
+	/** Own the process-wide caller settings for one embedded profile in a fresh JVM.
+	 * Closing resources cannot restore the static configuration for a second profile. */
+	private static synchronized void claimConfiguration(final boolean embedded){
+		if(embeddedCallerClaimed || embedded && ordinaryCallerConstructed){
+			throw new IllegalStateException("Embedded CallGenes requires a fresh JVM and one caller profile");
+		}
+		if(embedded){embeddedCallerClaimed=true;}
+		else{ordinaryCallerConstructed=true;}
+	}
+	private static boolean embeddedCallerClaimed;
+	private static boolean ordinaryCallerConstructed;
+
+	/** Starts the ordinary caller resources without CLI input/output streams. Code is supplied per genome. */
+	public static EmbeddedProfile openEmbeddedProfile(final String[] args, final FamilySearchPolicy policy){
+		final CallGenes owner=new CallGenes(args.clone(), policy, true);
+		try{
+			owner.verifyTailLengthPolicy();
+			owner.initializeSharedResources(true);
+			return new EmbeddedProfile(owner);
+		}catch(RuntimeException | Error failure){
+			owner.closeAfterFailedStartup(failure);
+			throw failure;
+		}
+	}
+
+	/** One configuration and serial preparation roster. Genome calls are synchronous and may run in parallel. */
+	public static final class EmbeddedProfile implements AutoCloseable{
+		private EmbeddedProfile(final CallGenes owner_){owner=owner_;provenance=new EmbeddedProvenance(owner);}
+
+		/** Resolved profile bindings. Cache clients also bind the tested provider, selected PGM and genome code. */
+		public EmbeddedProvenance provenance(){return provenance;}
+
+		/** Bind the complete roster before calling. A null path requires fixed PGM and path-independent priors. */
+		public synchronized List<PreparedGenome> prepareInputs(final String[] fastaPaths){
+			if(closed || preparationStarted){throw new IllegalStateException("Embedded roster preparation runs once");}
+			if(fastaPaths==null || fastaPaths.length==0){throw new IllegalArgumentException("An embedded roster is required");}
+			preparationStarted=true;
+			final ArrayList<PreparedGenome> inputs=new ArrayList<>(fastaPaths.length);
+			for(String path : fastaPaths){
+				if(path==null && (owner.useTaxonomy || owner.r4StartPriorLookup!=null)){
+					throw new IllegalArgumentException("Taxonomy or R4 priors require an actual FASTA path");
+				}
+				if(path!=null){
+					final File file=new File(path);
+					if(!file.isFile() || !file.canRead()){
+						throw new IllegalArgumentException("Embedded FASTA path is not a readable file: "+path);
+					}
+				}
+				FileModelSelection selection=owner.fileModelSelections.get(path);
+				if(selection==null){
+					final FileTaxonomy tax=owner.useTaxonomy ? owner.classifyFile(path, owner.selectionThreads, true) : null;
+					selection=owner.selectPreparedFileModel(path, tax, owner.selectionDefaultPgm,
+						owner.useTaxonomy, owner.selectionPhylumCache);
+				}
+				inputs.add(new PreparedGenome(this, path, selection, owner.bindR4StartPriors(path)));
+			}
+			for(PreparedGenome input : inputs){validateReplayModelGeometry(owner.selectionDefaultPgm, input.selection.model);}
+			prepared=true;
+			return Collections.unmodifiableList(inputs);
+		}
+
+		/** Keep exclusive use of this genome's reads until the call returns. The output follows input contig order. */
+		public List<ContigCall> callGenome(final PreparedGenome input, final ArrayList<Read> wholeGenome,
+				final GeneticCode code){
+			synchronized(this){
+				if(closed || !prepared){throw new IllegalStateException("Prepare the embedded roster before calling");}
+				if(input==null || input.profile!=this){throw new IllegalArgumentException("Genome requires a selection from this profile");}
+				activeCalls++;
+			}
+			try{return owner.callEmbeddedGenome(input, wholeGenome, code);}
+			finally{synchronized(this){activeCalls--;}}
+		}
+
+		/** Join all calling threads before closure. Reject early close without releasing their resources. */
+		@Override
+		public synchronized void close(){
+			if(activeCalls!=0){throw new IllegalStateException("Join embedded genome workers before closing the profile");}
+			if(closed){return;}
+			closed=true;
+			try{owner.verifyTailLengthPolicy();}
+			finally{owner.close();}
+		}
+
+		private final CallGenes owner;
+		private final EmbeddedProvenance provenance;
+		private boolean preparationStarted, prepared, closed;
+		private int activeCalls;
+	}
+
+	/** Bounded identity snapshot taken after startup from the loaded caller and its RNA roster. */
+	public static final class EmbeddedProvenance{
+		private EmbeddedProvenance(final CallGenes owner){
+			familyMode=owner.headCascadeReference!=null ? FamilyModeOptions.Mode.HEADS_TAILS :
+				owner.tailCascadeReference!=null ? FamilyModeOptions.Mode.TAILS : FamilyModeOptions.Mode.OFF;
+			searchPolicy=owner.familySearchPolicy;
+			passes=owner.passes;
+			rrnaProfile=RRNA17_LOADED_PROFILE;
+			its=owner.callIts;
+			final LinkedHashSet<String> rnas=new LinkedHashSet<>();
+			if(calltRNA){rnas.add("tRNA");}
+			if(call16S){rnas.add("16S");}
+			if(call23S){rnas.add("23S");}
+			if(call5S){rnas.add("5S");}
+			if(call18S){rnas.add("18S");}
+			for(NcrnaFamily family : GeneCaller.ncrnaFamilies){rnas.add(family.name);}
+			rnaFamilies=Collections.unmodifiableList(new ArrayList<>(rnas));
+			final LinkedHashMap<String,String> bindings=new LinkedHashMap<>();
+			put(bindings, "tails_manifest", owner.tailCascadeManifest);
+			put(bindings, "tails_sha80", owner.tailCascadePin);
+			put(bindings, "short_manifest", owner.shortObservationManifest);
+			put(bindings, "short_sha80", owner.shortObservationSha80);
+			put(bindings, "heads_manifest", owner.headCascadeManifest);
+			put(bindings, "heads_sha80", owner.headCascadePin);
+			if(owner.r4StartMode==R4StartChooser.Mode.CHOOSE_START_ONLY){
+				put(bindings, "chooser_model", owner.r4StartModel);
+				put(bindings, "chooser_normalizer", owner.r4StartNormalizer);
+			}
+			if(owner.r4StartPriorLookup!=null){
+				put(bindings, "r4_priors", owner.r4BStartResourcesFile);
+				put(bindings, "r4_prior_policy", owner.r4StartPriorLookup.policy.name());
+			}
+			put(bindings, "rna_install_root", Data.RESOURCES());
+			put(bindings, "rna_family_override_root", NCRNA_FAMILY_ROOT);
+			resourceBindings=Collections.unmodifiableMap(bindings);
+		}
+
+		private static void put(final Map<String,String> bindings, final String role, final String value){
+			if(value!=null){bindings.put(role, value);}
+		}
+
+		public final FamilyModeOptions.Mode familyMode;
+		public final FamilySearchPolicy searchPolicy;
+		public final int passes;
+		public final String rrnaProfile;
+		public final boolean its;
+		public final List<String> rnaFamilies;
+		/** Loader manifest bindings and existing pins. Package receipts identify subordinate files. */
+		public final Map<String,String> resourceBindings;
+	}
+
+	/** A profile-owned selection with read-only provenance for its consumer. */
+	public static final class PreparedGenome{
+		private PreparedGenome(final EmbeddedProfile profile_, final String path_, final FileModelSelection selection_,
+				final R4BStartResources.InputPriors priors_){
+			profile=profile_;path=path_;selection=selection_;priors=priors_;
+		}
+		public String inputPath(){return path;}
+		public String[] modelPaths(){return selection.modelPaths();}
+		public String taxonomyHeader(){return selection.gffHeader();}
+		public String fallback(){return selection.fallback;}
+		public boolean cacheHit(){return selection.cacheHit;}
+		private final EmbeddedProfile profile;
+		private final String path;
+		private final FileModelSelection selection;
+		private final R4BStartResources.InputPriors priors;
+	}
+
+	/** Final features and sequence products for one input contig, including empty selected paths. */
+	public static final class ContigCall{
+		private ContigCall(final Read read, final ArrayList<Orf> features_, final GeneticCode code, final boolean callIts){
+			contigId=read.id;
+			features=readOnly(features_);
+			proteins=readOnly(translate(read, features_, code));
+			its=callIts ? readOnly(deriveItsCore(read, features_)) : Collections.emptyList();
+		}
+		private static <T> List<T> readOnly(final ArrayList<T> list){
+			return list==null ? Collections.emptyList() : Collections.unmodifiableList(list);
+		}
+		public final String contigId;
+		public final List<Orf> features;
+		public final List<Read> proteins;
+		public final List<RrnaItsDeriver.Derived> its;
+	}
+
+	private List<ContigCall> callEmbeddedGenome(final PreparedGenome input, final ArrayList<Read> reads,
+			final GeneticCode code){
+		final GeneModel base=input.selection.model;
+		if(familyTwoPass()){
+			if(reads==null){throw new IllegalArgumentException("A complete embedded genome is required");}
+			// The family context releases entries from its roster. The caller retains its input list.
+			try(FamilyGenome genome=prepareFamilyGenome(input.path, new ArrayList<>(reads), base, input.priors, code)){
+				final ArrayList<ContigCall> results=new ArrayList<>(genome.size());
+				for(int i=0; i<genome.size(); i++){
+					results.add(new ContigCall(genome.read(i), genome.call(i), code, callIts));
+					genome.release(i);
+				}
+				return Collections.unmodifiableList(results);
+			}
+		}
+		validateWholeGenome(input.path, reads);
+		final double gc=r4StartChooser==null ? 0 : measureResidentGenomeGc(input.path, reads);
+		final GeneModel refined=makeMultipassModel(base, reads, null, passes, code, lengthE1Policy);
+		final GeneCaller caller=configuredCaller(refined, gc, input.priors, true, code);
+		final ArrayList<ContigCall> results=new ArrayList<>(reads.size());
+		for(Read read : reads){results.add(new ContigCall(read, caller.callGenes(read, refined, true), code, callIts));}
+		return Collections.unmodifiableList(results);
+	}
 	
 	/*--------------------------------------------------------------*/
 	/*----------------    Initialization Helpers    ----------------*/
 	/*--------------------------------------------------------------*/
 	
 	/** Parse arguments from the command line */
-	private Parser parse(String[] args){
+	private Parser parse(String[] args, final boolean embedded){
 		
 		Parser parser=new Parser();
 		Integer translationTable=null;
-		String codeFile=null;
 		boolean tmrnaExplicit=false, sixsExplicit=false, eukRequested=false, onlyMode=false, slow=false;
 		boolean cobalaminExplicit=false, fmnExplicit=false, sam1Explicit=false, tppExplicit=false, glycineExplicit=false;
 		boolean samivExplicit=false, msikExplicit=false, zmpztpExplicit=false;
@@ -285,8 +553,12 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 				if(hbmStopBoostSet){hbmStopBoost=Float.parseFloat(b);}
 			}else if(a.equals("tailreference")){
 				stopTailReferenceFile=b;
+			}else if(a.equals("tailfamilycatalog") || a.equals("tailcatalogids")){
+				tailFamilyCatalog=Parse.parseBoolean(b);
 			}else if(tailCascadeOptions.parse(a, b)){
 				// Validate the complete option combination before loading resources.
+			}else if(a.equals("testmode") || a.equals("tailtestmode")){
+				tailCascadeTestMode=Parse.parseBoolean(b);
 			}else if(a.equals("tailmethod")){
 				stopTailMethod=b==null ? null : b.toLowerCase(java.util.Locale.ROOT);
 			}else if(a.equals("tailcutoff")){
@@ -296,6 +568,50 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 				stopTailCutoffSet=true;
 			}else if(a.equals("tailbonus")){
 				tailCascadeBonus=Float.parseFloat(b); tailCascadeBonusSet=true;
+			}else if(a.equals("headreference")){
+				headCascadeReferenceFile=b;
+			}else if(a.equals("headfloor")){
+				headCascadeFloor=Parse.parseInt(b, 0);
+				headCascadeFloorSet=true;
+			}else if(a.equals("tailexpectedhead") || a.equals("tailexpectedheads")){
+				tailExpectedHeadFile=b;
+			}else if(a.equals("headbonus")){
+				headCascadeBonus=Float.parseFloat(b);
+				headCascadeBonusSet=true;
+			}else if(a.equals("headscoremode")){
+				headScoreMode=GeneCaller.HeadScoreMode.parse(b);
+			}else if(a.equals("headsuppression")){
+				headSuppressionMode=GeneCaller.HeadSuppressionMode.parse(b);
+			}else if(a.equals("r4startmode")){
+				r4StartMode=R4StartChooser.Mode.parse(b);
+			}else if(a.equals("r4keepnative")){
+				r4KeepNativeStart=Parse.parseBoolean(b);
+			}else if(a.equals("r4startarm")){
+				r4StartArm=R4StartChooser.Arm.parse(b);
+			}else if(a.equals("r4startmodel")){
+				r4StartModel=b;
+			}else if(a.equals("r4startnormalizer")){
+				r4StartNormalizer=b;
+			}else if(a.equals("r4bresources")){
+				r4BStartResourcesFile=b;
+			}else if(a.equals("r4genomegc")){
+				r4ActualGenomeGc=Double.parseDouble(b);
+				r4ActualGenomeGcSet=true;
+			}else if(a.equals("headstartoffset")){
+				headStartOffset=Float.parseFloat(b);
+				headStartPowerSet=true;
+			}else if(a.equals("headstartmarginpower")){
+				headStartMarginPower=Double.parseDouble(b);
+				headStartPowerSet=true;
+			}else if(a.equals("headstartscorepower")){
+				headStartScorePower=Double.parseDouble(b);
+				headStartPowerSet=true;
+			}else if(a.equals("headstartscale")){
+				headStartScale=GeneCaller.parseHeadStartScale(b);
+				headStartPowerSet=headStartScaleSet=true;
+			}else if(a.equals("headcombinedscale")){
+				headCascadeCombinedScale=Float.parseFloat(b);
+				headCascadeCombinedScaleSet=true;
 			}else if(a.equals("tailcascadeoppositepenalty")){
 				tailCascadeOppositePenalty=Float.parseFloat(b); tailCascadeOppositePenaltySet=true;
 			}else if(a.equals("tailbonusmode")){
@@ -409,6 +725,16 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 			}else if(a.equalsIgnoreCase("5sattemptlog")){
 				assert(b!=null) : "5sattemptlog requires a path";
 				fiveSAttemptLog=b;
+			}else if(a.equalsIgnoreCase("headdiag") || a.equalsIgnoreCase("headstartdiag")){
+				if(b==null || b.isEmpty()){throw new IllegalArgumentException(a+" requires an output path");}
+				headStartDiagLog=b;
+			}else if(a.equalsIgnoreCase("r4startchoicediag")){
+				if(b==null || b.isEmpty()){throw new IllegalArgumentException(a+" requires an output path");}
+				r4StartChoiceDiagLog=b;
+			}else if(a.equalsIgnoreCase("headstartfreeenddiag")){
+				headStartFreeEndDiag=Parse.parseBoolean(b);
+			}else if(a.equalsIgnoreCase("headstartshortdiag")){
+				headStartShortDiag=Parse.parseBoolean(b);
 			}else if(a.equalsIgnoreCase("ncrnadiag") || a.equalsIgnoreCase("r58diag")){
 				if(b==null || b.isEmpty()){throw new IllegalArgumentException(a+" requires an output path");}
 				ncrnaDiagLog=b;
@@ -503,6 +829,7 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 				GeneCaller.dumpOrfScores=Parse.parseBoolean(b);
 			}else if(a.equalsIgnoreCase("breakLimit")){
 				final int limit=Integer.parseInt(b);
+				if(limit< -1){throw new IllegalArgumentException("breaklimit must be -1 (unlimited) or nonnegative: "+b);}
 				GeneCaller.breakLimit=(limit==-1 ? Integer.MAX_VALUE : limit);
 			}else if(a.equals("relorfscorefraction")){
 				GeneCaller.relativeOrfScoreFraction=parseFiniteFloat(a, b);
@@ -531,6 +858,7 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 				minStartScore=-9999;
 			}
 
+			else if(lengthE1Builder.parse(a, b)){}
 			else if(a.equalsIgnoreCase("e1")){
 				Orf.e1=Float.parseFloat(b);
 			}else if(a.equalsIgnoreCase("e2")){
@@ -1067,12 +1395,14 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 				msikExplicit|=a.equals("msik");
 				zmpztpExplicit|=a.equals("zmpztp");
 			}else{
+				if(embedded){throw new IllegalArgumentException("Unknown embedded caller parameter "+args[i]);}
 				outstream.println("Unknown parameter "+args[i]);
 				assert(false) : "Unknown parameter "+args[i];
 				//				throw new RuntimeException("Unknown parameter "+args[i]);
 			}
 		}
 
+		GeneCaller.validateLengthE1HeadMode(lengthE1Builder.build(), headScoreMode);
 		tailCascadeOptions.validate(annotationMode);
 		tailCascadeFormula=tailFormulaBuilder.build();
 		if(tailCascadeFormulaMode!=(tailCascadeFormula!=null)){
@@ -1086,6 +1416,7 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 			tailCascadeOptions.hasOverrides(),tailCascadeOppositePenalty);
 		// Forced interleaving would otherwise affect the reference FASTA readers below.
 		validateProteinTrainingOptions();
+		validateFamilyTrainingOptions();
 		geneticCode=selectGeneticCode(translationTable, codeFile);
 		if(geneticCode!=null && mode!=TRANSLATE){
 			throw new IllegalArgumentException("Explicit genetic codes currently require translate mode; "
@@ -1230,7 +1561,7 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 		}
 
 		if(Shared.threads()<2){ordered=false;}
-		assert(!fnaList.isEmpty()) : "At least 1 fasta file is required.";
+		assert(embedded || !fnaList.isEmpty()) : "At least 1 fasta file is required.";
 		assert(!pgmList.isEmpty()) : "At least 1 pgm file is required.";
 		return parser;
 	}
@@ -1339,11 +1670,76 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 		if(fnaList.isEmpty()){throw new RuntimeException("Error - at least one input file is required.");}
 	}
 	
+	private void validateEmbeddedOptions(){
+		if(mode!=TRANSLATE || passes<1 || passes>2 || perContig || maxReads>=0 || merge || ecco
+			|| stream.FASTQ.FORCE_INTERLEAVED || !inGffList.isEmpty() || !fnaList.isEmpty() || geneticCode!=null
+			|| !("off".equals(annotationMode) || "tailcascade".equals(annotationMode))){
+			throw new IllegalArgumentException("Embedded profiles require whole genomes, one or two passes, "
+				+"OFF or TAILS/HEADS+TAILS, and code and inputs supplied per genome");
+		}
+		for(String output : outputFiles()){
+			if(output!=null){throw new IllegalArgumentException("Embedded profiles return results without CLI output paths");}
+		}
+	}
+
+	private ArrayList<String> callerInputFiles(){
+		final ArrayList<String> inputs=new ArrayList<String>(fnaList);
+		inputs.addAll(pgmList);
+		if(usesMatchInformation() && tailCascadeInformationFile!=null){inputs.add(tailCascadeInformationFile);}
+		if(cmLibrary!=null){inputs.addAll(cmLibrary.paths);}
+		return inputs;
+	}
+
+	private static void checkReadableInputs(final ArrayList<String> inputs){
+		if(!Tools.testInputFiles(false, true, inputs.toArray(new String[0]))){
+			throw new RuntimeException("\nCan't read some input files.\n");
+		}
+	}
+
 	/** Ensure files can be read and written */
 	private void checkFileExistence(){
 		if(ncrnaSelectionTraceLog!=null && (!ncrnaBoundaryInvocationsOnly || !Tools.isOutputFileName(ncrnaSelectionTraceLog))){
 			throw new IllegalArgumentException("ncrnaselectiontrace requires invocation-only boundary tracing and a named fresh output");
 		}
+		if(headStartShortDiag && headStartDiagLog==null){
+			throw new IllegalArgumentException("headstartshortdiag requires headstartdiag output");
+		}
+		if(headStartFreeEndDiag && headStartDiagLog==null){
+			throw new IllegalArgumentException("headstartfreeenddiag requires headstartdiag output");
+		}
+		if(headStartDiagLog!=null && (headCascadeReferenceFile==null || !annotationMode.equals("tailcascade"))){
+			throw new IllegalArgumentException("headdiag requires annotation=tailcascade and headreference");
+		}
+		if(tailExpectedHeadFile!=null && headStartDiagLog==null){
+			throw new IllegalArgumentException("tailexpectedhead requires the HEADS diagnostic observer");
+		}
+		if(headStartDiagLog!=null && (append || !Tools.isOutputFileName(headStartDiagLog))){
+			throw new IllegalArgumentException("headdiag requires a named non-append output");
+		}
+		if(headStartDiagLog!=null && iterationFactory!=null){
+			throw new IllegalArgumentException("headdiag does not support policy iteration");
+		}
+		if(headStartDiagLog!=null){protectHeadStartDiagOutput();}
+		if(r4StartChoiceDiagLog!=null && r4StartMode==R4StartChooser.Mode.OFF){
+			throw new IllegalArgumentException("r4startchoicediag requires r4startmode");
+		}
+		if(r4StartChoiceDiagLog!=null && !annotationMode.equals("tailcascade")){
+			throw new IllegalArgumentException("r4startchoicediag requires annotation=tailcascade");
+		}
+		if(r4StartChoiceDiagLog!=null && (append || !Tools.isOutputFileName(r4StartChoiceDiagLog))){
+			throw new IllegalArgumentException("r4startchoicediag requires a named non-append output");
+		}
+		if(r4StartChoiceDiagLog!=null && iterationFactory!=null){
+			throw new IllegalArgumentException("r4startchoicediag does not support policy iteration");
+		}
+		if(r4StartChoiceDiagLog!=null){protectR4StartChoiceDiagOutput();}
+		final String[] outputs=outputFiles();
+		familyModeOptions.protectOutputs(outputs);
+		try{
+			if(familyModeOptions.deploymentPriors()){
+				R4BStartResources.protectDeploymentOutputs(r4BStartResourcesFile, outputs);
+			}else{R4BStartResources.protectOutputs(r4BStartResourcesFile, outputs);}
+		}catch(IOException e){throw new IllegalArgumentException("Could not protect R4 B start resources", e);}
 		if(ncrnaBoundaryInvocationsOnly && ncrnaBoundaryTraceLog==null){
 			throw new IllegalArgumentException("ncrnaboundaryinvocationsonly requires a named boundary trace and target family");
 		}
@@ -1354,23 +1750,18 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 			throw new IllegalArgumentException("Boundary trace requires a named non-append output and source-qualified GFF (gffinputordinal=t)");
 		}
 		//Ensure output files can be written
-		if(!Tools.testOutputFiles(overwrite, append, false, outGff, outAmino, out16S, out18S, outIts, outStats, geneHistFile, fiveSAttemptLog, ncrnaDiagLog, ncrnaVoteDiagLog, ncrnaBoundaryTraceLog, ncrnaSelectionTraceLog, cmDiagLog, cmPlacementLog, hbmDiagLog)){
+		if(!Tools.testOutputFiles(overwrite, append, false, outputs)){
 			outstream.println((outGff==null)+", "+outGff);
 			throw new RuntimeException("\n\noverwrite="+overwrite+"; Can't write to output files "
 				+outGff+", "+outAmino+", "+out16S+", "+out18S+", "+outIts+", "+outStats+", "
-				+geneHistFile+", "+fiveSAttemptLog+", "+ncrnaDiagLog+", "+ncrnaVoteDiagLog+", "
+				+geneHistFile+", "+fiveSAttemptLog+", "+headStartDiagLog+", "+r4StartChoiceDiagLog+
+				", "+ncrnaDiagLog+", "+ncrnaVoteDiagLog+", "
 				+cmDiagLog+", "+cmPlacementLog+", "+hbmDiagLog+"\n");
 		}
 		
 		//Ensure input files can be read
-		ArrayList<String> foo=new ArrayList<String>();
-		foo.addAll(fnaList);
-		foo.addAll(pgmList);
-		if(usesMatchInformation() && tailCascadeInformationFile!=null){foo.add(tailCascadeInformationFile);}
-		if(cmLibrary!=null){foo.addAll(cmLibrary.paths);}
-		if(!Tools.testInputFiles(false, true, foo.toArray(new String[0]))){
-			throw new RuntimeException("\nCan't read some input files.\n");  
-		}
+		ArrayList<String> foo=callerInputFiles();
+		checkReadableInputs(foo);
 		
 		//Ensure that no file was specified multiple times
 		foo.add(outGff);
@@ -1381,6 +1772,8 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 		foo.add(outStats);
 		foo.add(geneHistFile);
 		foo.add(fiveSAttemptLog);
+		foo.add(headStartDiagLog);
+		foo.add(r4StartChoiceDiagLog);
 		foo.add(ncrnaDiagLog);
 		foo.add(ncrnaVoteDiagLog);
 		foo.add(ncrnaBoundaryTraceLog);
@@ -1392,7 +1785,6 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 			throw new RuntimeException("\nSome file names were specified multiple times.\n");
 		}
 		if(cmLibrary!=null){
-			final String[] outputs={outGff, outAmino, out16S, out18S, outIts, outStats, geneHistFile, fiveSAttemptLog, ncrnaDiagLog, ncrnaVoteDiagLog, ncrnaBoundaryTraceLog, ncrnaSelectionTraceLog, cmDiagLog, cmPlacementLog, hbmDiagLog};
 			for(String model : cmLibrary.paths){
 				for(String path : outputs){
 					if(!Tools.isOutputFileName(path)){continue;}
@@ -1406,7 +1798,74 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 			}
 		}
 	}
-	
+
+	private String[] outputFiles(){
+		return new String[]{outGff, outAmino, out16S, out18S, outIts, outStats, geneHistFile,
+			fiveSAttemptLog, headStartDiagLog, r4StartChoiceDiagLog, ncrnaDiagLog, ncrnaVoteDiagLog,
+			ncrnaBoundaryTraceLog, ncrnaSelectionTraceLog, cmDiagLog, cmPlacementLog,
+			hbmDiagLog};
+	}
+
+	private void protectHeadStartDiagOutput(){
+		final File output=new File(headStartDiagLog);
+		protectDiagOutput("headdiag", output, r4StartChoiceDiagLog, "R4 start choice diagnostic output", true);
+		protectDiagOutput("headdiag", output);
+	}
+
+	private void protectR4StartChoiceDiagOutput(){
+		final File output=new File(r4StartChoiceDiagLog);
+		protectDiagOutput("r4startchoicediag", output, headStartDiagLog, "HEADS diagnostic output", true);
+		protectDiagOutput("r4startchoicediag", output);
+	}
+
+	private void protectDiagOutput(final String name, final File output){
+		protectDiagOutput(name, output, outGff, "output GFF", true);
+		protectDiagOutput(name, output, outAmino, "amino output", true);
+		protectDiagOutput(name, output, out16S, "16S output", true);
+		protectDiagOutput(name, output, out18S, "18S output", true);
+		protectDiagOutput(name, output, outIts, "ITS output", true);
+		protectDiagOutput(name, output, outStats, "stats output", true);
+		protectDiagOutput(name, output, geneHistFile, "gene histogram output", true);
+		protectDiagOutput(name, output, fiveSAttemptLog, "5S diagnostic output", true);
+		protectDiagOutput(name, output, ncrnaDiagLog, "ncRNA diagnostic output", true);
+		protectDiagOutput(name, output, ncrnaVoteDiagLog, "ncRNA vote diagnostic output", true);
+		protectDiagOutput(name, output, ncrnaBoundaryTraceLog, "ncRNA boundary trace output", true);
+		protectDiagOutput(name, output, ncrnaSelectionTraceLog, "ncRNA selection trace output", true);
+		protectDiagOutput(name, output, cmDiagLog, "CM diagnostic output", true);
+		protectDiagOutput(name, output, cmPlacementLog, "CM placement output", true);
+		protectDiagOutput(name, output, hbmDiagLog, "HBM diagnostic output", true);
+		protectDiagOutput(name, output, codeFile, "codefile input", false);
+		protectDiagOutput(name, output, fnaList, "input FASTA");
+		protectDiagOutput(name, output, pgmList, "input PGM");
+		protectDiagOutput(name, output, inGffList, "reference GFF");
+	}
+
+	private static void protectDiagOutput(final String name, final File output, final String path,
+			final String label, final boolean outputName){
+		if(path==null || (outputName && !Tools.isOutputFileName(path))){return;}
+		try{
+			final File file=new File(path);
+			if(outputDestinationMatches(output, file)){
+				throw new IllegalArgumentException(name+" aliases "+label+": "
+					+output+" -> "+path);
+			}
+		}catch(IOException e){throw new IllegalArgumentException("Cannot check "+name+" path identity", e);}
+	}
+
+	private static void protectDiagOutput(final String name, final File output,
+			final ArrayList<String> inputs, final String label){
+		if(inputs==null){return;}
+		for(String input : inputs){
+			protectDiagOutput(name, output, input, label, false);
+		}
+	}
+
+	public static boolean outputDestinationMatches(final File a, final File b)throws IOException{
+		if(a==null || b==null){return false;}
+		if(a.getCanonicalFile().equals(b.getCanonicalFile())){return true;}
+		return a.exists() && b.exists() && Files.isSameFile(a.toPath(), b.toPath());
+	}
+
 	/** Reference GFFs are training inputs only for multipass calls. Preflight before writers
 	 * prevents bad pairs from hanging after a main-thread failure or overwriting training truth. */
 	private void validateReferenceInputs(){
@@ -1420,7 +1879,7 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 		if(!Tools.testInputFiles(true, true, inGffList.toArray(new String[0]))){
 			throw new IllegalArgumentException("Cannot read reference training GFF files");
 		}
-		final String[] outputs={outGff, outAmino, out16S, out18S, outIts, outStats, geneHistFile, fiveSAttemptLog, ncrnaDiagLog, ncrnaVoteDiagLog, ncrnaBoundaryTraceLog, ncrnaSelectionTraceLog, cmDiagLog, cmPlacementLog, hbmDiagLog};
+		final String[] outputs=outputFiles();
 		for(String gff : inGffList){
 			final File reference=new File(gff);
 			for(String path : outputs){
@@ -1465,17 +1924,48 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 		try{tailCascadeLengthInputs.verify();}
 		catch(java.io.IOException e){throw new IllegalStateException("Could not verify frozen length-policy input",e);}
 	}
+	/** Caller-side explicit controls are runtime overrides on top of the bound package policy. */
+	private void recordTailCascadeOverrides(final prot.FamilyEval.TestingMode testing){
+		if(tailCascadeOptions.top()>0){
+			testing.runtimeOverride("tailtop", tailCascadeParentTop, Integer.toString(tailCascadeOptions.top()));
+		}
+		if(tailCascadeOptions.minHits()>=0){
+			testing.runtimeOverride("tailminhits", tailCascadeParentMinHits, Integer.toString(tailCascadeOptions.minHits()));
+		}
+		if(tailCascadeOptions.identityLowerReduction()!=0){
+			testing.runtimeOverride("tailidentitylowerreduction", 0, tailCascadeOptions.identityLowerReduction());
+		}
+	}
 	/** Load before opening any output. A fixed core must not depend on optional installed packs. */
 	private void loadProteinSupport(){
+		if(r4KeepNativeStart && r4StartMode!=R4StartChooser.Mode.CHOOSE_START_ONLY){
+			throw new IllegalArgumentException("r4keepnative requires r4startmode=choose_start_only");
+		}
+		if(headStartScaleSet && headScoreMode!=GeneCaller.HeadScoreMode.START_POWER){
+			throw new IllegalArgumentException("headstartscale requires headscoremode=start_power");
+		}
 		if((tailCascadeBonusSet || tailCascadeProtectSet || tailCascadeBonusModeSet
 				|| tailCascadeOppositePenaltySet || tailCascadeInformationFile!=null
-				|| tailCascadeFormula!=null || tailCascadeLengthPolicyFile!=null)
+					|| tailCascadeFormula!=null || tailCascadeLengthPolicyFile!=null
+					|| headCascadeReferenceFile!=null || headCascadeBonusSet || headCascadeCombinedScaleSet || headStartScaleSet ||
+					headScoreMode!=GeneCaller.HeadScoreMode.BINARY ||
+					headSuppressionMode!=GeneCaller.HeadSuppressionMode.OFF ||
+					r4StartMode!=R4StartChooser.Mode.OFF || r4StartModel!=null ||
+					r4StartNormalizer!=null || r4BStartResourcesFile!=null || r4ActualGenomeGcSet)
 				&& !annotationMode.equals("tailcascade")){
-			throw new IllegalArgumentException("tailbonus, tailbonusmode, tailprotect, taillengthpolicy "
-				+"and tailcascadeoppositepenalty require annotation=tailcascade");
+			throw new IllegalArgumentException("tailbonus, tailbonusmode, tailprotect, taillengthpolicy, "
+					+"headreference, headbonus, headcombinedscale, headsuppression, r4startmode, r4bresources "
+					+"and tailcascadeoppositepenalty require annotation=tailcascade");
 		}
 		if(!Float.isFinite(tailCascadeOppositePenalty) || tailCascadeOppositePenalty<0){
 			throw new IllegalArgumentException("tailcascadeoppositepenalty must be finite and nonnegative");
+		}
+		if(r4ActualGenomeGcSet && (!Double.isFinite(r4ActualGenomeGc) ||
+				r4ActualGenomeGc<0 || r4ActualGenomeGc>1)){
+			throw new IllegalArgumentException("r4genomegc must be a fraction in [0, 1]");
+		}
+		if(tailCascadeTestMode && !annotationMode.equals("tailcascade")){
+			throw new IllegalArgumentException("tailtestmode requires annotation=tailcascade");
 		}
 		final prot.HbmTailGate.Policy tailPolicy=prot.HbmTailGate.forName(hbmTailRule, hbmTailCap);
 		final boolean modelWeighted=ProteinSupport.modelWeighted(hbmBoostMode);
@@ -1494,9 +1984,10 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 			return;
 		}
 		if(annotationMode.equals("tailcascade")){
-			if(passes!=1 || mode!=TRANSLATE || hbmDiagLog!=null){
-				throw new IllegalArgumentException("annotation=tailcascade requires passes=1, ordinary translation and no hbmdiag");
+			if((passes!=1 && passes!=2) || mode!=TRANSLATE || hbmDiagLog!=null){
+				throw new IllegalArgumentException("annotation=tailcascade requires passes=1 or passes=2, ordinary translation and no hbmdiag");
 			}
+			if(passes==2){validateProteinTrainingInputs();}
 			if(tailCascadeFormula==null && (!tailCascadeBonusSet || !Float.isFinite(tailCascadeBonus) || tailCascadeBonus<0)){
 				throw new IllegalArgumentException("annotation=tailcascade requires an explicit finite nonnegative tailbonus");
 			}
@@ -1506,22 +1997,67 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 			}
 			GeneCaller.cascadeCode(geneticCode);// Validate without changing the native start mask.
 			final String manifest=stopTailReferenceFile==null ? "?bbgap" : stopTailReferenceFile;
+			if(tailCascadeOptions.directPackages() && stopTailReferenceFile==null){
+				throw new IllegalArgumentException("Direct package modes require an explicit tailreference component");
+			}
+			if(headCascadeReferenceFile!=null && (!headCascadeBonusSet || !Float.isFinite(headCascadeBonus) ||
+					headCascadeBonus<0 || !Float.isFinite(headCascadeCombinedScale) || headCascadeCombinedScale<0)){
+				throw new IllegalArgumentException("headreference requires finite nonnegative headbonus and headcombinedscale");
+			}
+			if(headCascadeReferenceFile==null && (headCascadeBonusSet || headCascadeCombinedScaleSet ||
+					headStartPowerSet || headCascadeFloorSet || headSuppressionMode!=GeneCaller.HeadSuppressionMode.OFF)){
+				throw new IllegalArgumentException("headbonus, headcombinedscale, headstart*, headfloor and headsuppression require headreference");
+			}
+			if(r4StartMode!=R4StartChooser.Mode.OFF && headCascadeReferenceFile==null){
+				throw new IllegalArgumentException("r4startmode requires headreference");
+			}
+			if(r4BStartResourcesFile!=null && r4StartMode==R4StartChooser.Mode.OFF){
+				throw new IllegalArgumentException("r4bresources requires r4startmode");
+			}
+			if(r4StartMode!=R4StartChooser.Mode.OFF && r4StartMode!=R4StartChooser.Mode.RANK_ONLY &&
+					r4StartArm.requiresBResources() && r4BStartResourcesFile==null){
+				throw new IllegalArgumentException("r4startarm="+r4StartArm.label+" requires r4bresources");
+			}
+			if(r4StartMode==R4StartChooser.Mode.CHOOSE_START_ONLY &&
+					(r4StartModel==null || r4StartArm!=R4StartChooser.Arm.PLAIN_TIERS && r4StartNormalizer==null)){
+				throw new IllegalArgumentException("r4startmode=choose_start_only requires r4startmodel "
+					+"and r4startnormalizer; r4genomegc is only an explicit override");
+			}
+			if(r4StartMode!=R4StartChooser.Mode.OFF &&
+					r4StartMode!=R4StartChooser.Mode.CHOOSE_START_ONLY &&
+					r4StartMode!=R4StartChooser.Mode.RANK_ONLY){
+				throw new IllegalArgumentException("Only r4startmode=choose_start_only or rank_only "+
+					"is executable until R4 replacement scoring is bound");
+			}
+			if(headScoreMode!=GeneCaller.HeadScoreMode.BINARY && (headCascadeReferenceFile==null || headCascadeCombinedScale!=1)){
+				throw new IllegalArgumentException("HEADS formulas require explicit headreference, headbonus and combined scale one");
+			}
+			if((headScoreMode==GeneCaller.HeadScoreMode.START_PRODUCT && headCascadeBonus!=0 || headScoreMode==GeneCaller.HeadScoreMode.START_POWER) &&
+					(orfNetPath!=null || orfNetLowPath!=null || orfNetMidPath!=null || orfNetHighPath!=null || orfNetPaths!=null || stopNetPaths!=null || metaNetPath!=null || metaNetPaths!=null)){
+				throw new IllegalArgumentException("HEADS start formulas require native heuristic scoring without neural networks");
+			}
 			if(stopTailReferenceFile==null){requireDefaultStopTailPackage();}
 			try{
 				final StopTailCascadeResources resources=tailCascadeOptions.readResources(manifest);
+				tailCascadeManifest=resources.manifest.toString();
 				tailCascadePin=resources.sha80;
+				final java.nio.file.Path shortManifest=resources.shortObservationManifest();
+				shortObservationManifest=shortManifest==null ? null : shortManifest.toString();
+				shortObservationSha80=resources.shortObservationSha80();
 				tailCascadeStructural=tailCascadeOptions.structural || "unmeasured".equals(resources.sha80);
+				tailCascadeParentTop=resources.topSummary();
+				tailCascadeParentMinHits=resources.hitFloorSummary();
+				final String[] cascadeOutputs=outputFiles();
 				resources.protectOutputs(new String[]{outGff,outAmino,out16S,out18S,outIts,outStats,geneHistFile,
-					fiveSAttemptLog,ncrnaDiagLog,ncrnaVoteDiagLog,cmDiagLog,cmPlacementLog});
+					fiveSAttemptLog,headStartDiagLog,r4StartChoiceDiagLog,
+					ncrnaDiagLog,ncrnaVoteDiagLog,cmDiagLog,cmPlacementLog});
 				if(tailCascadeInformationFile!=null && !tailCascadeInformationMode && !usesMatchInformation()){
 					throw new IllegalArgumentException("tailinformation requires tailbonusmode=information "
 						+"or an information-using formula");
 				}
 				// Inert information mode accepts old packages without loading new data or tracing extra alignments.
 				if(usesMatchInformation()){
-					prot.FamilyMatchInformation.protectOutputs(tailCascadeInformationFile,
-						new String[]{outGff,outAmino,out16S,out18S,outIts,outStats,geneHistFile,
-						fiveSAttemptLog,ncrnaDiagLog,ncrnaVoteDiagLog,cmDiagLog,cmPlacementLog,hbmDiagLog});
+					prot.FamilyMatchInformation.protectOutputs(tailCascadeInformationFile, cascadeOutputs);
 				}
 				final prot.FamilyMatchInformation information=usesMatchInformation()
 					? prot.FamilyMatchInformation.read(tailCascadeInformationFile) : null;
@@ -1534,15 +2070,24 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 					final java.nio.file.Path file=java.nio.file.Paths.get(tailCascadeLengthPolicyFile);
 					tailCascadeLengthInputs=new ddl.DDLFamilySearch.StructuralInputs();
 					tailCascadeLengthInputs.track(file);
-					prot.FamilyLengthPolicy.protectOutputs(file,new String[]{outGff,outAmino,out16S,
-						out18S,outIts,outStats,geneHistFile,fiveSAttemptLog,ncrnaDiagLog,
-						ncrnaVoteDiagLog,cmDiagLog,cmPlacementLog,hbmDiagLog});
+					prot.FamilyLengthPolicy.protectOutputs(file, cascadeOutputs);
 					lengthPolicy=prot.FamilyLengthPolicy.read(file,resources.manifest.toString(),resources.sha80);
 					verifyTailLengthPolicy();
 					outstream.println("Stop-tail length policy="+file+"\n"+lengthPolicy.encode());
 				}
-				tailCascadeReference=resources.loadSupportWithOverrides(Shared.threads(),tailCascadeOptions.top,
-					tailCascadeOptions.minHits,tailCascadeOptions.identityLowerReduction,information,lengthPolicy);
+				if(familySearchPolicy==FamilySearchPolicy.SHORT_CONSENSUS_K4){
+					final int top=tailCascadeOptions.top>0 ? tailCascadeOptions.top : 50;
+					tailCascadeReference=resources.loadShortConsensusRowScanSupport(Shared.threads(), top, top,
+						information, tailCascadeOptions.queryCoverage, tailCascadeOptions.queryCoverageRoutes,
+						tailCascadeOptions.minHits, 2, 0, 0, 4, "graded",
+						ddl.DDLDimerDiagonal.DEFAULT_GRADUATED.toString(), false, 0);
+					outstream.println("Family search: SHORT consensus row scan, k=4, diagonal weight=2, "
+						+"filter hits/span=0/0, LONG/SHORT top="+top+"/"+top);
+				}else{
+					tailCascadeReference=resources.loadSupportWithOverrides(Shared.threads(),tailCascadeOptions.top,
+						tailCascadeOptions.minHits,tailCascadeOptions.identityLowerReduction,information,lengthPolicy,
+						tailCascadeOptions.queryCoverage,tailCascadeOptions.queryCoverageRoutes);
+				}
 				if(tailCascadeMarginMode){tailCascadeReference.requireAlignmentMargins();}
 				if(tailCascadeFormula!=null){
 					tailCascadeFormula=tailCascadeReference.bindFormulaEvidence(tailCascadeFormula,tailRawScoreI0Override);
@@ -1551,14 +2096,73 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 				outstream.println("Stop-tail classifier: reference="+resources.sha80+" bonus="+tailCascadeBonus
 					+" bonus_mode="+(tailCascadeFormula!=null ? "formula" : tailCascadeInformationMode
 					? "information" : tailCascadeMarginMode ? "margin" : "binary")
-					+" protection="+tailCascadeProtect+" query_lengths="+resources.queryLengths()+" passes=1");
+					+" protection="+tailCascadeProtect+" query_lengths="+resources.queryLengths()+" passes="+passes);
+				if(tailCascadeOptions.shortOnly){
+					outstream.println("Stop-tail direct SHORT package="+resources.manifest+
+						" marginscale="+resources.marginScale+" margin_source=explicit_caller_argument long_view=absent");
+				}
+				if(!resources.identityPolicyRecipe().isEmpty()){outstream.print(resources.identityPolicyRecipe());}
 				if(tailCascadeOptions.explicit){
 					outstream.println("Stop-tail overrides: verification="+(tailCascadeStructural ? "structural" : "sha80")
 						+" minhits="+(tailCascadeOptions.minHits<0 ? "manifest" : Integer.toString(tailCascadeOptions.minHits))
 						+" top="+(tailCascadeOptions.top==0 ? "manifest" : Integer.toString(tailCascadeOptions.top))
-						+" identity_lower_reduction_pp="+tailCascadeOptions.identityLowerReduction+" scope=all_loaded_sets");
+						+" identity_lower_reduction_pp="+tailCascadeOptions.identityLowerReduction+
+						" query_coverage="+tailCascadeOptions.queryCoverage+
+						" query_coverage_routes="+tailCascadeOptions.queryCoverageRoutes+
+						" scope=all_loaded_sets");
 				}
-			}catch(Exception e){throw new IllegalArgumentException("Could not load stop-tail classifier: "+manifest, e);}
+				if(headCascadeReferenceFile!=null){
+					final StopTailCascadeResources headResources=StopTailCascadeResources
+						.readHeadPackage(headCascadeReferenceFile, tailCascadeOptions.structural, "unmeasured");
+					headResources.protectOutputs(new String[]{outGff,outAmino,out16S,out18S,outIts,outStats,geneHistFile,
+						fiveSAttemptLog,headStartDiagLog,r4StartChoiceDiagLog,
+						ncrnaDiagLog,ncrnaVoteDiagLog,cmDiagLog,cmPlacementLog});
+					headCascadeManifest=headResources.manifest.toString();
+					headCascadePin=headResources.sha80;
+					if(headResources.minQueryAa!=100 && r4StartMode!=R4StartChooser.Mode.OFF){
+						throw new IllegalArgumentException("r4startmode requires an exact100 HEADS classifier");
+					}
+					if(headCascadeFloorSet && headCascadeFloor<headResources.minQueryAa){
+						throw new IllegalArgumentException("headfloor must be at least the HEADS package length");
+					}
+					headCascadeFloor=headCascadeFloorSet ? headCascadeFloor : headResources.minQueryAa;
+					headCascadeReference=new HeadStartCascadeSupport(headResources.load(Shared.threads()),
+						headResources.minQueryAa);
+					if(headStartFreeEndDiag && !headCascadeReference.freeEndDiagnosticsEnabled()){
+						throw new IllegalArgumentException("headstartfreeenddiag requires a PODSUM HEADS classifier");
+					}
+					outstream.println("Head-start classifier: reference="+headCascadePin+
+						" bonus="+headCascadeBonus+" combined_scale="+headCascadeCombinedScale+" score_mode="+headScoreMode.label+
+							" start_offset="+headStartOffset+" margin_power="+headStartMarginPower+" score_power="+headStartScorePower+
+							" start_scale="+headStartScale+
+						" query_lengths="+headResources.queryLengths()+" head_floor="+headCascadeFloor+" passes="+passes);
+					if(r4StartMode!=R4StartChooser.Mode.OFF){
+						if(r4StartMode!=R4StartChooser.Mode.RANK_ONLY){
+							R4StartChooser.protectOutputs(r4StartArm, r4StartModel, r4StartNormalizer, outputFiles());
+						}
+						if(r4BStartResourcesFile!=null){
+							r4StartPriorLookup=familyModeOptions.deploymentPriors()
+								? R4BStartResources.readDeploymentPackage(r4BStartResourcesFile,
+									headCascadeReference.familyIds(), tailCascadeReference.exact100LongFamilyIds())
+								: R4BStartResources.readPackage(r4BStartResourcesFile,
+									headCascadeReference.familyIds(), tailCascadeReference.exact100LongFamilyIds());
+							r4StartResources=r4StartPriorLookup.resources();
+							outstream.println("R4 B start resources: source="+r4BStartResourcesFile);
+						}
+						r4StartChooser=new R4StartChooser(r4StartMode, r4StartArm,
+							r4StartModel, r4StartNormalizer, r4StartResources, null);
+						outstream.println("R4 start chooser: mode="+r4StartMode.label+
+							" arm="+r4StartArm.label+" model="+r4StartModel+" keepnative="+r4KeepNativeStart);
+					}
+					if(tailExpectedHeadFile!=null){
+						TailExpectedHeadMap.protectOutputs(tailExpectedHeadFile, cascadeOutputs);
+						tailExpectedHeadMap=TailExpectedHeadMap.read(tailExpectedHeadFile,
+							tailCascadeReference, headCascadeReference);
+						outstream.println("Tail-expected HEADS map: rows="+tailExpectedHeadMap.rows()+
+							" mapped="+tailExpectedHeadMap.mapped()+" source="+tailExpectedHeadFile);
+					}
+				}
+			}catch(Exception e){throw new IllegalArgumentException("Could not load family cascade classifier: "+manifest, e);}
 			return;
 		}
 		if(annotationMode.equals("tail")){
@@ -1576,7 +2180,7 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 				stopTailReference=StopTailSupport.load(stopTailReferenceFile, StopTailSupport.methodForName(stopTailMethod),
 					stopTailCutoff, stopTailBoost, stopTailStopBoost,
 					new String[]{outGff,outAmino,out16S,out18S,outIts,outStats,geneHistFile,
-					fiveSAttemptLog,ncrnaDiagLog,ncrnaVoteDiagLog,cmDiagLog,cmPlacementLog});
+					fiveSAttemptLog,headStartDiagLog,ncrnaDiagLog,ncrnaVoteDiagLog,cmDiagLog,cmPlacementLog});
 			}catch(IOException e){
 				throw new IllegalArgumentException("Could not load stop-tail reference: "
 					+stopTailReferenceFile, e);
@@ -1594,7 +2198,7 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 		if(hbmReference==null){throw new IllegalArgumentException("hbmreference requires a BBGAP resource directory");}
 		try{
 			proteinReference=ProteinSupport.load(annotationMode, hbmReference, hbmBoost, hbmStopBoost,
-				new String[]{outGff,outAmino,out16S,out18S,outIts,outStats,geneHistFile,fiveSAttemptLog,ncrnaDiagLog,ncrnaVoteDiagLog,ncrnaBoundaryTraceLog,ncrnaSelectionTraceLog,cmDiagLog,cmPlacementLog,hbmDiagLog}, tailPolicy, modelWeighted, protection, search);
+				new String[]{outGff,outAmino,out16S,out18S,outIts,outStats,geneHistFile,fiveSAttemptLog,headStartDiagLog,ncrnaDiagLog,ncrnaVoteDiagLog,ncrnaBoundaryTraceLog,ncrnaSelectionTraceLog,cmDiagLog,cmPlacementLog,hbmDiagLog}, tailPolicy, modelWeighted, protection, search);
 		}catch(IOException e){throw new IllegalArgumentException("Could not load annotation reference: "+hbmReference, e);}
 		outstream.println("Protein support: mode="+annotationMode+" families="+proteinReference.familyCount()
 			+" reference="+proteinReference.referencePin()+" orf_bonus="+hbmBoost+" stop_bonus="+hbmStopBoost
@@ -1607,6 +2211,39 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 		if(protection!=ProteinSupport.Protection.AUTO){
 			outstream.println("Protein soft-pruning protection: "+protection.name);
 		}
+	}
+
+	/** Reject controls the fixed row-scan loader cannot honor rather than silently dropping them. */
+	private void validateFamilySearchPolicy(){
+		if(familySearchPolicy==FamilySearchPolicy.STORED){return;}
+		if(!"tailcascade".equals(annotationMode) || tailCascadeLengthPolicyFile!=null
+			|| tailCascadeOptions.identityLowerReduction!=0
+			|| tailCascadeOptions.minHits!=-1 && tailCascadeOptions.minHits!=6){
+			throw new IllegalArgumentException("SHORT consensus K4 search requires annotation=tailcascade, "
+				+"stored/six-hit admission and no separate length or identity-lower override");
+		}
+	}
+
+	/** Search selection is separate from score formulas, passes and package locations. */
+	public enum FamilySearchPolicy{
+		/** Preserve the package's configured search and ordinary explicit overrides. */
+		STORED,
+		/** Accepted SHORT row scan: K4, weight2, no diagonal filtering; LONG keeps stored ranking. */
+		SHORT_CONSENSUS_K4
+	}
+
+	/** Family refinement trains on a complete unmodified assembly and its own selected calls. */
+	private void validateFamilyTrainingOptions(){
+		if(!familyTwoPass()){return;}
+		if(perContig || maxReads>=0 || merge || ecco || stream.FASTQ.FORCE_INTERLEAVED){
+			throw new IllegalArgumentException("Family passes=2 requires complete unpaired FASTA genomes "
+				+"without percontig, read limits, merge, ecco or interleaving");
+		}
+		if(inGffList!=null){for(String gff:inGffList){
+			if(gff!=null && !"null".equalsIgnoreCase(gff)){
+				throw new IllegalArgumentException("Family passes=2 trains on its own selected calls and does not accept ingff");
+			}
+		}}
 	}
 
 	/** Check parsed options before default reference readers inherit incompatible input flags. */
@@ -1670,9 +2307,15 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 	
 	/** Shared serial startup used by ordinary calling and saved replay. */
 	private GeneModel initializeSharedResources(){
+		return initializeSharedResources(false);
+	}
+
+	private GeneModel initializeSharedResources(final boolean embedded){
 		if(timeline!=null && !useFileWorkers()){timeline.singleInput(fnaList.size());}
-		NcrnaCpuProfile.checkOutput();
-		ncrnaCpuTotals=NcrnaCpuProfile.create(GeneCaller.ncrnaFamilies.size());
+		if(!embedded){
+			NcrnaCpuProfile.checkOutput();
+			ncrnaCpuTotals=NcrnaCpuProfile.create(GeneCaller.ncrnaFamilies.size());
+		}
 
 		//Default/fallback model (respects the user pgm=/model= list).  With taxonomy=t, per-phylum PGMs are
 		//now selected PER FILE inside the processing loop (classify -> cached per-phylum PGM), so ONE JVM
@@ -1732,22 +2375,25 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 			}
 			NcrnaBoundaryTrace.validateTarget(ncrnaBoundaryTraceFamily, GeneCaller.ncrnaFamilies, ncrnaBoundaryInvocationsOnly);
 		}
+		validateTailFamilyCatalogModeAppend(ffoutGff);
 		final GeneModel defaultPgm=initializeSharedResources();
+		final TailFamilyOutputCatalog familyCatalog=tailFamilyOutputCatalog();
+		final boolean emitGffPreamble=emitGffPreamble(ffoutGff);
+		validateTailFamilyCatalogAppend(ffoutGff, familyCatalog, emitGffPreamble);
 		final boolean perFileTax=(useTaxonomy && !perContig);
 		final java.util.HashMap<String,GeneModel> phylumCache=selectionPhylumCache;
 		final QuantumAligner quantumCounter=new QuantumAligner();
 		final ScrabbleAligner scrabbleCounter=new ScrabbleAligner();
 		final long quantumCells0=quantumCounter.loops(), scrabbleCells0=scrabbleCounter.loops();
+		final double[] r4GenomeGcByInput=premeasureR4ActualGenomeGc();
 		
 		//TODO: TOOL_WRITER_CALLGENES - inherited outputs below close only on normal completion;
 		//later acquisition/body failure or a throwing close can strand earlier/remaining owners.
 		//Annotate/report only in the model-tool pass; no blanket legacy I/O rewrite.
 		ByteStreamWriter bsw=makeBSW(ffoutGff);
 		if(bsw!=null){
-			bsw.forcePrint("##gff-version 3\n");
-			if(geneticCode!=null){
-				bsw.forcePrint(geneticCode.id()>0 ? "##transl_table "+geneticCode.id()+"\n" : "##genetic-code custom\n");
-			}
+			final String preamble=gffPreamble(ffoutGff, familyCatalog, emitGffPreamble);
+			if(preamble!=null){bsw.forcePrint(preamble);}
 		}
 		ByteStreamWriter attemptBsw=null;
 		RefinementAttemptSink attemptSink=null;
@@ -1760,11 +2406,29 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 
 		ByteStreamWriter ncrnaDiagBsw=null;
 		ByteStreamWriter proteinFateBsw=null;
+		ByteStreamWriter headStartDiagBsw=null;
+		ByteStreamWriter r4StartChoiceDiagBsw=null;
 		if(hbmDiagLog!=null){
 			proteinFateBsw=new ByteStreamWriter(hbmDiagLog, overwrite, append, false);
 			proteinFateBsw.start();
 			proteinFateBsw.println(ProteinSupportFate.HEADER);
 			proteinFateSink=new ProteinSupportFate(proteinFateBsw);
+		}
+		if(headStartDiagLog!=null){
+			headStartDiagBsw=new ByteStreamWriter(headStartDiagLog, overwrite, append, false);
+			headStartDiagBsw.start();
+			headStartDiagSink=new HeadStartDiagSink(headStartDiagBsw, headStartFreeEndDiag,
+				headStartShortDiag, shortObservationManifest, shortObservationSha80);
+			headStartDiagBsw.println(headStartDiagSink.version());
+			if(headStartShortDiag){headStartDiagBsw.println(headStartDiagSink.provenance());}
+			headStartDiagBsw.println(headStartDiagSink.header());
+		}
+		if(r4StartChoiceDiagLog!=null){
+			r4StartChoiceDiagBsw=new ByteStreamWriter(r4StartChoiceDiagLog, overwrite, append, false);
+			r4StartChoiceDiagBsw.start();
+			r4StartChoiceDiagSink=new R4StartChoiceDiagSink(r4StartChoiceDiagBsw);
+			r4StartChoiceDiagBsw.println(R4StartChoiceDiagSink.VERSION);
+			r4StartChoiceDiagBsw.println(R4StartChoiceDiagSink.HEADER);
 		}
 		NcrnaStageDiagSink ncrnaDiagSink=null;
 		if(ncrnaDiagLog!=null){
@@ -1810,88 +2474,112 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 		
 		//Turn off read validation in the input threads to increase speed
 		final boolean vic=Read.VALIDATE_IN_CONSTRUCTOR;
-		Read.VALIDATE_IN_CONSTRUCTOR=Shared.threads()<4;
-		
-		//Reset counters
-		readsIn=genesOut=0;
-		basesIn=bytesOut=0;
-		
-		if(useFileWorkers()){
-			processFiles(defaultPgm, perFileTax, phylumCache, bsw, rosAmino, ros16S, ros18S, rosIts,
-				attemptSink, ncrnaDiagSink, ncrnaVoteDiagSink);
-		}else{
-			long outputListOffset=0;
-			for(int fnum=0; fnum<fnaList.size(); fnum++){
-				final String fna=fnaList.get(fnum);
-				String gffIn=(inGffList!=null && !inGffList.isEmpty()) ? inGffList.set(fnum, null) : null;
-				//Per-file taxonomy: classify THIS genome, use its cached per-phylum PGM (else the default).
-				final FileTaxonomy selectedTax=perFileTax ? classifyFile(fna, Shared.threads(), true) : null;
-				final FileModelSelection selection=selectPreparedFileModel(fna,selectedTax,defaultPgm,perFileTax,phylumCache);
-				final GeneModel pgm0=selection.model;
-				if(perFileTax){
-					lastDetectedDomain=selectedTax.domain;lastDetectedPhylum=selectedTax.phylum;
-					lastClassificationSource=selectedTax.source;
-				}
-				if(gffInputOrdinal && bsw!=null){
-					final ByteBuilder header=gffInputHeader(fnum);
+		Throwable processFailure=null;
+		try{
+			Read.VALIDATE_IN_CONSTRUCTOR=Shared.threads()<4;
+			
+			//Reset counters
+			readsIn=genesOut=0;
+			basesIn=bytesOut=0;
+			
+			if(useFileWorkers()){
+				processFiles(defaultPgm, perFileTax, phylumCache, bsw, rosAmino, ros16S, ros18S, rosIts,
+						attemptSink, ncrnaDiagSink, ncrnaVoteDiagSink, r4GenomeGcByInput);
+			}else{
+				long outputListOffset=0;
+				for(int fnum=0; fnum<fnaList.size(); fnum++){
+					final String fna=fnaList.get(fnum);
+					String gffIn=(inGffList!=null && !inGffList.isEmpty()) ? inGffList.set(fnum, null) : null;
+					//Per-file taxonomy: classify THIS genome, use its cached per-phylum PGM (else the default).
+					final FileTaxonomy selectedTax=perFileTax ? classifyFile(fna, Shared.threads(), true) : null;
+					final FileModelSelection selection=selectPreparedFileModel(fna,selectedTax,defaultPgm,perFileTax,phylumCache);
+					final GeneModel pgm0=selection.model;
 					if(perFileTax){
+						lastDetectedDomain=selectedTax.domain;lastDetectedPhylum=selectedTax.phylum;
+						lastClassificationSource=selectedTax.source;
+					}
+					if(gffInputOrdinal && bsw!=null){
+						final ByteBuilder header=gffInputHeader(fnum);
+						if(perFileTax){
+							//GFF header provenance: what QuickClade detected for this file and how, so an
+							//in-process caller reading the GFF alone (not the Java API) still gets it.
+							header.append(selection.gffHeader().getBytes());
+						}
+						if(familyTwoPass()){
+							// All serial output channels share this dense ID space, including header slots.
+							for(ConcurrentReadOutputStream output:new ConcurrentReadOutputStream[]{rosAmino, ros16S, ros18S, rosIts}){
+								if(output!=null){output.add(new ArrayList<Read>(0), outputListOffset);}
+							}
+						}
+						bsw.add(header, outputListOffset++);
+					}else if(perFileTax && bsw!=null){
 						//GFF header provenance: what QuickClade detected for this file and how, so an
 						//in-process caller reading the GFF alone (not the Java API) still gets it.
-						header.append(selection.gffHeader().getBytes());
+						bsw.forcePrint(selection.gffHeader());
 					}
-					bsw.add(header, outputListOffset++);
-				}else if(perFileTax && bsw!=null){
-					//GFF header provenance: what QuickClade detected for this file and how, so an
-					//in-process caller reading the GFF alone (not the Java API) still gets it.
-					bsw.forcePrint(selection.gffHeader());
+					//Create a read input stream
+					final GeneModel pgm=(familyTwoPass() ? pgm0 : proteinReference!=null && passes==2 ? makeProteinGuidedModel(pgm0, fna)
+						: makeMultipassModel(pgm0, fna, gffIn, passes, geneticCode, lengthE1Policy));
+					if(timeline!=null){timeline.event("TAXONOMY_PGM_DONE");}
+				
+					final double actualGenomeGc=r4GenomeGcByInput[fnum];
+					final R4BStartResources.InputPriors r4Priors=bindR4StartPriors(fna);
+					final ConcurrentReadInputStream cris=makeCris(fna);
+				
+					//Process the reads in separate threads
+					final long lists=spawnThreads(cris, bsw, rosAmino, ros16S, ros18S, rosIts, pgm,
+						attemptSink, ncrnaDiagSink, ncrnaVoteDiagSink, actualGenomeGc, r4Priors,
+						outputListOffset, fnum);
+					assert(lists>=0 && outputListOffset<=Long.MAX_VALUE-lists)
+						:"The shared ordered GFF writer needs unique monotonically increasing batch IDs across input files";
+					outputListOffset+=lists;
+				
+					//Close the input stream
+					errorState|=ReadWrite.closeStream(cris);
 				}
-				//Create a read input stream
-				final GeneModel pgm=(proteinReference!=null && passes==2 ? makeProteinGuidedModel(pgm0, fna)
-					: makeMultipassModel(pgm0, fna, gffIn, passes, geneticCode));
-				if(timeline!=null){timeline.event("TAXONOMY_PGM_DONE");}
-			
-				final ConcurrentReadInputStream cris=makeCris(fna);
-			
-				//Process the reads in separate threads
-				final long lists=spawnThreads(cris, bsw, rosAmino, ros16S, ros18S, rosIts, pgm,
-					attemptSink, ncrnaDiagSink, ncrnaVoteDiagSink, outputListOffset, fnum);
-				assert(lists>=0 && outputListOffset<=Long.MAX_VALUE-lists)
-					:"The shared ordered GFF writer needs unique monotonically increasing batch IDs across input files";
-				outputListOffset+=lists;
-			
-				//Close the input stream
-				errorState|=ReadWrite.closeStream(cris);
 			}
+			
+			if(timeline!=null){timeline.finishContigs();}
+			if(fileCost!=null){fileCost.finish(ncrnaAlignments);}
+			if(verbose){outstream.println("Finished; closing streams.");}
+			
+			//Write anything that was accumulated by ReadStats
+			errorState|=ReadStats.writeAll();
+		}catch(Throwable thrown){
+			processFailure=thrown;
+			throw asRuntimeException(thrown);
+		}finally{
+			try{
+				Throwable cleanupFailure=null;
+				try{
+					errorState|=ReadWrite.closeStreams(null, rosAmino, ros16S, ros18S, rosIts);
+				}catch(Throwable thrown){
+					cleanupFailure=addSuppressed(cleanupFailure, thrown);
+				}
+				cleanupFailure=poisonAndWait(cleanupFailure, bsw, attemptBsw, ncrnaDiagBsw, proteinFateBsw,
+					headStartDiagBsw, r4StartChoiceDiagBsw, ncrnaVoteDiagBsw,
+					boundaryTraceBsw, selectionTraceBsw, cmDiagBsw, cmPlacementBsw);
+				if(cleanupFailure!=null){
+					if(processFailure==null){throw asRuntimeException(cleanupFailure);}
+					addSuppressed(processFailure, cleanupFailure);
+				}
+			}finally{Read.VALIDATE_IN_CONSTRUCTOR=vic;}
 		}
-		
-		if(timeline!=null){timeline.finishContigs();}
-		if(fileCost!=null){fileCost.finish(ncrnaAlignments);}
-		//Close the input stream
-		errorState|=ReadWrite.closeStreams(null, rosAmino, ros16S, ros18S, rosIts);
-		
-		if(verbose){outstream.println("Finished; closing streams.");}
-		
-		//Write anything that was accumulated by ReadStats
-		errorState|=ReadStats.writeAll();
-		//Close the output stream
-		if(bsw!=null){errorState|=bsw.poisonAndWait();}
-		if(attemptBsw!=null){errorState|=attemptBsw.poisonAndWait();}
-		if(ncrnaDiagBsw!=null){errorState|=ncrnaDiagBsw.poisonAndWait();}
-		if(proteinFateBsw!=null){errorState|=proteinFateBsw.poisonAndWait();}
-		if(ncrnaVoteDiagBsw!=null){errorState|=ncrnaVoteDiagBsw.poisonAndWait();}
-		if(boundaryTraceBsw!=null){errorState|=boundaryTraceBsw.poisonAndWait();}
-		if(selectionTraceBsw!=null){errorState|=selectionTraceBsw.poisonAndWait();}
-		if(cmDiagBsw!=null){errorState|=cmDiagBsw.poisonAndWait();}
-		if(cmPlacementBsw!=null){errorState|=cmPlacementBsw.poisonAndWait();}
-		
-		//Reset read validation
-		Read.VALIDATE_IN_CONSTRUCTOR=vic;
 		ncrnaAlignedCells=(quantumCounter.loops()-quantumCells0)+(scrabbleCounter.loops()-scrabbleCells0);
 		
 		//Report timing and results
 		t.stop();
 		outstream.println(Tools.timeReadsBasesProcessed(t, readsIn, basesIn, 8));
 		outstream.println(Tools.linesBytesOut(readsIn, basesIn, genesOut, bytesOut, 8, false));
+		if(r4StartChooser!=null){
+			final R4StartChooser.Profile.Snapshot metrics=r4StartChooser.snapshot();
+			outstream.println("R4 chooser metrics: groups="+metrics.groups+" candidates="+metrics.candidates+
+				" fallback_groups="+metrics.fallbackGroups+" free_end_alignments="+metrics.freeEndAlignments+
+				" feature_worker_seconds="+(metrics.featurePackingNanos*1e-9)+
+				" free_end_worker_seconds="+(metrics.freeEndNanos*1e-9)+
+				" inference_worker_seconds="+(metrics.nnForwardNanos*1e-9));
+		}
+
 		if(tailCascadeReference!=null){
 			outstream.println("Stop-tail evidence: searched_stops="+tailCascadeStats.searched
 				+" accepted_stops="+tailCascadeStats.accepted
@@ -1905,6 +2593,11 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 				+" supported_stops_lost_in_dp="+(tailCascadeStats.retainedStops-tailCascadeStats.selected));
 			outstream.println("Stop-tail short intervals: under100="+tailCascadeStats.under100
 				+" from100to199="+tailCascadeStats.from100To199);
+			outstream.println("Head-start suppression: tail_median_under100_stops="+
+				tailCascadeStats.headSuppressedTailMedianStops+
+				" tail_median_under100_candidates="+tailCascadeStats.headSuppressedTailMedianCandidates+
+				" native_best_under100_stops="+tailCascadeStats.headSuppressedNativeBestStops+
+				" native_best_under100_candidates="+tailCascadeStats.headSuppressedNativeBestCandidates);
 			for(int i=0; i<GeneCaller.TailCascadeStats.stageCount(); i++){
 				outstream.println("Stop-tail stage: "+GeneCaller.TailCascadeStats.stageName(i)
 					+" accepted_stops="+tailCascadeStats.acceptedStages[i]
@@ -1962,6 +2655,34 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 			}
 			CompareGff.main(new String[] {outGff, compareToGff});
 		}
+	}
+
+	private static Throwable poisonAndWait(Throwable failure, final ByteStreamWriter... writers){
+		boolean error=false;
+		for(ByteStreamWriter writer : writers){
+			if(writer!=null){
+				try{
+					error|=writer.poisonAndWait();
+				}catch(Throwable t){
+					failure=addSuppressed(failure, t);
+				}
+			}
+		}
+		if(error){failure=addSuppressed(failure,
+			new RuntimeException("CallGenes output stream closed in an error state."));}
+		return failure;
+	}
+
+	private static Throwable addSuppressed(final Throwable failure, final Throwable t){
+		if(failure==null || failure==t){return t;}
+		failure.addSuppressed(t);
+		return failure;
+	}
+
+	private static RuntimeException asRuntimeException(final Throwable t){
+		if(t instanceof RuntimeException){return (RuntimeException)t;}
+		if(t instanceof Error){throw (Error)t;}
+		return new RuntimeException(t);
 	}
 
 	/*--------------------------------------------------------------*/
@@ -2034,10 +2755,7 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 	 * Reuses the first control's actual selection; never reclassifies that file.
 	 * Call serially between genomes, before creating their GeneCallers. */
 	public FileModelSelection selectModelForReplay(String fna){
-		if(selectionDefaultPgm==null || selectionPhylumCache==null || passes!=1 || perContig || proteinReference!=null){
-			throw new IllegalStateException("Replay selection requires initialized one-pass per-file "
-				+"startup without protein training");
-		}
+		requireReplaySelectionReady();
 		final FileModelSelection prior=fileModelSelections.get(fna);
 		final FileModelSelection selection;
 		if(prior!=null){selection=prior;}
@@ -2047,6 +2765,60 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 		}
 		validateReplayModelGeometry(selectionDefaultPgm,selection.model);
 		return selection;
+	}
+
+	/** Batch fresh replay selection: classify distinct private FASTAs in parallel, then publish PGMs in
+	 * original input order so duplicates and prior selections reuse one cached model binding. */
+	public FileModelSelection[] selectModelsForReplay(String[] fastas, int preparationThreads){
+		requireReplaySelectionReady();
+		if(fastas==null || preparationThreads<1){
+			throw new IllegalArgumentException("Replay batch selection requires FASTAs and a positive worker count");
+		}
+		final FileModelSelection[] selections=new FileModelSelection[fastas.length];
+		final int[] uniqueIndex=new int[fastas.length];
+		Arrays.fill(uniqueIndex, -1);
+		final HashMap<String,Integer> freshIndex=new HashMap<String,Integer>();
+		final ArrayList<String> freshFastas=new ArrayList<String>();
+		for(int i=0; i<fastas.length; i++){
+			final String fna=fastas[i];
+			if(fna==null){throw new IllegalArgumentException("Replay FASTA path cannot be null");}
+			final FileModelSelection prior=fileModelSelections.get(fna);
+			if(prior!=null){selections[i]=prior;}
+			else{
+				Integer index=freshIndex.get(fna);
+				if(index==null){
+					index=freshFastas.size();
+					freshIndex.put(fna, index);
+					freshFastas.add(fna);
+				}
+				uniqueIndex[i]=index;
+			}
+		}
+		final FileTaxonomy[] taxa=(!useTaxonomy || freshFastas.isEmpty()) ? null :
+			classifyFiles(freshFastas.toArray(new String[freshFastas.size()]),
+				Tools.min(preparationThreads, freshFastas.size()));
+		for(int i=0; i<fastas.length; i++){
+			FileModelSelection selection=selections[i];
+			if(selection==null){
+				selection=fileModelSelections.get(fastas[i]);
+				if(selection==null){
+					selection=selectPreparedFileModel(fastas[i], useTaxonomy ? taxa[uniqueIndex[i]] : null,
+						selectionDefaultPgm, useTaxonomy, selectionPhylumCache);
+				}
+				selections[i]=selection;
+			}
+			validateReplayModelGeometry(selectionDefaultPgm,selection.model);
+		}
+		return selections;
+	}
+
+	/** Replay batch selection is a post-startup API that reuses the already loaded fallback model,
+	 * phylum cache and classifier resources before any per-genome replay worker starts. */
+	private void requireReplaySelectionReady(){
+		if(selectionDefaultPgm==null || selectionPhylumCache==null || passes!=1 || perContig || proteinReference!=null){
+			throw new IllegalStateException("Replay selection requires initialized one-pass per-file "
+				+"startup without protein training");
+		}
 	}
 
 	/** Verification must not silently reuse an entry hydrated by a cached pass. */
@@ -2480,6 +3252,9 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 		if(call23S){outer.add("Called 23S Stats", st23s.toJson());}
 		if(call5S){outer.add("Called 5S Stats", st5s.toJson());}
 		if(calltRNA){outer.add("Called tRNA Stats", sttRNA.toJson());}
+		if(callerTestingMode.enabled()){
+			outer.add("BBGAP Testing Mode", callerTestingMode.metadata());
+		}
 		
 
 		ByteStreamWriter bsw=new ByteStreamWriter(fname, overwrite, append, false);
@@ -2544,8 +3319,57 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 		return cris;
 	}
 
-	/** Single-input and two-pass execution retain their established thread/model lifecycle. */
-	private boolean useFileWorkers(){return iterationFactory!=null || fnaList.size()>1 && Shared.threads()>1 && passes!=2;}
+	private double[] premeasureR4ActualGenomeGc(){
+		final double[] array=new double[fnaList.size()];
+		// Family refinement measures the resident complete genome once inside its bounded worker.
+		if(familyTwoPass()){return array;}
+		if(r4StartChooser==null || !r4StartChooser.requiresActualGenomeGc()){return array;}
+		if(r4ActualGenomeGcSet){Arrays.fill(array, r4ActualGenomeGc); return array;}
+		for(int i=0; i<array.length; i++){array[i]=measureR4ActualGenomeGc(fnaList.get(i));}
+		return array;
+	}
+
+	private R4BStartResources.InputPriors bindR4StartPriors(final String fna){
+		if(r4StartPriorLookup==null){return null;}
+		try{
+			return r4StartPriorLookup.bind(new File(fna).toPath());
+		}catch(IOException e){
+			throw new RuntimeException("Failed to bind R4 B start priors to actual input: "+fna, e);
+		}
+	}
+
+	private double measureR4ActualGenomeGc(final String fname){
+		long gc=0, acgt=0;
+		final FileFormat ff=FileFormat.testInput(fname, FileFormat.FA, null, true, true);
+		if(ff.stdio() || !ff.fasta()){
+			throw new IllegalArgumentException("R4 actual-genome GC requires a replayable FASTA file: "+fname);
+		}
+		final ByteFile bf=ByteFile.makeByteFile(ff);
+		try{
+			for(byte[] line=bf.nextLine(); line!=null; line=bf.nextLine()){
+				if(line.length<1 || line[0]=='>'){continue;}
+				for(int i=0; i<line.length; i++){
+					final int b=line[i]&0xDF;
+					if(b=='A' || b=='C' || b=='G' || b=='T'){
+						acgt++;
+						if(b=='C' || b=='G'){gc++;}
+				}
+			}
+			}
+		}finally{
+			if(bf.close()){throw new IllegalStateException("Input error measuring R4 GC: "+fname);}
+		}
+		if(acgt<1){throw new IllegalArgumentException("R4 actual-genome GC needs at least one A/C/G/T base: "+fname);}
+		return gc/(double)acgt;
+	}
+
+	/** Ordinary refinement retains its existing lifecycle; family genomes train inside bounded file workers. */
+	private boolean useFileWorkers(){
+		return iterationFactory!=null || fnaList.size()>1 && Shared.threads()>1 && (passes!=2 || familyTwoPass());
+	}
+
+	/** Family refinement uses the selected policy on both passes, including SHORT-only resources. */
+	private boolean familyTwoPass(){return passes==2 && "tailcascade".equals(annotationMode);}
 
 	/** Installs an explicitly requested batch experiment before run(). Native
 	 * initialization, per-input PGMs and file-worker failure handling remain intact.
@@ -2575,10 +3399,11 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 	public void requireFixedPathMode(){
 		if(mode!=TRANSLATE || passes!=1 || maxReads>=0 || useTaxonomy || perContig || merge || ecco || callIts
 			|| proteinReference!=null || stopTailReference!=null || tailCascadeReference!=null
+			|| lengthE1Policy.enabled
 			|| cmEnabled || rnaAwareCdsStarts || NCRNA_REFRESH_CLAIMED_WINDOWS
 			|| cobalaminDdlProfiles!=null || !"off".equals(annotationMode)){
 			throw new IllegalArgumentException("Bound path replay requires fixed PGM/taxonomy off/one complete pass, "
-				+"unmerged assemblies and no training, ITS, protein, CM, start-selection, refresh or independent DDL experiment");
+				+"unmerged assemblies and no training, ITS, protein, length-e1, CM, start-selection, refresh or independent DDL experiment");
 		}
 	}
 	/** Actual native fallback after initialization; no source sequence is opened here. */
@@ -2592,38 +3417,26 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 
 	/** Small immutable metadata survives preparation; no complete genome is retained here. */
 	private static final class FileJob{
-		FileJob(String fna_, GeneModel pgm_, FileTaxonomy tax_,FileModelSelection selection_){
-			fna=fna_;pgm=pgm_;tax=tax_;selection=selection_;
+		FileJob(String fna_, GeneModel pgm_, FileTaxonomy tax_, FileModelSelection selection_,
+				double actualGenomeGc_, R4BStartResources.InputPriors r4StartPriors_){
+			fna=fna_;pgm=pgm_;tax=tax_;selection=selection_;actualGenomeGc=actualGenomeGc_;
+			r4StartPriors=r4StartPriors_;
 		}
 		final String fna;
 		final GeneModel pgm;
 		final FileTaxonomy tax;
 		final FileModelSelection selection;
+		final double actualGenomeGc;
+		final R4BStartResources.InputPriors r4StartPriors;
 	}
 
 	/** ProkCC's preparation barrier: private file classifications, then serial PGM loads. */
 	private FileJob[] prepareFiles(GeneModel defaultPgm, boolean perFileTax,
-			java.util.HashMap<String,GeneModel> phylumCache, int threads){
+			java.util.HashMap<String,GeneModel> phylumCache, int threads,
+			final double[] r4GenomeGcByInput){
 		assert(threads>0 && !fnaList.isEmpty()) : "File preparation needs at least one input and one bounded worker";
-		final FileTaxonomy[] taxa=new FileTaxonomy[fnaList.size()];
-		if(perFileTax){
-			prepareTaxonomy();
-			final java.util.concurrent.atomic.AtomicInteger next=new java.util.concurrent.atomic.AtomicInteger();
-			final CallGenesFileOutput.Failure failure=new CallGenesFileOutput.Failure();
-			final ArrayList<Thread> workers=new ArrayList<Thread>(threads);
-			for(int i=0; i<threads; i++){
-				workers.add(new Thread("callgenes-file-taxonomy-"+i){
-					@Override public void run(){
-						try{
-							for(int index=next.getAndIncrement(); index<taxa.length; index=next.getAndIncrement()){
-								failure.check();taxa[index]=classifyFile(fnaList.get(index), 1);
-							}
-						}catch(Throwable e){failure.fail(e);}
-					}
-				});
-			}
-			ThreadWaiter.startAndWait(workers);failure.check();
-		}
+		final FileTaxonomy[] taxa=perFileTax ?
+			classifyFiles(fnaList.toArray(new String[fnaList.size()]), threads) : new FileTaxonomy[fnaList.size()];
 		if(timeline!=null){timeline.event("FILE_TAXONOMY_DONE");}
 		final FileJob[] jobs=new FileJob[fnaList.size()];
 		for(int i=0; i<jobs.length; i++){
@@ -2631,8 +3444,10 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 			final FileModelSelection selection=selectPreparedFileModel(fna,taxa[i],defaultPgm,perFileTax,phylumCache);
 			final GeneModel base=selection.model;
 			final String gff=(inGffList!=null && !inGffList.isEmpty()) ? inGffList.set(i, null) : null;
-			final GeneModel pgm=makeMultipassModel(base, fna, gff, passes, geneticCode);
-			jobs[i]=new FileJob(fna, pgm, taxa[i],selection);
+			final double actualGenomeGc=r4GenomeGcByInput[i];
+			final R4BStartResources.InputPriors r4Priors=bindR4StartPriors(fna);
+			final GeneModel pgm=familyTwoPass() ? base : makeMultipassModel(base, fna, gff, passes, geneticCode, lengthE1Policy);
+			jobs[i]=new FileJob(fna, pgm, taxa[i], selection, actualGenomeGc, r4Priors);
 		}
 		// Model parsing publishes process-wide geometry; no such load may overlap final calling.
 		for(FileJob job:jobs){
@@ -2643,6 +3458,67 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 		return jobs;
 	}
 
+	/** Classify private FASTAs with bounded outer workers and one inner taxonomy thread per
+	 * request. All successfully started workers are joined before success or failure returns. */
+	private FileTaxonomy[] classifyFiles(final String[] fastas, final int threads){
+		assert(threads>0 && fastas!=null && fastas.length>0) :
+			"File taxonomy needs at least one input and one bounded worker";
+		final FileTaxonomy[] taxa=new FileTaxonomy[fastas.length];
+		prepareTaxonomy();
+		final java.util.concurrent.atomic.AtomicInteger next=new java.util.concurrent.atomic.AtomicInteger();
+		final CallGenesFileOutput.Failure failure=new CallGenesFileOutput.Failure();
+		final ArrayList<Thread> workers=new ArrayList<Thread>(threads);
+		for(int i=0; i<threads; i++){
+			workers.add(new Thread("callgenes-file-taxonomy-"+i){
+				@Override public void run(){
+					try{
+						for(int index=next.getAndIncrement(); index<taxa.length; index=next.getAndIncrement()){
+							failure.check();taxa[index]=classifyFile(fastas[index], 1);
+						}
+					}catch(Throwable e){failure.fail(e);}
+				}
+			});
+		}
+		startAndJoinClassifiers(workers, failure);
+		failure.check();
+		return taxa;
+	}
+
+	/** Start classifier workers and join only the threads that actually started.
+	 * A startup failure signals already-running workers, then still waits them out.
+	 * Join interruption is preserved for callers after all live workers have ended. */
+	private static void startAndJoinClassifiers(final ArrayList<Thread> workers,
+			final CallGenesFileOutput.Failure failure){
+		if(workers==null || failure==null){
+			throw new IllegalArgumentException("Classifier worker startup needs workers and shared failure state");
+		}
+		final ArrayList<Thread> started=new ArrayList<Thread>(workers.size());
+		try{
+			for(Thread worker:workers){
+				worker.start();
+				started.add(worker);
+			}
+		}catch(Throwable e){failure.fail(e);}
+		boolean interrupted=false;
+		final Thread self=Thread.currentThread();
+		for(Thread worker:started){
+			if(worker==self){continue;}
+			while(worker.isAlive()){
+				try{
+					worker.join();
+				}catch(InterruptedException e){
+					interrupted=true;
+					failure.fail(e);
+				}
+			}
+		}
+		if(interrupted){Thread.currentThread().interrupt();}
+		failure.check();
+		if(Thread.currentThread().isInterrupted()){
+			throw new IllegalStateException("Interrupted while joining file taxonomy workers");
+		}
+	}
+
 	/** Bounded input-order window adapts ProkCC's coarse file ownership to streaming output.
 	 * A file leaves the window only after publication and join, so neither completed
 	 * files nor caller scratch can accumulate behind a slow earlier input. */
@@ -2650,12 +3526,13 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 			java.util.HashMap<String,GeneModel> phylumCache, ByteStreamWriter bsw,
 			ConcurrentReadOutputStream rosAmino, ConcurrentReadOutputStream ros16S,
 			ConcurrentReadOutputStream ros18S, ConcurrentReadOutputStream rosIts,
-			RefinementAttemptSink attemptSink, NcrnaStageDiagSink diag, NcrnaVoteDiagSink voteDiag){
+			RefinementAttemptSink attemptSink, NcrnaStageDiagSink diag, NcrnaVoteDiagSink voteDiag,
+			final double[] r4GenomeGcByInput){
 		final int threads=Math.min(Shared.threads(), fnaList.size());
 		final int outputChunks=CallGenesFileOutput.queueCapacity(Runtime.getRuntime().maxMemory(), threads);
 		final CallGenesFileOutput.Failure failure=new CallGenesFileOutput.Failure();
 		try{
-			final FileJob[] jobs=prepareFiles(defaultPgm, perFileTax, phylumCache, threads);
+			final FileJob[] jobs=prepareFiles(defaultPgm, perFileTax, phylumCache, threads, r4GenomeGcByInput);
 			final ProcessThread[] active=new ProcessThread[threads];
 			final ConcurrentReadOutputStream[] sequence={null, rosAmino, ros16S, ros18S, rosIts};
 			final long[] outputIDs=new long[5];
@@ -2706,12 +3583,13 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 			NcrnaStageDiagSink diag, NcrnaVoteDiagSink vote, CallGenesFileOutput.Failure failure, int outputChunks){
 		assert(job!=null && ordinal>=0) : "A bounded file slot must refer to one prepared input/model";
 		final ProcessThread worker=new ProcessThread(makeCris(job.fna), bsw, sequence[1], sequence[2], sequence[3],
-			sequence[4], job.pgm, minLen, ordinal, attempt, diag, vote, 0);
+			sequence[4], job.pgm, ordinal, attempt, ordinal, diag, vote,
+			job.actualGenomeGc, job.r4StartPriors, 0);
 		worker.fileOutput=new CallGenesFileOutput(failure, outputChunks);
 		worker.inputName=job.fna;
 		if(boundaryTraceWriter!=null){
 			boundaryTraceWriter.input(ordinal, job.fna);
-			worker.caller.setBoundaryTrace(boundaryTraceWriter.worker(ordinal, ordinal));
+			if(worker.caller!=null){worker.caller.setBoundaryTrace(boundaryTraceWriter.worker(ordinal, ordinal));}
 		}
 		if(fileCost!=null){worker.cost=fileCost.worker(ordinal);}
 		worker.setName("callgenes-file-"+ordinal);
@@ -2797,7 +3675,7 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 			cris=cris_; base=base_; fna=fna_;
 			trainer=new ProteinGuidedModel(base);
 			caller=new GeneCaller(minLen, maxOverlapSameStrand, maxOverlapOppositeStrand,
-				minStartScore, minStopScore, minKmerScore, minOrfScore, minAvgScore, base, geneticCode);
+				minStartScore, minStopScore, minKmerScore, minOrfScore, minAvgScore, base, geneticCode, lengthE1Policy);
 			caller.setProteinSupport(proteinReference);
 			if(cmLibrary!=null){caller.cmVerifier=new CmRnaVerifier(cmLibrary, null, null);}
 			trainSelected="selected".equals(hbmTrainingSet);
@@ -2865,12 +3743,16 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 			ConcurrentReadOutputStream rosAmino, ConcurrentReadOutputStream ros16S,
 			ConcurrentReadOutputStream ros18S, ConcurrentReadOutputStream rosIts, GeneModel pgm,
 			RefinementAttemptSink attemptSink, NcrnaStageDiagSink ncrnaDiagSink,
-			NcrnaVoteDiagSink ncrnaVoteDiagSink, final long outputListOffset, final int inputOrdinal){
+			NcrnaVoteDiagSink ncrnaVoteDiagSink, final double actualGenomeGc,
+			final R4BStartResources.InputPriors r4StartPriors, final long outputListOffset,
+			final int inputOrdinal){
 		
 		//Do anything necessary prior to processing
 		
 		//Determine how many threads may be used
-		final int threads=Shared.threads();
+		// One worker owns a complete family genome, as in the bounded file path.
+		// Its shared classifier still uses its separately bounded search pool.
+		final int threads=familyTwoPass() ? 1 : Shared.threads();
 		if(timeline!=null){timeline.workers(threads);}
 		if(boundaryTraceWriter!=null){boundaryTraceWriter.input(inputOrdinal, fnaList.get(inputOrdinal));}
 		
@@ -2878,8 +3760,12 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 		ArrayList<ProcessThread> alpt=new ArrayList<ProcessThread>(threads);
 		for(int i=0; i<threads; i++){
 			final ProcessThread worker=new ProcessThread(cris, bsw, rosAmino, ros16S, ros18S, rosIts,
-				pgm, minLen, i, attemptSink, ncrnaDiagSink, ncrnaVoteDiagSink, outputListOffset);
-			if(boundaryTraceWriter!=null){worker.caller.setBoundaryTrace(boundaryTraceWriter.worker(inputOrdinal, i));}
+				pgm, i, attemptSink, inputOrdinal, ncrnaDiagSink, ncrnaVoteDiagSink,
+				actualGenomeGc, r4StartPriors, outputListOffset);
+			worker.inputName=fnaList.get(inputOrdinal);
+			if(boundaryTraceWriter!=null && worker.caller!=null){
+				worker.caller.setBoundaryTrace(boundaryTraceWriter.worker(inputOrdinal, i));
+			}
 			if(fileCost!=null){worker.cost=fileCost.worker(inputOrdinal);}
 			alpt.add(worker);
 		}
@@ -3106,9 +3992,15 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 
 	/** Uses the same explicit code for calling and training on every refinement pass. */
 	public static GeneModel makeMultipassModel(GeneModel pgm0, String fna, String gff, int passes, GeneticCode code){
+		return makeMultipassModel(pgm0, fna, gff, passes, code, LengthE1Policy.OFF);
+	}
+
+	/** Forward the run policy through every refinement pass as well as final calling. */
+	public static GeneModel makeMultipassModel(GeneModel pgm0, String fna, String gff, int passes,
+			GeneticCode code, LengthE1Policy lengthPolicy){
 		if(passes<2) {return pgm0;}
 		ArrayList<Read> reads=ReadInputStream.toReads(fna, FileFormat.FASTA, -1/*maxReads*/);
-		return makeMultipassModel(pgm0, reads, gff, passes, code);
+		return makeMultipassModel(pgm0, reads, gff, passes, code, lengthPolicy);
 	}
 	
 	/**
@@ -3128,10 +4020,17 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 	/** Model mixing combines statistics only; the explicit run code is carried separately. */
 	public static GeneModel makeMultipassModel(GeneModel pgm0, ArrayList<Read> reads,
 			String gff, int passes, GeneticCode code){
+		return makeMultipassModel(pgm0, reads, gff, passes, code, LengthE1Policy.OFF);
+	}
+
+	/** Refinement never changes the immutable length policy when replacing PGM statistics. */
+	public static GeneModel makeMultipassModel(GeneModel pgm0, ArrayList<Read> reads,
+			String gff, int passes, GeneticCode code, LengthE1Policy lengthPolicy){
+		assert(lengthPolicy!=null) : "All self-refinement passes must inherit the run's native scoring policy";
 		//Self-refinement: each pass re-calls the caller on the genome's OWN predictions (runOnePass) to derive a genome-specific pgm, then PGMTools.mix blends original+derived with pass-dependent weights (early passes trust the derived model less; the final pass weights CDS 0.50 + rRNA/tRNA ~0.12). Bootstraps a tuned model from an unannotated genome -- the praise-worthy core.
 		GeneModel pgm=pgm0;
 		for(int i=1; i<passes; i++) {
-			pgm=runOnePass(reads, gff, pgm, code);
+			pgm=runOnePass(reads, gff, pgm, code, lengthPolicy);
 			if(i==1 && passes==2) {//only pass for 2-pass
 				pgm=PGMTools.mix(0.50, 0.10, 0.10, true, pgm0, pgm);
 			}else if(i==passes-1) {//final pass for 3+ passes
@@ -3159,8 +4058,14 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 
 	/** Calls and collects training sites with one code; existing PGMs are not relabeled as calibrated for it. */
 	public static GeneModel runOnePass(ArrayList<Read> reads, String gff, GeneModel pgm0, GeneticCode code){
+		return runOnePass(reads, gff, pgm0, code, LengthE1Policy.OFF);
+	}
+
+	/** Collect training sites with the same full-candidate policy used in final calling. */
+	public static GeneModel runOnePass(ArrayList<Read> reads, String gff, GeneModel pgm0,
+			GeneticCode code, LengthE1Policy lengthPolicy){
 		GeneCaller caller=new GeneCaller(minLen, maxOverlapSameStrand, maxOverlapOppositeStrand, 
-				minStartScore, minStopScore, minKmerScore, minOrfScore, minAvgScore, pgm0, code);
+				minStartScore, minStopScore, minKmerScore, minOrfScore, minAvgScore, pgm0, code, lengthPolicy);
 		
 		final ArrayList<GffLine> cds, rrna, trna;
 		if(gff!=null && !"null".equalsIgnoreCase(gff)) {
@@ -3188,6 +4093,150 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 		return pgm;
 	}
 	
+	/** Prepare one whole genome using this initialized owner's family policy.
+	 * The caller transfers exclusive use of the reads until the context closes.
+	 * All input PGMs must be loaded serially before concurrent preparation begins.
+	 * Join every context user before closing this owner; HEADS may classify new starts
+	 * during final calling. This hook does not initialize resources or change globals. */
+	public FamilyGenome prepareFamilyGenome(final String input, final ArrayList<Read> reads,
+			final GeneModel base){
+		if(input==null){throw new IllegalArgumentException("Family preparation requires the actual input name for prior binding");}
+		return prepareFamilyGenome(input, reads, base, bindR4StartPriors(input));
+	}
+
+	/** Training calls are transient labels; only DNA-derived evidence survives model mixing. */
+	private FamilyGenome prepareFamilyGenome(final String input, final ArrayList<Read> reads,
+			final GeneModel base, final R4BStartResources.InputPriors priors){
+		return prepareFamilyGenome(input, reads, base, priors, geneticCode);
+	}
+
+	private FamilyGenome prepareFamilyGenome(final String input, final ArrayList<Read> reads,
+			final GeneModel base, final R4BStartResources.InputPriors priors, final GeneticCode code){
+		if(!familyTwoPass() || tailCascadeReference==null || selectionDefaultPgm==null){
+			throw new IllegalArgumentException("Family preparation requires an initialized two-pass owner");
+		}
+		validateReplayModelGeometry(selectionDefaultPgm, base);
+		validateWholeGenome(input, reads);
+		final double actualGc=measureResidentGenomeGc(input, reads);
+		final GeneCaller first=configuredCaller(base, actualGc, priors, false, code);
+		if(headStartDiagLog!=null){
+			// Exhaustive HEADS summaries are fixed at first classification. Collect them
+			// into the cache now, without publishing first-pass candidate rows.
+			first.setHeadStartCandidateObserver(new GeneCaller.HeadStartCandidateObserver(){
+				@Override
+				public boolean needsFreeEndDiagnostics(){return headStartFreeEndDiag;}
+				@Override
+				public boolean needsShortDiagnostics(){return headStartShortDiag;}
+			});
+		}
+		final GeneticCode scannerCode=GeneCaller.cascadeCode(code);
+		final StopTailCascadeSupport.Replay[] tails=new StopTailCascadeSupport.Replay[reads.size()];
+		final HeadStartCascadeSupport.Replay[] heads=headCascadeReference==null ? null
+			: new HeadStartCascadeSupport.Replay[reads.size()];
+		final ArrayList<Orf> training=new ArrayList<Orf>();
+		for(int i=0; i<reads.size(); i++){
+			tails[i]=tailCascadeReference.prepareReplay(reads.get(i), scannerCode);
+			if(heads!=null){heads[i]=headCascadeReference.prepareReplay(tails[i]);}
+			final ArrayList<Orf> calls=heads==null ? tails[i].call(first, base)
+				: heads[i].call(first, base, tails[i]);
+			if(calls==null){throw new IllegalStateException("Family training requires a selected path, including an empty path: "+input);}
+			training.addAll(calls);
+		}
+		final ArrayList<GffLine>[] lines=Orf.toGffLinesByType(training, "CDS,rRNA,tRNA");
+		training.clear();
+		// Preserve null/legacy code rather than substituting explicit table11 training starts.
+		final GeneModel trained=new GeneModel(true, code);
+		if(trained.process(reads, lines[0], lines[1], lines[2])){
+			throw new IllegalStateException("First-pass family model training failed: "+input);
+		}
+		for(StatsContainer container:trained.allContainers){container.calculate();}
+		final GeneModel refined=PGMTools.mix(0.50, 0.10, 0.10, true, base, trained);
+		validateReplayModelGeometry(base, refined);
+		return new FamilyGenome(reads, tails, heads, refined, configuredCaller(refined, actualGc, priors, true, code));
+	}
+
+	private static void validateWholeGenome(final String input, final ArrayList<Read> reads){
+		if(reads==null || reads.isEmpty()){throw new IllegalArgumentException("A complete genome is required: "+input);}
+		final java.util.HashSet<String> names=new java.util.HashSet<String>();
+		for(Read read : reads){
+			if(read==null || read.id==null || read.bases==null || read.mate!=null
+				|| firstToken(read.id).isEmpty() || !names.add(firstToken(read.id))){
+				throw new IllegalArgumentException("Whole-genome calling requires named unpaired contigs with unique GFF keys: "+input);
+			}
+			if(!read.validated()){read.validate(true);}
+		}
+	}
+
+	private double measureResidentGenomeGc(final String input, final ArrayList<Read> reads){
+		if(r4ActualGenomeGcSet){return r4ActualGenomeGc;}
+		long gc=0, acgt=0;
+		for(Read read : reads){
+			for(byte value : read.bases){
+				final int base=value&0xDF;
+				if(base=='A' || base=='C' || base=='G' || base=='T'){
+					acgt++;
+					if(base=='C' || base=='G'){gc++;}
+				}
+			}
+		}
+		if(acgt==0 && r4StartChooser!=null && r4StartChooser.requiresActualGenomeGc()){
+			throw new IllegalArgumentException("R4 actual-genome GC needs at least one A/C/G/T base: "+input);
+		}
+		return acgt==0 ? 0 : gc/(double)acgt;
+	}
+
+	/** One thread owns a genome, its reusable evidence and a fresh final-pass caller.
+	 * Calling recomputes candidate scores, start choice, pruning and DP. No first-pass
+	 * path or score is retained. Closing releases contigs without closing shared resources. */
+	public static final class FamilyGenome implements AutoCloseable{
+		private FamilyGenome(final ArrayList<Read> reads_, final StopTailCascadeSupport.Replay[] tails_,
+				final HeadStartCascadeSupport.Replay[] heads_, final GeneModel model_, final GeneCaller caller_){
+			reads=reads_;
+			tails=tails_;
+			heads=heads_;
+			model=model_;
+			caller=caller_;
+			assert(reads.size()==tails.length && (heads==null || heads.length==tails.length))
+				: "Final calls must pair each contig with evidence from exactly that contig";
+		}
+		public int size(){return tails.length;}
+		/** Original orientation for translation/output; the context owns this read until release. */
+		public Read read(final int index){requireAvailable(index); return reads.get(index);}
+		/** The final evaluator is private to this context; its counters exclude training calls. */
+		public GeneCaller caller(){return caller;}
+		/** Reuse classifier decisions while executing the ordinary full caller under the refined PGM. */
+		public ArrayList<Orf> call(final int index){
+			requireAvailable(index);
+			return heads==null ? tails[index].call(caller, model) : heads[index].call(caller, model, tails[index]);
+		}
+		/** Release a published contig promptly, including any lazily collected HEADS starts. */
+		public void release(final int index){
+			requireAvailable(index);
+			reads.set(index, null);
+			tails[index]=null;
+			if(heads!=null){heads[index]=null;}
+		}
+		private void requireAvailable(final int index){
+			if(closed || index<0 || index>=tails.length || tails[index]==null){
+				throw new IllegalStateException("Family contig is outside this context or already released: "+index);
+			}
+		}
+		@Override
+		public void close(){
+			if(closed){return;}
+			closed=true;
+			Arrays.fill(tails, null);
+			if(heads!=null){Arrays.fill(heads, null);}
+			reads.clear();
+		}
+		private final ArrayList<Read> reads;
+		private final StopTailCascadeSupport.Replay[] tails;
+		private final HeadStartCascadeSupport.Replay[] heads;
+		private final GeneModel model;
+		private final GeneCaller caller;
+		private boolean closed;
+	}
+
 	/*--------------------------------------------------------------*/
 	/*----------------        Inner Methods         ----------------*/
 	/*--------------------------------------------------------------*/
@@ -3203,6 +4252,103 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 		ByteStreamWriter bsw=new ByteStreamWriter(ff);
 		bsw.start();
 		return bsw;
+	}
+
+	private TailFamilyOutputCatalog tailFamilyOutputCatalog(){
+		if(!tailFamilyCatalog){return null;}
+		if(tailCascadeReference==null){
+			throw new IllegalArgumentException("tailfamilycatalog requires annotation=tailcascade");
+		}
+		if(ffoutGff==null){
+			throw new IllegalArgumentException("tailfamilycatalog requires gff output");
+		}
+		return tailCascadeReference.outputCatalog();
+	}
+
+	private void validateTailFamilyCatalogModeAppend(final FileFormat ff){
+		if(ff==null || !append || tailFamilyCatalog || emitGffPreamble(ff)){return;}
+		if(hasTailFamilyCatalogPreamble(ff)){
+			throw new IllegalArgumentException("tailfamilycatalog=f cannot append raw IDs to cataloged GFF: "+ff.name());
+		}
+	}
+
+	private void validateTailFamilyCatalogAppend(final FileFormat ff,final TailFamilyOutputCatalog catalog,
+			final boolean emitGffPreamble){
+		if(ff==null || catalog==null || !append || emitGffPreamble){return;}
+		catalog.requireSame(tailFamilyCatalogPreamble(ff), ff.name());
+	}
+
+	private ArrayList<String> tailFamilyCatalogPreamble(final FileFormat ff){
+		final ByteFile input=ByteFile.makeByteFile(FileFormat.testInput(ff.name(), FileFormat.GFF, null, true, true));
+		final ArrayList<String> observed=new ArrayList<String>();
+		boolean version=false, catalogDone=false;
+		try{
+			for(byte[] line=input.nextLine(); line!=null; line=input.nextLine()){
+				final String text=new String(line, StandardCharsets.US_ASCII);
+				if(text.startsWith("##bbgap-family-catalog ") ||
+						text.startsWith("##bbgap-family-collection ") ||
+						text.startsWith("##bbgap-family-view ")){
+					if(!version || catalogDone){
+						throw new IllegalArgumentException("Existing GFF has a misplaced family catalog: "+ff.name());
+					}
+					observed.add(text);
+				}else if(!version){
+					if(text.equals("##gff-version 3")){version=true;}
+					else if(!text.startsWith("##")){catalogDone=true;}
+				}else{
+					catalogDone=true;
+				}
+			}
+		}finally{
+			if(input.close()){
+				throw new IllegalStateException("Could not read existing GFF catalog: "+ff.name());
+			}
+		}
+		return observed;
+	}
+
+	private boolean hasTailFamilyCatalogPreamble(final FileFormat ff){
+		final ByteFile input=ByteFile.makeByteFile(FileFormat.testInput(ff.name(), FileFormat.GFF, null, true, true));
+		boolean version=false;
+		try{
+			for(byte[] line=input.nextLine(); line!=null; line=input.nextLine()){
+				final String text=new String(line, StandardCharsets.US_ASCII);
+				if(text.startsWith("##bbgap-family-catalog ") ||
+						text.startsWith("##bbgap-family-collection ") ||
+						text.startsWith("##bbgap-family-view ")){
+					if(!version){
+						throw new IllegalArgumentException("Existing GFF has a misplaced family catalog: "+ff.name());
+					}
+					return true;
+				}
+				if(!version){
+					if(text.equals("##gff-version 3")){version=true;}
+					else if(!text.startsWith("##")){return false;}
+				}else{return false;}
+			}
+		}finally{
+			if(input.close()){
+				throw new IllegalStateException("Could not read existing GFF catalog: "+ff.name());
+			}
+		}
+		return false;
+	}
+
+	private String gffPreamble(final FileFormat ff,final TailFamilyOutputCatalog familyCatalog,
+			final boolean emitGffPreamble){
+		if(ff==null){return null;}
+		if(familyCatalog!=null && !emitGffPreamble){return null;}
+		final ByteBuilder bb=new ByteBuilder("##gff-version 3\n");
+		if(familyCatalog!=null){bb.append(familyCatalog.text());}
+		if(callerTestingMode.enabled()){bb.append(callerTestingMode.summary("gff"));}
+		if(geneticCode!=null){
+			bb.append(geneticCode.id()>0 ? "##transl_table "+geneticCode.id()+"\n" : "##genetic-code custom\n");
+		}
+		return bb.toString();
+	}
+
+	private boolean emitGffPreamble(final FileFormat ff){
+		return ff!=null && (!append || ff.stdio() || new File(ff.name()).length()<1);
 	}
 	
 	/**
@@ -3275,8 +4421,384 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 	/*----------------         Inner Classes        ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** This class is static to prevent accidental writing to shared variables.
-	 * It is safe to remove the static modifier. */
+	/** Shared default-off HEADS start-candidate diagnostic writer. */
+	private static final class HeadStartDiagSink{
+		HeadStartDiagSink(final ByteStreamWriter writer_){
+			this(writer_, false);
+		}
+		/** Select an append-only schema; the original constructor preserves version7 exactly. */
+		HeadStartDiagSink(final ByteStreamWriter writer_, final boolean freeEnd_){
+			this(writer_, freeEnd_, false, null, null);
+		}
+		/** SHORT provenance comes from the loaded resource; unknown identity stays explicitly unknown. */
+		HeadStartDiagSink(final ByteStreamWriter writer_, final boolean freeEnd_, final boolean shortDiag_,
+				final String shortManifest_, final String shortSha80_){
+			writer=writer_;
+			freeEnd=freeEnd_;
+			shortDiag=shortDiag_;
+			shortManifest=shortManifest_==null ? "." : shortManifest_;
+			shortSha80=shortSha80_==null ? "unmeasured" : shortSha80_;
+			if(shortDiag && (shortManifest.indexOf('\t')>=0 || shortManifest.indexOf('\n')>=0 ||
+				shortManifest.indexOf('\r')>=0 || (!shortSha80.equals("unmeasured") && !shortSha80.matches("[0-9a-f]{20}")))){
+				throw new IllegalArgumentException("SHORT observation needs a literal manifest path and existing sha80 or unmeasured");
+			}
+		}
+		String version(){return shortDiag ? (freeEnd ? SHORT_FREE_END_VERSION : SHORT_VERSION) :
+			freeEnd ? FREE_END_VERSION : VERSION;}
+		String header(){return HEADER+(freeEnd ? FREE_END_HEADER : "")+(shortDiag ? ShortTailObservation.HEADER : "");}
+		/** One header binding namespaces every SHORT family ID; no version is inferred from a filename. */
+		String provenance(){return "#short_family_set\tversion=1\tnamespace=SHORT\tmanifest="+shortManifest+
+			"\tsha80="+shortSha80+"\tidentity_bound="+(shortSha80.equals("unmeasured") ? 0 : 1);}
+		Worker worker(final int inputOrdinal){return new Worker(this, inputOrdinal);}
+		synchronized void flush(final ByteBuilder bb){
+			writer.print(bb);
+			bb.clear();
+		}
+
+		private final ByteStreamWriter writer;
+		private final boolean freeEnd, shortDiag;
+		private final String shortManifest, shortSha80;
+		static final int FLUSH_BYTES=32768;
+		static final String HEADER="input_ordinal\tcontig\tstrand\tstop_left\tstart_left\tcandidate_ordinal\tgroup_size\t"+
+			"start\tstop\tframe\tstart_codon\tstop_codon\tstart_truncated\tstop_truncated\treal_stop\t"+
+			"candidate_aa_length\tstart_score\tstop_score\tkmer_score\tavg_kmer_score\t"+
+			"native_orf_score\thead_state\thead_available\thead_assigned\thead_family_id\thead_terminal\t"+
+			"head_family_ordinal\thead_family_members\thead_identity_measured\thead_blosum_measured\t"+
+			"head_margin_measured\thead_identity\thead_blosum\thead_margin\thead_raw_score\t"+
+			"head_self_score\thead_query_span\thead_ref_span\thead_left_free_geometry_available\t"+
+			"head_left_free_query_skipped\thead_left_free_family_skipped\t"+
+			"head_left_free_score_gain_available\thead_left_free_raw_score_gain\t"+
+			"best_measured_head_available\tbest_measured_head_family_id\t"+
+			"best_measured_head_family_ordinal\tbest_measured_head_identity\t"+
+			"best_measured_head_blosum\tbest_measured_head_raw_score\t"+
+			"best_measured_head_alignment_calls\t"+
+			"runner_up_measured_head_available\trunner_up_measured_head_family_id\t"+
+			"runner_up_measured_head_family_ordinal\trunner_up_measured_head_identity\t"+
+			"runner_up_measured_head_blosum\trunner_up_measured_head_raw_score\t"+
+			"runner_up_measured_head_alignment_calls\tbest_measured_head_margin\t"+
+			"best_measured_head_shortfall\trunner_up_measured_head_margin\t"+
+			"runner_up_measured_head_shortfall\tbest_to_runner_up_head_blosum_gap\t"+
+			"best_to_runner_up_head_identity_gap\tbest_to_runner_up_head_raw_score_gap\t"+
+			"best_measured_head_base_margin\tbest_measured_head_base_shortfall\t"+
+			"best_measured_head_m90_available\tbest_measured_head_m90_margin\t"+
+			"best_measured_head_m90_shortfall\trunner_up_measured_head_base_margin\t"+
+			"runner_up_measured_head_base_shortfall\trunner_up_measured_head_m90_available\t"+
+			"runner_up_measured_head_m90_margin\trunner_up_measured_head_m90_shortfall\t"+
+				"stop_assigned_head_count\tstop_same_head_family_count\t"+
+				"stop_margin_measured_count\tstop_margin_rank\tstop_margin_rank_ties\t"+
+				"stop_ratio_measured_count\tstop_ratio_rank\tstop_ratio_rank_ties\t"+
+				"tail_family_assigned\ttail_family_id\ttail_family_ordinal\t"+
+				"tail_expected_head_available\ttail_expected_head_family_id\t"+
+				"tail_expected_head_family_ordinal\thead_matches_tail_expected";
+			// v7 adds explicit base/M90 measured margins and keeps TAILS-to-HEADS correspondence unavailable.
+			static final String VERSION="#head_start_candidates\tversion=7";
+		static final String FREE_END_VERSION="#head_start_candidates\tversion=8";
+		static final String SHORT_VERSION="#head_start_candidates\tversion=9";
+		static final String SHORT_FREE_END_VERSION="#head_start_candidates\tversion=10";
+		static final String FREE_END_HEADER="\thead_free_end_measured\thead_free_end_start_offset"+
+			"\thead_free_end_query_left\thead_free_end_query_right\thead_free_end_family_left"+
+			"\thead_free_end_family_right\thead_free_end_raw_score\thead_free_end_self_score"+
+			"\thead_free_end_ratio\thead_free_end_raw_score_gain";
+		private static final class Worker implements GeneCaller.HeadStartCandidateObserver{
+			Worker(final HeadStartDiagSink owner_, final int inputOrdinal_){
+				owner=owner_;
+				inputOrdinal=inputOrdinal_;
+			}
+			@Override
+			public boolean needsFreeEndDiagnostics(){return owner.freeEnd;}
+			@Override
+			public boolean needsShortDiagnostics(){return owner.shortDiag;}
+			@Override
+			public void candidate(final GeneCaller.HeadStartCandidateEvent event){
+				// Offline training capture keeps Float/Double.toString fidelity despite String allocation.
+				bb.append(inputOrdinal).tab().append(event.contig).tab().append(event.strand)
+					.tab().append(event.stopLeft).tab().append(event.startLeft)
+					.tab().append(event.ordinal).tab().append(event.groupSize)
+					.tab().append(event.start).tab().append(event.stop).tab().append(event.frame)
+					.tab().append(event.startCodon).tab().append(event.stopCodon)
+					.tab().append(event.startTruncated ? 1 : 0).tab().append(event.stopTruncated ? 1 : 0)
+					.tab().append(event.realStop ? 1 : 0).tab().append(event.candidateAaLength)
+					.tab().appendSlow(event.startScore).tab().appendSlow(event.stopScore)
+					.tab().appendSlow(event.kmerScore).tab().appendSlow(event.avgKmerScore)
+					.tab().appendSlow(event.nativeScore).tab().append((int)event.headState)
+					.tab().append(event.headAvailable ? 1 : 0).tab().append(event.headAssigned ? 1 : 0)
+					.tab().append(event.headFamilyId==null ? "." : event.headFamilyId)
+					.tab().append(event.headTerminal==null ? "." : event.headTerminal)
+					.tab().append(event.headLiveFamilyOrdinal).tab().append(event.headFamilyMembers)
+					.tab().append(event.headIdentityMeasured ? 1 : 0)
+					.tab().append(event.headBlosumMeasured ? 1 : 0)
+					.tab().append(event.headAlignmentMarginMeasured ? 1 : 0)
+					.tab().appendSlow(event.headIdentity).tab().appendSlow(event.headBlosum)
+					.tab().appendSlow(event.headAlignmentMargin)
+					.tab().append(event.headRawScore).tab().append(event.headDenominatorSelf)
+					.tab().append(event.headQuerySpan).tab().append(event.headReferenceSpan)
+					.tab().append(event.headLeftFreeGeometryAvailable ? 1 : 0)
+					.tab().append(event.headLeftFreeQuerySkipped)
+					.tab().append(event.headLeftFreeFamilySkipped)
+					.tab().append(event.headLeftFreeScoreGainAvailable ? 1 : 0)
+					.tab().append(event.headLeftFreeRawScoreGain)
+					.tab().append(event.bestMeasuredHeadAvailable ? 1 : 0)
+					.tab().append(event.bestMeasuredHeadFamilyId==null ? "." : event.bestMeasuredHeadFamilyId)
+					.tab().append(event.bestMeasuredHeadLiveFamilyOrdinal)
+					.tab().appendSlow(event.bestMeasuredHeadIdentity)
+					.tab().appendSlow(event.bestMeasuredHeadBlosum)
+					.tab().append(event.bestMeasuredHeadRawScore)
+					.tab().append(event.bestMeasuredHeadAlignmentCallsThrough)
+					.tab().append(event.runnerUpMeasuredHeadAvailable ? 1 : 0)
+					.tab().append(event.runnerUpMeasuredHeadFamilyId==null ? "." : event.runnerUpMeasuredHeadFamilyId)
+					.tab().append(event.runnerUpMeasuredHeadLiveFamilyOrdinal)
+					.tab().appendSlow(event.runnerUpMeasuredHeadIdentity)
+					.tab().appendSlow(event.runnerUpMeasuredHeadBlosum)
+					.tab().append(event.runnerUpMeasuredHeadRawScore)
+					.tab().append(event.runnerUpMeasuredHeadAlignmentCallsThrough)
+					.tab().appendSlow(event.bestMeasuredHeadActiveMargin)
+					.tab().appendSlow(event.bestMeasuredHeadActiveShortfall)
+					.tab().appendSlow(event.runnerUpMeasuredHeadActiveMargin)
+					.tab().appendSlow(event.runnerUpMeasuredHeadActiveShortfall)
+					.tab().appendSlow(event.bestToRunnerUpHeadBlosumGap)
+					.tab().appendSlow(event.bestToRunnerUpHeadIdentityGap)
+					.tab().append(event.bestToRunnerUpHeadRawScoreGap)
+					.tab().appendSlow(event.bestMeasuredHeadBaseMargin)
+					.tab().appendSlow(event.bestMeasuredHeadBaseShortfall)
+					.tab().append(event.bestMeasuredHeadM90GateAvailable ? 1 : 0)
+					.tab().appendSlow(event.bestMeasuredHeadM90Margin)
+					.tab().appendSlow(event.bestMeasuredHeadM90Shortfall)
+					.tab().appendSlow(event.runnerUpMeasuredHeadBaseMargin)
+					.tab().appendSlow(event.runnerUpMeasuredHeadBaseShortfall)
+					.tab().append(event.runnerUpMeasuredHeadM90GateAvailable ? 1 : 0)
+					.tab().appendSlow(event.runnerUpMeasuredHeadM90Margin)
+					.tab().appendSlow(event.runnerUpMeasuredHeadM90Shortfall)
+					.tab().append(event.stopAssignedHeadCount)
+					.tab().append(event.stopSameHeadFamilyCount)
+					.tab().append(event.stopMarginMeasuredCount)
+					.tab().append(event.stopMarginRank)
+					.tab().append(event.stopMarginRankTies)
+						.tab().append(event.stopRatioMeasuredCount)
+						.tab().append(event.stopRatioRank)
+						.tab().append(event.stopRatioRankTies)
+						.tab().append(event.tailFamilyAssigned ? 1 : 0)
+						.tab().append(event.tailFamilyId==null ? "." : event.tailFamilyId)
+						.tab().append(event.tailLiveFamilyOrdinal)
+						.tab().append(event.tailExpectedHeadAvailable ? 1 : 0)
+						.tab().append(event.tailExpectedHeadFamilyId==null ? "." : event.tailExpectedHeadFamilyId)
+						.tab().append(event.tailExpectedHeadLiveFamilyOrdinal)
+						.tab().append(event.headMatchesTailExpected);
+				if(owner.freeEnd){
+					bb.tab().append(event.headFreeEndMeasured ? 1 : 0)
+						.tab().append(event.headFreeEndStartOffset)
+						.tab().append(event.headFreeEndQueryLeft).tab().append(event.headFreeEndQueryRight)
+						.tab().append(event.headFreeEndFamilyLeft).tab().append(event.headFreeEndFamilyRight)
+						.tab().append(event.headFreeEndRawScore).tab().append(event.headFreeEndSelfScore)
+						.tab().appendSlow(event.headFreeEndRatio).tab().append(event.headFreeEndRawScoreGain);
+				}
+				if(owner.shortDiag){
+					(event.shortTail==null ? ShortTailObservation.UNKNOWN : event.shortTail).append(bb, event.startLeft);
+				}
+				bb.nl();
+				if(bb.length()>=FLUSH_BYTES){flush();}
+			}
+			@Override
+			public void candidate(final String contig, final int start, final int stop, final int strand,
+					final int frame, final int startLeft, final int stopLeft, final int ordinal,
+					final int groupSize, final int startCodon, final int stopCodon,
+					final boolean startTruncated, final boolean stopTruncated, final boolean realStop,
+					final int candidateAaLength, final float startScore, final float stopScore,
+					final float kmerScore, final float avgKmerScore, final float nativeScore,
+					final byte headState, final boolean headAvailable, final boolean headAssigned,
+					final String headFamilyId, final String headTerminal, final int headLiveFamilyOrdinal,
+					final long headFamilyMembers, final boolean headIdentityMeasured,
+					final boolean headBlosumMeasured, final boolean headAlignmentMarginMeasured,
+					final float headIdentity, final float headBlosum, final double headAlignmentMargin,
+					final int headRawScore, final int headDenominatorSelf, final int headQuerySpan,
+					final int headReferenceSpan, final boolean headLeftFreeGeometryAvailable,
+					final int headLeftFreeQuerySkipped, final int headLeftFreeFamilySkipped,
+					final boolean headLeftFreeScoreGainAvailable, final long headLeftFreeRawScoreGain){
+				// Offline training capture keeps Float/Double.toString fidelity despite String allocation.
+				bb.append(inputOrdinal).tab().append(contig).tab().append(strand).tab().append(stopLeft)
+					.tab().append(startLeft).tab().append(ordinal).tab().append(groupSize)
+					.tab().append(start).tab().append(stop).tab().append(frame)
+					.tab().append(startCodon).tab().append(stopCodon)
+					.tab().append(startTruncated ? 1 : 0).tab().append(stopTruncated ? 1 : 0)
+					.tab().append(realStop ? 1 : 0).tab().append(candidateAaLength)
+					.tab().appendSlow(startScore).tab().appendSlow(stopScore)
+					.tab().appendSlow(kmerScore).tab().appendSlow(avgKmerScore)
+					.tab().appendSlow(nativeScore).tab().append((int)headState)
+					.tab().append(headAvailable ? 1 : 0).tab().append(headAssigned ? 1 : 0)
+					.tab().append(headFamilyId==null ? "." : headFamilyId)
+					.tab().append(headTerminal==null ? "." : headTerminal)
+					.tab().append(headLiveFamilyOrdinal).tab().append(headFamilyMembers)
+					.tab().append(headIdentityMeasured ? 1 : 0)
+					.tab().append(headBlosumMeasured ? 1 : 0)
+					.tab().append(headAlignmentMarginMeasured ? 1 : 0)
+					.tab().appendSlow(headIdentity).tab().appendSlow(headBlosum)
+					.tab().appendSlow(headAlignmentMargin)
+					.tab().append(headRawScore).tab().append(headDenominatorSelf)
+					.tab().append(headQuerySpan).tab().append(headReferenceSpan)
+					.tab().append(headLeftFreeGeometryAvailable ? 1 : 0)
+					.tab().append(headLeftFreeQuerySkipped)
+					.tab().append(headLeftFreeFamilySkipped)
+					.tab().append(headLeftFreeScoreGainAvailable ? 1 : 0)
+					.tab().append(headLeftFreeRawScoreGain)
+					.tab().append(0).tab().append('.').tab().append(-1).tab().append(0).tab().append(0)
+					.tab().append(0).tab().append(0)
+					.tab().append(0).tab().append('.').tab().append(-1).tab().append(0).tab().append(0)
+					.tab().append(0).tab().append(0)
+					.tab().append(0).tab().append(0).tab().append(0).tab().append(0)
+					.tab().append(0).tab().append(0).tab().append(0)
+					.tab().append(0).tab().append(0).tab().append(0).tab().append(0).tab().append(0)
+					.tab().append(0).tab().append(0).tab().append(0).tab().append(0).tab().append(0)
+					.tab().append(0).tab().append(0).tab().append(0).tab().append(-1).tab().append(0)
+					.tab().append(0).tab().append(-1).tab().append(0)
+						.tab().append(0).tab().append('.').tab().append(-1).tab().append(0)
+						.tab().append('.').tab().append(-1).tab().append(-1);
+				if(owner.freeEnd){
+					// The legacy callback carries no free-end evidence; never infer it from local fields.
+					for(int i=0; i<10; i++){bb.tab().append(0);}
+				}
+				if(owner.shortDiag){ShortTailObservation.UNKNOWN.append(bb, startLeft);}
+				bb.nl();
+				if(bb.length()>=FLUSH_BYTES){flush();}
+			}
+			void flush(){
+				if(bb.length()>0){owner.flush(bb);}
+			}
+			private final HeadStartDiagSink owner;
+			private final int inputOrdinal;
+			private final ByteBuilder bb=new ByteBuilder(4096);
+		}
+	}
+
+	/** Shared default-off R4 chooser diagnostic writer; one row per actual score call. */
+	private static final class R4StartChoiceDiagSink{
+		R4StartChoiceDiagSink(final ByteStreamWriter writer_){writer=writer_;}
+		Worker worker(final int inputOrdinal){return new Worker(this, inputOrdinal);}
+		synchronized void flush(final ByteBuilder bb){
+			writer.print(bb);
+			bb.clear();
+		}
+
+		private final ByteStreamWriter writer;
+		static final int FLUSH_BYTES=32768;
+		static final String VERSION="#r4_start_choices\tversion=1";
+		static final String HEADER="input_ordinal\tcontig\tstrand\tstop_left\tgroup_size\tmode\tfallback\t"+
+			"selected_native_ordinal\tselected_start_left\tselected_start\tselected_stop\tselected_frame\t"+
+			"applied\tapplied_native_ordinal\tapplied_start_left\tapplied_start\tapplied_stop\tapplied_frame";
+		private static final class Worker implements GeneCaller.HeadStartCandidateObserver{
+			Worker(final R4StartChoiceDiagSink owner_, final int inputOrdinal_){
+				owner=owner_;
+				inputOrdinal=inputOrdinal_;
+			}
+			@Override
+			public boolean needsHeadStartCandidateDiagnostics(){return false;}
+			@Override
+			public boolean needsR4StartChoiceDiagnostics(){return true;}
+			@Override
+			public void r4StartChoice(final GeneCaller.R4StartChoiceEvent event){
+				bb.append(inputOrdinal).tab().append(event.contig).tab().append(event.strand)
+					.tab().append(event.stopLeft).tab().append(event.groupSize).tab().append(event.mode)
+					.tab().append(event.fallback ? 1 : 0)
+					.tab().append(event.selectedNativeOrdinal).tab().append(event.selectedStartLeft)
+					.tab().append(event.selectedStart).tab().append(event.selectedStop)
+					.tab().append(event.selectedFrame)
+					.tab().append(event.applied ? 1 : 0).tab().append(event.appliedNativeOrdinal)
+					.tab().append(event.appliedStartLeft).tab().append(event.appliedStart)
+					.tab().append(event.appliedStop).tab().append(event.appliedFrame).nl();
+				if(bb.length()>=FLUSH_BYTES){flush();}
+			}
+			void flush(){
+				if(bb.length()>0){owner.flush(bb);}
+			}
+			private final R4StartChoiceDiagSink owner;
+			private final int inputOrdinal;
+			private final ByteBuilder bb=new ByteBuilder(4096);
+		}
+	}
+
+	private static final class HeadStartObserverSet implements GeneCaller.HeadStartCandidateObserver{
+		static GeneCaller.HeadStartCandidateObserver make(
+				final GeneCaller.HeadStartCandidateObserver headStartObserver,
+				final GeneCaller.HeadStartCandidateObserver r4ChoiceObserver){
+			if(headStartObserver==null){return r4ChoiceObserver;}
+			if(r4ChoiceObserver==null){return headStartObserver;}
+			return new HeadStartObserverSet(headStartObserver, r4ChoiceObserver);
+		}
+		private HeadStartObserverSet(final GeneCaller.HeadStartCandidateObserver headStartObserver_,
+				final GeneCaller.HeadStartCandidateObserver r4ChoiceObserver_){
+			headStartObserver=headStartObserver_;
+			r4ChoiceObserver=r4ChoiceObserver_;
+		}
+		@Override
+		public boolean needsFreeEndDiagnostics(){return headStartObserver.needsFreeEndDiagnostics();}
+		@Override
+		public boolean needsShortDiagnostics(){return headStartObserver.needsShortDiagnostics();}
+		@Override
+		public boolean needsHeadStartCandidateDiagnostics(){
+			return headStartObserver.needsHeadStartCandidateDiagnostics();
+		}
+		@Override
+		public boolean needsR4StartChoiceDiagnostics(){return true;}
+		@Override
+		public void candidate(final GeneCaller.HeadStartCandidateEvent event){
+			headStartObserver.candidate(event);
+		}
+		@Override
+		public void r4StartChoice(final GeneCaller.R4StartChoiceEvent event){
+			r4ChoiceObserver.r4StartChoice(event);
+		}
+		private final GeneCaller.HeadStartCandidateObserver headStartObserver, r4ChoiceObserver;
+	}
+
+	/** Creates private native/RNA/family evaluators with identical policy on either pass.
+	 * Only final callers publish CM diagnostics; training never writes selected-call output. */
+	private GeneCaller configuredCaller(final GeneModel pgm, final double actualGenomeGc,
+			final R4BStartResources.InputPriors r4StartPriors, final boolean finalPass){
+		return configuredCaller(pgm, actualGenomeGc, r4StartPriors, finalPass, geneticCode);
+	}
+
+	private GeneCaller configuredCaller(final GeneModel pgm, final double actualGenomeGc,
+			final R4BStartResources.InputPriors r4StartPriors, final boolean finalPass, final GeneticCode code){
+		assert(pgm!=null && lengthE1Policy!=null) : "Both passes require the selected PGM and unchanged length policy";
+		final GeneCaller caller=new GeneCaller(minLen, maxOverlapSameStrand, maxOverlapOppositeStrand,
+				minStartScore, minStopScore, minKmerScore, minOrfScore, minAvgScore, pgm, code, lengthE1Policy);
+		caller.setRnaAwareCdsStarts(rnaAwareCdsStarts);
+		if(cobalaminDdlProfiles!=null){caller.setCobalaminDdl(cobalaminDdlProfiles, cobalaminDdlCap);}
+		if(proteinReference!=null){caller.setProteinSupport(proteinReference);}
+		if(stopTailReference!=null){caller.setStopTailSupport(stopTailReference);}
+		if(tailCascadeReference!=null){
+			if(tailCascadeFormula!=null){
+				caller.setTailCascadeFormulaSupport(tailCascadeReference,tailCascadeFormula,
+				tailCascadeProtect,tailCascadePin,tailCascadeStructural,tailRawScoreI0Override);
+			}else if(tailCascadeInformationMode){
+				caller.setTailCascadeInformationSupport(tailCascadeReference,tailCascadeBonus,
+				tailCascadeProtect,tailCascadePin,tailCascadeStructural);
+			}else if(tailCascadeStructural){
+				caller.setTailCascadeSupportStructural(tailCascadeReference, tailCascadeBonus,
+				tailCascadeProtect, tailCascadePin, tailCascadeMarginMode);
+			}else{
+				caller.setTailCascadeSupport(tailCascadeReference, tailCascadeBonus,
+				tailCascadeProtect, tailCascadePin, tailCascadeMarginMode);
+			}
+			caller.setTailCascadeOppositePenalty(tailCascadeOppositePenalty);
+			if(headCascadeReference!=null){
+				caller.setHeadCascadeSupport(headCascadeReference, headCascadeBonus,
+				headCascadeCombinedScale, headCascadePin, headScoreMode, headCascadeFloor);
+				caller.setHeadStartPower(headStartOffset, headStartMarginPower, headStartScorePower, headStartScale);
+				caller.setHeadSuppressionMode(headSuppressionMode);
+				caller.setTailExpectedHeadMap(tailExpectedHeadMap);
+			}
+			if(r4StartChooser!=null){
+				caller.setR4StartChooser(r4StartChooser, actualGenomeGc);
+				caller.setR4KeepNativeStart(r4KeepNativeStart);
+				caller.setR4StartPriors(r4StartPriors);
+			}
+		}
+		if(cmLibrary!=null){caller.cmVerifier=new CmRnaVerifier(cmLibrary,
+			finalPass ? cmDiagBsw : null, finalPass ? cmPlacementBsw : null);}
+		return caller;
+	}
+
+	/** Private caller/model state with shared output channels. A family worker owns
+	 * one whole genome through refinement; ordinary workers retain shared CRIS input. */
 	private class ProcessThread extends Thread {
 		
 		//Constructor
@@ -3291,15 +4813,15 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 		 * @param ros16S_ Output stream for 16S rRNA sequences
 		 * @param ros18S_ Output stream for 18S rRNA sequences
 		 * @param pgm_ Gene model for predictions
-		 * @param minLen Minimum gene length threshold
 		 * @param tid_ Thread identifier
 		 */
 		ProcessThread(final ConcurrentReadInputStream cris_, final ByteStreamWriter bsw_,
 				ConcurrentReadOutputStream rosAmino_, ConcurrentReadOutputStream ros16S_,
 				ConcurrentReadOutputStream ros18S_, ConcurrentReadOutputStream rosIts_,
-				GeneModel pgm_, final int minLen, final int tid_, RefinementAttemptSink attemptSink_,
-				NcrnaStageDiagSink ncrnaDiagSink_, NcrnaVoteDiagSink ncrnaVoteDiagSink_,
-				final long outputListOffset_){
+				GeneModel pgm_, final int tid_, RefinementAttemptSink attemptSink_,
+				final int inputOrdinal_, NcrnaStageDiagSink ncrnaDiagSink_,
+				NcrnaVoteDiagSink ncrnaVoteDiagSink_, final double actualGenomeGc_,
+				final R4BStartResources.InputPriors r4StartPriors_, final long outputListOffset_){
 			cris=cris_;
 			bsw=bsw_;
 			rosAmino=rosAmino_;
@@ -3310,42 +4832,38 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 			outputListOffset=outputListOffset_;
 			tid=tid_;
 			geneHistT=(geneHistBins>1 ? new long[geneHistBins] : null);
-			caller=new GeneCaller(minLen, maxOverlapSameStrand, maxOverlapOppositeStrand, 
-					minStartScore, minStopScore, minKmerScore, minOrfScore, minAvgScore, pgm, geneticCode);
-			caller.setRnaAwareCdsStarts(rnaAwareCdsStarts);
-			if(cobalaminDdlProfiles!=null){caller.setCobalaminDdl(cobalaminDdlProfiles, cobalaminDdlCap);}
-			caller.setAttemptSink(attemptSink_);
-			if(proteinReference!=null){caller.setProteinSupport(proteinReference);}
-			if(stopTailReference!=null){caller.setStopTailSupport(stopTailReference);}
-			if(tailCascadeReference!=null){
-				if(tailCascadeFormula!=null){
-					caller.setTailCascadeFormulaSupport(tailCascadeReference,tailCascadeFormula,
-						tailCascadeProtect,tailCascadePin,tailCascadeStructural,tailRawScoreI0Override);
-				}else if(tailCascadeInformationMode){
-					caller.setTailCascadeInformationSupport(tailCascadeReference,tailCascadeBonus,
-						tailCascadeProtect,tailCascadePin,tailCascadeStructural);
-				}else if(tailCascadeStructural){
-					caller.setTailCascadeSupportStructural(tailCascadeReference, tailCascadeBonus,
-						tailCascadeProtect, tailCascadePin, tailCascadeMarginMode);
-				}else{
-					caller.setTailCascadeSupport(tailCascadeReference, tailCascadeBonus,
-						tailCascadeProtect, tailCascadePin, tailCascadeMarginMode);
-				}
-				caller.setTailCascadeOppositePenalty(tailCascadeOppositePenalty);
+			headStartDiagWorker=headStartDiagSink==null ? null : headStartDiagSink.worker(inputOrdinal_);
+			r4StartChoiceDiagWorker=r4StartChoiceDiagSink==null ? null : r4StartChoiceDiagSink.worker(inputOrdinal_);
+			attemptSink=attemptSink_;
+			ncrnaDiagSink=ncrnaDiagSink_;
+			ncrnaVoteDiagSink=ncrnaVoteDiagSink_;
+			inputOrdinal=inputOrdinal_;
+			r4Priors=r4StartPriors_;
+			if(!familyTwoPass()){
+				caller=configuredCaller(pgm, actualGenomeGc_, r4Priors, true);
+				attachCallerDiagnostics();
 			}
-			caller.proteinFateSink=proteinFateSink;
-			caller.setNcrnaDiagSink(ncrnaDiagSink_);
-			caller.setNcrnaVoteDiagSink(ncrnaVoteDiagSink_);
-			if(cmLibrary!=null){caller.cmVerifier=new CmRnaVerifier(cmLibrary, cmDiagBsw, cmPlacementBsw);}
 		}
-		
+
+		/** Attach output observers only after the final model and worker evaluator exist. */
+		private void attachCallerDiagnostics(){
+			assert(caller!=null) : "Final-call observers must never attach to an absent or training evaluator";
+			caller.setAttemptSink(attemptSink);
+			caller.setHeadStartCandidateObserver(
+				HeadStartObserverSet.make(headStartDiagWorker, r4StartChoiceDiagWorker));
+			assert(caller.startLimit()==GeneCaller.breakLimit) : "Worker candidate cap must match the run's reported cap";
+			caller.proteinFateSink=proteinFateSink;
+			caller.setNcrnaDiagSink(ncrnaDiagSink);
+			caller.setNcrnaVoteDiagSink(ncrnaVoteDiagSink);
+		}
+
 		//Called by start()
 		@Override
 		public void run(){
 			try{
-				if(cost==null){runInner();return;}
+				if(cost==null){try{runInner();}finally{flushHeadStartDiag();} return;}
 				cost.start();
-				try{runInner();}finally{cost.stop(success);}
+				try{runInner();}finally{flushHeadStartDiag(); cost.stop(success);}
 			}catch(OutOfMemoryError e){
 				// Free emergency memory before formatting the original OOM and heap guidance.
 				KillSwitch.memKill(e);
@@ -3356,6 +4874,10 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 				KillSwitch.kill("CallGenes worker failed: "+e);
 				throw new IllegalStateException(e);
 			}
+		}
+		private void flushHeadStartDiag(){
+			if(headStartDiagWorker!=null){headStartDiagWorker.flush();}
+			if(r4StartChoiceDiagWorker!=null){r4StartChoiceDiagWorker.flush();}
 		}
 		private void runInner(){
 			//Do anything necessary prior to processing
@@ -3384,6 +4906,10 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 		
 		/** Iterate through the reads */
 		void processInner(){
+			if(familyTwoPass()){
+				processFamilyGenome();
+				return;
+			}
 			// Generic CRIS.fname() combines both producers (including ",null" for
 			// an unpaired input). Bind the original native FileJob path instead.
 			if(boundaryTraceWriter!=null && cris.paired()){
@@ -3415,6 +4941,41 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 				cris.returnList(ln.id, ln.list==null || ln.list.isEmpty());
 			}
 			if(iteration!=null){iteration.finish();}
+		}
+
+		/** Read once and retain one whole genome through own-policy training and final output.
+		 * Serial inputs and prepared-file workers use this same path and output machinery. */
+		private void processFamilyGenome(){
+			assert(iteration==null && iterationFactory==null && inputName!=null)
+				: "Family refinement requires exclusive whole-file ownership, not an external iteration policy";
+			if(cris.paired()){
+				throw new IllegalArgumentException("Family passes=2 requires unpaired assembly contigs: "+inputName);
+			}
+			final ArrayList<Read> reads=new ArrayList<Read>();
+			ListNum<Read> batch=cris.nextList();
+			while(batch!=null && !batch.isEmpty()){
+				reads.addAll(batch.list);
+				cris.returnList(batch);
+				batch=cris.nextList();
+			}
+			if(batch!=null){cris.returnList(batch.id, true);}
+			if(cris.errorState()){
+				throw new IllegalStateException("Input read failed before family training: "+inputName);
+			}
+			try(FamilyGenome prepared=prepareFamilyGenome(inputName, reads, pgm, r4Priors)){
+				familyGenome=prepared;
+				pgm=prepared.model;
+				caller=prepared.caller();
+				attachCallerDiagnostics();
+				if(boundaryTraceWriter!=null){caller.setBoundaryTrace(boundaryTraceWriter.worker(inputOrdinal, tid));}
+				for(int i=0; i<prepared.size(); i++){
+					familyContigIndex=i;
+					final ArrayList<Read> contig=new ArrayList<Read>(1);
+					contig.add(prepared.read(i));
+					processList(new ListNum<Read>(contig, i));
+					prepared.release(i);
+				}
+			}finally{familyGenome=null;}
 		}
 		
 		/**
@@ -3531,7 +5092,7 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 			//Notify the input stream that the list was used
 			listsProcessedT++;
 			lastListIdT=Tools.max(lastListIdT,ln.id);
-			cris.returnList(ln);
+			if(familyGenome==null){cris.returnList(ln);}
 //			if(verbose){outstream.println("Returned a list.");} //Disabled due to non-static access
 		}
 		
@@ -3566,7 +5127,8 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 				throw new IllegalArgumentException("Boundary tracing requires a single native call with invocation-only observation");
 			}
 			emittedSequences=0;
-			ArrayList<Orf> list=iteration==null ? caller.callGenes(r, pgm, true) : iteration.call(r);
+			ArrayList<Orf> list=familyGenome!=null ? familyGenome.call(familyContigIndex)
+				: iteration==null ? caller.callGenes(r, pgm, true) : iteration.call(r);
 			if((proteinReference!=null || stopTailReference!=null) && list!=null){for(Orf orf : list){if(orf.proteinBonus>0){
 					proteinSelectedT++; if(orf.proteinOnlyCandidate){proteinRescuedSelectedT++;}
 				}}}
@@ -3600,18 +5162,21 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 			}
 			if(aminoOut!=null){appendAmino(r, list, aminoOut);}
 			
-			if(fileOutput!=null){
-				if(ros16S!=null && (emittedSequences&4)==0){fileOutput.reads(2, null);}
-				if(ros18S!=null && (emittedSequences&8)==0){fileOutput.reads(3, null);}
-				if(rosIts!=null && (emittedSequences&16)==0){fileOutput.reads(4, null);}
+			if(fileOutput!=null || familyGenome!=null){
+				if(ros16S!=null && (emittedSequences&4)==0){emitSequences(2, ros16S, null, r.numericID);}
+				if(ros18S!=null && (emittedSequences&8)==0){emitSequences(3, ros18S, null, r.numericID);}
+				if(rosIts!=null && (emittedSequences&16)==0){emitSequences(4, rosIts, null, r.numericID);}
 			}
 			return list;
 		}
 
 		private void emitSequences(int channel, ConcurrentReadOutputStream output, ArrayList<Read> reads, long id){
 			assert(output!=null) : "Only selected sequence outputs may enqueue a chunk";
-			if(fileOutput==null){output.add(reads, id);}
-			else{fileOutput.reads(channel, reads);emittedSequences|=1<<channel;}
+			if(fileOutput==null){
+				output.add(reads==null ? new ArrayList<Read>(0) : reads,
+					familyGenome==null ? id : outputListOffset+familyContigIndex);
+			}else{fileOutput.reads(channel, reads);}
+			emittedSequences|=1<<channel;
 		}
 
 		/** Appends this read's current amino-output products without changing
@@ -3682,9 +5247,18 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 		/** Shared output stream */
 		private final ByteStreamWriter bsw;
 		/** Gene Model for annotation (not really needed) */
-		private final GeneModel pgm;
+		private GeneModel pgm;
 		/** Gene Caller for annotation */
-		final GeneCaller caller;
+		GeneCaller caller;
+		private FamilyGenome familyGenome;
+		private int familyContigIndex;
+		private final int inputOrdinal;
+		private final R4BStartResources.InputPriors r4Priors;
+		private final RefinementAttemptSink attemptSink;
+		private final NcrnaStageDiagSink ncrnaDiagSink;
+		private final NcrnaVoteDiagSink ncrnaVoteDiagSink;
+		private final HeadStartDiagSink.Worker headStartDiagWorker;
+		private final R4StartChoiceDiagSink.Worker r4StartChoiceDiagWorker;
 		private CallGenesIteration.Worker iteration;
 		private String inputName;
 		/** Thread ID */
@@ -3950,10 +5524,18 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 
 	/** Creates an independent caller with explicit codon assignments and unchanged scoring thresholds. */
 	public static GeneCaller makeGeneCaller(GeneModel pgm, GeneticCode code){
+		return makeGeneCaller(pgm, code, LengthE1Policy.OFF);
+	}
+
+	/** Replay and ordinary workers share explicit immutable policy plumbing; no global per-candidate state. */
+	public static GeneCaller makeGeneCaller(GeneModel pgm, GeneticCode code, LengthE1Policy lengthPolicy){
 		GeneCaller caller=new GeneCaller(minLen, maxOverlapSameStrand, maxOverlapOppositeStrand,
-				minStartScore, minStopScore, minKmerScore, minOrfScore, minAvgScore, pgm, code);
+				minStartScore, minStopScore, minKmerScore, minOrfScore, minAvgScore, pgm, code, lengthPolicy);
 		return caller;
 	}
+
+	/** The parser freezes this policy before any worker or replay callback starts. */
+	public LengthE1Policy lengthE1Policy(){return lengthE1Policy;}
 
 	public static GeneCaller makeGeneCallerForPhylum(String phylum){
 		GeneModel pgm=getPhylumPGM(phylum);
@@ -5844,18 +7426,56 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 	 */
 	public static final class TailCascadeOptions{
 
-		/** Consume only the five cascade flags; leave other caller arguments to their parsers. */
+		/** Consume cascade resource controls; leave other caller arguments to their parsers. */
 		public boolean parse(final String key, final String value){
 			assert(key!=null) : "CallGenes supplies a flag name before dispatching its value";
 			final String name=key.toLowerCase(java.util.Locale.ROOT);
+			if(isIdentityPolicyOption(name)){
+				parseIdentityPolicy(name,value);
+				explicit=true;return true;
+			}
+			if(isTailFamilyGcOption(name)){
+				parseTailFamilyGc(name,value);
+				explicit=true;return true;
+			}
 			if(!name.equals("tailverification") && !name.equals("tailreferencesha80") &&
-				!name.equals("tailminhits") && !name.equals("tailtop") && !name.equals("tailidentitylowerreduction")){
+				!name.equals("tailminhits") && !name.equals("tailtop") && !name.equals("tailidentitylowerreduction") &&
+				!name.equals("tailshortonly") && !name.equals("tailmarginscale") &&
+				!isPairedPackageOption(name) &&
+				!name.equals("tailquerycoverage") && !name.equals("tailquerycoverageroutes")){
 				return false;
 			}
 			if(value==null || value.isEmpty()){
 				throw new IllegalArgumentException(name+" requires an explicit value");
 			}
-			if(name.equals("tailverification")){
+			if(name.equals("tailpaired")){
+				if(!value.equalsIgnoreCase("t") && !value.equalsIgnoreCase("true") &&
+					!value.equalsIgnoreCase("f") && !value.equalsIgnoreCase("false")){
+					throw new IllegalArgumentException("tailpaired requires an explicit boolean");
+				}
+				paired=value.equalsIgnoreCase("t") || value.equalsIgnoreCase("true");
+			}else if(name.equals("tailshortreference")){
+				shortReference=value;
+			}else if(name.equals("tailshortmarginscale")){
+				shortMargin=Double.parseDouble(value);
+				if(!Double.isFinite(shortMargin) || shortMargin<=0){
+					throw new IllegalArgumentException("tailshortmarginscale must be finite and positive");
+				}
+				shortMarginSpecified=true;
+			}else if(name.equals("tailshortonly")){
+				if(!value.equalsIgnoreCase("t") && !value.equalsIgnoreCase("true") &&
+					!value.equalsIgnoreCase("f") && !value.equalsIgnoreCase("false")){
+					throw new IllegalArgumentException("tailshortonly requires an explicit boolean");
+				}
+				shortOnly=value.equalsIgnoreCase("t") || value.equalsIgnoreCase("true");
+			}else if(name.equals("tailmarginscale")){
+				final double parsed=Double.parseDouble(value);
+				if(!Double.isFinite(parsed) || parsed<=0){
+					throw new IllegalArgumentException("tailmarginscale must be finite and positive");
+				}
+				packageMargin=parsed;
+				packageMarginSpecified=true;
+			}else if(name.equals("tailverification")){
 				if(!value.equalsIgnoreCase("sha80") && !value.equalsIgnoreCase("structural")){
 					throw new IllegalArgumentException("tailverification must be sha80 or structural: "+value);
 				}
@@ -5875,6 +7495,14 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 				final int parsed=Integer.parseInt(value);
 				if(parsed<1){throw new IllegalArgumentException("tailtop must be positive: "+value);}
 				top=parsed;
+			}else if(name.equals("tailquerycoverage")){
+				final double parsed=Double.parseDouble(value);
+				if(!Double.isFinite(parsed) || parsed<0 || parsed>1){
+					throw new IllegalArgumentException("tailquerycoverage must be finite in [0,1]: "+value);
+				}
+				queryCoverage=parsed;
+			}else if(name.equals("tailquerycoverageroutes")){
+				queryCoverageRoutes=prot.FamilyAssignmentOptions.QueryCoverageRoutes.parse(value);
 			}else{
 				final float parsed=Float.parseFloat(value);
 				if(!Float.isFinite(parsed) || parsed<0 || parsed>100){
@@ -5892,14 +7520,149 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 			if(explicit && !"tailcascade".equalsIgnoreCase(annotation)){
 				throw new IllegalArgumentException("Stop-tail verification and search overrides require annotation=tailcascade");
 			}
-			if(structural && referencePin==null){
+			if(paired && shortOnly){throw new IllegalArgumentException("Choose tailpaired or tailshortonly, never both");}
+			if(paired ? shortReference==null || !shortMarginSpecified : shortReference!=null || shortMarginSpecified){
+				throw new IllegalArgumentException("tailpaired=t requires both tailshortreference and tailshortmarginscale; these options require paired mode");
+			}
+			if(directPackages()){
+				if(!packageMarginSpecified){
+					throw new IllegalArgumentException("Direct package modes require explicit tailmarginscale: "+
+						"1 for PREPARED or the selected FINAL fit margin; classifier.config does not store it");
+				}
+				if(verificationSpecified && !structural || referencePin!=null && !referencePin.equals("unmeasured")){
+					throw new IllegalArgumentException("Direct packages require structural verification and unmeasured identity");
+				}
+				if(top!=0 && top!=50 || minHits!=-1 && minHits!=6 || identityLowerReduction!=0){
+					throw new IllegalArgumentException("Direct SHORT calling preserves top50, six hits and the original lower gate");
+				}
+				if(!paired && !tailFamilyGc.isEmpty()){
+					throw new IllegalArgumentException("Derived tail GC is available only for tailpaired exact100 packages");
+				}
+			}else if(packageMarginSpecified){
+				throw new IllegalArgumentException("tailmarginscale requires tailshortonly=t or tailpaired=t");
+			}else if(!tailFamilyGc.isEmpty()){
+				throw new IllegalArgumentException("Derived tail GC requires tailpaired=t");
+			}
+			if(!tailFamilyGc.isEmpty()){
+				for(String key:TAIL_FAMILY_GC_KEYS){
+					if(!tailFamilyGc.containsKey(key)){
+						throw new IllegalArgumentException("Incomplete derived tail GC binding: "+key);
+					}
+				}
+			}
+			if(structural && referencePin==null && !directPackages()){
 				throw new IllegalArgumentException("tailverification=structural requires explicit "+
 					"tailreferencesha80 (inherited pin or unmeasured)");
 			}
-			if(!structural && "unmeasured".equals(referencePin)){
+			if(!structural && !directPackages() && "unmeasured".equals(referencePin)){
 				throw new IllegalArgumentException("tailreferencesha80=unmeasured requires tailverification=structural");
 			}
+			if(hasIdentityPolicy()){
+				if(!shortOnly || !packageMarginSpecified || !identityFlags.contains("tailidentityglobalminimum")){
+					throw new IllegalArgumentException("Caller identity policies require tailshortonly=t, explicit margin and global minimum");
+				}
+				final boolean evidence=identityMaxima!=null || identityReferences!=null || identityBinding!=null ||
+					identityFlags.contains("tailidentitymaxbuffer");
+				if(identityGlobalOnly ? evidence : identityMaxima==null || identityReferences==null || identityBinding==null ||
+					!identityFlags.contains("tailidentitymaxbuffer")){
+					throw new IllegalArgumentException("Choose global-only or complete maxima/references/binding/buffer, never both");
+				}
+				identityPolicy();// Validate finite units and literal evidence paths before loading or outputs.
+			}
 		}
+
+		/** Exact shared flag vocabulary for the ordinary caller and lean benchmark. */
+		public static boolean isIdentityPolicyOption(final String name){
+			return name.equals("tailidentitymaxima") || name.equals("tailidentitymaximareferences") ||
+				name.equals("tailidentitymaximabinding") || name.equals("tailidentitymaxbuffer") ||
+				name.equals("tailidentityglobalminimum") || name.equals("tailidentityglobalonly");
+		}
+
+		/** Exact opt-in paired resource vocabulary shared by ordinary and lean callers. */
+		public static boolean isPairedPackageOption(final String name){
+			return name.equals("tailpaired") || name.equals("tailshortreference") || name.equals("tailshortmarginscale");
+		}
+		/** Exact default-off derived GC sidecar vocabulary for direct exact100 packages. */
+		public static boolean isTailFamilyGcOption(final String name){
+			return name.equals("tailfamilygc") || name.equals("tailfamilygcmap") ||
+				name.equals("tailfamilygcfamilies") || name.equals("tailfamilygcmembers") ||
+				name.equals("tailfamilygclambda") || name.equals("tailfamilygcfilter") ||
+				name.equals("tailfamilygcz") || name.equals("tailfamilygcp");
+		}
+
+		/** Route-local identity-acceptance flags that do not bind external evidence. */
+		public static boolean isQueryCoverageOption(final String name){
+			return name.equals("tailquerycoverage") || name.equals("tailquerycoverageroutes");
+		}
+		public double queryCoverage(){return queryCoverage;}
+		public prot.FamilyAssignmentOptions.QueryCoverageRoutes queryCoverageRoutes(){return queryCoverageRoutes;}
+
+		/** Parse only explicit terminal identity controls; no file reads or mode inference. */
+		private void parseIdentityPolicy(final String name,final String value){
+			assert(isIdentityPolicyOption(name)) : "Only the shared caller identity vocabulary reaches this parser";
+			if(value==null || value.isEmpty() || !identityFlags.add(name)){
+				throw new IllegalArgumentException("Caller identity options require one nonempty value: "+name);
+			}
+			if(name.equals("tailidentitymaxima")){identityMaxima=java.nio.file.Paths.get(value);}
+			else if(name.equals("tailidentitymaximareferences")){identityReferences=java.nio.file.Paths.get(value);}
+			else if(name.equals("tailidentitymaximabinding")){identityBinding=java.nio.file.Paths.get(value);}
+			else if(name.equals("tailidentitymaxbuffer")){identityBuffer=Double.parseDouble(value);}
+			else if(name.equals("tailidentityglobalminimum")){identityMinimum=Double.parseDouble(value);}
+			else{
+				if(!value.equalsIgnoreCase("t") && !value.equalsIgnoreCase("true") &&
+					!value.equalsIgnoreCase("f") && !value.equalsIgnoreCase("false")){
+					throw new IllegalArgumentException("tailidentityglobalonly requires an explicit boolean");
+				}
+				identityGlobalOnly=value.equalsIgnoreCase("t") || value.equalsIgnoreCase("true");
+			}
+		}
+
+		/** An explicit false bypass flag alone leaves the original identity policy intact. */
+		private boolean hasIdentityPolicy(){
+			return identityGlobalOnly || identityMaxima!=null || identityReferences!=null || identityBinding!=null ||
+				identityFlags.contains("tailidentitymaxbuffer") || identityFlags.contains("tailidentityglobalminimum");
+		}
+
+		/** Immutable controls are bound to the actual resource by readShortPackage. */
+		private StopTailCascadeResources.IdentityPolicy identityPolicy(){
+			if(!hasIdentityPolicy()){return null;}
+			return identityGlobalOnly ? StopTailCascadeResources.IdentityPolicy.globalOnly(identityMinimum) :
+				StopTailCascadeResources.IdentityPolicy.combined(identityMaxima,identityReferences,identityBinding,
+					identityBuffer,identityMinimum);
+		}
+		/** Parse and normalize the caller's default-off exact100 family-GC sidecar. */
+		private void parseTailFamilyGc(final String name,final String value){
+			if(value==null || value.isEmpty() || !tailFamilyGcFlags.add(name)){
+				throw new IllegalArgumentException("Derived tail GC options require one nonempty value: "+name);
+			}
+			final String key=name.substring("tail".length()).toLowerCase(java.util.Locale.ROOT);
+			if(name.equals("tailfamilygcfamilies")){
+				if(Integer.parseInt(value)<1){throw new IllegalArgumentException(name+" must be positive");}
+			}else if(name.equals("tailfamilygcmembers")){
+				if(Long.parseLong(value)<1){throw new IllegalArgumentException(name+" must be positive");}
+			}else if(name.equals("tailfamilygcp")){
+				prot.FamilyGcPenalty.parseExponent(value);
+			}else if(name.equals("tailfamilygclambda") || name.equals("tailfamilygcz")){
+				final double parsed=Double.parseDouble(value);
+				if(!Double.isFinite(parsed) || parsed<0){
+					throw new IllegalArgumentException(name+" must be finite and nonnegative");
+				}
+			}else if(name.equals("tailfamilygcfilter")){
+				if(!value.equalsIgnoreCase("t") && !value.equalsIgnoreCase("true") &&
+					!value.equalsIgnoreCase("f") && !value.equalsIgnoreCase("false")){
+					throw new IllegalArgumentException("tailfamilygcfilter requires an explicit boolean");
+				}
+				tailFamilyGc.put("familygcfilter",value.equalsIgnoreCase("t") || value.equalsIgnoreCase("true") ? "t" : "f");
+				return;
+			}
+			tailFamilyGc.put(key,value);
+			if(name.equals("tailfamilygc") || name.equals("tailfamilygcmap")){
+				tailFamilyGc.put(key+"sha80","unmeasured");
+			}
+		}
+		private double queryCoverage;
+		private prot.FamilyAssignmentOptions.QueryCoverageRoutes queryCoverageRoutes=
+			prot.FamilyAssignmentOptions.QueryCoverageRoutes.IDENTITY;
 
 		/** Bind a compact package directory or an explicit legacy manifest before outputs open.
 		 * Omitted verification selects structural loading only for compact directories.
@@ -5911,6 +7674,11 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 				throw new IllegalArgumentException("Stop-tail loading requires a resource locator");
 			}
 			validate("tailcascade");
+			if(paired){
+				return StopTailCascadeResources.readPairedPackages(name,packageMargin,shortReference,shortMargin,
+					tailFamilyGc.isEmpty() ? null : new HashMap<String,String>(tailFamilyGc));
+			}
+			if(shortOnly){return StopTailCascadeResources.readShortPackage(name,packageMargin,identityPolicy());}
 			final String resolved=Data.findPath(name, false);
 			final boolean compact=resolved!=null && Files.isDirectory(new File(resolved).toPath());
 			final StopTailCascadeResources resources;
@@ -5943,11 +7711,52 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 		public int top(){return top;}
 		public int minHits(){return minHits;}
 		public float identityLowerReduction(){return identityLowerReduction;}
+		/** Explicit direct-package mode; omitted and false preserve legacy routing. */
+		public boolean shortOnly(){return shortOnly;}
+		/** Explicit package routes never infer a resource root or a missing margin. */
+		public boolean directPackages(){return shortOnly || paired;}
+		/** Empty when disabled, preserving the existing lean recipe bytes. */
+		public String pairedRecipe(){
+			if(!paired){return "";}
+			final String gc=tailFamilyGcRecipe();
+			final String base="tailpaired=true\ntailmarginscale="+packageMargin+
+				"\ntailshortreference="+shortReference+"\ntailshortmarginscale="+shortMargin+
+				"\npaired_query_policy=LONG100_first_then_SHORT_terminal99";
+			return gc.isEmpty() ? base : base+'\n'+gc;
+		}
+		/** Empty when disabled; otherwise records the full derived-GC caller-side sidecar. */
+		public String tailFamilyGcRecipe(){
+			if(tailFamilyGc.isEmpty()){return "";}
+			final StringBuilder bb=new StringBuilder();
+			for(String key:TAIL_FAMILY_GC_KEYS){
+				if(key.endsWith("sha80")){continue;}
+				if(bb.length()>0){bb.append('\n');}
+				bb.append("tail").append(key).append('=').append(tailFamilyGc.get(key));
+			}
+			// Omitted p keeps historical recipe bytes; an explicit power must be recorded.
+			if(tailFamilyGc.containsKey("familygcp")){
+				bb.append("\ntailfamilygcp=").append(tailFamilyGc.get("familygcp"));
+			}
+			return bb.toString();
+		}
 
 		private boolean explicit, structural, verificationSpecified;
+		private boolean shortOnly, packageMarginSpecified, paired, shortMarginSpecified;
+		private String shortReference;
+		private double shortMargin;
+		private double packageMargin;
 		private String referencePin;
 		private int top=0, minHits=-1;
 		private float identityLowerReduction=0;
+		private final HashMap<String,String> tailFamilyGc=new HashMap<String,String>();
+		private final java.util.HashSet<String> tailFamilyGcFlags=new java.util.HashSet<String>();
+		private final java.util.HashSet<String> identityFlags=new java.util.HashSet<String>();
+		private java.nio.file.Path identityMaxima,identityReferences,identityBinding;
+		private double identityBuffer,identityMinimum;
+		private boolean identityGlobalOnly;
+		private static final String[] TAIL_FAMILY_GC_KEYS={"familygc","familygcsha80","familygcmap",
+			"familygcmapsha80","familygcfamilies","familygcmembers","familygclambda",
+			"familygcfilter","familygcz"};
 	}
 
 	/** Maximum number of reads to process, or -1 for no limit */
@@ -5960,6 +7769,8 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 	private boolean ecco;
 	/** Number of iterative passes for model refinement */
 	private int passes=1;
+	private final FamilySearchPolicy familySearchPolicy;
+	private final FamilyModeOptions.Selection familyModeOptions;
 	private String annotationMode="off", hbmReference="?bbgap";
 	private String hbmTailRule="geometry";
 	/** Cap both query and reference tail windows; acceptance thresholds are unchanged. */
@@ -5992,7 +7803,30 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 	private String tailCascadeLengthPolicyFile;
 	private ddl.DDLFamilySearch.StructuralInputs tailCascadeLengthInputs;
 	private StopTailCascadeSupport tailCascadeReference;
-	private String tailCascadePin;
+	private HeadStartCascadeSupport headCascadeReference;
+	private String headCascadeReferenceFile, headCascadeManifest, headCascadePin, tailExpectedHeadFile;
+	private int headCascadeFloor=-1;
+	private TailExpectedHeadMap tailExpectedHeadMap;
+	private R4StartChooser r4StartChooser;
+	private R4StartChooser.Mode r4StartMode=R4StartChooser.Mode.OFF;
+	private boolean r4KeepNativeStart;
+	private R4StartChooser.Arm r4StartArm=R4StartChooser.Arm.SCALAR66;
+	private R4BStartResources.PriorLookup r4StartPriorLookup;
+	private R4BStartResources r4StartResources;
+	private String r4StartModel, r4StartNormalizer, r4BStartResourcesFile;
+	private double r4ActualGenomeGc;
+	private boolean r4ActualGenomeGcSet;
+	private float headCascadeBonus, headCascadeCombinedScale=1;
+	private GeneCaller.HeadScoreMode headScoreMode=GeneCaller.HeadScoreMode.BINARY;
+	private GeneCaller.HeadSuppressionMode headSuppressionMode=GeneCaller.HeadSuppressionMode.OFF;
+	private final LengthE1Policy.Builder lengthE1Builder=new LengthE1Policy.Builder();
+	private final LengthE1Policy lengthE1Policy;
+	private float headStartOffset=Orf.e1;
+	private double headStartMarginPower=1, headStartScorePower=0.5, headStartScale=1;
+	private boolean headCascadeBonusSet, headCascadeCombinedScaleSet, headStartPowerSet, headStartScaleSet,
+		headCascadeFloorSet;
+	private String tailCascadeParentTop,tailCascadeParentMinHits;
+	private String tailCascadeManifest, tailCascadePin;
 	/** Effective loaded verification policy; compact directories are structural even when omitted. */
 	private boolean tailCascadeStructural;
 	private final TailCascadeOptions tailCascadeOptions=new TailCascadeOptions();
@@ -6013,6 +7847,8 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 	private final long[] proteinUnmatchedDpCounts=new long[ProteinSupport.DP_HISTOGRAM_BINS];
 	/** Selected once during parsing, before workers; null keeps legacy codon and translation behavior. */
 	private GeneticCode geneticCode;
+	/** Optional custom genetic-code path; retained until input/output alias checks complete. */
+	private String codeFile=null;
 	
 	/** Total number of input reads processed */
 	private long readsIn=0;
@@ -6039,13 +7875,13 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 
 	/* for kinnercds=7 */
 	/** Minimum score threshold for gene start sites */
-	private static float minStartScore=-0.10f;
+	private static float minStartScore=-0.4f;
 	/** Minimum score threshold for gene stop sites */
 	private static float minStopScore=-0.5f;//Not useful; disabled
 	/** Minimum score threshold for internal kmer content */
 	private static float minKmerScore=0.02f;//Does not seem useful.
 	/** Minimum total score threshold for complete ORF */
-	private static float minOrfScore=50f; //Higher increases SNR dramatically but reduces TP rate
+	private static float minOrfScore=48.75f; //Higher increases SNR dramatically but reduces TP rate
 	/** Minimum average score per base for ORF retention */
 	private static float minAvgScore=0.08f; //Not very effective
 	
@@ -6888,8 +8724,21 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 
 	/** Output filename for statistics summary */
 	private String outStats="stderr";
+	/** Enables explicit experimental warning capture while binding tail-cascade resources. */
+	private boolean tailCascadeTestMode=false;
+	/** Snapshot from startup resource loading, retained for agreed caller metadata surfaces. */
+	private prot.FamilyEval.TestingMode callerTestingMode=prot.FamilyEval.TestingMode.disabled();
 	/** Optional, default-off 5S consensus-attempt TSV diagnostic. */
 	private String fiveSAttemptLog=null;
+	private boolean tailFamilyCatalog=false;
+	/** Optional HEADS native-start candidate diagnostic, omitted for ordinary calling. */
+	private String headStartDiagLog=null;
+	private String r4StartChoiceDiagLog=null;
+	private boolean headStartFreeEndDiag=false;
+	private boolean headStartShortDiag=false;
+	private String shortObservationManifest, shortObservationSha80;
+	private HeadStartDiagSink headStartDiagSink;
+	private R4StartChoiceDiagSink r4StartChoiceDiagSink;
 	/** Optional stage TSV, shared across workers; omitted means no diagnostic output. */
 	private String ncrnaDiagLog=null;
 	/** Optional generated-vote evidence, independent of the established stage logger. */

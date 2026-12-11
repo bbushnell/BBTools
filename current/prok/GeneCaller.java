@@ -4,6 +4,7 @@ import java.io.PrintStream;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
 
 import aligner.SingleStateAlignerFlat2;
 import aligner.SingleStateAlignerFlat3;
@@ -58,6 +59,17 @@ public class GeneCaller extends ProkObject {
 	public GeneCaller(int minLen_, int maxOverlapSameStrand_, int maxOverlapOppositeStrand_,
 			float minStartScore_, float minStopScore_, float minInnerScore_,
 			float minOrfScore_, float minAvgScore_, GeneModel pgm_, GeneticCode geneticCode_){
+		this(minLen_, maxOverlapSameStrand_, maxOverlapOppositeStrand_, minStartScore_, minStopScore_,
+			minInnerScore_, minOrfScore_, minAvgScore_, pgm_, geneticCode_, LengthE1Policy.OFF);
+	}
+
+	/** Every pass receives the same immutable candidate-length policy; legacy callers remain OFF. */
+	public GeneCaller(int minLen_, int maxOverlapSameStrand_, int maxOverlapOppositeStrand_,
+			float minStartScore_, float minStopScore_, float minInnerScore_,
+			float minOrfScore_, float minAvgScore_, GeneModel pgm_, GeneticCode geneticCode_,
+			final LengthE1Policy lengthE1Policy_){
+		assert(lengthE1Policy_!=null) : "Worker scoring policy must be frozen before any candidate is created";
+		lengthE1Policy=lengthE1Policy_;
 		geneticCode=geneticCode_;
 		minLen=minLen_;
 		maxOverlapSameStrand=maxOverlapSameStrand_;
@@ -67,8 +79,9 @@ public class GeneCaller extends ProkObject {
 		cdsOverlapLengthPower=Orf.cdsCdsOverlapLengthPower;
 		cdsOverlapOffset=Orf.cdsCdsOverlapOffset;
 		cdsOverlapPenaltyPower=Orf.cdsCdsOverlapPenaltyPower;
-		customCdsOverlap=cdsOverlapSameStrand>=0 || cdsOverlapOppositeStrand>=0 ||
-			Orf.customOverlapScore(cdsOverlapLengthPower, cdsOverlapOffset, cdsOverlapPenaltyPower);
+		final boolean customGeometry=Orf.customOverlapScore(cdsOverlapLengthPower, cdsOverlapOffset, cdsOverlapPenaltyPower);
+		customCdsSameStrand=customGeometry || (cdsOverlapSameStrand>=0 && cdsOverlapSameStrand!=maxOverlapSameStrand);
+		customCdsOppositeStrand=customGeometry || (cdsOverlapOppositeStrand>=0 && cdsOverlapOppositeStrand!=maxOverlapOppositeStrand);
 		pgm=pgm_;
 
 		minStartScore=minStartScore_;
@@ -102,6 +115,8 @@ public class GeneCaller extends ProkObject {
 		metaNetInstance=(metaNetSingle!=null ? metaNetSingle.copy(false) : null);
 		gc=pgm.gc();
 	}
+
+	private final LengthE1Policy lengthE1Policy;
 
 	public void setPGM(GeneModel pgm_){
 		pgm=pgm_;
@@ -218,6 +233,15 @@ public class GeneCaller extends ProkObject {
 		configureTailCascadeSupport(reference,0,protect,pin,false,structural);
 		tailCascadeFormula=bound;
 	}
+	/** Allocate optional worker-local sign counters after installing the formula.
+	 * Observation never changes family search, native admission or bonus arithmetic. */
+	public void enableTailBonusSignCounts(){
+		if(tailCascadeFormula==null || !tailCascadeFormula.requiresFamilySetView() ||
+				tailCascadeStats.bonusSigns!=null){
+			throw new IllegalStateException("Tail sign counts require one configured view-aware formula per caller");
+		}
+		tailCascadeStats.bonusSigns=new TailBonusSignCounts();
+	}
 	/** Share scoring/protection setup while keeping the ordinary identity contract strict. */
 	private void configureTailCascadeSupport(final StopTailCascadeSupport reference, final float bonus,
 			final boolean protect, final String pin, final boolean marginMode, final boolean structural){
@@ -253,6 +277,260 @@ public class GeneCaller extends ProkObject {
 	private StopTailCascadeSupport tailCascade;
 	private StopTailCascadeSupport.ContigEvidence tailCascadeEvidence;
 	private StopTailCascadeSupport.Replay preparedTailReplay;
+	public void setHeadCascadeSupport(final HeadStartCascadeSupport reference, final float bonus,
+			final float combinedScale, final String pin){
+		setHeadCascadeSupport(reference, bonus, combinedScale, pin,
+			reference==null ? NO_HEAD_QUERY_LENGTH : reference.queryLength());
+	}
+	public void setHeadCascadeSupport(final HeadStartCascadeSupport reference, final float bonus,
+			final float combinedScale, final String pin, final int eligibilityLength){
+		if(proteinSupport!=null || stopTailSupport!=null){
+			throw new IllegalStateException("HEADS combines only with the family cascade caller");
+		}
+		if(!Float.isFinite(bonus) || bonus<0 || !Float.isFinite(combinedScale) || combinedScale<0){
+			throw new IllegalArgumentException("HEADS bonus and combined scale must be finite and nonnegative");
+		}
+		if(pin!=null && !pin.matches("[0-9a-f]{20}") && !pin.equals("unmeasured")){
+			throw new IllegalArgumentException("HEADS resource identity must be inherited sha80 or unmeasured");
+		}
+		final int queryLength=reference==null ? NO_HEAD_QUERY_LENGTH : reference.queryLength();
+		if(reference!=null && eligibilityLength<queryLength){
+			throw new IllegalArgumentException("HEADS eligibility floor must be at least the package query length");
+		}
+		headCascade=reference;
+		headQueryLength=queryLength;
+		headEligibilityLength=reference==null ? NO_HEAD_QUERY_LENGTH : eligibilityLength;
+		headQueryScratch=reference==null ? null : new byte[headQueryLength];
+		headCascadeBonus=bonus;
+		headCascadeCombinedScale=combinedScale;
+		headCascadePin=pin;
+		headScoreMode=HeadScoreMode.BINARY;
+	}
+	/** Explicit experimental formulas; existing callers retain the binary setter above. */
+	public void setHeadCascadeSupport(final HeadStartCascadeSupport reference,final float bonus,
+			final float combinedScale,final String pin,final HeadScoreMode mode){
+		setHeadCascadeSupport(reference, bonus, combinedScale, pin, mode,
+			reference==null ? NO_HEAD_QUERY_LENGTH : reference.queryLength());
+	}
+	public void setHeadCascadeSupport(final HeadStartCascadeSupport reference, final float bonus,
+			final float combinedScale, final String pin, final HeadScoreMode mode,
+			final int eligibilityLength){
+		if(mode==null){throw new IllegalArgumentException("HEADS scoring mode required");}
+		validateLengthE1HeadMode(lengthE1Policy, mode);
+		if(headCascadeEvidence!=null || preparedHeadReplay!=null || pathActive){throw new IllegalStateException("Change HEADS scoring only between completed contigs");}
+		if(mode!=HeadScoreMode.BINARY && (reference==null || combinedScale!=1 || headBonusAllocation!=HeadBonusAllocation.ALL)){
+			throw new IllegalArgumentException("HEADS formulas require a reference, combined scale one and allocation all");
+		}
+		if((mode==HeadScoreMode.START_PRODUCT && bonus!=0 || mode==HeadScoreMode.START_POWER) &&
+				(orfNet!=null || orfNetLow!=null || orfNetMid!=null || orfNetHigh!=null || orfNetsGC!=null || stopNetsGC!=null || metaNetsGC!=null || metaNetInstance!=null)){
+			throw new IllegalArgumentException("HEADS start formulas require native heuristic scoring without neural networks");
+		}
+		setHeadCascadeSupport(reference, bonus, combinedScale, pin, eligibilityLength);headScoreMode=mode;
+	}
+	public enum HeadScoreMode {
+		BINARY("binary"),MARGIN_BONUS("margin_bonus"),START_PRODUCT("start_product"),START_POWER("start_power");
+		HeadScoreMode(String s){label=s;}
+		public final String label;
+		public static HeadScoreMode parse(String value){for(HeadScoreMode m:values())if(m.label.equalsIgnoreCase(value))return m;throw new IllegalArgumentException("headscoremode must be binary, margin_bonus, start_product or start_power: "+value);}
+	}
+	private HeadScoreMode headScoreMode=HeadScoreMode.BINARY;
+
+	/** The first length-e1 experiment has no defined composition with HEADS' independent offset. */
+	public static void validateLengthE1HeadMode(final LengthE1Policy policy, final HeadScoreMode mode){
+		assert(policy!=null && mode!=null) : "Validate both immutable scoring policies before worker startup";
+		if(policy.enabled && mode==HeadScoreMode.START_POWER){
+			throw new IllegalArgumentException("lengthe1=true cannot combine with headscoremode=start_power");
+		}
+	}
+	/** Configures R1 START_POWER as multiplier=(1+k*max(margin,0))^marginPower and startTerm=max(f1,offset+startScore)^scorePower. */
+	public void setHeadStartPower(final float offset, final double marginPower, final double scorePower){
+		setHeadStartPower(offset, marginPower, scorePower, 1);
+	}
+	/** Retain an independent fitted-start scale for initial scoring and every overlap rescore. */
+	public void setHeadStartPower(final float offset, final double marginPower, final double scorePower,
+			final double startScale){
+		if(headCascadeEvidence!=null || preparedHeadReplay!=null || pathActive){throw new IllegalStateException("Change HEADS start power only between completed contigs");}
+		if(!Float.isFinite(offset)){throw new IllegalArgumentException("HEADS start offset must be finite");}
+		if(!Double.isFinite(marginPower) || marginPower<0){throw new IllegalArgumentException("HEADS margin power must be finite and nonnegative");}
+		if(!Double.isFinite(scorePower) || scorePower<0){throw new IllegalArgumentException("HEADS score power must be finite and nonnegative");}
+		if(!Double.isFinite(startScale) || startScale<=0){throw new IllegalArgumentException("headstartscale must be finite and positive");}
+		headStartOffset=offset;headStartMarginPower=marginPower;headStartScorePower=scorePower;
+		headStartScale=startScale;
+	}
+	/** Parse the independently solved scale without narrowing its native double precision. */
+	public static double parseHeadStartScale(final String value){
+		final double scale=Double.parseDouble(value);
+		if(!Double.isFinite(scale) || scale<=0){throw new IllegalArgumentException("headstartscale must be finite and positive");}
+		return scale;
+	}
+	/** Selects an opt-in HEADS evidence suppressor; the default leaves assigned HEADS starts unchanged. */
+	public void setHeadSuppressionMode(final HeadSuppressionMode mode){
+		if(headCascadeEvidence!=null || preparedHeadReplay!=null || pathActive){
+			throw new IllegalStateException("Change HEADS suppression only between completed contigs");
+		}
+		headSuppressionMode=mode==null ? HeadSuppressionMode.OFF : mode;
+	}
+	/** Same-stop HEADS suppression predicates used for short-family controls. */
+	public enum HeadSuppressionMode {
+		OFF("off", false, false),
+		TAIL_MEDIAN_UNDER_100("tail_median_under100", true, false),
+		NATIVE_BEST_UNDER_100("native_best_under100", false, true),
+		UNDER_100("under100", true, true);
+		HeadSuppressionMode(String s, boolean tailMedian_, boolean nativeBest_){
+			label=s;tailMedian=tailMedian_;nativeBest=nativeBest_;
+		}
+		public final String label;
+		final boolean tailMedian, nativeBest;
+		/** Parse an explicit same-stop suppression policy; unknown values must not silently disable it. */
+		public static HeadSuppressionMode parse(String value){
+			for(HeadSuppressionMode m:values()){if(m.label.equalsIgnoreCase(value)){return m;}}
+			throw new IllegalArgumentException("headsuppression must be off, tail_median_under100, "+
+				"native_best_under100 or under100: "+value);
+		}
+	}
+	/** Only the opt-in branch calls this; zero B takes the untouched binary path instead. */
+	static void applyMeasuredHeadScore(final Orf orf,final float b,final HeadScoreMode mode,
+			final boolean assigned,final boolean measured,final double margin){
+		if(mode==HeadScoreMode.BINARY || b==0){throw new IllegalArgumentException("Use the original binary path for binary/zero-B scoring");}
+		if(!Float.isFinite(b) || b<0){throw new IllegalArgumentException("HEADS B must be finite and nonnegative");}
+		if(assigned && measured && !Double.isFinite(margin)){throw new IllegalArgumentException("Nonfinite measured HEADS margin");}
+		final double m=assigned && measured ? Math.max(0,margin) : 0;
+		if(!Double.isFinite(m)){throw new IllegalArgumentException("Nonfinite measured HEADS margin");}
+		if(mode==HeadScoreMode.MARGIN_BONUS){
+			final float bonus=(float)(b*m),score=orf.orfScore+bonus;
+			if(!Float.isFinite(bonus) || !Float.isFinite(score)){throw new IllegalArgumentException("HEADS margin bonus overflows score");}
+			orf.headCascadeBonus=bonus;orf.proteinBonus=bonus;orf.orfScore=score;
+		}else{
+			final double factor=1+b*m;
+			if(!Double.isFinite(factor)){throw new IllegalArgumentException("HEADS start factor overflows");}
+			float score=orf.orfScore;
+			if(factor!=1){score=orf.calcOrfScore(0,factor);if(MINOR_START_MULTIPLIER!=1){score=minorStartScore(score,orf.startCodon,orf.startTruncated,MINOR_START_MULTIPLIER);}}
+			if(!Float.isFinite(score)){throw new IllegalArgumentException("HEADS start product overflows score");}
+			orf.headStartMultiplier=factor;orf.headCascadeBonus=0;orf.proteinBonus=0;orf.orfScore=score;
+		}
+	}
+	/** Applies full-ORF R1 START_POWER scoring; unlike START_PRODUCT, offset/scorePower still affect native unassigned starts. */
+	static void applyHeadStartPower(final Orf orf,final float k,final boolean assigned,
+			final boolean measured,final double margin,final float offset,final double marginPower,
+			final double scorePower){
+		applyHeadStartPower(orf, k, assigned, measured, margin, offset, marginPower, scorePower, 1);
+	}
+
+	/** Applies an independently scaled fitted start term and retains its scale for overlap rescoring. */
+	static void applyHeadStartPower(final Orf orf, final float k, final boolean assigned,
+			final boolean measured, final double margin, final float offset, final double marginPower,
+			final double scorePower, final double startScale){
+		assert(orf!=null) : "Initial fitted-start application requires the admitted native candidate";
+		final double factor=headStartPowerFactor(k, assigned, measured, margin, marginPower);
+		final float score=composeProteinScore(orf.calcOrfScore(0, factor, offset, scorePower, startScale),
+			orf.startCodon, orf.startTruncated, true, 0, 0);
+		orf.headStartMultiplier=factor;orf.headStartOffset=offset;orf.headStartPower=scorePower;
+		orf.headStartScale=startScale;
+		orf.headCascadeBonus=0;orf.proteinBonus=0;orf.orfScore=score;
+	}
+	/** Apply this worker's complete configured policy to an already measured native candidate. */
+	private void applyConfiguredHeadStartPower(final Orf orf, final boolean assigned,
+			final boolean measured, final double margin){
+		assert(orf!=null) : "Configured fitted-start scoring requires the current admitted candidate";
+		applyHeadStartPower(orf, headCascadeBonus, assigned, measured, margin, headStartOffset,
+			headStartMarginPower, headStartScorePower, headStartScale);
+	}
+
+	/** Scores captured CDS factors without retaining Orfs, sequences or path graphs.
+	 * Native constants, inner-k length and minor-start multiplier must match the captured provider.
+	 * The score includes minor-start adjustment, then the supplied signed protein bonus, then
+	 * opposite-strand penalty. Pass penalty zero for pre-penalty orfScore, or both extras zero
+	 * for the initial fitted-start result. Overlap is explicit; a saved root call uses zero.
+	 * This method does not infer overlap, apply truth filters or mutate the current caller. */
+	public static float scoreHeadStartPower(final int length, final int overlap,
+			final float startScore, final float stopScore, final float kmerScore,
+			final int startCodon, final boolean startTruncated,
+			final float k, final boolean assigned, final boolean measured, final double margin,
+			final float offset, final double marginPower, final double scorePower, final double startScale,
+			final float proteinBonus, final float oppositePenalty){
+		final double factor=headStartPowerFactor(k, assigned, measured, margin, marginPower);
+		final float score=Orf.calcStartPowerScore(length, overlap, startScore, stopScore, kmerScore,
+			factor, offset, scorePower, startScale);
+		return composeProteinScore(score, startCodon, startTruncated, true, proteinBonus, oppositePenalty);
+	}
+
+	/** One measured-margin mask and operation order for live scoring and captured-factor evaluation. */
+	private static double headStartPowerFactor(final float k, final boolean assigned,
+			final boolean measured, final double margin, final double marginPower){
+		if(!Float.isFinite(k) || k<0){throw new IllegalArgumentException("HEADS k must be finite and nonnegative");}
+		if(!Double.isFinite(marginPower) || marginPower<0){throw new IllegalArgumentException("HEADS margin power must be finite and nonnegative");}
+		if(assigned && measured && !Double.isFinite(margin)){throw new IllegalArgumentException("Nonfinite measured HEADS margin");}
+		final double m=assigned && measured ? Math.max(0,margin) : 0;
+		final double factorBase=1+k*m;
+		final double factor=marginPower==1 ? factorBase : Math.pow(factorBase, marginPower);
+		if(!Double.isFinite(factor)){throw new IllegalArgumentException("HEADS start factor overflows");}
+		return factor;
+	}
+	/** Select bonus recipients between contigs; classification and candidate admission stay unchanged. */
+	public void setHeadBonusAllocation(final HeadBonusAllocation allocation){
+		if(allocation==null){throw new IllegalArgumentException("HEADS allocation must name a policy");}
+		if(headScoreMode!=HeadScoreMode.BINARY && allocation!=HeadBonusAllocation.ALL){throw new IllegalArgumentException("HEADS formulas require allocation all");}
+		if(headCascadeEvidence!=null || preparedHeadReplay!=null || pathActive){
+			throw new IllegalStateException("Change HEADS allocation only between completed contigs");
+		}
+		headBonusAllocation=allocation;
+	}
+	/** Experimental per-stop allocation reads the original assignments, never a chain of recipients. */
+	public enum HeadBonusAllocation{
+		ALL("all"), LEFTMOST("leftmost"), LEFTMOSTPLUS("leftmostplus"), LOCALBEST("localbest");
+
+		HeadBonusAllocation(final String label_){label=label_;}
+		/** Parse an explicit experimental policy; unknown values must not silently become ALL. */
+		public static HeadBonusAllocation parse(final String value){
+			for(HeadBonusAllocation policy:values()){
+				if(policy.label.equalsIgnoreCase(value)){return policy;}
+			}
+			throw new IllegalArgumentException("headbonusallocation must be all, leftmost, leftmostplus or localbest: "+value);
+		}
+		public final String label;
+	}
+	private HeadBonusAllocation headBonusAllocation=HeadBonusAllocation.ALL;
+	private HeadStartCascadeSupport headCascade;
+	private HeadStartCascadeSupport.ContigEvidence headCascadeEvidence;
+	private HeadStartCascadeSupport.Replay preparedHeadReplay;
+	private HeadSuppressionMode headSuppressionMode=HeadSuppressionMode.OFF;
+	private int headEligibilityLength=NO_HEAD_QUERY_LENGTH;
+	public void setR4StartChooser(final R4StartChooser reference, final double actualGenomeGc){
+		if(headCascadeEvidence!=null || preparedHeadReplay!=null || pathActive){
+			throw new IllegalStateException("Change R4 start chooser only between completed contigs");
+		}
+		if(reference!=null && reference.requiresActualGenomeGc() && !Double.isFinite(actualGenomeGc)){
+			throw new IllegalArgumentException("R4 start chooser requires a finite whole-input ACGT GC fraction");
+		}
+		r4StartChooser=reference==null ? null : reference.newWorker();
+		r4ActualGenomeGc=actualGenomeGc;
+	}
+	/** Keep the native-best start beside the neural choice without changing either score. */
+	public void setR4KeepNativeStart(final boolean keep){
+		if(headCascadeEvidence!=null || preparedHeadReplay!=null || pathActive){
+			throw new IllegalStateException("Change R4 start retention only between completed contigs");
+		}
+		if(keep && (r4StartChooser==null || r4StartChooser.mode!=R4StartChooser.Mode.CHOOSE_START_ONLY)){
+			throw new IllegalArgumentException("r4keepnative requires choose_start_only");
+		}
+		r4KeepNativeStart=keep;
+	}
+	public void setR4StartPriors(final R4BStartResources.InputPriors priors){
+		if(headCascadeEvidence!=null || preparedHeadReplay!=null || pathActive){
+			throw new IllegalStateException("Change R4 start priors only between completed contigs");
+		}
+		r4StartPriors=priors;
+	}
+	private R4StartChooser.Worker r4StartChooser;
+	private R4BStartResources.InputPriors r4StartPriors;
+	private double r4ActualGenomeGc;
+	private boolean r4KeepNativeStart;
+	private byte[] headQueryScratch;
+	private int headQueryLength;
+	private float headCascadeBonus, headCascadeCombinedScale=1;
+	private float headStartOffset=Orf.e1;
+	private double headStartMarginPower=1, headStartScorePower=0.5, headStartScale=1;
+	private String headCascadePin;
 	/** Active only inside one targeted diagnostic replay; never part of ordinary caller policy. */
 	private long targetedTailStop=-1;
 	private float targetedTailBonus;
@@ -266,6 +544,9 @@ public class GeneCaller extends ProkObject {
 	public final TailCascadeStats tailCascadeStats=new TailCascadeStats();
 	/** Null by default; receives primitive snapshots without access to mutable candidates. */
 	private TailCascadeObserver tailCascadeObserver;
+	private TailBonusCaptureView tailBonusCaptureView;
+	private HeadStartCandidateObserver headStartObserver;
+	private TailExpectedHeadMap tailExpectedHeadMap;
 	private GeneCallerPathTrace.Observer pathObserver;
 	private NcrnaPathScoreBasis pathScoreBasis;
 	private GeneCallerPathTrace pathTrace;
@@ -318,6 +599,15 @@ public class GeneCaller extends ProkObject {
 		return new GeneCallerPathPolicy(this, geneticCode);
 	}
 	void verifyPathReplayPolicy(){
+		// The public saved-node schema does not carry private HEADS/chooser/length-e1 state.
+		if(headCascade!=null || r4StartChooser!=null || lengthE1Policy.enabled){
+			throw new IllegalStateException("Path replay excludes HEADS/chooser/length-e1 policies absent from saved nodes");
+		}
+		// GeneCallerPathPolicy v1 binds the legacy overlap limits and fixed geometry only.
+		// Equal explicit CDS limits are equivalent to those captured limits; other values are not.
+		if(customCdsSameStrand || customCdsOppositeStrand){
+			throw new IllegalStateException("Path replay requires captured overlap limits and default CDS-pair scoring geometry");
+		}
 		if(proteinSupport!=null || stopTailSupport!=null || tailCascade!=null || ssuCompetition!=null
 			|| rnaCdsStartSelection!=null || iterationCandidates!=null || cmVerifier!=null
 			|| CallGenes.NCRNA_REFRESH_CLAIMED_WINDOWS){
@@ -353,7 +643,27 @@ public class GeneCaller extends ProkObject {
 		if(tailCascadeEvidence!=null || preparedTailReplay!=null){
 			throw new IllegalStateException("Change the tail observer only between completed contigs");
 		}
+		if(observer!=null && observer.needsBonusCapture() && (headCascade!=null || r4StartChooser!=null ||
+				tailCascadeFormula==null || tailCascadeFormula.adjustsBonus())){
+			throw new IllegalArgumentException("Bonus capture requires unadjusted FORMULA scoring with HEADS and chooser off");
+		}
 		tailCascadeObserver=observer;
+		tailBonusCaptureView=observer!=null && observer.needsBonusCapture() ?
+			new TailBonusCaptureView(minLen, minStartScore, minStopScore, minInnerScore, minOrfScore, minAvgScore) : null;
+	}
+	/** Install between contigs; callbacks receive immutable start snapshots only. */
+	public void setHeadStartCandidateObserver(final HeadStartCandidateObserver observer){
+		if(headCascadeEvidence!=null || preparedHeadReplay!=null || pathActive){
+			throw new IllegalStateException("Change the head observer only between completed contigs");
+		}
+		headStartObserver=observer;
+	}
+	/** Install a validated TAILS exact100-to-HEADS relation for diagnostic rows only. */
+	public void setTailExpectedHeadMap(final TailExpectedHeadMap map){
+		if(headCascadeEvidence!=null || preparedHeadReplay!=null || pathActive){
+			throw new IllegalStateException("Change the expected HEADS map only between completed contigs");
+		}
+		tailExpectedHeadMap=map;
 	}
 	/** Observation only, on this caller's thread. Candidate coordinates are zero-based
 	 * inclusive genomic coordinates. ordinal=-1 means no classified real stop; realStop
@@ -361,11 +671,361 @@ public class GeneCaller extends ProkObject {
 	 * candidate is reported before pruning, then again if retained. Neither callback
 	 * may change scoring, admission, pruning or the selected path. */
 	public interface TailCascadeObserver{
-		void begin(StopTailCascadeSupport.ContigEvidence evidence);
-		void parent(int ordinal);
-		void candidate(int start, int stop, int strand, boolean realStop, int ordinal,
-			int candidateAaLength, float nativeScore, float bonus, float totalScore, boolean retained);
-		void end();
+		/** Borrow primitive candidate state synchronously; disabled observers allocate no view. */
+		default boolean needsBonusCapture(){return false;}
+		default void bonusCandidate(TailBonusCaptureView view){}
+		default void begin(StopTailCascadeSupport.ContigEvidence evidence){}
+		default void parent(int ordinal){}
+		default void candidate(int start, int stop, int strand, boolean realStop, int ordinal,
+			int candidateAaLength, float nativeScore, float bonus, float totalScore, boolean retained){}
+		default boolean selectStop(String contig, int terminalLeft, int strand, boolean realStop, int ordinal){return false;}
+		default void candidate(TailCascadeCandidateEvent event){}
+		default void end(){}
+	}
+	/** Observation only; native same-stop candidates before HEADS bonuses or pruning. */
+	public interface HeadStartCandidateObserver{
+		/** Opt-in remeasurement of the pinned winner; legacy observers remain inert. */
+		default boolean needsFreeEndDiagnostics(){return false;}
+		/** Opt-in observation of existing SHORT decisions; never requests a new search. */
+		default boolean needsShortDiagnostics(){return false;}
+		/** Opt-in observation of actual R4 same-stop chooser dispatches. */
+		default boolean needsR4StartChoiceDiagnostics(){return false;}
+		/** Borrow the original candidate/score vectors synchronously; no extra inference or alignment. */
+		default boolean needsR4StartChoiceDetails(){return false;}
+		/** Observe successful clean/tier inputs after scoring; never requests HEADS diagnostics. */
+		default boolean needsR4StartFeatureDiagnostics(){return false;}
+		/** Receives the complete immutable event view and detached consumed inputs.
+		 * Called before collapse for clean2809/plain/LOG; overflow has no scored inputs.
+		 * stageOne is null for clean2809, whose raw buffer was normalized in place.
+		 * normalized always holds the actual network input after preprocessing.
+		 * Enabling this callback does not change family lookup or alignment requests.
+		 */
+		default void r4StartFeatures(final List<HeadStartCandidateEvent> events,
+				final float[] stageOne, final float[] normalized){}
+		/** Opt-out for observers that consume only R4 choices, not candidate rows. */
+		default boolean needsHeadStartCandidateDiagnostics(){return true;}
+		default void candidate(String contig, int start, int stop, int strand, int frame,
+				int startLeft, int stopLeft, int ordinal, int groupSize, int startCodon, int stopCodon,
+				boolean startTruncated, boolean stopTruncated, boolean realStop, int candidateAaLength,
+				float startScore, float stopScore, float kmerScore, float avgKmerScore,
+				float nativeScore, byte headState, boolean headAvailable, boolean headAssigned,
+				String headFamilyId, String headTerminal, int headLiveFamilyOrdinal,
+				long headFamilyMembers, boolean headIdentityMeasured, boolean headBlosumMeasured,
+				boolean headAlignmentMarginMeasured, float headIdentity, float headBlosum,
+				double headAlignmentMargin, int headRawScore, int headDenominatorSelf,
+				int headQuerySpan, int headReferenceSpan, boolean headLeftFreeGeometryAvailable,
+				int headLeftFreeQuerySkipped, int headLeftFreeFamilySkipped,
+				boolean headLeftFreeScoreGainAvailable, long headLeftFreeRawScoreGain){}
+		default void candidate(final HeadStartCandidateEvent event){
+			candidate(event.contig, event.start, event.stop, event.strand, event.frame,
+				event.startLeft, event.stopLeft, event.ordinal, event.groupSize, event.startCodon,
+				event.stopCodon, event.startTruncated, event.stopTruncated, event.realStop,
+				event.candidateAaLength, event.startScore, event.stopScore, event.kmerScore,
+				event.avgKmerScore, event.nativeScore, event.headState, event.headAvailable,
+				event.headAssigned, event.headFamilyId, event.headTerminal, event.headLiveFamilyOrdinal,
+				event.headFamilyMembers, event.headIdentityMeasured, event.headBlosumMeasured,
+				event.headAlignmentMarginMeasured, event.headIdentity, event.headBlosum,
+				event.headAlignmentMargin, event.headRawScore, event.headDenominatorSelf,
+				event.headQuerySpan, event.headReferenceSpan, event.headLeftFreeGeometryAvailable,
+				event.headLeftFreeQuerySkipped, event.headLeftFreeFamilySkipped,
+				event.headLeftFreeScoreGainAvailable, event.headLeftFreeRawScoreGain);
+		}
+		default void r4StartChoice(final R4StartChoiceEvent event){}
+		/** All arrays/list entries are read-only and borrowed for this callback only.
+		 * Copy only required primitive snapshots; never retain the event list or score array.
+		 * Ordinals address the original pre-pruning group. Fallback scores are unavailable;
+		 * rank_only scores are rank-formula values, not network predictions. nativeBest is
+		 * the pre-bonus native winner's ordinal, or -1 if absent from this eligible group.
+		 */
+		default void r4StartChoiceDetailed(final R4StartChoiceEvent event,
+				final List<HeadStartCandidateEvent> candidates, final float[] scores, final int nativeBest){
+			r4StartChoice(event);
+		}
+	}
+	public static final String TAIL_CASCADE_ADMITTED_BEFORE_PRUNE="ADMITTED_BEFORE_PRUNE";
+	public static final String TAIL_CASCADE_RETAINED_AFTER_PRUNE="RETAINED_AFTER_PRUNE";
+	public static final byte HEAD_CASCADE_DISABLED=0, HEAD_CASCADE_UNDER_QUERY=1,
+		HEAD_CASCADE_START_TRUNCATED=2, HEAD_CASCADE_INVALID_QUERY=3,
+		HEAD_CASCADE_REJECTED=4, HEAD_CASCADE_ASSIGNED=5,
+		HEAD_CASCADE_TAIL_MEDIAN_UNDER_100=6, HEAD_CASCADE_NATIVE_BEST_UNDER_100=7,
+		HEAD_CASCADE_UNDER_FLOOR=8;
+	private static final int NO_HEAD_QUERY_LENGTH=0;
+	/** Immutable rich observer row for one selected stop candidate. */
+	public static final class TailCascadeCandidateEvent{
+		private TailCascadeCandidateEvent(final Orf orf, final boolean realStop_, final int terminalLeft_,
+				final int ordinal_, final boolean retained_){
+			start=orf.start; stop=orf.stop; strand=orf.strand; frame=orf.frame;
+			startCodon=orf.startCodon; stopCodon=orf.stopCodon;
+			startTruncated=orf.startTruncated; stopTruncated=orf.stopTruncated;
+			realStop=realStop_; terminalLeft=terminalLeft_; ordinal=ordinal_;
+			candidateAaLength=candidateAminoAcidLength(orf);
+			tailNativeScore=orf.tailCascadeNativeScore;
+			tailRawBonus=orf.tailCascadeRawBonus;
+			tailAppliedBonus=orf.tailCascadeAppliedBonus;
+			proteinBonus=orf.proteinBonus;
+			orfScore=orf.orfScore;
+			tailProtected=orf.tailCascadeProtected;
+			headNativeScore=orf.headCascadeNativeScore;
+			headBonus=orf.headCascadeBonus;
+			headState=orf.headCascadeState;
+			phase=retained_ ? TAIL_CASCADE_RETAINED_AFTER_PRUNE : TAIL_CASCADE_ADMITTED_BEFORE_PRUNE;
+			final prot.FamilyTailCascade.Assignment tail=orf.tailCascadeAssignment;
+			tailAssigned=tail!=null && tail.assigned();
+			tailTerminal=tail==null ? null : tail.terminal;
+			tailFamilyId=tailAssigned ? tail.familyId : null;
+			tailLiveFamilyOrdinal=tailAssigned ? tail.liveFamilyOrdinal : -1;
+			tailFamilyMembers=tailAssigned ? tail.familyMembers : -1;
+			tailIdentity=tail==null ? 0 : tail.identity;
+			tailBlosum=tail==null ? 0 : tail.blosum;
+			tailIdentityMeasured=tail!=null && tail.identityMeasured;
+			tailBlosumMeasured=tail!=null && tail.blosumMeasured;
+			tailInformationMeasured=tail!=null && tail.informationMeasured;
+			tailInformationRatio=tail==null ? 0 : tail.informationRatio;
+			tailAlignmentMarginMeasured=tail!=null && tail.alignmentMarginMeasured;
+			tailAlignmentMargin=tail==null ? 0 : tail.alignmentMargin;
+			tailRawScore=tail==null ? 0 : tail.rawScore;
+			tailDenominatorSelf=tail==null ? 0 : tail.denominatorSelf;
+			tailQuerySpan=tail==null ? 0 : tail.querySpan;
+			tailReferenceSpan=tail==null ? 0 : tail.referenceSpan;
+			final HeadStartCascadeSupport.Assignment head=orf.headCascadeAssignment;
+			headAssigned=head!=null && head.assigned();
+			headTerminal=head==null ? null : head.terminal;
+			headFamilyId=headAssigned ? head.familyId : null;
+			headLiveFamilyOrdinal=headAssigned ? head.liveFamilyOrdinal() : -1;
+			headFamilyMembers=headAssigned ? head.familyMembers() : -1;
+			headIdentity=head==null ? 0 : head.identity();
+			headBlosum=head==null ? 0 : head.blosum();
+			headIdentityMeasured=head!=null && head.identityMeasured();
+			headBlosumMeasured=head!=null && head.blosumMeasured();
+			headInformationMeasured=head!=null && head.informationMeasured();
+			headInformationRatio=head==null ? 0 : head.informationRatio();
+			headAlignmentMarginMeasured=head!=null && head.alignmentMarginMeasured();
+			headAlignmentMargin=head==null ? 0 : head.alignmentMargin();
+			headRawScore=head==null ? 0 : head.rawScore();
+			headDenominatorSelf=head==null ? 0 : head.denominatorSelf();
+			headQuerySpan=head==null ? 0 : head.querySpan();
+			headReferenceSpan=head==null ? 0 : head.referenceSpan();
+		}
+		public final int start, stop, strand, frame, startCodon, stopCodon;
+		public final boolean startTruncated, stopTruncated, realStop, tailProtected;
+		public final int terminalLeft, ordinal, candidateAaLength;
+		public final byte headState;
+		public final float tailNativeScore, tailRawBonus, tailAppliedBonus, proteinBonus, orfScore;
+		public final float headNativeScore, headBonus;
+		public final String phase;
+		public final boolean tailAssigned, tailIdentityMeasured, tailBlosumMeasured, tailInformationMeasured;
+		public final String tailTerminal, tailFamilyId;
+		public final int tailLiveFamilyOrdinal, tailRawScore, tailDenominatorSelf, tailQuerySpan, tailReferenceSpan;
+		public final long tailFamilyMembers;
+		public final float tailIdentity, tailBlosum;
+		public final double tailInformationRatio, tailAlignmentMargin;
+		public final boolean tailAlignmentMarginMeasured;
+		public final boolean headAssigned, headIdentityMeasured, headBlosumMeasured, headInformationMeasured;
+		public final String headTerminal, headFamilyId;
+		public final int headLiveFamilyOrdinal, headRawScore, headDenominatorSelf, headQuerySpan, headReferenceSpan;
+		public final long headFamilyMembers;
+		public final float headIdentity, headBlosum;
+		public final double headInformationRatio, headAlignmentMargin;
+		public final boolean headAlignmentMarginMeasured;
+	}
+	/** Immutable rich observer row for one native same-stop HEADS candidate. */
+	public static final class HeadStartCandidateEvent{
+		private HeadStartCandidateEvent(final Orf orf, final int ordinal_, final int groupSize_,
+				final HeadStartGroupSummary group, final TailExpectedHeadMap tailExpectedHeadMap){
+			this(orf, ordinal_, groupSize_, group, tailExpectedHeadMap, null);
+		}
+		/** Attach one shared immutable SHORT snapshot without changing the existing event fields. */
+		private HeadStartCandidateEvent(final Orf orf, final int ordinal_, final int groupSize_,
+				final HeadStartGroupSummary group, final TailExpectedHeadMap tailExpectedHeadMap,
+				final ShortTailObservation shortTail_){
+			shortTail=shortTail_;
+			contig=orf.scafName; start=orf.start; stop=orf.stop; strand=orf.strand; frame=orf.frame;
+			startLeft=headCodingStart(orf); stopLeft=tailTerminalLeft(orf); ordinal=ordinal_;
+			groupSize=groupSize_; startCodon=orf.startCodon; stopCodon=orf.stopCodon;
+			startTruncated=orf.startTruncated; stopTruncated=orf.stopTruncated;
+			realStop=!orf.stopTruncated; candidateAaLength=candidateAminoAcidLength(orf);
+			startScore=orf.startScore; stopScore=orf.stopScore; kmerScore=orf.kmerScore;
+			avgKmerScore=orf.averageKmerScore(); nativeScore=orf.orfScore;
+			final HeadStartCascadeSupport.Assignment head=orf.headCascadeAssignment;
+			headAvailable=head!=null; headAssigned=head!=null && head.assigned();
+			headState=orf.headCascadeState;
+			headFamilyId=headAssigned ? head.familyId : null;
+			headTerminal=head==null ? null : head.terminal;
+			headLiveFamilyOrdinal=headAssigned ? head.liveFamilyOrdinal() : -1;
+			headFamilyMembers=headAssigned ? head.familyMembers() : -1;
+			headIdentityMeasured=head!=null && head.identityMeasured();
+			headBlosumMeasured=head!=null && head.blosumMeasured();
+			headAlignmentMarginMeasured=head!=null && head.alignmentMarginMeasured();
+			headIdentity=head==null ? 0 : head.identity();
+			headBlosum=head==null ? 0 : head.blosum();
+			headAlignmentMargin=head==null ? 0 : head.alignmentMargin();
+			headRawScore=head==null ? 0 : head.rawScore();
+			headDenominatorSelf=head==null ? 0 : head.denominatorSelf();
+			headQuerySpan=head==null ? 0 : head.querySpan();
+			headReferenceSpan=head==null ? 0 : head.referenceSpan();
+			headLeftFreeGeometryAvailable=head!=null && head.leftFreeGeometryAvailable();
+			headLeftFreeQuerySkipped=head==null ? 0 : head.leftFreeQuerySkipped();
+			headLeftFreeFamilySkipped=head==null ? 0 : head.leftFreeFamilySkipped();
+			headLeftFreeScoreGainAvailable=head!=null && head.leftFreeScoreGainAvailable();
+			headLeftFreeRawScoreGain=head==null ? 0 : head.leftFreeRawScoreGain();
+			headFreeEndMeasured=head!=null && head.freeEndMeasured();
+			headFreeEndStartOffset=head==null ? 0 : head.freeEndStartOffset();
+			headFreeEndQueryLeft=head==null ? 0 : head.freeEndQueryLeft();
+			headFreeEndQueryRight=head==null ? 0 : head.freeEndQueryRight();
+			headFreeEndFamilyLeft=head==null ? 0 : head.freeEndFamilyLeft();
+			headFreeEndFamilyRight=head==null ? 0 : head.freeEndFamilyRight();
+			headFreeEndRawScore=head==null ? 0 : head.freeEndRawScore();
+			headFreeEndSelfScore=head==null ? 0 : head.freeEndSelfScore();
+			headFreeEndRatio=head==null ? 0 : head.freeEndRatio();
+			headFreeEndRawScoreGain=head==null ? 0 : head.freeEndRawScoreGain();
+			bestMeasuredHeadAvailable=head!=null && head.bestMeasuredAvailable();
+			bestMeasuredHeadFamilyId=bestMeasuredHeadAvailable ? head.bestMeasuredFamilyId() : null;
+			bestMeasuredHeadLiveFamilyOrdinal=bestMeasuredHeadAvailable ?
+				head.bestMeasuredLiveFamilyOrdinal() : -1;
+			bestMeasuredHeadIdentity=bestMeasuredHeadAvailable ? head.bestMeasuredIdentity() : 0;
+			bestMeasuredHeadBlosum=bestMeasuredHeadAvailable ? head.bestMeasuredBlosum() : 0;
+			bestMeasuredHeadRawScore=bestMeasuredHeadAvailable ? head.bestMeasuredRawScore() : 0;
+			bestMeasuredHeadAlignmentCallsThrough=bestMeasuredHeadAvailable ?
+				head.bestMeasuredAlignmentCallsThrough() : 0;
+			runnerUpMeasuredHeadAvailable=head!=null && head.runnerUpMeasuredAvailable();
+			runnerUpMeasuredHeadFamilyId=runnerUpMeasuredHeadAvailable ?
+				head.runnerUpMeasuredFamilyId() : null;
+			runnerUpMeasuredHeadLiveFamilyOrdinal=runnerUpMeasuredHeadAvailable ?
+				head.runnerUpMeasuredLiveFamilyOrdinal() : -1;
+			runnerUpMeasuredHeadIdentity=runnerUpMeasuredHeadAvailable ?
+				head.runnerUpMeasuredIdentity() : 0;
+			runnerUpMeasuredHeadBlosum=runnerUpMeasuredHeadAvailable ?
+				head.runnerUpMeasuredBlosum() : 0;
+			runnerUpMeasuredHeadRawScore=runnerUpMeasuredHeadAvailable ?
+				head.runnerUpMeasuredRawScore() : 0;
+			runnerUpMeasuredHeadAlignmentCallsThrough=runnerUpMeasuredHeadAvailable ?
+				head.runnerUpMeasuredAlignmentCallsThrough() : 0;
+			bestMeasuredHeadActiveMargin=bestMeasuredHeadAvailable ?
+				head.bestMeasuredActiveMargin() : 0;
+			bestMeasuredHeadActiveShortfall=bestMeasuredHeadAvailable ?
+				head.bestMeasuredActiveShortfall() : 0;
+			runnerUpMeasuredHeadActiveMargin=runnerUpMeasuredHeadAvailable ?
+				head.runnerUpMeasuredActiveMargin() : 0;
+			runnerUpMeasuredHeadActiveShortfall=runnerUpMeasuredHeadAvailable ?
+				head.runnerUpMeasuredActiveShortfall() : 0;
+			bestMeasuredHeadBaseMargin=bestMeasuredHeadAvailable ? head.bestMeasuredBaseMargin() : 0;
+			bestMeasuredHeadBaseShortfall=bestMeasuredHeadAvailable ? head.bestMeasuredBaseShortfall() : 0;
+			bestMeasuredHeadM90GateAvailable=head!=null && head.bestMeasuredM90GateAvailable();
+			bestMeasuredHeadM90Margin=bestMeasuredHeadM90GateAvailable ? head.bestMeasuredM90Margin() : 0;
+			bestMeasuredHeadM90Shortfall=bestMeasuredHeadM90GateAvailable ? head.bestMeasuredM90Shortfall() : 0;
+			runnerUpMeasuredHeadBaseMargin=runnerUpMeasuredHeadAvailable ? head.runnerUpMeasuredBaseMargin() : 0;
+			runnerUpMeasuredHeadBaseShortfall=runnerUpMeasuredHeadAvailable ? head.runnerUpMeasuredBaseShortfall() : 0;
+			runnerUpMeasuredHeadM90GateAvailable=head!=null && head.runnerUpMeasuredM90GateAvailable();
+			runnerUpMeasuredHeadM90Margin=runnerUpMeasuredHeadM90GateAvailable ? head.runnerUpMeasuredM90Margin() : 0;
+			runnerUpMeasuredHeadM90Shortfall=runnerUpMeasuredHeadM90GateAvailable ? head.runnerUpMeasuredM90Shortfall() : 0;
+			bestToRunnerUpHeadBlosumGap=bestMeasuredHeadAvailable && runnerUpMeasuredHeadAvailable ?
+				bestMeasuredHeadBlosum-runnerUpMeasuredHeadBlosum : 0;
+			bestToRunnerUpHeadIdentityGap=bestMeasuredHeadAvailable && runnerUpMeasuredHeadAvailable ?
+				bestMeasuredHeadIdentity-runnerUpMeasuredHeadIdentity : 0;
+			bestToRunnerUpHeadRawScoreGap=bestMeasuredHeadAvailable && runnerUpMeasuredHeadAvailable ?
+				bestMeasuredHeadRawScore-runnerUpMeasuredHeadRawScore : 0;
+			stopAssignedHeadCount=group.assignedCount;
+			stopSameHeadFamilyCount=group.sameFamilyCounts[ordinal_];
+			stopMarginMeasuredCount=group.marginMeasuredCount;
+			stopMarginRank=group.marginRanks[ordinal_];
+			stopMarginRankTies=group.marginRankTies[ordinal_];
+			stopRatioMeasuredCount=group.ratioMeasuredCount;
+			stopRatioRank=group.ratioRanks[ordinal_];
+			stopRatioRankTies=group.ratioRankTies[ordinal_];
+			final prot.FamilyTailCascade.Assignment tail=orf.tailCascadeAssignment;
+			tailFamilyAssigned=tail!=null && tail.assigned();
+			tailFamilyId=tailFamilyAssigned ? tail.familyId : null;
+			tailLiveFamilyOrdinal=tailFamilyAssigned ? tail.liveFamilyOrdinal : -1;
+			final TailExpectedHeadMap.Entry expected=tailExpectedHeadMap==null ? null :
+				tailExpectedHeadMap.expected(tail, orf.tailCascadePrimaryView);
+			tailExpectedHeadAvailable=expected!=null;
+			tailExpectedHeadFamilyId=expected==null ? null : expected.headId;
+			tailExpectedHeadLiveFamilyOrdinal=expected==null ? -1 : expected.headOrdinal;
+			headMatchesTailExpected=expected==null ? -1 :
+				headAssigned && head.liveFamilyOrdinal()==expected.headOrdinal ? 1 : 0;
+		}
+		public final String contig;
+		public final int start, stop, strand, frame, startLeft, stopLeft, ordinal, groupSize;
+		public final int startCodon, stopCodon, candidateAaLength;
+		public final boolean startTruncated, stopTruncated, realStop;
+		public final float startScore, stopScore, kmerScore, avgKmerScore, nativeScore;
+		public final byte headState;
+		public final boolean headAvailable, headAssigned;
+		public final String headFamilyId, headTerminal;
+		public final int headLiveFamilyOrdinal;
+		public final long headFamilyMembers;
+		public final boolean headIdentityMeasured, headBlosumMeasured, headAlignmentMarginMeasured;
+		public final float headIdentity, headBlosum;
+		public final double headAlignmentMargin;
+		public final int headRawScore, headDenominatorSelf, headQuerySpan, headReferenceSpan;
+		public final boolean headLeftFreeGeometryAvailable, headLeftFreeScoreGainAvailable;
+		public final int headLeftFreeQuerySkipped, headLeftFreeFamilySkipped;
+		public final long headLeftFreeRawScoreGain;
+		public final boolean headFreeEndMeasured;
+		public final int headFreeEndStartOffset, headFreeEndQueryLeft, headFreeEndQueryRight;
+		public final int headFreeEndFamilyLeft, headFreeEndFamilyRight;
+		public final int headFreeEndRawScore, headFreeEndSelfScore;
+		public final double headFreeEndRatio;
+		public final long headFreeEndRawScoreGain;
+		public final boolean bestMeasuredHeadAvailable, runnerUpMeasuredHeadAvailable;
+		public final String bestMeasuredHeadFamilyId, runnerUpMeasuredHeadFamilyId;
+		public final int bestMeasuredHeadLiveFamilyOrdinal, bestMeasuredHeadRawScore;
+		public final int bestMeasuredHeadAlignmentCallsThrough;
+		public final int runnerUpMeasuredHeadLiveFamilyOrdinal, runnerUpMeasuredHeadRawScore;
+		public final int runnerUpMeasuredHeadAlignmentCallsThrough;
+		public final float bestMeasuredHeadIdentity, bestMeasuredHeadBlosum;
+		public final float runnerUpMeasuredHeadIdentity, runnerUpMeasuredHeadBlosum;
+		public final double bestMeasuredHeadActiveMargin, bestMeasuredHeadActiveShortfall;
+		public final double runnerUpMeasuredHeadActiveMargin, runnerUpMeasuredHeadActiveShortfall;
+		public final boolean bestMeasuredHeadM90GateAvailable, runnerUpMeasuredHeadM90GateAvailable;
+		public final double bestMeasuredHeadBaseMargin, bestMeasuredHeadBaseShortfall;
+		public final double bestMeasuredHeadM90Margin, bestMeasuredHeadM90Shortfall;
+		public final double runnerUpMeasuredHeadBaseMargin, runnerUpMeasuredHeadBaseShortfall;
+		public final double runnerUpMeasuredHeadM90Margin, runnerUpMeasuredHeadM90Shortfall;
+		public final double bestToRunnerUpHeadBlosumGap, bestToRunnerUpHeadIdentityGap;
+		public final int bestToRunnerUpHeadRawScoreGap;
+		public final int stopAssignedHeadCount, stopSameHeadFamilyCount;
+		public final int stopMarginMeasuredCount, stopMarginRank, stopMarginRankTies;
+		public final int stopRatioMeasuredCount, stopRatioRank, stopRatioRankTies;
+		public final boolean tailFamilyAssigned, tailExpectedHeadAvailable;
+		public final String tailFamilyId, tailExpectedHeadFamilyId;
+		public final int tailLiveFamilyOrdinal, tailExpectedHeadLiveFamilyOrdinal;
+		public final int headMatchesTailExpected;
+		/** Null when the observer did not opt in; UNKNOWN is an enabled but unsearched observation. */
+		public final ShortTailObservation shortTail;
+	}
+	/** Immutable observer row for one actual R4 same-stop chooser dispatch. */
+	public static final class R4StartChoiceEvent{
+		private R4StartChoiceEvent(final ArrayList<HeadStartCandidateEvent> events,
+				final R4StartChooser.Result result, final R4StartChooser.Mode mode_,
+				final Orf appliedOrf, final int appliedNativeOrdinal_){
+			assert(events!=null && !events.isEmpty()) : "R4 chooser dispatches a nonempty same-stop group";
+			mode=mode_.label;
+			final HeadStartCandidateEvent first=events.get(0);
+			contig=first.contig; strand=first.strand; stopLeft=first.stopLeft; groupSize=events.size();
+			fallback=result.fallback;
+			selectedNativeOrdinal=result.nativeOrdinal;
+			if(result.nativeOrdinal>=0){
+				final HeadStartCandidateEvent selected=events.get(result.nativeOrdinal);
+				selectedStartLeft=selected.startLeft; selectedStart=selected.start;
+				selectedStop=selected.stop; selectedFrame=selected.frame;
+			}else{
+				selectedStartLeft=selectedStart=selectedStop=selectedFrame=-1;
+			}
+			applied=appliedOrf!=null;
+			appliedNativeOrdinal=applied ? appliedNativeOrdinal_ : -1;
+			if(applied){
+				appliedStartLeft=headCodingStart(appliedOrf);
+				appliedStart=appliedOrf.start; appliedStop=appliedOrf.stop; appliedFrame=appliedOrf.frame;
+			}else{
+				appliedStartLeft=appliedStart=appliedStop=appliedFrame=-1;
+			}
+		}
+		public final String contig, mode;
+		public final int strand, stopLeft, groupSize;
+		public final boolean fallback, applied;
+		public final int selectedNativeOrdinal, selectedStartLeft, selectedStart, selectedStop, selectedFrame;
+		public final int appliedNativeOrdinal, appliedStartLeft, appliedStart, appliedStop, appliedFrame;
 	}
 	/** Optional observer; never changes candidate admission, scores or path selection. */
 	ProteinSupportFate proteinFateSink;
@@ -381,18 +1041,43 @@ public class GeneCaller extends ProkObject {
 
 	/** Scores an overlap with the published parameters when the predecessor is unspecified. */
 	public static float proteinAwareScore(final Orf orf, final int overlap){
-		assert(overlap>=0) : "DP overlap is a nonnegative number of bases";
-		if(overlap==0 || orf.type==ProkObject.RNA){return pathRootScore(orf);}
-		return proteinAwareOverlapScore(orf, orf.calcOrfScore(overlap));
+		return proteinAwareScore(orf, overlap, false);
 	}
 
 	/** Add conserved-family evidence once after overlap/minor-start terms, then the separate penalty. */
-	private static float proteinAwareOverlapScore(final Orf orf, float score){
-		if(MINOR_START_MULTIPLIER!=1f && orf.type==CDS){
-			score=minorStartScore(score, orf.startCodon, orf.startTruncated, MINOR_START_MULTIPLIER);
+	private static float proteinAwareScore(final Orf orf, final int overlap, final boolean cdsPredecessor){
+		assert(overlap>=0) : "DP overlap is a nonnegative number of bases";
+		if(overlap==0 || orf.type==ProkObject.RNA){return pathRootScore(orf);}
+		float score;
+		if(cdsPredecessor && orf.type==CDS){
+			score=orf.calcCdsCdsOverlapScore(overlap, orf.headStartMultiplier,
+				orf.headStartOffset, orf.headStartPower, orf.headStartScale);
+		}else if(orf.headStartOffset!=orf.nativeStartOffset() || orf.headStartPower!=0.5 || orf.headStartScale!=1){
+			score=orf.calcOrfScore(overlap, orf.headStartMultiplier, orf.headStartOffset,
+				orf.headStartPower, orf.headStartScale);
+		}else{
+			score=orf.headStartMultiplier==1 ? orf.calcOrfScore(overlap) :
+				orf.calcOrfScore(overlap, orf.headStartMultiplier);
 		}
 		// Formula evidence may be a signed contribution; overlap DP must preserve it.
-		return subtractOppositePenalty(orf, orf.proteinBonus!=0 ? score+orf.proteinBonus : score);
+		return composeProteinScore(score, orf.startCodon, orf.startTruncated,
+			orf.type==CDS, orf.proteinBonus, orf.tailCascadeOppositePenalty);
+	}
+
+	/** Preserve native float rounding: minor-start first, signed bonus second, opposite penalty last. */
+	private static float composeProteinScore(float score, final int startCodon,
+			final boolean startTruncated, final boolean cds,
+			final float proteinBonus, final float oppositePenalty){
+		if(!Float.isFinite(score) || !Float.isFinite(proteinBonus) || !Float.isFinite(oppositePenalty)){
+			throw new IllegalArgumentException("Native composition requires finite scores, bonus and penalty");
+		}
+		if(MINOR_START_MULTIPLIER!=1f && cds){
+			score=minorStartScore(score, startCodon, startTruncated, MINOR_START_MULTIPLIER);
+		}
+		if(proteinBonus!=0){score+=proteinBonus;}
+		if(oppositePenalty!=0){score-=oppositePenalty;}
+		if(!Float.isFinite(score)){throw new IllegalArgumentException("Native protein composition overflows score");}
+		return score;
 	}
 
 	/*--------------------------------------------------------------*/
@@ -460,7 +1145,10 @@ public class GeneCaller extends ProkObject {
 	 */
 	public ArrayList<Orf> callGenes(Read r, GeneModel pgm_, boolean breakOrfs){
 		if(pathActive){throw new IllegalStateException("A path observer must not reenter its caller");}
-		if(proteinFateSink==null && tailCascade==null && pathObserver==null && boundaryTrace==null){return callGenesInner(r, pgm_, breakOrfs);}
+		if(proteinFateSink==null && tailCascade==null && headCascade==null &&
+				pathObserver==null && boundaryTrace==null){
+			return callGenesInner(r, pgm_, breakOrfs);
+		}
 		if(boundaryTrace!=null){
 			if(iterationCandidates!=null || iterationSeeds!=null){
 				throw new IllegalArgumentException("Boundary tracing does not support iteration-candidate or seed reuse");
@@ -480,16 +1168,35 @@ public class GeneCaller extends ProkObject {
 	 * separately from its contig. Native controls share the identical input bytes. */
 	ArrayList<Orf> callGenesWithPreparedTail(final Read read, final GeneModel model,
 			final StopTailCascadeSupport.Replay replay){
+		return callGenesWithPreparedEvidence(read, model, replay, null);
+	}
+	ArrayList<Orf> callGenesWithPreparedEvidence(final Read read, final GeneModel model,
+			final StopTailCascadeSupport.Replay replay, final HeadStartCascadeSupport.Replay headReplay){
 		if(preparedTailReplay!=null || proteinSupport!=null || stopTailSupport!=null){
 			throw new IllegalStateException("Tail replay requires a non-reentrant native or cascade caller");
 		}
-		if(cascadeCode(geneticCode)!=replay.evidence.code || tailCascade!=null && tailCascade!=replay.owner){
+		if(preparedHeadReplay!=null || headCascadeEvidence!=null){
+			throw new IllegalStateException("HEADS replay requires a non-reentrant native or cascade caller");
+		}
+		if(replay!=null && (cascadeCode(geneticCode)!=replay.evidence.code || tailCascade!=null && tailCascade!=replay.owner)){
 			throw new IllegalArgumentException("Replay and caller must use the same genetic code and classifier");
 		}
-		if(tailCascade==null){return callGenes(read, model, true);}
+		if(headReplay!=null && (cascadeCode(geneticCode)!=headReplay.evidence.code ||
+				headCascade!=null && headCascade!=headReplay.owner)){
+			throw new IllegalArgumentException("HEADS replay and caller must use the same genetic code and classifier");
+		}
+		if(replay!=null && headReplay!=null && (!replay.evidence.contig.equals(headReplay.evidence.contig) ||
+				replay.evidence.length!=headReplay.evidence.length)){
+			throw new IllegalArgumentException("Tail and HEADS replay evidence must cover the same contig");
+		}
+		if(tailCascade==null && headCascade==null){return callGenes(read, model, true);}
 		preparedTailReplay=replay;
+		preparedHeadReplay=headReplay;
 		try{return callGenes(read, model, true);}
-		finally{preparedTailReplay=null;}
+		finally{
+			preparedTailReplay=null;
+			preparedHeadReplay=null;
+		}
 	}
 	/** Raise one accepted stop's binary bonus while retaining normal admission, protection,
 	 * pruning and DP. Operon/lookback changes can follow a different path; they are outcomes,
@@ -513,7 +1220,7 @@ public class GeneCaller extends ProkObject {
 	}
 	/** Same caller path in both modes; diagnostic failures must not strand output consumers. */
 	private ArrayList<Orf> callGenesInner(Read r, GeneModel pgm_, boolean breakOrfs){
-		if((proteinSupport!=null || stopTailSupport!=null || tailCascade!=null) && !breakOrfs){
+		if((proteinSupport!=null || stopTailSupport!=null || tailCascade!=null || headCascade!=null) && !breakOrfs){
 			throw new IllegalArgumentException("Protein support requires candidate start enumeration");
 		}
 		if(proteinFateSink!=null && proteinSupport==null){
@@ -553,14 +1260,20 @@ public class GeneCaller extends ProkObject {
 				if(assignment.assigned()){tailCascadeStats.acceptedStages[TailCascadeStats.stage(assignment)]++;}
 			}
 		}
+		if(headCascade!=null){
+			headCascadeEvidence=preparedHeadReplay==null ?
+				headCascade.evidence(name, bases.length, cascadeCode(geneticCode)) : preparedHeadReplay.evidence;
+		}
 
 		ArrayList<Orf>[] brokenLists=iterationCandidates==null ? null : iterationCandidates.restoreCds(pgm_);
 		if(brokenLists==null){
 			// All scored pre-path starts, including alternatives sharing a stop.
 			final ArrayList<Orf>[] frameLists;
 			if(ncrnaCpuProfile!=null){ncrnaCpuProfile.begin(ncrnaFamilies.size(), NcrnaCpuProfile.ORF_GENERATION);}
-			try{frameLists=makeOrfs(name, bases, minLen, geneticCode);}
-			finally{if(ncrnaCpuProfile!=null){ncrnaCpuProfile.end();}}
+			try{
+				frameLists=makeOrfs(name, bases, minLen, geneticCode,
+					breakOrfs ? LengthE1Policy.OFF : lengthE1Policy);
+			}finally{if(ncrnaCpuProfile!=null){ncrnaCpuProfile.end();}}
 			if(breakOrfs){
 				if(ncrnaCpuProfile!=null){ncrnaCpuProfile.begin(ncrnaFamilies.size(), NcrnaCpuProfile.CDS_SCORING);}
 				try{brokenLists=breakOrfs(frameLists, bases);}
@@ -652,6 +1365,7 @@ public class GeneCaller extends ProkObject {
 		try{path=findPath(brokenLists, bases);}
 		finally{if(ncrnaCpuProfile!=null){ncrnaCpuProfile.end();}}
 		if(tailCascade!=null){finishTailCascade(path);}
+		if(headCascade!=null){headCascadeEvidence=null;}
 		if(proteinFateSink!=null){
 			proteinFateSink.write(proteinFates, path, maxOverlapSameStrand, maxOverlapOppositeStrand);
 			proteinFates=null;
@@ -1231,12 +1945,19 @@ public class GeneCaller extends ProkObject {
 
 	/** Uses one explicit code on both strands while preserving the caller's input bases. */
 	static ArrayList<Orf>[] makeOrfs(String name, byte[] bases, int minlen, GeneticCode geneticCode){
+		return makeOrfs(name, bases, minlen, geneticCode, LengthE1Policy.OFF);
+	}
+
+	/** Direct maximal-ORF calls also retain a policy; ordinary start enumeration resolves on broken candidates. */
+	private static ArrayList<Orf>[] makeOrfs(String name, byte[] bases, int minlen,
+			GeneticCode geneticCode, LengthE1Policy lengthPolicy){
+		assert(lengthPolicy!=null) : "Maximal CDS candidates require their run's scoring policy";
 		@SuppressWarnings("unchecked")
 		int orfs=0;
 		ArrayList<Orf>[] array=new ArrayList[6];
 		for(int strand=0; strand<2; strand++){
 			for(int frame=0; frame<3; frame++){
-				ArrayList<Orf> list=makeOrfsForFrame(name, bases, frame, strand, minlen, geneticCode);
+				ArrayList<Orf> list=makeOrfsForFrame(name, bases, frame, strand, minlen, geneticCode, lengthPolicy);
 				orfs+=(list==null ? 0 : list.size());
 				array[frame+3*strand]=list;
 				if(strand==1 && list!=null){
@@ -1380,13 +2101,14 @@ public class GeneCaller extends ProkObject {
 	 */
 	private void calcPathScore(Orf orf, ArrayList<Orf>[] frameLists, int[] lastPositionScored, int[][] bestIndex){
 		final int myListNum=3*orf.strand+orf.frame;
-		final boolean useCdsControls=customCdsOverlap && orf.type==CDS;
+		final boolean codingSuccessor=orf.type==CDS;
 
 //		System.err.println("* "+orf);
 //		System.err.println("* "+Arrays.toString(lastPositionScored));
 //		System.err.println();
 		
 		for(int listStrand=0; listStrand<2; listStrand++){
+			final boolean useCdsControls=codingSuccessor && (orf.strand==listStrand ? customCdsSameStrand : customCdsOppositeStrand);
 			for(int listFrame=0; listFrame<3; listFrame++){
 				int listNum=listFrame+3*listStrand;
 				ArrayList<Orf> list=frameLists[listNum];
@@ -1620,7 +2342,8 @@ public class GeneCaller extends ProkObject {
 			if(!orf.isValidPrevCds(prev, endLimit, cdsEndLimit)){continue;}
 			final int overlap=Tools.max(0, prev.stop-orf.start+1);
 			final float orfScore=(customScore && overlap>0 && prev.type==CDS ?
-				proteinAwareOverlapScore(orf, orf.calcCdsCdsOverlapScore(overlap, lengthPower, offset, penaltyPower)) :
+				composeProteinScore(orf.calcCdsCdsOverlapScore(overlap, lengthPower, offset, penaltyPower),
+					orf.startCodon, orf.startTruncated, true, orf.proteinBonus, orf.tailCascadeOppositePenalty) :
 				proteinAwareScore(orf, overlap));
 			final float prevScore=prev.pathScore();
 			final int prevLength=prev.pathLength();
@@ -1678,6 +2401,12 @@ public class GeneCaller extends ProkObject {
 	/** Enumerates selected-code stops and starts; edge/gap provenance survives later start selection. */
 	public static ArrayList<Orf> makeOrfsForFrame(String name, byte[] bases, int startFrame,
 			int strand, int minlen, GeneticCode geneticCode){
+		return makeOrfsForFrame(name, bases, startFrame, strand, minlen, geneticCode, LengthE1Policy.OFF);
+	}
+
+	/** Preserve selected-code enumeration while attaching full-length scoring to direct maximal candidates. */
+	private static ArrayList<Orf> makeOrfsForFrame(String name, byte[] bases, int startFrame,
+			int strand, int minlen, GeneticCode geneticCode, LengthE1Policy lengthPolicy){
 //		assert(false) : "TODO";
 		// TODO: Probable CLI-validation bug - CallGenes accepts minlen=1 or 2,
 		// then worker threads fail here instead of rejecting the parameter up front.
@@ -1705,7 +2434,8 @@ public class GeneCaller extends ProkObject {
 					if(isStopCodon(code, geneticCode) || code<0){//NOTE: This adds a stop codon wherever there are Ns.
 						int len=pos-start+1;
 						if(len>=minlen){
-							Orf f=new Orf(name, start, pos, strand, startFrame, bases, true, CDS, startTruncated, code<0);
+							Orf f=new Orf(name, start, pos, strand, startFrame, bases, true, CDS,
+								startTruncated, code<0, lengthPolicy);
 							orfs.add(f);
 						}
 						start=-1;
@@ -1739,7 +2469,8 @@ public class GeneCaller extends ProkObject {
 					+start+", "+pos+", frame="+startFrame+", remainder="+frame);
 			if(len>=minlen){
 				assert(pos<bases.length) : start+", "+pos+", "+bases.length;
-				Orf f=new Orf(name, start, pos, strand, startFrame, bases, true, CDS, startTruncated, true);
+				Orf f=new Orf(name, start, pos, strand, startFrame, bases, true, CDS,
+					startTruncated, true, lengthPolicy);
 				orfs.add(f);
 			}
 		}
@@ -2477,6 +3208,7 @@ public class GeneCaller extends ProkObject {
 		if(flipped==1){longest.flip();}//Now the orf is aligned to its native strand
 		
 		geneStopsMade++;
+		final int limit=startLimit();
 		
 		final FrameStats innerStats=pgm.statsCDS.inner;
 		final FrameStats startStats=pgm.statsCDS.start;
@@ -2511,7 +3243,6 @@ public class GeneCaller extends ProkObject {
 		if(fate!=null){proteinFates.add(fate);}
 		
 		ArrayList<Orf> broken=new ArrayList<Orf>();
-		final int startLimit=breakLimit;
 		int created=0;
 		
 		int codon=0;
@@ -2551,9 +3282,9 @@ public class GeneCaller extends ProkObject {
 				final boolean syntheticEdgeStart=(pos==start+2 && validSyntheticEdgeStart(codon, geneticCode));
 				if(fate!=null && (syntheticEdgeStart || isStartCodon(codon, geneticCode))){
 					if(pos>=max){fate.rejectedLength++;}
-					else if(created>=startLimit){fate.rejectedLimit++;}
+					else if(created>=limit){fate.rejectedLimit++;}
 				}
-				if(pos<max && created<startLimit && (syntheticEdgeStart || isStartCodon(codon, geneticCode))){
+				if(pos<max && created<limit && (syntheticEdgeStart || isStartCodon(codon, geneticCode))){
 //					outstream.println(x);
 					int glen=stop-pos+3;
 					assert(glen>=minLen) : "glen="+glen+", minLen="+minLen+", pos="+pos+", max="+max+", start="+start;
@@ -2567,11 +3298,60 @@ public class GeneCaller extends ProkObject {
 					stCds.lengthSum+=(stop-(pos-2)+1);
 					stCds.lengthCount++;
 					
-					final boolean nativeEligible=created<startLimit && (startScore>=minStartScore || pos<6);
+					final boolean nativeEligible=created<limit && (startScore>=minStartScore || pos<6);
 					if(fate!=null && !nativeEligible){fate.rejectedStartScore++;}
 					if(nativeEligible){
 						Orf orf=new Orf(name, pos-2, stop, strand, longest.frame, bases, false, longest.type,
-							pos-2==start && longest.startTruncated, longest.stopTruncated);
+							pos-2==start && longest.startTruncated, longest.stopTruncated, lengthE1Policy);
+						if(headCascadeEvidence!=null){
+							if(orf.startTruncated){orf.headCascadeState=HEAD_CASCADE_START_TRUNCATED;}
+							else{
+								final int candidateLength=candidateAminoAcidLength(orf);
+								if(candidateLength<headQueryLength){orf.headCascadeState=HEAD_CASCADE_UNDER_QUERY;}
+								else if(candidateLength<headEligibilityLength){orf.headCascadeState=HEAD_CASCADE_UNDER_FLOOR;}
+								else{
+									final int startLeft=strand==0 ? oStart : bases.length-oStart-3;
+									orf.headCascadeAssignment=headCascadeEvidence.cachedAtStart(startLeft, strand);
+									final boolean cachedHead=orf.headCascadeAssignment!=null;
+									final boolean observeHeadStartCandidates=headStartObserver!=null &&
+										headStartObserver.needsHeadStartCandidateDiagnostics();
+									final boolean needLeftFree=(observeHeadStartCandidates ||
+												r4StartChooser!=null && r4StartChooser.needsLeftFreeDiagnostics()) &&
+										cachedHead &&
+										orf.headCascadeAssignment.needsLeftFreeDiagnostics() &&
+										headCascadeEvidence.leftFreeDiagnosticsEnabled();
+									final boolean measureFreeEnd=(headStartObserver!=null &&
+										headStartObserver.needsFreeEndDiagnostics()) ||
+										r4StartChooser!=null && r4StartChooser.needsFreeEndDiagnostics();
+									final boolean needFreeEnd=measureFreeEnd && cachedHead &&
+										orf.headCascadeAssignment.needsFreeEndDiagnostics();
+									if(!cachedHead || needLeftFree || needFreeEnd){
+										final int headGc=headQuery(bases, oStart, headCascadeEvidence.code, headQueryScratch);
+										final boolean validHead=headGc>=0;
+										if(validHead && !cachedHead &&
+												headStartMultiplicityHistogram!=null){
+											// The contig-private or sequential replay cache was just checked above.
+											headStartMultiplicityHistogram.queriesIssued=Math.addExact(headStartMultiplicityHistogram.queriesIssued, 1);
+										}
+										// atStart synchronously copies only the Assignment; the query scratch is caller-local.
+										orf.headCascadeAssignment=headCascadeEvidence.atStart(startLeft, strand,
+												validHead ? headQueryScratch : null, validHead ? headGc/(3.0*headQueryLength) : 0,
+												observeHeadStartCandidates ||
+												r4StartChooser!=null && r4StartChooser.needsLeftFreeDiagnostics(), measureFreeEnd, r4StartChooser);
+										if(!validHead){orf.headCascadeState=HEAD_CASCADE_INVALID_QUERY;}
+									}
+									if(cachedHead && headStartMultiplicityHistogram!=null){
+										// Cached rejections are real hits too; only an absent Assignment triggers translation.
+										headStartMultiplicityHistogram.cacheHits=Math.addExact(headStartMultiplicityHistogram.cacheHits, 1);
+									}
+									if(orf.headCascadeAssignment!=null){
+										orf.headCascadeState=orf.headCascadeAssignment.assigned() ?
+											HEAD_CASCADE_ASSIGNED : HEAD_CASCADE_REJECTED;
+									}
+									orf.headCascadePin=headCascadePin;
+							}
+						}
+						}
 						
 						geneStartsMade++;
 						orf.kmerScore=currentScore;
@@ -2591,6 +3371,14 @@ public class GeneCaller extends ProkObject {
 		}
 		
 		final int size=broken.size();
+		if(startHistogram!=null){
+			int heads=0;
+			for(Orf orf:broken){if(candidateAminoAcidLength(orf)>=START_HISTOGRAM_MIN_AA){heads++;}}
+			startHistogram.observe(longest,0,size);
+			startHistogram.observe(longest,1,heads);
+			if(size==0){startHistogram.observe(longest,2,0);}
+		}
+		if(headStartMultiplicityHistogram!=null){headStartMultiplicityHistogram.observe(broken);}
 		if(size<1){
 			if(fate!=null){fate.retained(broken);}
 			if(supported(stopEvidence)){withoutStarts(stopEvidence);}
@@ -2632,34 +3420,162 @@ public class GeneCaller extends ProkObject {
 			stCds.geneInnerScoreCount++;
 		}
 		if(broken.isEmpty()){return broken;}
-		final int retained=broken.size();
-		final int sizeCutoff=startRankCutoff(retained);
+		int retained=broken.size(), sizeCutoff=startRankCutoff(retained);
+		Orf nativeWinner=null;
 		final float orfFraction=relativeOrfScoreFraction;
 		final float orfOffset=relativeOrfScoreOffset;
-		final float startCutoff=relativeStartCutoff(bestStart, relativeStartScoreMargin);
 		final float codingFactor=relativeStartCodingFactor;
 		if(tailCascade!=null){
-			// Snapshot/prune native scores before adding any evidence. The first
-			// sorted candidate wins score ties by the existing positional comparator.
 			Collections.sort(broken, PFeature.featureComparatorScore);
-			final Orf nativeWinner=broken.get(0);
-			final prot.FamilyTailCascade.Assignment assignment=(prot.FamilyTailCascade.Assignment)stopEvidence;
-			final boolean targeted=targetedTailStop>=0 && assignment!=null && assignment.assigned() &&
-				!nativeWinner.stopTruncated &&
-				StopTailCandidateScan.stopKey(tailStopLeft(nativeWinner),nativeWinner.strand)==targetedTailStop;
-			prot.FamilyMatchInformation.View formulaView=null;
-			if(tailCascadeFormula!=null && tailCascadeFormula.requiresFamilySetView() && assignment!=null &&
-					assignment.assigned()){
-				final int ordinal=tailCascadeEvidence.ordinalAtStop(tailStopLeft(nativeWinner),nativeWinner.strand);
-				if(ordinal<0 || tailCascadeEvidence.assignment(ordinal)!=assignment){
-					throw new IllegalStateException("Formula view must come from this candidate's exact accepted stop evidence");
-				}
-				formulaView=tailCascadeEvidence.primaryView(ordinal);
+			nativeWinner=broken.get(0);
+		}
+		final prot.FamilyTailCascade.Assignment tailAssignment=tailCascade==null ? null :
+			(prot.FamilyTailCascade.Assignment)stopEvidence;
+		final boolean targeted=targetedTailStop>=0 && tailAssignment!=null && tailAssignment.assigned() &&
+			!nativeWinner.stopTruncated &&
+			StopTailCandidateScan.stopKey(tailStopLeft(nativeWinner),nativeWinner.strand)==targetedTailStop;
+		prot.FamilyMatchInformation.View primaryView=null;
+		if((tailExpectedHeadMap!=null || tailCascadeFormula!=null &&
+				tailCascadeFormula.requiresFamilySetView()) && tailAssignment!=null && tailAssignment.assigned()){
+			final int ordinal=tailCascadeEvidence.ordinalAtStop(tailStopLeft(nativeWinner),nativeWinner.strand);
+			if(ordinal<0 || tailCascadeEvidence.assignment(ordinal)!=tailAssignment){
+				throw new IllegalStateException("Primary view must come from this candidate's exact accepted stop evidence");
 			}
-			final float appliedBonus=assignment==null || tailCascadeFormula!=null ? 0 :
-				tailCascadeInformationMode ? assignment.informationBonus(tailCascadeBonus) :
-				assignment.stopBonus(targeted ? targetedTailBonus : tailCascadeBonus,tailCascadeMarginMode);
+			primaryView=tailCascadeEvidence.primaryView(ordinal);
+		}
+		if(tailCascade!=null){
+			TailFamilyOutputCatalog.Output tailOutput=null;
+			if(tailCascadeEvidence.hasCatalogOutputs()){
+				final int tailOrdinal=tailAssignment==null ? -1 :
+					tailCascadeEvidence.ordinalAtStop(tailStopLeft(nativeWinner),nativeWinner.strand);
+				if(tailAssignment!=null && (tailOrdinal<0 || tailCascadeEvidence.assignment(tailOrdinal)!=tailAssignment)){
+					throw new IllegalStateException("Catalog family ID must come from this candidate's exact stop evidence");
+				}
+				tailOutput=tailOrdinal<0 ? null : tailCascadeEvidence.output(tailOrdinal);
+			}
+			for(Orf orf:broken){
+				orf.tailCascadeAssignment=tailAssignment;
+				orf.tailCascadeOutput=tailOutput;
+				orf.tailCascadePrimaryView=primaryView;
+				orf.tailCascadePin=tailCascadePin;
+			}
+		}
+		if(headCascade!=null && headSuppressionMode!=HeadSuppressionMode.OFF){
+			suppressHeadCascade(broken, tailAssignment, best);
+		}
+		Orf retainedR4Choice=null;
+		final long r4EventStart=r4StartChooser==null ? 0 : System.nanoTime();
+		final ArrayList<HeadStartCandidateEvent> headStartEvents=
+			(headStartObserver!=null || r4StartChooser!=null) ? headStartCandidateEvents(broken) : null;
+		if(r4StartChooser!=null){r4StartChooser.recordFeaturePreparation(System.nanoTime()-r4EventStart);}
+		if(headStartObserver!=null && headStartObserver.needsHeadStartCandidateDiagnostics()){
+			observeHeadCandidates(headStartEvents);
+		}
+		if(r4StartChooser!=null){
+			final boolean choiceDetails=headStartObserver!=null &&
+				headStartObserver.needsR4StartChoiceDiagnostics() && headStartObserver.needsR4StartChoiceDetails();
+			int nativeBestOrdinal=-1;
+			if(choiceDetails){
+				final Orf nativeBestBeforeChoice=nativeWinner==null ? best : nativeWinner;
+				for(int i=0; i<broken.size(); i++){
+					if(broken.get(i)==nativeBestBeforeChoice){nativeBestOrdinal=i; break;}
+				}
+			}
+			final long r4ContextStart=System.nanoTime();
+			final R4BStartResources.StopContext r4Context=
+				r4StartPriors==null ? null : r4StopContext(headStartEvents);
+			r4StartChooser.recordFeaturePreparation(System.nanoTime()-r4ContextStart);
+			final R4StartChooser.Result result=r4StartChooser.score(headStartEvents, r4Context, r4ActualGenomeGc);
+			if(!result.fallback && r4StartChooser.mode==R4StartChooser.Mode.CHOOSE_START_ONLY &&
+					(r4StartChooser.arm.tiered() ||
+					r4StartChooser.arm==R4StartChooser.Arm.CLEAN2809) && headStartObserver!=null &&
+					headStartObserver.needsR4StartFeatureDiagnostics()){
+				headStartObserver.r4StartFeatures(Collections.unmodifiableList(headStartEvents),
+					r4StartChooser.arm.tiered() ? r4StartChooser.stageOneInputCopy() : null,
+					r4StartChooser.normalizedInputCopy());
+			}
+			Orf appliedR4Start=null;
+			int appliedR4NativeOrdinal=-1;
+			if(r4StartChooser.mode.choosesStart() && !result.fallback){
+				appliedR4NativeOrdinal=result.nativeOrdinal;
+				final Orf expectedR4Start=broken.get(appliedR4NativeOrdinal);
+				final Orf nativeBest=r4KeepNativeStart ? (nativeWinner==null ? best : nativeWinner) : null;
+				appliedR4Start=applyR4SameStopChoice(broken, result.nativeOrdinal, nativeBest);
+				best=bestStart=appliedR4Start;
+				nativeWinner=nativeBest==null ? appliedR4Start : nativeBest;
+				if(nativeBest!=null){
+					retainedR4Choice=appliedR4Start;
+					if(nativeBest.orfScore>best.orfScore){best=nativeBest;}
+					if(nativeBest.startScore>bestStart.startScore){bestStart=nativeBest;}
+				}
+				assert(appliedR4Start==expectedR4Start && broken.get(0)==expectedR4Start &&
+					broken.size()==(nativeBest!=null && nativeBest!=expectedR4Start ? 2 : 1)) :
+					"R4 retention must preserve the exact selected Orf and at most one distinct native winner";
+				retained=broken.size();
+				sizeCutoff=startRankCutoff(retained);
+			}
+			if(headStartObserver!=null && headStartObserver.needsR4StartChoiceDiagnostics()){
+				final R4StartChoiceEvent choiceEvent=new R4StartChoiceEvent(headStartEvents, result,
+					r4StartChooser.mode, appliedR4Start, appliedR4NativeOrdinal);
+				if(choiceDetails){
+					headStartObserver.r4StartChoiceDetailed(choiceEvent, headStartEvents, result.scores, nativeBestOrdinal);
+				}else{headStartObserver.r4StartChoice(choiceEvent);}
+			}
+		}
+		if(headCascade!=null){
+			final Orf leftmost=headBonusAllocation==HeadBonusAllocation.ALL ? null : leftmostAssignedHead(broken);
+			for(Orf orf:broken){
+				orf.headCascadeNativeScore=orf.orfScore;
+				if(tailCascade!=null){orf.tailCascadeNativeScore=orf.orfScore;}
+				final HeadStartCascadeSupport.Assignment assignment=orf.headCascadeAssignment;
+				if(headScoreMode==HeadScoreMode.START_POWER){
+					final boolean assigned=assignment!=null && assignment.assigned();
+					final boolean measured=assigned && assignment.alignmentMarginMeasured();
+					if(assigned && headStartMultiplicityHistogram!=null){
+						headStartMultiplicityHistogram.observeAllocation(headBonusAllocation, true, false);
+					}
+					applyConfiguredHeadStartPower(orf, assigned, measured,
+						measured ? assignment.alignmentMargin() : 0);
+					continue;
+				}
+				if(assignment!=null && assignment.assigned()){
+					// Local comparisons use every assigned candidate, including one denied its own bonus.
+					final int local=headBonusAllocation==HeadBonusAllocation.LOCALBEST ?
+						localHeadCompetition(orf, broken) : 0;
+					final int margin=headBonusAllocation==HeadBonusAllocation.LEFTMOSTPLUS && orf!=leftmost ?
+						headMarginComparison(leftmost.headCascadeAssignment, assignment) : 0;
+					final boolean grant=headBonusAllocation==HeadBonusAllocation.LOCALBEST ? local==0 :
+						headBonusAllocation==HeadBonusAllocation.ALL || orf==leftmost ||
+						headBonusAllocation==HeadBonusAllocation.LEFTMOSTPLUS &&
+						headStartDistance(orf, leftmost)<100 && margin==1;
+					if(headStartMultiplicityHistogram!=null){
+						headStartMultiplicityHistogram.observeAllocation(headBonusAllocation, grant, margin==2 || local==2);
+					}
+					if(!grant){continue;}
+					if(headScoreMode!=HeadScoreMode.BINARY && headCascadeBonus!=0){
+						applyMeasuredHeadScore(orf,headCascadeBonus,headScoreMode,true,
+							assignment.alignmentMarginMeasured(),assignment.alignmentMargin());
+						continue;
+					}
+					orf.headCascadeBonus=assignment.bonus(headCascadeBonus);
+					orf.proteinBonus=orf.headCascadeBonus*headCascadeCombinedScale;
+					if(!Float.isFinite(orf.proteinBonus)){
+						throw new IllegalArgumentException("HEADS bonus overflows the finite caller score range");
+					}
+					orf.orfScore+=orf.proteinBonus;
+					if(!Float.isFinite(orf.orfScore)){throw new IllegalArgumentException("HEADS bonus overflows the native ORF score");}
+				}
+			}
+		}
+		if(tailCascade!=null){
+			// HEADS is already in orfScore; soft pruning uses the head-augmented
+			// rank while tail protection preserves the pure native winner above.
+			if(headCascade!=null){Collections.sort(broken, PFeature.featureComparatorScore);}
+			final float appliedBonus=tailAssignment==null || tailCascadeFormula!=null ? 0 :
+				tailCascadeInformationMode ? tailAssignment.informationBonus(tailCascadeBonus) :
+				tailAssignment.stopBonus(targeted ? targetedTailBonus : tailCascadeBonus,tailCascadeMarginMode);
 			final float nativeOrfCutoff=relativeOrfCutoff(best, orfFraction, orfOffset);
+			final float nativeStartCutoff=relativeStartCutoff(bestStart, relativeStartScoreMargin);
 			final float nativeCodingCutoff=best.kmerScore*codingFactor;
 			for(int i=0; i<retained; i++){
 				final Orf orf=broken.get(i);
@@ -2667,33 +3583,50 @@ public class GeneCaller extends ProkObject {
 					throw new IllegalStateException("Nonfinite native ORF score at "+
 						orf.scafName+":"+orf.start);
 				}
-				orf.tailCascadeNativeScore=orf.orfScore;
-				if(assignment!=null && assignment.assigned() && !(keepAtLeastOneOrf && i==0) &&
-					softPruned(orf, i, sizeCutoff, best, nativeOrfCutoff, startCutoff, nativeCodingCutoff)){
+				if(headCascade==null){orf.tailCascadeNativeScore=orf.orfScore;}
+				if(tailAssignment!=null && tailAssignment.assigned() && !(keepAtLeastOneOrf && i==0) &&
+					softPruned(orf, i, sizeCutoff, best, nativeOrfCutoff, nativeStartCutoff, nativeCodingCutoff)){
 					tailCascadeStats.nativePruned++;
 				}
 			}
 			for(Orf orf:broken){
-				orf.tailCascadeAssignment=assignment;
-				orf.tailCascadePin=tailCascadePin;
-				if(assignment!=null && assignment.assigned()){
-					orf.proteinBonus=tailCascadeFormula==null ? appliedBonus :
-						tailCascadeFormula.score(assignment,formulaView,candidateAminoAcidLength(orf));
-					if(appliedBonus!=0){orf.orfScore+=appliedBonus;}
-					else if(orf.proteinBonus!=0){orf.orfScore+=orf.proteinBonus;}
+				if(tailAssignment!=null && tailAssignment.assigned()){
+					final int candidateLength=tailCascadeFormula==null ? -1 : candidateAminoAcidLength(orf);
+					final float baseBonus=tailCascadeFormula==null ? appliedBonus :
+						tailCascadeFormula.baseScore(tailAssignment,primaryView,candidateLength);
+					if(tailCascadeStats.bonusSigns!=null){
+						tailCascadeStats.bonusSigns.observe(primaryView,candidateLength,baseBonus);
+					}
+					final float tailBonus=tailCascadeFormula==null ? baseBonus :
+						tailCascadeFormula.adjustBonus(baseBonus,candidateLength,primaryView,tailAssignment.familyMedianLength);
+					if(tailCascadeStats.bonusSigns!=null && tailCascadeFormula!=null && tailCascadeFormula.shortRescueEnabled()){
+						tailCascadeStats.bonusSigns.observeRescue(primaryView,candidateLength,
+							tailCascadeFormula.shortRescueTerm(primaryView,candidateLength,tailAssignment.familyMedianLength),
+							primaryView==prot.FamilyMatchInformation.View.SHORT &&
+								tailCascadeFormula.floorsShortRescue() && baseBonus<0);
+					}
+					final float headBonus=orf.proteinBonus;
+					orf.proteinBonus=headCascade==null ? tailBonus :
+						(orf.headCascadeBonus+tailBonus)*headCascadeCombinedScale;
+					final float additional=orf.proteinBonus-headBonus;
+					orf.tailCascadeRawBonus=tailBonus;
+					orf.tailCascadeAppliedBonus=additional;
+					if(additional!=0){orf.orfScore+=additional;}
 					if(!Float.isFinite(orf.orfScore)){throw new IllegalArgumentException("Tail bonus overflows the native ORF score");}
-					orf.tailCascadeProtected=tailCascadeProtect && orf==nativeWinner;
+					// Retention restores native-best protection without removing the chooser's existing protection.
+					orf.tailCascadeProtected=tailCascadeProtect && (orf==nativeWinner || orf==retainedR4Choice);
 				}
-				if(tailCascadeObserver!=null){observeTailCandidate(orf, false);}
+				if(tailCascadeObserver!=null){observeTailCandidate(orf, bases, false);}
 			}
 		}
 		
 		//Sort to by score descending to eliminate low-scoring copies. 
 		if(broken.size()>1){Collections.sort(broken, PFeature.featureComparatorScore);}
-		if(tailCascade!=null && broken.get(0).orfScore>best.orfScore){best=broken.get(0);}
-
+		if((tailCascade!=null || headCascade!=null) && broken.get(0).orfScore>best.orfScore){best=broken.get(0);}
+		
 		final float orfCutoff=relativeOrfCutoff(best, orfFraction, orfOffset);
 		final float codingCutoff=best.kmerScore*codingFactor;
+		final float startCutoff=relativeStartCutoff(bestStart, relativeStartScoreMargin);
 		int removed=0;
 		for(int i=0; i<retained; i++){
 			Orf orf=broken.get(i);
@@ -2730,10 +3663,11 @@ public class GeneCaller extends ProkObject {
 			tailCascadeStats.retainedStops++;
 		}
 		if(tailCascadeObserver!=null && tailCascade!=null){
-			for(Orf orf:broken){observeTailCandidate(orf, true);}
+			for(Orf orf:broken){observeTailCandidate(orf, bases, true);}
 		}
 		if(fate!=null){fate.retained(broken);}
 		
+		if(startHistogram!=null){startHistogram.observe(longest,2,broken.size());}
 		geneStartsRetained+=broken.size();
 		geneStopsRetained+=(broken.size()>0 ? 1 : 0);
 		
@@ -2785,9 +3719,24 @@ public class GeneCaller extends ProkObject {
 		}
 		// Cascade protection is explicit; the legacy no-metadata rule treats any
 		// positive proteinBonus as protection and would bypass tailprotect=false.
-		if(orf.tailCascadeAssignment!=null){return false;}
+		if(orf.tailCascadeAssignment!=null || orf.headCascadeAssignment!=null){return false;}
 		return orf.stopTailEvidence!=null ? StopTailSupport.protectsFromPruning(orf) :
 			ProteinSupport.protectsFromPruning(orf);
+	}
+	static int headQuery(final byte[] bases, final int start, final GeneticCode code,
+			final byte[] query){
+		for(int i=0; i<query.length; i++){
+			final int codon=GeneticCode.codon(bases, start+3*i);
+			if(codon<0){return -1;}
+			query[i]=code.aminoAcid(codon);
+		}
+		int gc=0;
+		for(int i=0, max=3*query.length; i<max; i++){
+			final int x=AminoAcid.baseToNumber[bases[start+i]];
+			assert(x>=0) : "HEADS nucleotide GC must match the translated query";
+			if(x==1 || x==2){gc++;}
+		}
+		return gc;
 	}
 
 	/** The existing soft filters, evaluated separately from homology protection. */
@@ -2840,6 +3789,13 @@ public class GeneCaller extends ProkObject {
 			: (orf.flipped()==0 ? orf.scaflen-orf.stop-1 : orf.start);
 	}
 
+	/** Candidate terminal identity for observers; complete stops use the real
+	 * stop-codon left coordinate, while truncated candidates use their physical
+	 * 3-prime CDS boundary so all contig/frame edges remain distinguishable. */
+	public static int tailTerminalLeft(final Orf orf){
+		return orf.stopTruncated ? (orf.strand==0 ? orf.stop : orf.start) : tailStopLeft(orf);
+	}
+
 	/** Translated CDS length for the formula endpoint, excluding the terminal stop
 	 * codon when the candidate has one. Legacy null-code terminal clipping can
 	 * leave one or two extra edge bases; only complete truncated codons translate. */
@@ -2853,13 +3809,149 @@ public class GeneCaller extends ProkObject {
 	}
 
 	/** Snapshot only; broken CDS candidates already have genomic coordinates on both strands. */
-	private void observeTailCandidate(final Orf orf, final boolean retained){
+	private void observeTailCandidate(final Orf orf, final byte[] bases, final boolean retained){
 		assert(orf.type==CDS && orf.flipped()==orf.strand && tailCascadeEvidence!=null)
 			: "breakOrf constructs genomic CDS candidates before the tail observation hook";
 		final boolean realStop=!orf.stopTruncated;
-		final int ordinal=realStop ? tailCascadeEvidence.ordinalAtStop(tailStopLeft(orf), orf.strand) : -1;
+		final int stopLeft=tailTerminalLeft(orf);
+		final int ordinal=realStop ? tailCascadeEvidence.ordinalAtStop(stopLeft, orf.strand) : -1;
+		if(!retained && tailBonusCaptureView!=null){
+			tailBonusCaptureView.bind(orf, bases, tailCascadeEvidence, ordinal, candidateAminoAcidLength(orf));
+			try{tailCascadeObserver.bonusCandidate(tailBonusCaptureView);}
+			finally{tailBonusCaptureView.release();}
+		}
 		tailCascadeObserver.candidate(orf.start, orf.stop, orf.strand, realStop, ordinal,
 			candidateAminoAcidLength(orf), orf.tailCascadeNativeScore, orf.proteinBonus, orf.orfScore, retained);
+		if(tailCascadeObserver.selectStop(tailCascadeEvidence.contig, stopLeft, orf.strand, realStop, ordinal)){
+			tailCascadeObserver.candidate(new TailCascadeCandidateEvent(orf, realStop, stopLeft, ordinal, retained));
+		}
+	}
+	/** Clear same-stop HEADS assignments before bonus scoring when a configured short-family predicate fires. */
+	private void suppressHeadCascade(final ArrayList<Orf> orfs,
+			final prot.FamilyTailCascade.Assignment tailAssignment, final Orf nativeBest){
+		if(headSuppressionMode.tailMedian && tailAssignment!=null && tailAssignment.assigned() &&
+				tailAssignment.familyMedianLength<=0){
+			throw new IllegalStateException(
+				"TAIL-family median length is required for HEADS tail_median_under100 suppression");
+		}
+		final boolean tailMedianSuppress=headSuppressionMode.tailMedian &&
+			tailAssignment!=null && tailAssignment.assigned() &&
+			tailAssignment.familyMedianLength>0 && tailAssignment.familyMedianLength<100;
+		final boolean nativeBestSuppress=headSuppressionMode.nativeBest &&
+			candidateAminoAcidLength(nativeBest)<100;
+		if(tailMedianSuppress){tailCascadeStats.headSuppressedTailMedianStops++;}
+		if(nativeBestSuppress){tailCascadeStats.headSuppressedNativeBestStops++;}
+		if(!tailMedianSuppress && !nativeBestSuppress){return;}
+		int candidates=0;
+		final byte state=nativeBestSuppress ? HEAD_CASCADE_NATIVE_BEST_UNDER_100 :
+			HEAD_CASCADE_TAIL_MEDIAN_UNDER_100;
+		for(Orf orf:orfs){
+			if(orf.headCascadeAssignment!=null){
+				if(orf.headCascadeAssignment.assigned()){candidates++;}
+				orf.headCascadeAssignment=null;
+			}
+			if(orf.headCascadeState==HEAD_CASCADE_ASSIGNED || orf.headCascadeState==HEAD_CASCADE_REJECTED){
+				orf.headCascadeState=state;
+			}
+		}
+		if(tailMedianSuppress){tailCascadeStats.headSuppressedTailMedianCandidates+=candidates;}
+		if(nativeBestSuppress){tailCascadeStats.headSuppressedNativeBestCandidates+=candidates;}
+	}
+	/** Emit every pre-bonus native same-stop candidate while the diagnostic observer is installed. */
+	private ArrayList<HeadStartCandidateEvent> headStartCandidateEvents(final ArrayList<Orf> orfs){
+		assert(orfs!=null) : "HEADS events are built only after candidate enumeration";
+		final HeadStartGroupSummary group=new HeadStartGroupSummary(orfs);
+		final boolean observeShort=headStartObserver!=null && headStartObserver.needsShortDiagnostics();
+		ShortTailObservation shortTail=null;
+		if(observeShort){
+			final Orf first=orfs.get(0);
+			shortTail=first.stopTruncated ? ShortTailObservation.UNKNOWN :
+				ShortTailObservation.capture(tailCascadeEvidence, tailTerminalLeft(first), first.strand);
+		}
+		final ArrayList<HeadStartCandidateEvent> events=new ArrayList<HeadStartCandidateEvent>(orfs.size());
+		for(int i=0; i<orfs.size(); i++){
+			events.add(new HeadStartCandidateEvent(orfs.get(i), i, orfs.size(), group, tailExpectedHeadMap, shortTail));
+		}
+		return events;
+	}
+
+	private R4BStartResources.StopContext r4StopContext(final ArrayList<HeadStartCandidateEvent> events){
+		final HeadStartCandidateEvent first=events.get(0);
+		final String full=first.contig;
+		return r4StartPriors.context(canonicalContig(full), full, first.strand, first.stopLeft);
+	}
+
+	private static String canonicalContig(final String full){
+		for(int i=0; i<full.length(); i++){
+			if(Character.isWhitespace(full.charAt(i))){return full.substring(0, i);}
+		}
+		return full;
+	}
+
+	/** Emit every pre-bonus native same-stop candidate while the diagnostic observer is installed. */
+	private void observeHeadCandidates(final ArrayList<HeadStartCandidateEvent> events){
+		assert(events!=null) : "HEADS observer is called only after candidate enumeration";
+		for(HeadStartCandidateEvent event : events){headStartObserver.candidate(event);}
+	}
+
+	/** Retain the choice and optional native winner before ordinary bonus, pruning and path scoring. */
+	private Orf applyR4SameStopChoice(final ArrayList<Orf> orfs, final int nativeOrdinal, final Orf nativeBest){
+		assert(nativeOrdinal>=0 && nativeOrdinal<orfs.size()) : "R4 chooser returned a valid native ordinal";
+		assert(nativeBest==null || orfs.contains(nativeBest)) : "The retained native winner must come from this admitted stop group";
+		final Orf choice=orfs.get(nativeOrdinal);
+		orfs.clear();
+		orfs.add(choice);
+		if(nativeBest!=null && nativeBest!=choice){orfs.add(nativeBest);}
+		return choice;
+	}
+
+	/** Same-stop assigned-family counts and competition ranks for default-off HEADS capture. */
+	private static final class HeadStartGroupSummary{
+		HeadStartGroupSummary(final ArrayList<Orf> orfs){
+			final int size=orfs.size();
+			sameFamilyCounts=new int[size];
+			marginRanks=new int[size]; marginRankTies=new int[size];
+			ratioRanks=new int[size]; ratioRankTies=new int[size];
+			Arrays.fill(marginRanks,-1); Arrays.fill(ratioRanks,-1);
+			for(int i=0; i<size; i++){
+				final HeadStartCascadeSupport.Assignment a=orfs.get(i).headCascadeAssignment;
+				if(a==null || !a.assigned()){continue;}
+				assignedCount++;
+				if(a.alignmentMarginMeasured()){marginMeasuredCount++;}
+				if(a.informationMeasured()){ratioMeasuredCount++;}
+			}
+			for(int i=0; i<size; i++){
+				final HeadStartCascadeSupport.Assignment a=orfs.get(i).headCascadeAssignment;
+				if(a==null || !a.assigned()){continue;}
+				int same=0, marginRank=1, marginTies=0, ratioRank=1, ratioTies=0;
+				for(int j=0; j<size; j++){
+					final HeadStartCascadeSupport.Assignment b=orfs.get(j).headCascadeAssignment;
+					if(b==null || !b.assigned()){continue;}
+					if(sameHeadFamily(a,b)){same++;}
+					if(a.alignmentMarginMeasured() && b.alignmentMarginMeasured()){
+						final double delta=b.alignmentMargin()-a.alignmentMargin();
+						if(delta>0){marginRank++;}
+						else if(delta==0){marginTies++;}
+					}
+					if(a.informationMeasured() && b.informationMeasured()){
+						final double delta=b.informationRatio()-a.informationRatio();
+						if(delta>0){ratioRank++;}
+						else if(delta==0){ratioTies++;}
+					}
+				}
+				sameFamilyCounts[i]=same;
+				if(a.alignmentMarginMeasured()){marginRanks[i]=marginRank; marginRankTies[i]=marginTies;}
+				if(a.informationMeasured()){ratioRanks[i]=ratioRank; ratioRankTies[i]=ratioTies;}
+			}
+		}
+		final int[] sameFamilyCounts, marginRanks, marginRankTies, ratioRanks, ratioRankTies;
+		int assignedCount, marginMeasuredCount, ratioMeasuredCount;
+	}
+
+	private static boolean sameHeadFamily(final HeadStartCascadeSupport.Assignment a,
+			final HeadStartCascadeSupport.Assignment b){
+		return a.liveFamilyOrdinal()>=0 && b.liveFamilyOrdinal()>=0 ?
+			a.liveFamilyOrdinal()==b.liveFamilyOrdinal() : a.familyId.equals(b.familyId);
 	}
 
 	/** Count unique selected biological stops, then release this contig's immutable results. */
@@ -2882,6 +3974,83 @@ public class GeneCaller extends ProkObject {
 		tailCascadeEvidence=null; tailCascadeParents=null;
 	}
 
+	/** Original signed formula observations, before either optional adjustment.
+	 * Candidate alternatives and separate logical passes remain separate observations.
+	 * No reference labels or selected-path results enter these counters. */
+	public static final class TailBonusSignCounts{
+		/** Observe one accepted candidate using its winning family view and full aa length. */
+		public void observe(final prot.FamilyMatchInformation.View view,final int length,final float base){
+			if(view==null || length<=0 || !Float.isFinite(base)){
+				throw new IllegalArgumentException("Tail sign counts need the accepted primary view, full length and finite base bonus");
+			}
+			final int v=view==prot.FamilyMatchInformation.View.SHORT ? 0 : 1;
+			final int b=band(length);
+			matched[v][b]++;
+			if(base<0){negative[v][b]++;}
+		}
+
+		/** Count the mathematical added term before float rounding, separately from base flooring.
+		 * These remain matched candidate evaluations, never unique stops or final calls. */
+		public void observeRescue(final prot.FamilyMatchInformation.View view,final int length,
+				final double term,final boolean floored){
+			if(view==null || !Double.isFinite(term) || term<0 ||
+					view!=prot.FamilyMatchInformation.View.SHORT && (term!=0 || floored)){
+				throw new IllegalArgumentException("Rescue counts require a finite nonnegative SHORT-only term and actual floor state");
+			}
+			final int v=view==prot.FamilyMatchInformation.View.SHORT ? 0 : 1, b=band(length);
+			if(term>0){nonzeroRescue[v][b]++;}
+			if(floored){flooredNegative[v][b]++;}
+		}
+
+		/** Merge only completed worker/pass counters; never alias a live caller's arrays. */
+		public void add(final TailBonusSignCounts other){
+			assert(other!=null && other!=this) : "Merge distinct completed caller counters to avoid double counting";
+			for(int v=0;v<2;v++){
+				for(int b=0;b<4;b++){
+					matched[v][b]=Math.addExact(matched[v][b],other.matched[v][b]);
+					negative[v][b]=Math.addExact(negative[v][b],other.negative[v][b]);
+					nonzeroRescue[v][b]=Math.addExact(nonzeroRescue[v][b],other.nonzeroRescue[v][b]);
+					flooredNegative[v][b]=Math.addExact(flooredNegative[v][b],other.flooredNegative[v][b]);
+				}
+			}
+		}
+
+		/** Positive candidate lengths map to the four released reporting bands. */
+		public static int band(final int length){
+			if(length<=0){throw new IllegalArgumentException("Tail sign band requires a positive candidate aa length");}
+			return length<40 ? 0 : length<100 ? 1 : length<200 ? 2 : 3;
+		}
+
+		/** Append all eight rows, including empty denominators, for one logical pass. */
+		public void append(final structures.ByteBuilder out,final int pass){
+			assert(out!=null && pass>0) : "A completed pass must identify every sign-count output row";
+			for(int v=0;v<2;v++){
+				for(int b=0;b<4;b++){
+					out.append(pass).tab().append(v==0 ? "SHORT" : "LONG").tab().append(BANDS[b])
+						.tab().append(matched[v][b]).tab().append(negative[v][b]).nl();
+				}
+			}
+		}
+
+		/** Keep the existing sign table unchanged; render rescue accounting only when requested. */
+		public void appendRescue(final structures.ByteBuilder out,final int pass){
+			assert(out!=null && pass>0) : "Rescue output retains the same matched-candidate pass denominators as sign counts";
+			for(int v=0;v<2;v++){
+				for(int b=0;b<4;b++){
+					assert(nonzeroRescue[v][b]<=matched[v][b] && flooredNegative[v][b]<=negative[v][b]) :
+						"Rescue and negative-floor counts are subsets of the same observed matched candidates";
+					out.append(pass).tab().append(v==0 ? "SHORT" : "LONG").tab().append(BANDS[b])
+						.tab().append(matched[v][b]).tab().append(nonzeroRescue[v][b])
+						.tab().append(flooredNegative[v][b]).nl();
+				}
+			}
+		}
+
+		public final long[][] matched=new long[2][4],negative=new long[2][4];
+		public final long[][] nonzeroRescue=new long[2][4],flooredNegative=new long[2][4];
+		private static final String[] BANDS={"under40","40-99","100-199","200+"};
+	}
+
 	/** Per-caller totals; merge only after its processing thread has joined. */
 	public static final class TailCascadeStats{
 		public void add(final TailCascadeStats other){
@@ -2891,9 +4060,17 @@ public class GeneCaller extends ProkObject {
 			noParent+=other.noParent; noStarts+=other.noStarts; nativePruned+=other.nativePruned;
 			afterBonusPruned+=other.afterBonusPruned; guaranteeRetained+=other.guaranteeRetained; selected+=other.selected;
 			retainedStops+=other.retainedStops;
+			headSuppressedTailMedianStops+=other.headSuppressedTailMedianStops;
+			headSuppressedTailMedianCandidates+=other.headSuppressedTailMedianCandidates;
+			headSuppressedNativeBestStops+=other.headSuppressedNativeBestStops;
+			headSuppressedNativeBestCandidates+=other.headSuppressedNativeBestCandidates;
 			for(int i=0; i<STAGES.length; i++){
 				acceptedStages[i]+=other.acceptedStages[i];
 				selectedStages[i]+=other.selectedStages[i];
+			}
+			if(other.bonusSigns!=null){
+				if(bonusSigns==null){bonusSigns=new TailBonusSignCounts();}
+				bonusSigns.add(other.bonusSigns);
 			}
 		}
 		private static int stage(final prot.FamilyTailCascade.Assignment assignment){
@@ -2905,7 +4082,11 @@ public class GeneCaller extends ProkObject {
 		/** Logical evidence coverage; reused is the subset not classified again in this arm. */
 		public long searched, reused, accepted, under100, from100To199, noParent, noStarts,
 			nativePruned, afterBonusPruned, guaranteeRetained, retainedStops, selected;
+		public long headSuppressedTailMedianStops, headSuppressedTailMedianCandidates;
+		public long headSuppressedNativeBestStops, headSuppressedNativeBestCandidates;
 		public final long[] acceptedStages=new long[STAGES.length], selectedStages=new long[STAGES.length];
+		/** Null keeps the ordinary caller free of optional histogram storage and updates. */
+		public TailBonusSignCounts bonusSigns;
 		private static final String[] STAGES={"ddl_accept", "cosine_accept", "identity_accept", "blosum_accept"};
 	}
 
@@ -3327,7 +4508,8 @@ public class GeneCaller extends ProkObject {
 	private final double cdsOverlapLengthPower;
 	private final int cdsOverlapOffset;
 	private final double cdsOverlapPenaltyPower;
-	private final boolean customCdsOverlap;
+	private final boolean customCdsSameStrand;
+	private final boolean customCdsOppositeStrand;
 	/** Maximum overlap allowed between genes on opposite strands */
 	final int maxOverlapOppositeStrand;
 	/** Minimum start codon score threshold */
@@ -3445,6 +4627,244 @@ public class GeneCaller extends ProkObject {
 	long geneStopsRetained=0;
 	/** Counter for final gene starts in output path */
 	long geneStartsOut=0;
+
+	/** Optional observation only; each caller owns its rows until its worker joins. */
+	public StartHistogram startHistogram;
+	/** Optional HEADS observation only; each caller owns its rows until its worker joins. */
+	public HeadStartMultiplicityHistogram headStartMultiplicityHistogram;
+	/** Explicit per-caller policy takes precedence over the common default. */
+	public void setStartLimit(final int cap){
+		if(cap<0){throw new IllegalArgumentException("Candidate creation cap must be nonnegative");}
+		explicitStartLimit=cap;
+	}
+	public int startLimit(){return explicitStartLimit<0 ? breakLimit : explicitStartLimit;}
+	private int explicitStartLimit=-1;
+	public static final int START_HISTOGRAM_MIN_AA=100;
+	/** Exact starts-per-parent distributions, pooled over frames. Boundary rows are a
+	 * subset of all parents, selected by either native parent truncation flag.
+	 * Metrics are admitted starts, admitted starts with length>=100, and retained starts.
+	 * Length eligibility does not authorize HEADS scoring of a synthetic start.
+	 */
+	public static final class StartHistogram{
+		public StartHistogram(){this(breakLimit);}
+		public StartHistogram(final int cap_){
+			cap=cap_;
+			if(cap<0){throw new IllegalArgumentException("Start histogram needs a nonnegative configured creation cap");}
+		}
+		/** Includes zero-start parents; observation never changes candidate eligibility. */
+		private void observe(final Orf parent,final int metric,final int count){
+			assert(parent!=null && metric>=0 && metric<3 && count>=0 && count<=cap) :
+				"Start counts must describe one native parent under the unchanged creation cap";
+			for(int stratum=0;stratum<2;stratum++){
+				if(stratum==1 && !parent.startTruncated && !parent.stopTruncated){continue;}
+				final long[] row=bins[stratum][metric]=growHistRow(bins[stratum][metric],count);
+				row[count]=Math.addExact(row[count],1);
+			}
+		}
+		/** Merge each completed caller once at the benchmark's existing joined barrier. */
+		public void add(final StartHistogram other){
+			if(other==null || other==this || cap!=other.cap){
+				throw new IllegalArgumentException("Start histogram merge requires independent callers with the same cap");
+			}
+			for(int stratum=0;stratum<2;stratum++){
+				for(int metric=0;metric<3;metric++){
+					final long[] source=other.bins[stratum][metric];
+					if(source==null){continue;}
+					final long[] dest=bins[stratum][metric]=growHistRow(bins[stratum][metric],source.length-1);
+					for(int bin=0;bin<source.length;bin++){dest[bin]=Math.addExact(dest[bin],source[bin]);}
+				}
+			}
+		}
+		public final int cap;
+		public final long[][][] bins=new long[2][3][];
+	}
+	
+	/** Find the coding-direction first assigned ordinary head, independently of score/list order. */
+	private static Orf leftmostAssignedHead(final ArrayList<Orf> orfs){
+		Orf leftmost=null;
+		for(Orf orf:orfs){
+			if(orf.headCascadeAssignment==null || !orf.headCascadeAssignment.assigned()){continue;}
+			if(leftmost==null || (orf.strand==0 ? headCodingStart(orf)<headCodingStart(leftmost) :
+					headCodingStart(orf)>headCodingStart(leftmost))){leftmost=orf;}
+		}
+		return leftmost;
+	}
+	/** Both candidates belong to one native parent stop/frame; adjacent codons are three bases apart. */
+	private static int headStartDistance(final Orf later, final Orf leftmost){
+		assert(later.strand==leftmost.strand && later.frame==leftmost.frame &&
+			Math.abs(headCodingStart(later)-headCodingStart(leftmost))%3==0) :
+			"Per-stop HEADS allocation and pair counters require starts in the same coding frame";
+		return Math.abs(headCodingStart(later)-headCodingStart(leftmost))/3;
+	}
+	/** Shared pair category: zero not higher, one strictly higher, two unmeasured on either side. */
+	private static int headMarginComparison(final HeadStartCascadeSupport.Assignment left,
+			final HeadStartCascadeSupport.Assignment later){
+		assert(left!=null && later!=null && left.assigned() && later.assigned()) :
+			"HEADS margin comparisons describe two assigned starts under the same stop";
+		return !left.alignmentMarginMeasured() || !later.alignmentMarginMeasured() ? 2 :
+			later.alignmentMargin()>left.alignmentMargin() ? 1 : 0;
+	}
+	/** Zero grants, one denies for a measured stronger neighbour, two denies an unresolved comparison.
+	 * The original assigned set belongs to one native stop/frame. Both directions and exactly100aa
+	 * are included; ties survive. An isolated assignment needs no margin, like ALL. As in PLUS,
+	 * missing either compared margin cannot grant a bonus. A known stronger neighbour takes
+	 * precedence over missing evidence, making denial counters independent of iteration order.
+	 */
+	private static int localHeadCompetition(final Orf candidate, final ArrayList<Orf> orfs){
+		final HeadStartCascadeSupport.Assignment own=candidate.headCascadeAssignment;
+		assert(own!=null && own.assigned()) : "Local bonus allocation requires an assigned ordinary start";
+		boolean unmeasured=false;
+		for(Orf neighbour:orfs){
+			final HeadStartCascadeSupport.Assignment other=neighbour.headCascadeAssignment;
+			if(neighbour==candidate || other==null || !other.assigned() ||
+				headStartDistance(candidate, neighbour)>100){continue;}
+			assert(tailTerminalLeft(candidate)==tailTerminalLeft(neighbour)) :
+				"Local HEADS allocation compares one parent terminal, including a truncated contig boundary";
+			final int comparison=headMarginComparison(own, other);
+			if(comparison==1){return 1;}
+			if(comparison==2){unmeasured=true;}
+		}
+		return unmeasured ? 2 : 0;
+	}
+	/** First codon's forward-genomic left coordinate, including minus-strand candidates. */
+	private static int headCodingStart(final Orf orf){return orf.strand==0 ? orf.start : orf.stop-2;}
+
+	/** Counts HEADS-assigned starts per native parent before any HEADS reranking or pruning. */
+	public static final class HeadStartMultiplicityHistogram{
+		public HeadStartMultiplicityHistogram(){this(HeadBonusAllocation.ALL);}
+		public HeadStartMultiplicityHistogram(final HeadBonusAllocation allocation_){this(allocation_,false);}
+		public HeadStartMultiplicityHistogram(final HeadBonusAllocation allocation_,final boolean margins_){
+			collectMargins=margins_;
+			if(allocation_==null){throw new IllegalArgumentException("HEADS counts require a named allocation policy");}
+			allocation=allocation_;
+		}
+		/** Count allocation eligibility even at zero weight; denied starts keep their assignment. */
+		private void observeAllocation(final HeadBonusAllocation policy, final boolean grant,
+				final boolean unmeasured){
+			if(policy!=allocation){throw new IllegalStateException("HEADS counts must use their caller's allocation policy");}
+			if(grant){bonusGranted=Math.addExact(bonusGranted, 1);}
+			else{
+				bonusDenied=Math.addExact(bonusDenied, 1);
+				if(unmeasured){bonusDeniedUnmeasured=Math.addExact(bonusDeniedUnmeasured, 1);}
+			}
+		}
+		/** Observe unchanged assignment multiplicity and compare every later head only to the leftmost. */
+		public void observe(final ArrayList<Orf> orfs){
+			stops=Math.addExact(stops,1);
+			if(collectMargins){marginNativeCandidates=Math.addExact(marginNativeCandidates,orfs.size());}
+			int assigned=0,unavailable=0;
+			int shortcuts=0;
+			final Orf leftmost=leftmostAssignedHead(orfs);
+			for(Orf orf:orfs){
+				final HeadStartCascadeSupport.Assignment assignment=orf.headCascadeAssignment;
+				if(assignment==null || !assignment.assigned()){continue;}
+				assigned++;
+				if(assignment.shortcutAccepted()){shortcuts++;}
+				if(!assignment.alignmentMarginMeasured()){unavailable++;}
+				else if(collectMargins){observeMeasuredMargin(assignment.alignmentMargin());}
+			}
+			assignedHeads=Math.addExact(assignedHeads,assigned);
+			assignedShortcutHeads=Math.addExact(assignedShortcutHeads,shortcuts);
+			assignedMarginUnavailable=Math.addExact(assignedMarginUnavailable,unavailable);
+			assignedBins=growHistRow(assignedBins,assigned);
+			assignedBins[assigned]=Math.addExact(assignedBins[assigned],1);
+			if(assigned<2){return;}
+			final HeadStartCascadeSupport.Assignment left=leftmost.headCascadeAssignment;
+			for(Orf orf:orfs){
+				final HeadStartCascadeSupport.Assignment later=orf.headCascadeAssignment;
+				if(later==null || !later.assigned() || orf==leftmost){continue;}
+				final int aaDistance=headStartDistance(orf, leftmost);
+				final int distance=aaDistance<100 ? 0 : 1;
+				distanceBins[distanceBin(aaDistance)]++;
+				final int margin=headMarginComparison(left, later);
+				final int family=left.familyId.equals(later.familyId) ? 0 : 1;
+				pairBins[distance][margin][family]=Math.addExact(pairBins[distance][margin][family],1);
+			}
+		}
+		/** Merge completed workers only within the same allocation setting. */
+		public void add(final HeadStartMultiplicityHistogram other){
+			if(other==null || other==this || allocation!=other.allocation || collectMargins!=other.collectMargins){
+				throw new IllegalArgumentException("HEADS start histogram merge requires an independent caller with the same allocation");
+			}
+			if(collectMargins){
+				ensureMarginCapacity(Math.addExact(marginSize,other.marginSize));
+				if(other.marginSize>0)System.arraycopy(other.margins,0,margins,marginSize,other.marginSize);
+				marginSize+=other.marginSize;marginSorted=false;
+				marginNativeCandidates=Math.addExact(marginNativeCandidates,other.marginNativeCandidates);
+				marginNonpositive=Math.addExact(marginNonpositive,other.marginNonpositive);
+			}
+			stops=Math.addExact(stops,other.stops);
+			assignedHeads=Math.addExact(assignedHeads,other.assignedHeads);
+			assignedShortcutHeads=Math.addExact(assignedShortcutHeads,other.assignedShortcutHeads);
+			assignedMarginUnavailable=Math.addExact(assignedMarginUnavailable,other.assignedMarginUnavailable);
+			queriesIssued=Math.addExact(queriesIssued, other.queriesIssued);
+			cacheHits=Math.addExact(cacheHits, other.cacheHits);
+			bonusGranted=Math.addExact(bonusGranted, other.bonusGranted);
+			bonusDenied=Math.addExact(bonusDenied, other.bonusDenied);
+			bonusDeniedUnmeasured=Math.addExact(bonusDeniedUnmeasured, other.bonusDeniedUnmeasured);
+			if(other.assignedBins!=null){
+				assignedBins=growHistRow(assignedBins,other.assignedBins.length-1);
+				for(int bin=0;bin<other.assignedBins.length;bin++){
+					assignedBins[bin]=Math.addExact(assignedBins[bin],other.assignedBins[bin]);
+				}
+			}
+			for(int distance=0;distance<2;distance++){
+				for(int margin=0;margin<3;margin++){
+					for(int family=0;family<2;family++){
+						pairBins[distance][margin][family]=Math.addExact(pairBins[distance][margin][family],
+							other.pairBins[distance][margin][family]);
+					}
+				}
+			}
+			for(int bin=0;bin<distanceBins.length;bin++){
+				distanceBins[bin]=Math.addExact(distanceBins[bin],other.distanceBins[bin]);
+			}
+		}
+		private static int distanceBin(final int distance){
+			return distance<10 ? 0 : distance<25 ? 1 : distance<50 ? 2 :
+				distance<100 ? 3 : distance<200 ? 4 : 5;
+		}
+		private void ensureMarginCapacity(final int required){
+			if(required<0){throw new IllegalArgumentException("HEADS measured margin index overflow");}
+			if(margins==null || margins.length<required){
+				final int size=Math.max(required,margins==null ? 16 : Math.addExact(margins.length,margins.length/2+1));
+				margins=margins==null ? new double[size] : java.util.Arrays.copyOf(margins,size);
+			}
+		}
+		/** Also used by the finite fixture; actual observe invokes this only for assigned measured evidence. */
+		void observeMeasuredMargin(final double raw){
+			if(!collectMargins || !Double.isFinite(raw)){throw new IllegalArgumentException("HEADS measured margin census requires enabled finite observations");}
+			ensureMarginCapacity(Math.addExact(marginSize,1));final double value=Math.max(0,raw);
+			margins[marginSize++]=value;if(value==0){marginNonpositive++;}marginSorted=false;
+		}
+		public int measuredMarginCount(){return marginSize;}
+		private void sortMargins(){
+			if(!collectMargins){throw new IllegalStateException("HEADS margin census was not enabled");}
+			if(!marginSorted){if(marginSize>0){java.util.Arrays.sort(margins,0,marginSize);}marginSorted=true;}
+		}
+		public double assignedMarginMedian(){
+			sortMargins();return marginSize==0 ? Double.NaN :
+				margins[(marginSize-1)/2]+(margins[marginSize/2]-margins[(marginSize-1)/2])*.5;
+		}
+		public double assignedMarginQuantile(final double q){
+			if(!Double.isFinite(q)||q<0||q>1){throw new IllegalArgumentException("Margin quantile0..1");}
+			sortMargins();return marginSize==0 ? Double.NaN : margins[(int)Math.round(q*(marginSize-1))];
+		}
+		private final boolean collectMargins;
+		private double[] margins;
+		private int marginSize;
+		private boolean marginSorted;
+		public long marginNativeCandidates,marginNonpositive;
+		public final HeadBonusAllocation allocation;
+		/** Eligibility counts, not numeric additions; unmeasured is a subset of PLUS/LOCALBEST denials. */
+		public long bonusGranted, bonusDenied, bonusDeniedUnmeasured;
+		public long stops,assignedHeads,assignedShortcutHeads,assignedMarginUnavailable;
+		/** Physical classifier issues and successful assignment-cache lookups for this pass/arm. */
+		public long queriesIssued, cacheHits;
+		public long[] assignedBins;
+		public final long[][][] pairBins=new long[2][3][2];
+		public final long[] distanceBins=new long[6];
+	}
 
 	/** Counter for tRNA features in final output */
 	long tRNAOut=0;

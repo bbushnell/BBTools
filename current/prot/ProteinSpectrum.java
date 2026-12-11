@@ -213,11 +213,20 @@ public final class ProteinSpectrum{
 	public static final class Spectrum{
 		public Spectrum(int order){require(order>=1 && order<=3,"Spectrum supports k=1..3"); k=order; counts=new long[POW[k]];}
 		public void clear(){Arrays.fill(counts,0); total=records=residues=invalid=0;}
+		/** Counts one complete record using the logical-length implementation. */
 		public void add(byte[] seq){
 			assert(seq!=null) : "Null is not a protein; each record resets the rolling k-mer";
-			records=Math.addExact(records,1); residues=Math.addExact(residues,seq.length);
+			add(seq,seq.length);
+		}
+		/** Counts only the live prefix of reusable scratch; stale suffix residues never
+		 * enter a query spectrum or its record/residue accounting. */
+		public void add(byte[] seq,int length){
+			require(seq!=null && length>=0 && length<=seq.length,
+				"Spectrum record length must lie within its supplied buffer");
+			records=Math.addExact(records,1); residues=Math.addExact(residues,length);
 			int key=0,len=0;
-			for(byte b : seq){
+			for(int i=0;i<length;i++){
+				final byte b=seq[i];
 				final int aa=b>=0 && b<AminoAcid.acidToNumber.length ? AminoAcid.acidToNumber[b] : -1;
 				if(aa<0 || aa>=20){invalid++; key=0; len=0; continue;}
 				key=(key%POW[k-1])*20+aa; len=Math.min(k,len+1);

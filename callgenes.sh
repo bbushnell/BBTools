@@ -27,6 +27,21 @@ hist=null       Gene length histogram.
 compareto=      Optional reference gff file to compare with the gene calls.
                 'auto' will name it based on the input file name.
 
+Protein-family calling modes:
+familymode=off  Use native CDS scoring (default). Use tails for protein-family
+                evidence at gene ends, or heads+tails to also score gene starts.
+familyreference=  Package locator for tails and heads+tails. The default is
+                ?bbgap/family.config. Omit this option in off mode.
+
+Native CDS scoring defaults (familymode=off):
+e1=0.25        Offset added to the start score before applying the f1 floor.
+f1=0.119375    Floor for the start-score term before taking its square root.
+minstartscore=-0.4  Minimum score threshold for a gene start.
+minorfscore=48.75   Minimum total ORF score.
+                Explicit values override defaults. familymode=tails and
+                familymode=heads+tails supply their own scoring defaults
+                for omitted values.
+
 Alternative CDS starts and path overlaps:
 breaklimit=36   Maximum generated starts per stop. -1 removes the cap.
                 Zero prevents start generation.
@@ -41,7 +56,9 @@ relstartcodingfactor=1.1  Coding score factor for the relative start filter.
 startrankfloor=5  Minimum inclusive cutoff for zero-based start rank.
 startrankdivisor=2  The cutoff is max(floor, start count / divisor) with integer
                 division. Zero turns off the rank filter.
-maxcdscdsoverlapss=80   Same-strand CDS-to-CDS overlap limit in bases.
+maxcdscdsoverlapss=80   Same-strand CDS-to-CDS overlap limit in bases for off/tails.
+                heads+tails defaults to 240 (provisional). RNA overlap limits
+                remain unchanged. Explicit overlap flags override mode defaults.
 maxcdscdsoverlapos=110  Opposite-strand CDS-to-CDS overlap limit in bases.
 cdscdsoverlaplengthpower=2.5  Length exponent for positive CDS-to-CDS overlap.
 cdscdsoverlapoffset=50        Penalty offset in bases for positive CDS-to-CDS overlap.
@@ -168,6 +185,44 @@ tailidentitylowerreduction=0  Lower each set's identity-lower bound by this many
                 percentage points (finite 0..100); direct upper gates stay fixed.
                 These five flags require annotation=tailcascade. Overrides do
                 not recalibrate gates or modify the stored resource manifests.
+tailshortonly=f Explicitly load a residue or PODSUM dimer classifier.config
+                (file or directory)
+                from tailreference, without a LONG/TAILS package. Requires
+                annotation=tailcascade and an explicit tailmarginscale.
+                Uses structural verification, top50 and six-hit admission.
+                Preserves cap100 scanning and terminal99 SHORT queries for
+                longer candidates; accepted evidence is always SHORT.
+                Dimer scoring retains the package's alphabet, gap and span units;
+                automatic raw-score i0 is 4 for its eighth-bit scores.
+tailpaired=f    Explicit paired packages: tailreference is the TAILS100 component,
+                tailshortreference is the fixed SHORT40..99 component. Each may
+                name classifier.config (or its directory) or a compact families.tsv
+                file. Requires explicit tailmarginscale and tailshortmarginscale.
+                Retains each package's scorer and GC policy; uses structural
+                verification and existing cap100/first-start/LONG-first routing.
+                Cannot combine with tailshortonly or SHORT-only identity overrides.
+tailshortreference=  Explicit SHORT half for tailpaired=t; never inferred.
+tailshortmarginscale=  Positive own SHORT margin for tailpaired=t; never inherited
+                from the TAILS half. Keep the same SHORT component across comparisons.
+tailmarginscale= Required positive margin for direct SHORT or paired TAILS: use 1 for a
+                PREPARED model or the FINAL model's selected fit margin.
+                The selected margin is a companion fit result and is NOT stored
+                in classifier.config. No margin is inferred from the filename.
+tailidentityglobalonly=f  Explicitly replace only the identity acceptance upper
+                with tailidentityglobalminimum; preserve score and lower gates.
+tailidentityglobalminimum=  Required identity percentage minimum (0..100) for
+                either new identity mode. Both require tailshortonly=t and the
+                original explicit margin, applied before the identity policy.
+tailidentitymaxima=  Alternative combined mode: absolute raw maximum table path.
+tailidentitymaximareferences=  Matching original-roster reference evidence.
+tailidentitymaximabinding=  Version1 evidence/population metadata binding.
+tailidentitymaxbuffer=  Required finite nonnegative percentage-point buffer.
+                Combined mode requires all three normalized absolute paths,
+                buffer and global minimum. Its upper is max(original after
+                margin, observed maximum+buffer rounded upward, global minimum).
+                Unobserved families retain max(original,global minimum).
+                Combined and global-only modes are mutually exclusive; omission
+                preserves the original caller. Neither changes the parent files.
 tailbonus=     Required finite nonnegative score bonus for annotation=tailcascade.
                 Applied once per ORF at an accepted stop, after native scoring.
 tailcascadeoppositepenalty=0  Optional post-pruning penalty against complete,

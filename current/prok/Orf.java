@@ -46,7 +46,16 @@ public class Orf extends PFeature {
 	 * The legacy constructor leaves both boundaries unknown/truncated; RNA ignores these flags. */
 	public Orf(String scafName_, int start_, int stop_, int strand_, int frame_, byte[] bases,
 			boolean flip, int type_, boolean startTruncated_, boolean stopTruncated_){
+		this(scafName_, start_, stop_, strand_, frame_, bases, flip, type_, startTruncated_,
+			stopTruncated_, LengthE1Policy.OFF);
+	}
+
+	/** Resolve the immutable run policy from biological full length, independent of path overlap. */
+	public Orf(String scafName_, int start_, int stop_, int strand_, int frame_, byte[] bases,
+			boolean flip, int type_, boolean startTruncated_, boolean stopTruncated_,
+			final LengthE1Policy lengthE1Policy){
 		super(scafName_, start_, stop_, strand_, bases.length);
+		assert(lengthE1Policy!=null) : "Every candidate must inherit an explicit run policy, including OFF";
 		frame=frame_;
 		final boolean rna=type_!=CDS;
 		if(rna && (start<0 || stop<start || stop>=bases.length)){
@@ -59,6 +68,10 @@ public class Orf extends PFeature {
 		startTruncated=startTruncated_;
 		stopTruncated=stopTruncated_;
 		type=type_;
+		lengthE1Enabled=!rna && lengthE1Policy.enabled;
+		candidateStartOffset=lengthE1Enabled ?
+			lengthE1Policy.resolve(GeneCaller.candidateAminoAcidLength(this)) : e1;
+		if(lengthE1Enabled){headStartOffset=candidateStartOffset;}
 		
 		if(flip && strand==Shared.MINUS){flip();}
 	}
@@ -87,6 +100,9 @@ public class Orf extends PFeature {
 		stopCodon=stopCodon_;
 		startTruncated=startTruncated_;
 		stopTruncated=stopTruncated_;
+		// Saved public paths exclude length-e1; their policy binds the native scalar.
+		lengthE1Enabled=false;
+		candidateStartOffset=e1;
 	}
 	
 	/*--------------------------------------------------------------*/
@@ -112,6 +128,12 @@ public class Orf extends PFeature {
 		return codon;
 	}
 
+	/** Returns the current native start-score offset used by the default ORF formula. */
+	public static float defaultStartOffset(){return e1;}
+
+	/** Captures the resolved offset; OFF keeps consulting the unchanged native scalar. */
+	public float nativeStartOffset(){return lengthE1Enabled ? candidateStartOffset : e1;}
+
 	public float calcOrfScore(){
 		return calcOrfScore(0);
 	}
@@ -119,42 +141,181 @@ public class Orf extends PFeature {
 	/** Combines start/stop/inner-kmer sub-scores and ORF length into the heuristic orfScore.
 	 * @param overlap Bases overlapping the previous ORF (subtracted as a length penalty).
 	 * @return The combined ORF score. */
-	public float calcOrfScore(final int overlap){
-		final double score=orfScoreScale()*(Math.pow(length()-overlap, 2.5)
-			-(overlap<1 ? 0 : Math.pow(overlap+50.0, 2)));
-		return finishOrfScore(score);
-	}
-
-	/** Rescores a positive overlap between two coding features during path selection. */
-	float calcCdsCdsOverlapScore(final int overlap, final double lengthPower, final int overlapOffset,
-			final double penaltyPower){
-		assert(type==CDS && overlap>0) : "CDS pair parameters require an overlapping coding successor";
-		final double score=orfScoreScale()*(Math.pow(length()-overlap, lengthPower)
-			-Math.pow((double)overlap+overlapOffset, penaltyPower));
-		return finishOrfScore(score);
-	}
-
 	static boolean customOverlapScore(final double lengthPower, final int offset, final double penaltyPower){
 		return lengthPower!=DEFAULT_LENGTH_POWER || offset!=DEFAULT_OVERLAP_OFFSET ||
 			penaltyPower!=DEFAULT_OVERLAP_PENALTY_POWER;
 	}
 
-	/** Blend the floored start-codon, stop-codon and inner-kmer scores. */
-	private double orfScoreScale(){
-		final double a=Math.sqrt(Tools.max(f1, e1+startScore));
-		final double b=Math.sqrt(Tools.max(f2, e2+0.35f*stopScore));
+	/** Scores a coding pair using the geometry captured by its caller. */
+	float calcCdsCdsOverlapScore(final int overlap, final double lengthPower, final int overlapOffset,
+			final double penaltyPower){
+		assert(type==CDS && overlap>0) : "CDS pair parameters require an overlapping coding successor";
+		if(headStartOffset==nativeStartOffset() && headStartPower==0.5 && headStartScale==1){
+			return calcOrfScore(overlap, headStartMultiplier, lengthPower, overlapOffset, penaltyPower);
+		}
+		return calcOrfScore(overlap, headStartMultiplier, headStartOffset, headStartPower, headStartScale,
+			lengthPower, overlapOffset, penaltyPower);
+	}
+
+	public float calcOrfScore(int overlap){
+		return calcOrfScore(overlap, DEFAULT_LENGTH_POWER, DEFAULT_OVERLAP_OFFSET, DEFAULT_OVERLAP_PENALTY_POWER);
+	}
+
+	/** Rescores a positive overlap between two coding features during path selection. */
+	float calcCdsCdsOverlapScore(final int overlap){
+		assert(type==CDS && overlap>0) : "CDS pair parameters require an overlapping coding successor";
+		return calcOrfScore(overlap, cdsCdsOverlapLengthPower, cdsCdsOverlapOffset, cdsCdsOverlapPenaltyPower);
+	}
+
+	/** Keeps the candidate's complete start policy when only the CDS pair geometry changes. */
+	float calcCdsCdsOverlapScore(final int overlap, final double startMultiplier,
+			final float startOffset, final double startPower, final double startScale){
+		assert(type==CDS && overlap>0) : "GeneCaller supplies pair geometry only for a positive CDS/CDS overlap";
+		if(startOffset==nativeStartOffset() && startPower==0.5 && startScale==1){
+			return calcOrfScore(overlap, startMultiplier,
+				cdsCdsOverlapLengthPower, cdsCdsOverlapOffset, cdsCdsOverlapPenaltyPower);
+		}
+		return calcOrfScore(overlap, startMultiplier, startOffset, startPower, startScale,
+			cdsCdsOverlapLengthPower, cdsCdsOverlapOffset, cdsCdsOverlapPenaltyPower);
+	}
+
+	/** Native arithmetic with geometry selected by the incoming edge, independent of length-e1 resolution. */
+	private float calcOrfScore(final int overlap, final double lengthPower,
+			final int overlapOffset, final double penaltyPower){
+		//Heuristic: geometric-ish blend of start-codon (a), stop-codon (b) and inner-kmer (c) sub-scores,
+		//each floored by f1/f2/f3, then scaled by the adjusted length term minus an overlap penalty.
+		double a=Math.sqrt(Tools.max(f1, nativeStartOffset()+startScore));
+//		double b=Math.sqrt(f2/*Tools.max(f2, e2+stopScore)*/);//This is better, ignoring stopscore completely
+		double b=Math.sqrt(Tools.max(f2, e2+0.35f*stopScore));
 		double c=Tools.max(f3, e3+averageKmerScore());
 		assert(Double.isFinite(a)) : shared.KillSwitch.assertDie("Nonfinite start subscore: "+a);
 		assert(Double.isFinite(b)) : shared.KillSwitch.assertDie("Nonfinite stop subscore: "+b);
 		assert(Double.isFinite(c)) : shared.KillSwitch.assertDie("Nonfinite inner subscore: "+c);
 		c=4*Math.pow(c, 2.2);
-		return 0.1*a*b*c;
+		double d=(0.1*a*b*c*(Math.pow(length()-overlap, lengthPower)
+			-(overlap<1 ? 0 : Math.pow((double)overlap+overlapOffset, penaltyPower))));
+		if(d>0){d=Math.sqrt(d);}
+		assert(Double.isFinite(d)) : shared.KillSwitch.assertDie("Nonfinite ORF score: "+d);
+		return (float)d;
+	}
+	
+	/** Diagnostic multiplier changes only the start subterm before the final square root. */
+	public float calcOrfScore(int overlap, final double startMultiplier){
+		return calcOrfScore(overlap, startMultiplier,
+			DEFAULT_LENGTH_POWER, DEFAULT_OVERLAP_OFFSET, DEFAULT_OVERLAP_PENALTY_POWER);
 	}
 
-	private static float finishOrfScore(final double rawScore){
-		final double score=(rawScore>0 ? Math.sqrt(rawScore) : rawScore);
-		assert(Double.isFinite(score)) : shared.KillSwitch.assertDie("Nonfinite ORF score: "+score);
-		return (float)score;
+	/** The multiplier modifies only the start subterm; pair geometry never scales additive protein evidence. */
+	private float calcOrfScore(final int overlap, final double startMultiplier,
+			final double lengthPower, final int overlapOffset, final double penaltyPower){
+		if(!Double.isFinite(startMultiplier) || startMultiplier<1){
+			throw new IllegalArgumentException("HEADS start multiplier must be finite and at least one");
+		}
+		if(startMultiplier==1){return calcOrfScore(overlap, lengthPower, overlapOffset, penaltyPower);}
+		//Heuristic: geometric-ish blend of start-codon (a), stop-codon (b) and inner-kmer (c) sub-scores,
+		//each floored by f1/f2/f3, then scaled by the adjusted length term minus an overlap penalty.
+		double a=Math.sqrt(Tools.max(f1, nativeStartOffset()+startScore))*startMultiplier;
+//		double b=Math.sqrt(f2/*Tools.max(f2, e2+stopScore)*/);//This is better, ignoring stopscore completely
+		double b=Math.sqrt(Tools.max(f2, e2+0.35f*stopScore));
+		double c=Tools.max(f3, e3+averageKmerScore());
+		assert(Double.isFinite(a)) : shared.KillSwitch.assertDie("Nonfinite start subscore: "+a);
+		assert(Double.isFinite(b)) : shared.KillSwitch.assertDie("Nonfinite stop subscore: "+b);
+		assert(Double.isFinite(c)) : shared.KillSwitch.assertDie("Nonfinite inner subscore: "+c);
+		c=4*Math.pow(c, 2.2);
+		double d=(0.1*a*b*c*(Math.pow(length()-overlap, lengthPower)
+			-(overlap<1 ? 0 : Math.pow((double)overlap+overlapOffset, penaltyPower))));
+		if(d>0){d=Math.sqrt(d);}
+		assert(Double.isFinite(d)) : shared.KillSwitch.assertDie("Nonfinite ORF score: "+d);
+		if(!Double.isFinite(d) || !Float.isFinite((float)d)){throw new IllegalArgumentException("HEADS start multiplier overflows ORF score");}
+		return (float)d;
+	}
+
+	/** Diagnostic formula changes only the start subterm before the final square root. */
+	public float calcOrfScore(int overlap, final double startMultiplier,
+			final float startOffset, final double startPower){
+		return calcOrfScore(overlap, startMultiplier, startOffset, startPower, 1);
+	}
+
+	/** Independently scales the complete fitted start subterm before residual composition and sqrt.
+	 * Scale one retains the historical native/default shortcut and all floating-point operations. */
+	public float calcOrfScore(final int overlap, final double startMultiplier,
+			final float startOffset, final double startPower, final double startScale){
+		return calcOrfScore(overlap, startMultiplier, startOffset, startPower, startScale,
+			DEFAULT_LENGTH_POWER, DEFAULT_OVERLAP_OFFSET, DEFAULT_OVERLAP_PENALTY_POWER);
+	}
+
+	/** Resolves fitted-start scoring with an explicit edge geometry and the original full-length offset. */
+	private float calcOrfScore(final int overlap, final double startMultiplier,
+			final float startOffset, final double startPower, final double startScale,
+			final double lengthPower, final int overlapOffset, final double penaltyPower){
+		validateStartPower(startMultiplier, startOffset, startPower, startScale);
+		if(lengthE1Enabled && startOffset!=candidateStartOffset){
+			throw new IllegalArgumentException("Explicit start offset must equal this candidate's resolved length e1");
+		}
+		if(startScale==1 && startMultiplier==1 && startOffset==nativeStartOffset() && startPower==0.5){
+			return calcOrfScore(overlap, lengthPower, overlapOffset, penaltyPower);
+		}
+		return calcStartPowerScore(length(), overlap, startScore, stopScore, kmerScore,
+			startMultiplier, startOffset, startPower, startScale, lengthPower, overlapOffset, penaltyPower);
+	}
+
+	/** Scores captured native CDS factors without a sequence, an Orf allocation or mutable path state.
+	 * Uses current native constants and inner-k length; callers must bind those to the captured provider.
+	 * With length e1, startOffset must be the captured candidate's resolved nativeStartOffset,
+	 * never recomputed from overlap-shortened length. This API lacks stop-truncation provenance.
+	 * The return value precedes minor-start adjustment, additive protein evidence and opposite penalty. */
+	public static float calcStartPowerScore(final int length, final int overlap,
+			final float startScore, final float stopScore, final float kmerScore,
+			final double startMultiplier, final float startOffset, final double startPower,
+			final double startScale){
+		// Captured factors have no predecessor type; preserve their published geometry.
+		return calcStartPowerScore(length, overlap, startScore, stopScore, kmerScore,
+			startMultiplier, startOffset, startPower, startScale,
+			DEFAULT_LENGTH_POWER, DEFAULT_OVERLAP_OFFSET, DEFAULT_OVERLAP_PENALTY_POWER);
+	}
+
+	/** Shared fitted arithmetic; only the live CDS pair entry point supplies nondefault geometry. */
+	private static float calcStartPowerScore(final int length, final int overlap,
+			final float startScore, final float stopScore, final float kmerScore,
+			final double startMultiplier, final float startOffset, final double startPower,
+			final double startScale, final double lengthPower, final int overlapOffset,
+			final double penaltyPower){
+		validateStartPower(startMultiplier, startOffset, startPower, startScale);
+		if(overlap<0 || overlap>length){throw new IllegalArgumentException("CDS overlap must lie within its native length");}
+		final float meanKmerScore=averageKmerScore(length, kmerScore);
+		// Keep float offset addition/flooring and double multiplication order identical to native scoring.
+		final float floor=Tools.max(f1, startOffset+startScore);
+		double a=(startPower==0.5 ? Math.sqrt(floor) : Math.pow(floor, startPower))*startMultiplier;
+		if(startScale!=1){a*=startScale;}
+		double b=Math.sqrt(Tools.max(f2, e2+0.35f*stopScore));
+		double c=Tools.max(f3, e3+meanKmerScore);
+		assert(Double.isFinite(a)) : shared.KillSwitch.assertDie("Nonfinite start subscore: "+a);
+		assert(Double.isFinite(b)) : shared.KillSwitch.assertDie("Nonfinite stop subscore: "+b);
+		assert(Double.isFinite(c)) : shared.KillSwitch.assertDie("Nonfinite inner subscore: "+c);
+		c=4*Math.pow(c, 2.2);
+		double d=(0.1*a*b*c*(Math.pow(length-overlap, lengthPower)
+			-(overlap<1 ? 0 : Math.pow((double)overlap+overlapOffset, penaltyPower))));
+		if(d>0){d=Math.sqrt(d);}
+		assert(Double.isFinite(d)) : shared.KillSwitch.assertDie("Nonfinite ORF score: "+d);
+		if(!Double.isFinite(d) || !Float.isFinite((float)d)){throw new IllegalArgumentException("HEADS start formula overflows ORF score");}
+		return (float)d;
+	}
+
+	/** Attenuation has its own positive scale; the measured-margin multiplier retains its >=1 contract. */
+	private static void validateStartPower(final double startMultiplier, final float startOffset,
+			final double startPower, final double startScale){
+		if(!Double.isFinite(startMultiplier) || startMultiplier<1){
+			throw new IllegalArgumentException("HEADS start multiplier must be finite and at least one");
+		}
+		if(!Float.isFinite(startOffset)){
+			throw new IllegalArgumentException("HEADS start offset must be finite");
+		}
+		if(!Double.isFinite(startPower) || startPower<0){
+			throw new IllegalArgumentException("HEADS start power must be finite and nonnegative");
+		}
+		if(!Double.isFinite(startScale) || startScale<=0){
+			throw new IllegalArgumentException("HEADS fitted-start scale must be finite and positive");
+		}
 	}
 	
 	/** Adjusts the heuristic orfScore using a neural network prediction.
@@ -403,8 +564,13 @@ public class Orf extends PFeature {
 	/** Mean inner-kmer score: total kmerScore divided by the number of inner kmers spanned by the CDS.
 	 * @return kmerScore normalized by (length() - kInnerCDS - 2). */
 	public float averageKmerScore(){
-		final int innerKmers=length()-GeneModel.kInnerCDS-2;
-		if(innerKmers<=0){throw new IllegalStateException("Cannot score inner kmers in a "+length()+" bp ORF");}
+		return averageKmerScore(length(), kmerScore);
+	}
+
+	/** Shared native float division for live ORFs and captured factors; no rounded mean is reconstructed. */
+	private static float averageKmerScore(final int length, final float kmerScore){
+		final int innerKmers=length-GeneModel.kInnerCDS-2;
+		if(innerKmers<=0){throw new IllegalStateException("Cannot score inner kmers in a "+length+" bp ORF");}
 		return kmerScore/innerKmers; //This slightly affects score if kInnerCDS is changed
 	}
 	
@@ -594,8 +760,22 @@ public class Orf extends PFeature {
 			bb.append(";bbgap_native_score=").append(tailCascadeNativeScore, 6);
 			bb.append(";bbgap_call_bonus=").append(proteinBonus, 6);
 			bb.append(";bbgap_pruning_protected=").append(tailCascadeProtected ? 't' : 'f');
-			if(tailCascadeAssignment.assigned()){
+			if(tailCascadeOutput!=null){
+				bb.append(";bbgap_tail_family=").append(tailCascadeOutput.familyId());
+			}else if(tailCascadeAssignment.assigned()){
 				bb.append(";bbgap_tail_family="); AnnotationGff.escaped(bb, tailCascadeAssignment.familyId);
+			}
+		}
+		if(headCascadeAssignment!=null){
+			if(tailCascadeAssignment==null){bb.append(";bbgap_mode=headcascade");}
+			bb.append(";bbgap_head_status=").append(headCascadeAssignment.assigned() ? "head_supported" : "no_hit");
+			bb.append(";bbgap_head_stage="); AnnotationGff.escaped(bb, headCascadeAssignment.terminal);
+			if(headCascadePin!=null){bb.append(";bbgap_head_reference=").append(headCascadePin);}
+			bb.append(";bbgap_head_native_score=").append(headCascadeNativeScore, 6);
+			bb.append(";bbgap_head_bonus=").append(headCascadeBonus, 6);
+			if(headStartMultiplier!=1){bb.append(";bbgap_head_start_multiplier=").append(headStartMultiplier, 6);}
+			if(headCascadeAssignment.assigned()){
+				bb.append(";bbgap_head_family="); AnnotationGff.escaped(bb, headCascadeAssignment.familyId);
 			}
 		}
 		return bb;
@@ -613,6 +793,14 @@ public class Orf extends PFeature {
 		}
 		return innerScore;
 	}
+
+	/** Raw final-call family ID, independent of the optional catalog formatting. */
+	public String calledTailFamilyId(){return tailCascadeAssignment==null ? null : tailCascadeAssignment.familyId;}
+	public boolean hasCalledTailDecision(){return tailCascadeAssignment!=null;}
+	/** Stored primary view of the accepted tail assignment. */
+	public prot.FamilyMatchInformation.View calledTailView(){return tailCascadePrimaryView;}
+	public String calledHeadFamilyId(){return headCascadeAssignment==null ? null : headCascadeAssignment.familyId;}
+	public boolean hasCalledHeadDecision(){return headCascadeAssignment!=null;}
 
 	/** Prodigal left/right bits in the same forward-genomic coordinates emitted by appendGff. */
 	public int partialMask(){
@@ -670,6 +858,9 @@ public class Orf extends PFeature {
 	public final boolean stopTruncated;
 	
 	public float startScore;
+	/** Primitive policy result survives coordinate flips and ncRNA candidate reuse unchanged. */
+	private final boolean lengthE1Enabled;
+	private final float candidateStartOffset;
 	public float stopScore;
 	public float kmerScore;
 	
@@ -685,11 +876,26 @@ public class Orf extends PFeature {
 	StopTailSupport.Evidence stopTailEvidence;
 	/** One immutable classifier decision shared by every native candidate at this stop. */
 	prot.FamilyTailCascade.Assignment tailCascadeAssignment;
+	TailFamilyOutputCatalog.Output tailCascadeOutput;
+	prot.FamilyMatchInformation.View tailCascadePrimaryView;
 	String tailCascadePin;
 	/** Native score before the flat bonus; meaningful only with tailCascadeAssignment. */
 	float tailCascadeNativeScore;
+	/** Tail scorer contribution before and after HEADS combined scaling. */
+	float tailCascadeRawBonus, tailCascadeAppliedBonus;
 	/** Protects the best native candidate from soft pruning, without inventing a start. */
 	boolean tailCascadeProtected;
+	HeadStartCascadeSupport.Assignment headCascadeAssignment;
+	String headCascadePin;
+	byte headCascadeState;
+	float headCascadeNativeScore, headCascadeBonus;
+	/** Per-candidate start factor; separate from additive proteinBonus and path state. */
+	double headStartMultiplier=1;
+	/** Per-candidate start offset and exponent for overlap rescoring. */
+	float headStartOffset=e1;
+	double headStartPower=0.5;
+	/** Independent fitted-start attenuation, retained for overlap rescoring; one preserves legacy arithmetic. */
+	double headStartScale=1;
 
 	//Path scores are for pathfinding phase
 	
@@ -737,11 +943,11 @@ public class Orf extends PFeature {
 //	static float f3=0.09f;
 
 	/* for kinnercds=7 */ 
-	static float e1=0.35f; 
+	static float e1=0.25f; 
 	static float e2=-0.1f; 
 	static float e3=-0.01f;//Decreasing this decreases TP but increases SNR
 	
-	static float f1=0.08f; 
+	static float f1=0.119375f; 
 	static float f2=0.02f; 
 	static float f3=0.09f;
 

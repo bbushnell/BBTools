@@ -4,11 +4,11 @@ import java.util.HashSet;
 
 import structures.IntHashMap;
 
-/** Immutable, live-roster-bound tail-GC ranking penalty and optional sample-SD interval.
+/** Immutable, live-roster-bound tail-GC ranking penalty and optional versioned GC window.
  * The caller supplies rows joined to the accepted family report and collection map;
  * this class validates their identities/counts but does not establish file provenance.
  * Query availability is an argument to every score, never retained worker state.
- * @author Keqing, Qiqi
+ * @author Keqing, Qiqi, Fischl
  */
 public final class FamilyGcPenalty{
 
@@ -26,20 +26,50 @@ public final class FamilyGcPenalty{
 	public FamilyGcPenalty(int[] stableIds_,int[] ranks_,String[] ids_,long[] members_,
 			boolean[] available_,double[] means_,double[] sampleSd_,double coefficient_,
 			boolean filter_,double z_,int minimumMembers_){
+		this(stableIds_,ranks_,ids_,members_,available_,means_,sampleSd_,coefficient_,filter_,z_,minimumMembers_,1);
+	}
+
+	/** Explicit positive exponent changes ranking only; the sample-SD filter is independent. */
+	public FamilyGcPenalty(int[] stableIds_,int[] ranks_,String[] ids_,long[] members_,
+			boolean[] available_,double[] means_,double[] sampleSd_,double coefficient_,
+			boolean filter_,double z_,int minimumMembers_,double exponent_){
+		this(stableIds_,ranks_,ids_,members_,available_,means_,sampleSd_,
+			FamilyGcPolicy.legacy(coefficient_,exponent_,filter_,z_,minimumMembers_));
+	}
+
+	/** Binds one complete policy to actual model observations; no SD decision is inferred.
+	 * Corrected penalty-only policies require every live family's measured mean. */
+	public FamilyGcPenalty(int[] stableIds_,int[] ranks_,String[] ids_,long[] members_,
+			boolean[] available_,double[] means_,double[] sampleSd_,FamilyGcPolicy policy_){
+		this(stableIds_, ranks_, ids_, members_, available_, means_, sampleSd_, null, policy_);
+	}
+
+	/** Pooled filtering needs measured mean member lengths, never a consensus/median proxy.
+	 * Effective SD is computed once and retained with this immutable roster snapshot. */
+	public FamilyGcPenalty(int[] stableIds_, int[] ranks_, String[] ids_, long[] members_,
+			boolean[] available_, double[] means_, double[] sampleSd_, double[] meanLengths_, FamilyGcPolicy policy_){
+		require(policy_!=null && policy_.enabled() && policy_.complete(),
+			"A GC roster requires one enabled complete policy; absent GC uses no roster binding");
+		policy_.requireExecutable();
+		policy=policy_;
 		require(stableIds_!=null && ranks_!=null && ids_!=null && members_!=null && available_!=null && means_!=null,
 			"GC binding requires complete identity, count, availability and mean arrays");
 		final int n=ids_.length;
 		require(n>0 && stableIds_.length==n && ranks_.length==n && members_.length==n && available_.length==n && means_.length==n,
 			"Every GC array must describe the same nonempty live roster");
-		require(Double.isFinite(coefficient_) && coefficient_>=0,"GC coefficient must be finite and nonnegative");
 		require(sampleSd_!=null && sampleSd_.length==n,"GC sample SD must cover the same roster");
-		require(Double.isFinite(z_) && z_>=0 && minimumMembers_>=2,"GC filter requires finite nonnegative z and at least two members");
 		stableIds=stableIds_.clone();ranks=ranks_.clone();ids=ids_.clone();members=members_.clone();
-		available=available_.clone();means=means_.clone();coefficient=coefficient_;
-		sampleSd=sampleSd_.clone();filter=filter_;z=z_;minimumMembers=minimumMembers_;
+		available=available_.clone();means=means_.clone();
+		sampleSd=sampleSd_.clone();
+		final boolean pooled=policy.mode==FamilyGcPolicy.Mode.CORRECTED_POOLED_VARIANCE;
+		require(meanLengths_==null ? !pooled : meanLengths_.length==n,
+			"Pooled GC filtering requires measured mean member lengths covering the complete roster");
+		meanLengths=meanLengths_==null ? null : meanLengths_.clone();
+		effectiveSd=pooled ? new double[n] : sampleSd;
 		final IntHashMap seenStable=new IntHashMap(),seenRanks=new IntHashMap();
 		final HashSet<String> seenIds=new HashSet<String>();
 		for(int i=0;i<n;i++){
+			policy.requireFamilyObservation(available[i]);
 			require(stableIds[i]>=0 && seenStable.get(stableIds[i])<0,"Duplicate or negative stable GC family ID at ordinal "+i);
 			require(ranks[i]>=0 && seenRanks.get(ranks[i])<0,"Duplicate or negative physical GC rank at ordinal "+i);
 			require(ids[i]!=null && !ids[i].isEmpty() && ids[i].indexOf('\t')<0 && ids[i].indexOf('\n')<0 && ids[i].indexOf('\r')<0 && seenIds.add(ids[i]),
@@ -50,6 +80,11 @@ public final class FamilyGcPenalty{
 			require(Double.isFinite(sampleSd[i]) && sampleSd[i]>=0 && sampleSd[i]<=1,"GC sample SD must be finite in [0,1]");
 			require(available[i] || sampleSd[i]==0,"Unavailable GC must use zero SD storage");
 			require(members[i]>1 || sampleSd[i]==0,"A singleton has no sample SD");
+			if(meanLengths!=null){
+				require(Double.isFinite(meanLengths[i]) && meanLengths[i]>0,
+					"Mean family lengths must be actual positive finite member observations");
+			}
+			if(pooled){effectiveSd[i]=policy.effectiveSd(members[i], meanLengths[i], means[i], sampleSd[i]);}
 			seenStable.put(stableIds[i],i);seenRanks.put(ranks[i],i);
 		}
 	}
@@ -91,10 +126,35 @@ public final class FamilyGcPenalty{
 		require(Double.isFinite(baseline),"GC ranking requires an already finite native baseline score");
 		require(Double.isFinite(queryGc) && queryGc>=0 && queryGc<=1,"Query GC must be a finite fraction in [0,1]");
 		require(queryAvailable || queryGc==0,"Unavailable query GC must not carry a previous query's value");
-		if(coefficient==0 || !queryAvailable || !available[ordinal]){return baseline;}
-		final double score=baseline-coefficient*Math.abs(queryGc-means[ordinal]);
+		if(policy.lambda==0 || !queryAvailable || !available[ordinal]){return baseline;}
+		final double score=baseline-rankingPenalty(policy.lambda,policy.exponent,queryGc,means[ordinal]);
 		require(Double.isFinite(score),"GC penalty overflowed the finite native ranking domain");
 		return score;
+	}
+
+	/** One arithmetic path for legacy caller and shared caller/construction ranking.
+	 * Keep the p=1 multiply exactly as before; Math.pow is only for explicit other powers. */
+	public static double rankingPenalty(final double lambda,final double power,final double queryGc,final double familyGc){
+		return FamilyGcPolicy.rankingPenalty(lambda,power,queryGc,familyGc);
+	}
+
+	/** Omission preserves historical linear ranking; explicit invalid powers fail at binding. */
+	public static double parseExponent(final String text){
+		final double value=text==null ? 1 : Double.parseDouble(text);
+		validateExponent(value);
+		return value;
+	}
+
+	/** Reject a disabled/undefined power instead of silently changing the rank curve. */
+	public static void validateExponent(final double value){
+		FamilyGcPolicy.validateExponent(value);
+	}
+
+	/** Returns a new immutable policy over the same validated roster, leaving the original unchanged. */
+	public FamilyGcPenalty withExponent(final double value){
+		validateExponent(value);
+		return value==policy.exponent ? this : new FamilyGcPenalty(stableIds,ranks,ids,members,available,means,
+			sampleSd,meanLengths,policy.withExponent(value));
 	}
 
 	public int families(){return ids.length;}
@@ -103,13 +163,41 @@ public final class FamilyGcPenalty{
 		requireOrdinal(ordinal);
 		require(Double.isFinite(queryGc) && queryGc>=0 && queryGc<=1 && (queryAvailable || queryGc==0),
 			"GC filter requires explicit availability and a finite query fraction");
-		if(!filter || !queryAvailable || !available[ordinal] || members[ordinal]<minimumMembers){return true;}
-		final double radius=z*sampleSd[ordinal];
+		if(!queryAvailable || !available[ordinal] || !policy.filtersMembers(members[ordinal])){return true;}
+		final double radius=policy.z*effectiveSd[ordinal];
 		return queryGc>=means[ordinal]-radius && queryGc<=means[ordinal]+radius;
 	}
-	public boolean filterEnabled(){return filter;}
+	public boolean filterEnabled(){return policy.filterEnabled();}
+	/** True only for a measured row under the bound filter; corrected policies include every family size. */
+	public boolean filterEnabledAt(int ordinal){
+		requireOrdinal(ordinal);
+		return available[ordinal] && policy.filtersMembers(members[ordinal]);
+	}
+	/** Inclusive lower GC filter edge for a row where filterEnabledAt returned true. */
+	public double lowerAt(int ordinal){
+		require(filterEnabledAt(ordinal),"GC lower bound is defined only for an active family filter");
+		return means[ordinal]-policy.z*effectiveSd[ordinal];
+	}
+	/** Inclusive upper GC filter edge for a row where filterEnabledAt returned true. */
+	public double upperAt(int ordinal){
+		require(filterEnabledAt(ordinal),"GC upper bound is defined only for an active family filter");
+		return means[ordinal]+policy.z*effectiveSd[ordinal];
+	}
+	/** Raw observed SD remains available for reporting; singleton zero is unavailable storage. */
 	public double sampleSdAt(int ordinal){requireOrdinal(ordinal);return sampleSd[ordinal];}
-	public double coefficient(){return coefficient;}
+	/** The immutable effective SD is the same value used by direct and shared assignment. */
+	public double effectiveSdAt(int ordinal){requireOrdinal(ordinal);return effectiveSd[ordinal];}
+	/** Mean length is absent in historical bindings rather than silently replaced with a proxy. */
+	public boolean hasMeanLengths(){return meanLengths!=null;}
+	/** Reads a measured mean only from a binding that actually retained it. */
+	public double meanLengthAt(int ordinal){
+		requireOrdinal(ordinal);require(meanLengths!=null, "This historical GC binding has no measured mean lengths");
+		return meanLengths[ordinal];
+	}
+	public double coefficient(){return policy.lambda;}
+	public double exponent(){return policy.exponent;}
+	/** Exact immutable policy borrowed by the shared assignment adapter. */
+	public FamilyGcPolicy policy(){return policy;}
 	public boolean meanAvailableAt(int ordinal){requireOrdinal(ordinal);return available[ordinal];}
 	public double meanAt(int ordinal){
 		requireOrdinal(ordinal);require(available[ordinal],"An unavailable GC mean is not a measured zero");return means[ordinal];
@@ -130,9 +218,6 @@ public final class FamilyGcPenalty{
 	private final long[] members;
 	private final boolean[] available;
 	private final double[] means;
-	private final double coefficient;
-	private final double[] sampleSd;
-	private final boolean filter;
-	private final double z;
-	private final int minimumMembers;
+	private final double[] sampleSd,effectiveSd,meanLengths;
+	private final FamilyGcPolicy policy;
 }

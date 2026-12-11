@@ -9,13 +9,89 @@ import java.util.HashSet;
 
 import ddl.DDLFamilySearch.StructuralInputs;
 import fileIO.ByteFile;
+import fileIO.ByteStreamWriter;
 import parse.LineParser1;
+import parse.Parse;
+import structures.ByteBuilder;
 import structures.IntHashMap;
 
 /** Immutable roster-bound member medians and hydrophobicity means for heuristic ranking.
  * @author Yelan
  */
 public final class FamilyHeuristicMetadata{
+
+	/** Binds measured metadata from the complete physical roster, retaining live rank gaps.
+	 * The caller freezes the roster during this call; returned arrays own their values.
+	 * Ranking KD reflects the parser policy at preparation time; keep that policy stable per run.
+	 */
+	public static FamilyHeuristicMetadata fromPrepared(final FamilyMemberPreparation.Prepared[] complete,
+			final boolean withHydrophobicity){
+		return fromPrepared(complete,withHydrophobicity,MemberLengthRange.LEGACY_CAPACITY);
+	}
+
+	/** Retains the original-member interval when binding newly prepared whole-protein metadata. */
+	public static FamilyHeuristicMetadata fromPrepared(final FamilyMemberPreparation.Prepared[] complete,
+			final boolean withHydrophobicity,final MemberLengthRange range){
+		require(complete!=null && complete.length>0,"Prepared metadata requires a complete nonempty physical roster");
+		final HashSet<String> seen=new HashSet<String>();
+		int live=0;
+		for(int rank=0; rank<complete.length; rank++){
+			final FamilyMemberPreparation.Prepared family=complete[rank];
+			require(family!=null && family.rank==rank && family.id!=null && !family.id.isEmpty() &&
+				seen.add(family.id) && family.members>=0,"Prepared metadata requires dense physical ranks, unique IDs and nonnegative counts");
+			if(family.members>0){live++;}
+		}
+		require(live>0,"Prepared metadata requires at least one live family");
+		final String[] ids=new String[live];
+		final int[] ranks=new int[live];
+		final long[] members=new long[live];
+		final double[] medians=new double[live], hydro=withHydrophobicity ? new double[live] : null;
+		for(int rank=0, ordinal=0; rank<complete.length; rank++){
+			final FamilyMemberPreparation.Prepared family=complete[rank];
+			if(family.members==0){continue;}
+			ids[ordinal]=family.id;ranks[ordinal]=rank;members[ordinal]=family.members;
+			medians[ordinal]=family.memberLengthMedian();
+			if(withHydrophobicity){hydro[ordinal]=family.rankingHydrophobicity();}
+			ordinal++;
+		}
+		return new FamilyHeuristicMetadata(ids,ranks,members,medians,hydro,range);
+	}
+
+	/** Native census quantile: exact middle-pair median and nearest-rank deciles. */
+	public static double lengthQuantile(final int[] histogram,final int count,final int percent,final MemberLengthRange range){
+		require(range!=null && histogram!=null && histogram.length>range.max && count>0 && (percent==10 || percent==50 || percent==90),
+			"Quantiles require a populated declared-range histogram and a requested10/50/90 percentile");
+		long sum=0;
+		for(int i=0; i<histogram.length; i++){
+			require(histogram[i]>=0 && (range.contains(i) || histogram[i]==0),"Length histogram contains a count outside the declared member range");
+			sum+=histogram[i];
+		}
+		require(sum==count,"Quantile denominator must equal the complete family member population");
+		if(percent==50){return ((long)atRank(histogram,(count+1L)/2,range)+atRank(histogram,(count+2L)/2,range))/2.0;}
+		return atRank(histogram,((long)count*percent+99)/100,range);
+	}
+
+	/** Preserve the hydro table's twelve-decimal formatter AND its selected native byte parser.
+	 * Statistics export has a separate Java-parser boundary and must remain unchanged.
+	 * Scratch is caller-owned; the established outer parser policy is never modified here.
+	 */
+	public static double rankingHydrophobicity(final double mean,final ByteBuilder scratch){
+		require(Double.isFinite(mean) && mean>=-4.5 && mean<=4.5 && scratch!=null,
+			"Ranking KD requires a measured native-scale mean and caller-owned formatting scratch");
+		scratch.clear().append(mean,12);
+		return Parse.parseDouble(scratch.array,0,scratch.length);
+	}
+
+	/** Returns the length at a one-based order statistic without sorting member sequences. */
+	private static int atRank(final int[] histogram,final long rank,final MemberLengthRange range){
+		require(rank>0,"Member order statistics are one-based");
+		long cumulative=0;
+		for(int length=range.min; length<=range.max; length++){
+			cumulative+=histogram[length];
+			if(cumulative>=rank){return length;}
+		}
+		throw new IllegalArgumentException("Member order statistic exceeds histogram population: "+rank);
+	}
 
 	public FamilyHeuristicMetadata(FamilyTailCascade.SearchConfig config,Path medians_,String medianPin_,
 			Path familyHydro_,String hydroPin_){
@@ -26,6 +102,12 @@ public final class FamilyHeuristicMetadata{
 	public FamilyHeuristicMetadata(FamilyTailCascade.SearchConfig config,Path medians_,String medianPin_,
 			Path familyHydro_,String hydroPin_,FamilyCalibration.VerificationMode verificationMode_){
 		this(ids(config), ranks(config), members(config), medians_, medianPin_, familyHydro_, hydroPin_, verificationMode_);
+	}
+
+	/** File metadata is checked against its package's member interval, independent of runtime queries. */
+	public FamilyHeuristicMetadata(FamilyTailCascade.SearchConfig config,Path medians_,String medianPin_,
+			Path familyHydro_,String hydroPin_,FamilyCalibration.VerificationMode verificationMode_,MemberLengthRange range){
+		this(ids(config),ranks(config),members(config),medians_,medianPin_,familyHydro_,hydroPin_,verificationMode_,range);
 	}
 
 	public FamilyHeuristicMetadata(FamilyMemberPreparation.Prepared[] prepared,Path medians_,String medianPin_,
@@ -40,6 +122,12 @@ public final class FamilyHeuristicMetadata{
 			hydroPin_, verificationMode_);
 	}
 
+	/** Binds retained sidecars to the prepared roster and its explicit member interval. */
+	public FamilyHeuristicMetadata(FamilyMemberPreparation.Prepared[] prepared,Path medians_,String medianPin_,
+			Path familyHydro_,String hydroPin_,FamilyCalibration.VerificationMode verificationMode_,MemberLengthRange range){
+		this(ids(prepared),ranks(prepared),members(prepared),medians_,medianPin_,familyHydro_,hydroPin_,verificationMode_,range);
+	}
+
 	public FamilyHeuristicMetadata(String[] ids_,int[] ranks_,long[] members_,Path medians_,String medianPin_,
 			Path familyHydro_,String hydroPin_){
 		this(ids_, ranks_, members_, medians_, medianPin_, familyHydro_, hydroPin_, FamilyCalibration.VerificationMode.SHA80);
@@ -50,9 +138,23 @@ public final class FamilyHeuristicMetadata{
 		this(ids(config), ranks(config), members(config), lengths_, hydrophobicities_);
 	}
 
+	/** Copies in-memory values under the same member contract as their retained representation. */
+	public FamilyHeuristicMetadata(FamilyTailCascade.SearchConfig config,double[] lengths_,double[] hydrophobicities_,
+			MemberLengthRange range){
+		this(ids(config),ranks(config),members(config),lengths_,hydrophobicities_,range);
+	}
+
 	/** Structural checks bind measured metadata to live families, not newly measured byte identity. */
 	public FamilyHeuristicMetadata(String[] ids_,int[] ranks_,long[] members_,Path medians_,String medianPin_,
 			Path familyHydro_,String hydroPin_,FamilyCalibration.VerificationMode verificationMode_){
+		this(ids_,ranks_,members_,medians_,medianPin_,familyHydro_,hydroPin_,verificationMode_,MemberLengthRange.LEGACY_CAPACITY);
+	}
+
+	/** Owns roster identity and explicit member bounds; input verification keeps its selected policy. */
+	public FamilyHeuristicMetadata(String[] ids_,int[] ranks_,long[] members_,Path medians_,String medianPin_,
+			Path familyHydro_,String hydroPin_,FamilyCalibration.VerificationMode verificationMode_,MemberLengthRange range){
+		require(range!=null,"Ranking metadata requires its declared original-member interval");
+		memberRange=range;
 		require(verificationMode_!=null, "Member metadata needs an explicit verification policy");
 		verificationMode=verificationMode_;
 		structural=verificationMode==FamilyCalibration.VerificationMode.STRUCTURAL ? new StructuralInputs() : null;
@@ -70,6 +172,14 @@ public final class FamilyHeuristicMetadata{
 
 	FamilyHeuristicMetadata(String[] ids_,int[] ranks_,long[] members_,
 			double[] lengths_,double[] hydrophobicities_){
+		this(ids_,ranks_,members_,lengths_,hydrophobicities_,MemberLengthRange.LEGACY_CAPACITY);
+	}
+
+	/** Detaches numerical metadata without rereading files or inferring member bounds from medians. */
+	FamilyHeuristicMetadata(String[] ids_,int[] ranks_,long[] members_,
+			double[] lengths_,double[] hydrophobicities_,MemberLengthRange range){
+		require(range!=null,"In-memory ranking metadata requires its original-member interval");
+		memberRange=range;
 		require(ids_!=null && ranks_!=null && members_!=null && lengths_!=null,
 			"In-memory member metadata binding requires live ids, ranks, members and medians");
 		require(ids_.length>0 && ranks_.length==ids_.length && members_.length==ids_.length &&
@@ -80,8 +190,8 @@ public final class FamilyHeuristicMetadata{
 		validateRoster();
 		lengths=lengths_.clone(); hydrophobicities=hydrophobicities_==null ? null : hydrophobicities_.clone();
 		for(double value : lengths){
-			require(Double.isFinite(value) && value>=40 && value<=200 && value*2==Math.rint(value*2),
-				"Member median must be a finite integer or half integer in40..200; no imputation");
+			require(memberRange.containsMedian(value),
+				"Member median must be an integer or half integer in "+memberRange+"; no imputation");
 		}
 		if(hydrophobicities!=null){
 			for(double value : hydrophobicities){FamilyHeuristicRanking.hydrophobicitySimilarity(value, value);}
@@ -153,25 +263,27 @@ public final class FamilyHeuristicMetadata{
 	}
 
 	private double[] readMedians(){
-		final HashMap<String,Integer> ordinals=new HashMap<String,Integer>();
-		for(int i=0; i<ids.length; i++){
-			require(ordinals.put(ids[i], i)==null, "Live family IDs must be unique for median binding");
-		}
 		final double[] values=new double[ids.length];
-		final boolean[] seen=new boolean[values.length];
 		final ByteFile input=ByteFile.makeByteFile1(medians.toString(), false);
 		final LineParser1 lp=new LineParser1('\t');
 		int count=0;
 		try{
-			require(Arrays.equals(input.nextLine(), MEDIAN_HEADER), "Unexpected member median table schema");
+			final byte[] first=input.nextLine();
+			if(Arrays.equals(first,PORTABLE_MEDIAN_HEADER)){return readPortable(input,false,values);}
+			require(Arrays.equals(first, MEDIAN_HEADER), "Unexpected member median table schema");
+			final HashMap<String,Integer> ordinals=new HashMap<String,Integer>();
+			for(int i=0; i<ids.length; i++){
+				require(ordinals.put(ids[i], i)==null, "Live family IDs must be unique for median binding");
+			}
+			final boolean[] seen=new boolean[values.length];
 			for(byte[] line=input.nextLine(); line!=null; line=input.nextLine()){
 				lp.set(line); require(lp.terms()==6, "Member median rows need six fields");
 				final Integer ordinal=ordinals.get(lp.parseString(0));
 				require(ordinal!=null && !seen[ordinal] && lp.parseLong(1)==members[ordinal],
 					"Median identity and count must match the exact live family roster once");
 				final double value=lp.parseDouble(3);
-				require(Double.isFinite(value) && value>=40 && value<=200 && value*2==Math.rint(value*2),
-					"Member median must be a finite integer or half integer in40..200; no imputation");
+				require(memberRange.containsMedian(value),
+					"Member median must be an integer or half integer in "+memberRange+"; no imputation");
 				values[ordinal]=value; seen[ordinal]=true; count++;
 			}
 		}finally{require(!input.close(), "Member median table read failed");}
@@ -179,16 +291,18 @@ public final class FamilyHeuristicMetadata{
 	}
 
 	private double[] readHydrophobicities(){
-		final IntHashMap ordinals=new IntHashMap(ids.length*2+1);
-		for(int i=0; i<ranks.length; i++){ordinals.put(ranks[i], i);}
 		final double[] values=new double[ids.length];
-		final boolean[] seen=new boolean[values.length];
-		final HashSet<String> rowIds=new HashSet<String>();
 		final ByteFile input=ByteFile.makeByteFile1(familyHydro.toString(), false);
 		final LineParser1 lp=new LineParser1('\t');
 		int rows=0, count=0;
 		try{
-			require(Arrays.equals(input.nextLine(), HYDRO_HEADER), "Unexpected member KD table schema");
+			final byte[] first=input.nextLine();
+			if(Arrays.equals(first,PORTABLE_HYDRO_HEADER)){return readPortable(input,true,values);}
+			require(Arrays.equals(first, HYDRO_HEADER), "Unexpected member KD table schema");
+			final IntHashMap ordinals=new IntHashMap(ids.length*2+1);
+			for(int i=0; i<ranks.length; i++){ordinals.put(ranks[i], i);}
+			final boolean[] seen=new boolean[values.length];
+			final HashSet<String> rowIds=new HashSet<String>();
 			for(byte[] line=input.nextLine(); line!=null; line=input.nextLine()){
 				lp.set(line); require(lp.terms()==4, "Member KD rows need rank, identity, count and mean");
 				final int rank=lp.parseInt(0); final String id=lp.parseString(1); final long n=lp.parseLong(2);
@@ -207,6 +321,63 @@ public final class FamilyHeuristicMetadata{
 			}
 		}finally{require(!input.close(), "Member KD table read failed");}
 		require(count==ids.length, "Member KD table is incomplete; no consensus fallback"); return values;
+	}
+
+	/** Reads the explicit live-roster sidecar using the existing A48 integer decoder.
+	 * Physical rank gaps remain legal; omitted, duplicated or reordered live rows do not.
+	 * The owner closes the ByteFile, including on a malformed record.
+	 */
+	private double[] readPortable(final ByteFile input,final boolean hydro,final double[] values){
+		require(Arrays.equals(input.nextLine(),PORTABLE_COLUMNS),"Portable member columns must declare rank, ID, count and float32 value");
+		assert(values.length==ids.length) : "Member reader owns one value slot per live family";
+		final LineParser1 lp=new LineParser1('\t');int ordinal=0;
+		for(byte[] line=input.nextLine();line!=null;line=input.nextLine()){
+			lp.set(line);
+			require(lp.terms()==4 && ordinal<ids.length && a48(lp,0,0,31)==ranks[ordinal] &&
+				lp.termEquals(ids[ordinal],1) && a48(lp,2,0,63)==members[ordinal],
+				"Portable member rows must match every ordered live rank, family ID and member count");
+			final float value=Float.intBitsToFloat((int)a48(lp,3,0,32));
+			require(Float.isFinite(value),"Portable member float32 values must be finite");
+			if(hydro){FamilyHeuristicRanking.hydrophobicitySimilarity(value,value);}
+			else{require(memberRange.containsMedian(value),"Portable median must retain the exact integer/half-integer member range");}
+			values[ordinal++]=value;
+		}
+		require(ordinal==ids.length,"Portable member table is incomplete");return values;
+	}
+
+	/** Writes only caller-consumed values and their roster binding. Medians must be
+	 * exact float32 values. KD means are explicitly narrowed candidates and still
+	 * require caller-output validation before replacing the original double values.
+	 */
+	void writePortable(final Path output,final boolean hydro){
+		require(output!=null && !Files.exists(output) && (!hydro || hydrophobicities!=null),
+			"Portable member output must be fresh and have its selected measured values");
+		verify();
+		final ByteStreamWriter out=FamilyMemberRetention.bgzfWriter(output);out.start();
+		final ByteBuilder row=new ByteBuilder();
+		try{
+			out.print(row.append(hydro ? PORTABLE_HYDRO_HEADER : PORTABLE_MEDIAN_HEADER).nl().append(PORTABLE_COLUMNS).nl());
+			for(int i=0;i<ids.length;i++){
+				final double original=hydro ? hydrophobicities[i] : lengths[i];final float value=(float)original;
+				require(Float.isFinite(value) && (hydro || (double)value==original),"Portable length conversion must preserve the exact median");
+				row.clear().appendA48(ranks[i]).tab().append(ids[i]).tab().appendA48(members[i]).tab().appendFloatA48(value).nl();
+				out.print(row);
+			}
+		}finally{require(!out.poisonAndWait(),"Portable member sidecar write failed: "+output);}
+		verify();
+	}
+
+	/** Validates canonical unsigned-width A48 tokens before calling the established
+	 * decoder. Count fields retain their signed-positive integer width.
+	 */
+	static long a48(final LineParser1 lp,final int column,final int skip,final int bits){
+		assert(bits>0 && bits<=63 && skip>=0) : "A48 fields declare their raw integer width and optional role prefix";
+		lp.setBounds(column);final byte[] line=lp.line();final int start=lp.a()+skip,end=lp.b(),length=end-start;
+		final int symbols=(bits+5)/6;
+		require(length>0 && length<=symbols && (length==1 || line[start]!='0'),"Noncanonical A48 field width or leading zero");
+		for(int i=start;i<end;i++){require(line[i]>=48 && line[i]<=111,"Invalid A48 field symbol");}
+		require(length<symbols || line[start]-48<(1L<<(bits-6*(symbols-1))),"A48 value exceeds its declared bit width");
+		return Parse.parseLongA48(line,start,end);
 	}
 
 	private static String[] ids(FamilyTailCascade.SearchConfig config){
@@ -265,6 +436,7 @@ public final class FamilyHeuristicMetadata{
 
 	private static void require(boolean valid,String why){if(!valid){throw new IllegalArgumentException(why);}}
 
+	public final MemberLengthRange memberRange;
 	private final Path medians, familyHydro;
 	private final FamilyCalibration.VerificationMode verificationMode;
 	private final StructuralInputs structural;
@@ -277,4 +449,7 @@ public final class FamilyHeuristicMetadata{
 		"\tlength_p90\tcount_under_200").getBytes(StandardCharsets.US_ASCII);
 	private static final byte[] HYDRO_HEADER=("family_rank\tfamily_id\tN\thydrophobicity_mean")
 		.getBytes(StandardCharsets.US_ASCII);
+	private static final byte[] PORTABLE_MEDIAN_HEADER="#family_length_medians\t1\ta48_f32".getBytes(StandardCharsets.US_ASCII);
+	private static final byte[] PORTABLE_HYDRO_HEADER="#family_member_hydrophobicity\t1\ta48_f32_candidate".getBytes(StandardCharsets.US_ASCII);
+	private static final byte[] PORTABLE_COLUMNS="rank_a48\tfamily_id\tmembers_a48\tvalue_f32_a48".getBytes(StandardCharsets.US_ASCII);
 }

@@ -118,7 +118,7 @@ public final class ProteinSubstitutionMatrix{
 	}
 
 	/** The historical override applies only to an explicit custom40 selection. */
-	private static String custom40ResourcePath(){
+	public static String custom40ResourcePath(){
 		final String override=System.getProperty("bbgap.custom40.resource");
 		if(override!=null){
 			require(!override.isEmpty(),"bbgap.custom40.resource must not be empty");
@@ -154,25 +154,91 @@ public final class ProteinSubstitutionMatrix{
 	/** Loads outside class initialization so missing-resource diagnostics are not
 	 * wrapped in ExceptionInInitializerError or permanently poison a lazy holder. */
 	private static ProteinSubstitutionMatrix installedMatrix(boolean possum){
-		ProteinSubstitutionMatrix matrix=possum ? possum55Matrix : custom40Matrix;
-		if(matrix!=null){return matrix;}
+		return installed(possum).matrix;
+	}
+
+	/** Returns the load-time file state for an implicitly installed selector. */
+	public static InstalledOrigin installedOrigin(String name){
+		if(POSSUM55_NAME.equals(name)){return installed(true).origin;}
+		if("custom40".equals(name)){return installed(false).origin;}
+		throw new IllegalArgumentException("No installed matrix origin for selector: "+name);
+	}
+
+	private static Installed installed(boolean possum){
+		Installed cached=possum ? possum55Matrix : custom40Matrix;
+		if(cached!=null){return cached;}
 		synchronized(ProteinSubstitutionMatrix.class){
-			matrix=possum ? possum55Matrix : custom40Matrix;
-			if(matrix==null){
+			cached=possum ? possum55Matrix : custom40Matrix;
+			if(cached==null){
 				final String name=possum ? POSSUM55_NAME : "custom40";
 				final String path=possum ? defaultResourcePath() : custom40ResourcePath();
+				final FileState state=new FileState(path);
 				final String filePin=possum ? POSSUM55_FILE_SHA80 : CUSTOM40_FILE_SHA80;
 				final String bindingPin=possum ? POSSUM55_BINDING_SHA80 : CUSTOM40_BINDING_SHA80;
 				require(filePin.equals(DigestSuffix.file(path)),name+" resource byte identity differs");
-				matrix=read(path);
+				state.verify();
+				final ProteinSubstitutionMatrix matrix=read(path);
+				state.verify();
 				require(name.equals(matrix.name) && matrix.scale==4 && matrix.linearGap==16 &&
 					bindingPin.equals(matrix.sha80),name+" scores or units differ from accepted binding");
-				if(possum){possum55Matrix=matrix;}else{custom40Matrix=matrix;}
+				cached=new Installed(matrix,new InstalledOrigin(state,matrix));
+				if(possum){possum55Matrix=cached;}else{custom40Matrix=cached;}
 			}
 		}
-		return matrix;
+		return cached;
 	}
-	private static volatile ProteinSubstitutionMatrix possum55Matrix, custom40Matrix;
+	private static volatile Installed possum55Matrix, custom40Matrix;
+
+	private static final class Installed{
+		Installed(final ProteinSubstitutionMatrix matrix_,final InstalledOrigin origin_){
+			matrix=matrix_;origin=origin_;
+		}
+		final ProteinSubstitutionMatrix matrix;
+		final InstalledOrigin origin;
+	}
+
+	/** Load-time provenance for a cached installed matrix scorer. */
+	public static final class InstalledOrigin{
+		private InstalledOrigin(final FileState state,final ProteinSubstitutionMatrix matrix){
+			declared=state.declared;target=state.target;size=state.size;modified=state.modified;
+			name=matrix.name;scale=matrix.scale;linearGap=matrix.linearGap;sha80=matrix.sha80;
+		}
+		public boolean matches(final String path){
+			try{return new FileState(path).same(this);}
+			catch(RuntimeException e){return false;}
+		}
+		public final String declared,target,name,sha80;
+		public final int scale,linearGap;
+		public final long size;
+		public final java.nio.file.attribute.FileTime modified;
+	}
+
+	private static final class FileState{
+		FileState(final String path){
+			try{
+				final java.nio.file.Path declaredPath=java.nio.file.Paths.get(path).toAbsolutePath().normalize();
+				final java.nio.file.Path real=declaredPath.toRealPath();
+				declared=declaredPath.toString();target=real.toString();
+				size=java.nio.file.Files.size(real);
+				modified=java.nio.file.Files.getLastModifiedTime(real);
+			}catch(java.io.IOException e){throw new IllegalArgumentException("Could not bind matrix resource: "+path,e);}
+		}
+		void verify(){
+			try{
+				final java.nio.file.Path real=java.nio.file.Paths.get(declared).toRealPath();
+				if(!real.toString().equals(target) || java.nio.file.Files.size(real)!=size ||
+						!java.nio.file.Files.getLastModifiedTime(real).equals(modified)){
+					throw new IllegalStateException("Installed matrix resource changed during load: "+declared);
+				}
+			}catch(java.io.IOException e){throw new IllegalStateException("Installed matrix resource vanished: "+declared,e);}
+		}
+		boolean same(final InstalledOrigin origin){
+			return target.equals(origin.target) && size==origin.size && modified.equals(origin.modified);
+		}
+		final String declared,target;
+		final long size;
+		final java.nio.file.attribute.FileTime modified;
+	}
 
 	/** Detects native TSV or NCBI text by content. Plain NCBI input needs explicit
 	 * units through ProteinSubstitutionMatrixIO; our NCBI exports carry those units.

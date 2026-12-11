@@ -11,6 +11,7 @@ import java.util.TreeSet;
 
 import ddl.DDLPentamerBlacklist;
 import ddl.DDLFamilySearch.StructuralInputs;
+import ddl.DDLDimerDiagonal;
 import ddl.ProteinKmerGeometry;
 import fileIO.ByteFile;
 import parse.LineParser1;
@@ -51,7 +52,7 @@ public final class FamilyScoringPackage{
 			compactHeader=readCompactHeader(path);
 			bindCompactPackage();
 			gcInputs=null; memberRange=MemberLengthRange.from(options);
-			matrix=resolveMatrix(options);
+			scoring=FamilyAlignmentScoring.residue(resolveMatrix(options)); matrix=scoring.residueMatrix;
 			structuralInputs.verify();
 			return;
 		}
@@ -65,6 +66,8 @@ public final class FamilyScoringPackage{
 		try{
 			for(byte[] line=input.nextLine();line!=null;line=input.nextLine()){
 				final String text=new String(line,StandardCharsets.UTF_8).trim();
+				require(!text.startsWith(FamilyEval.EXPERIMENTAL_PRELUDE) || FamilyEval.isTestMode(),
+					"EXPERIMENTAL evaluation artifacts are not release-eligible; ordinary package loading refuses them");
 				if(text.isEmpty() || text.startsWith("#")){continue;}
 				final String[] pair=Parse.splitOnFirst(text,'=');
 				require(pair.length==2,"Package recipe requires key=value: "+text);
@@ -76,6 +79,7 @@ public final class FamilyScoringPackage{
 		final String declaredVerification=options.remove("verification");
 		require(declaredVerification==null || structuralInputs!=null && declaredVerification.equals("structural"),
 			"An inherited-identity package requires explicit structural loading; default loading cannot certify it");
+		FamilyNegativePercentile.validateBlendOptions(options);
 		normalizeStructuralLabels(options);
 		FamilyBlacklistBinding.requireOfficialOptions(options);
 		FamilyBlacklistBinding.validateOptions(options,verificationMode);
@@ -99,7 +103,9 @@ public final class FamilyScoringPackage{
 			if(Files.notExists(value,LinkOption.NOFOLLOW_LINKS)){throw missingLegacyComponent(value,key);}
 			require(Files.isRegularFile(value),"Missing package component "+key+": "+value);
 			options.put(key,value.toString());
-			if(gcInputs!=null && (key.equals("familygc") || key.equals("familygcmap"))){gcInputs.track(value);}
+			if(gcInputs!=null && (key.equals("familygc") || key.equals("familygcmap") || key.equals("familygcpolicy"))){
+				gcInputs.track(value);
+			}
 			final String expected=options.get(key+"sha80");
 			if(structuralInputs!=null){
 				if(expected!=null && !"unmeasured".equals(expected)){
@@ -112,7 +118,7 @@ public final class FamilyScoringPackage{
 				options.put(key+"sha80",actual);
 			}
 		}
-		matrix=resolveMatrix(options);
+		scoring=resolveScoring(options); matrix=scoring.residueMatrix;
 		if(structuralInputs!=null){structuralInputs.verify();}
 		if(gcInputs!=null && gcInputs!=structuralInputs){gcInputs.verify();}
 	}
@@ -171,7 +177,7 @@ public final class FamilyScoringPackage{
 		require(top>0 && threads>0,"An explicit shortlist cap and worker count must be positive");
 		return loadWithOverrides(threads,top,-1);
 	}
-	/** Independent fixed-floor/cap experiments copy options before loading; neither edits the parent recipe. */
+	/** Runtime admission overrides preserve the fitted parent and its terminal cutoffs. */
 	public FamilyTailCascade.LoadedClassifier loadWithOverrides(int threads,int top,int ddlReject) throws Exception{
 		require(threads>0 && top>=0 && ddlReject>=-1,
 			"Overrides need positive workers, optional positive cap and optional nonnegative raw-hit floor");
@@ -181,24 +187,266 @@ public final class FamilyScoringPackage{
 		return loadSelected(selected,threads);
 	}
 
+	/** Fractional floors retain their exact value through this double overload. */
+	public FamilyTailCascade.LoadedClassifier loadWithOverrides(int threads,int top,double ddlReject) throws Exception{
+		require(threads>0 && top>=0 && ddlReject>=-1,
+			"Overrides need positive workers, optional positive cap and optional nonnegative raw-hit floor");
+		final HashMap<String,String> selected=new HashMap<String,String>(options);
+		if(top>0){selected.put("top",Integer.toString(top));}
+		if(ddlReject>=0){selected.put("ddlreject",FamilyTailCascade.formatDdlFloor(ddlReject));}
+		return ddlReject>=0 ? loadRuntimeFloorSelected(selected,threads) : loadSelected(selected,threads);
+	}
+
+	/** Consensus-lookup probes alter only the supplementary runtime index and fixed cap/floor controls. */
+	public FamilyTailCascade.LoadedClassifier loadWithConsensusLookup(int threads,int top,double ddlReject,
+			String consensusLookup,int consensusDiagonalTolerance) throws Exception{
+		require(threads>0 && top>0 && ddlReject>=0 && consensusLookup!=null &&
+				consensusDiagonalTolerance>=0 && consensusDiagonalTolerance<=100,
+			"Consensus lookup overrides need positive workers/top, a nonnegative floor and tolerance0..100");
+		final HashMap<String,String> selected=new HashMap<String,String>(options);
+		selected.put("top",Integer.toString(top));
+		selected.put("ddlreject",FamilyTailCascade.formatDdlFloor(ddlReject));
+		selected.put("consensuslookup",consensusLookup);
+		selected.put("consensusdiagtolerance",Integer.toString(consensusDiagonalTolerance));
+		return loadSelected(selected,threads);
+	}
+
+	/** Unindexed consensus-row probes keep the saved H stream and attach only diagnostic diagonal scoring. */
+	public FamilyTailCascade.LoadedClassifier loadWithConsensusRowScan(int threads,int top,double ddlReject,
+			double diagonalWeight,int diagonalFilterHits,int diagonalFilterSpan) throws Exception{
+		return loadWithConsensusRowScan(threads,top,ddlReject,diagonalWeight,diagonalFilterHits,diagonalFilterSpan,0);
+	}
+
+	/** Selects only the auxiliary diagonal key geometry, leaving the saved H index untouched. */
+	public FamilyTailCascade.LoadedClassifier loadWithConsensusRowScan(int threads,int top,double ddlReject,
+			double diagonalWeight,int diagonalFilterHits,int diagonalFilterSpan,int diagonalRowK) throws Exception{
+		return loadWithConsensusRowScan(threads,top,ddlReject,diagonalWeight,diagonalFilterHits,
+			diagonalFilterSpan,diagonalRowK,false,0);
+	}
+
+	/** Runtime floor and optional H tier change admission only, never the saved terminal parent. */
+	public FamilyTailCascade.LoadedClassifier loadWithConsensusRowScan(int threads,int top,double ddlReject,
+			double diagonalWeight,int diagonalFilterHits,int diagonalFilterSpan,int diagonalRowK,
+			boolean diagonalFilterTiered,double diagonalFilterBelowHits) throws Exception{
+		return loadWithConsensusRowScan(threads,top,ddlReject,diagonalWeight,diagonalFilterHits,
+			diagonalFilterSpan,diagonalRowK,"graded",diagonalFilterTiered,diagonalFilterBelowHits);
+	}
+
+	public FamilyTailCascade.LoadedClassifier loadWithConsensusRowScan(int threads,int top,double ddlReject,
+			double diagonalWeight,int diagonalFilterHits,int diagonalFilterSpan,int diagonalRowK,
+			String diagonalStreak,boolean diagonalFilterTiered,double diagonalFilterBelowHits) throws Exception{
+		return loadWithConsensusRowScan(threads,top,ddlReject,diagonalWeight,diagonalFilterHits,
+			diagonalFilterSpan,diagonalRowK,diagonalStreak,DDLDimerDiagonal.DEFAULT_GRADUATED.toString(),
+			diagonalFilterTiered,diagonalFilterBelowHits);
+	}
+
+	public FamilyTailCascade.LoadedClassifier loadWithConsensusRowScan(int threads,int top,double ddlReject,
+			double diagonalWeight,int diagonalFilterHits,int diagonalFilterSpan,int diagonalRowK,
+			String diagonalStreak,String diagonalGraduated,
+			boolean diagonalFilterTiered,double diagonalFilterBelowHits) throws Exception{
+		require(threads>0 && top>0 && ddlReject>=0 && Double.isFinite(diagonalWeight) && diagonalWeight>=0 &&
+				diagonalFilterHits>=0 && diagonalFilterSpan>=0,
+			"Consensus row-scan probes need positive workers/top, nonnegative floor, weight and X/Y filter");
+		final HashMap<String,String> selected=consensusRowScanOptions(top,ddlReject,diagonalWeight,
+			diagonalFilterHits,diagonalFilterSpan,diagonalRowK,diagonalStreak,diagonalGraduated);
+		if(diagonalFilterTiered){
+			require(Double.isFinite(diagonalFilterBelowHits) && diagonalFilterBelowHits>0,
+				"diagonalfilterbelow must be finite and positive");
+			selected.put("diagonalfilterbelow",Double.toString(diagonalFilterBelowHits));
+		}
+		return loadRuntimeFloorSelected(selected,threads);
+	}
+
+	/** Transient pseudo ranking over the saved admitted candidates; fitted gates stay unchanged. */
+	public FamilyTailCascade.LoadedClassifier loadWithPseudoRanking(final int threads,final int top,
+			final double ddlReject,final String mode,final double weight)throws Exception{
+		final FamilyAssignmentOptions.PseudoRank selectedMode=FamilyAssignmentOptions.PseudoRank.parse(mode);
+		require(threads>0 && top>0 && Double.isFinite(ddlReject) && ddlReject>=0 &&
+			Double.isFinite(weight) && weight>=0,"Pseudo loading needs valid workers, shortlist, floor and weight");
+		require(selectedMode==FamilyAssignmentOptions.PseudoRank.ADDITIVE || weight==0,
+			"Only additive pseudo ranking accepts a nonzero weight");
+		final HashMap<String,String> selected=selectedMode==FamilyAssignmentOptions.PseudoRank.OFF ?
+			sharedAssignmentControlOptions(top,ddlReject) : consensusRowScanOptions(top,ddlReject,0,0,0,4);
+		selected.put("pseudorank",selectedMode.name().toLowerCase(Locale.ROOT));
+		selected.put("pseudoweight",Double.toString(weight));
+		return loadRuntimeFloorSelected(selected,threads);
+	}
+
+	/** Ordinary shared-assignment replay with no extra consensus-row diagnostics attached. */
+	public FamilyTailCascade.LoadedClassifier loadSharedAssignmentControl(int threads,int top,double ddlReject)
+			throws Exception{
+		require(threads>0 && top>0 && ddlReject>=0,
+			"Shared-assignment controls need positive workers/top and a nonnegative floor");
+		return loadSelected(sharedAssignmentControlOptions(top,ddlReject),threads);
+	}
+
+	public FamilyTailCascade.LoadedClassifier loadSharedAssignmentControlWithDerivedFamilyGcPenalty(
+			int threads,int top,double ddlReject,FamilyGcPenalty penalty)throws Exception{
+		require(threads>0 && top>0 && ddlReject>=0,
+			"Shared-assignment controls need positive workers/top and a nonnegative floor");
+		require(penalty!=null,"Derived GC loading requires an explicit complete family binding");
+		require(compactFamily==null,"Compact family packages embed GC and cannot bind a derived GC sidecar");
+		require(!options.containsKey("familygc"),"Derived GC must not combine with a package-local GC sidecar");
+		final HashMap<String,String> selected=sharedAssignmentControlOptions(top,ddlReject);
+		return bindNegativeThresholds(loadPreTerminalSelected(selected,threads).withFamilyGcPenalty(penalty),
+			negativeThresholdParentOptions(selected));
+	}
+
+	public FamilyTailCascade.LoadedClassifier loadWithConsensusRowScanWithDerivedFamilyGcPenalty(
+			int threads,int top,double ddlReject,double diagonalWeight,int diagonalFilterHits,
+			int diagonalFilterSpan,FamilyGcPenalty penalty)throws Exception{
+		return loadWithConsensusRowScanWithDerivedFamilyGcPenalty(threads,top,ddlReject,diagonalWeight,
+			diagonalFilterHits,diagonalFilterSpan,0,penalty);
+	}
+
+	/** Derived GC still attaches before terminal gates; diagonal geometry remains a transient probe. */
+	public FamilyTailCascade.LoadedClassifier loadWithConsensusRowScanWithDerivedFamilyGcPenalty(
+			int threads,int top,double ddlReject,double diagonalWeight,int diagonalFilterHits,
+			int diagonalFilterSpan,int diagonalRowK,FamilyGcPenalty penalty)throws Exception{
+		return loadWithConsensusRowScanWithDerivedFamilyGcPenalty(threads,top,ddlReject,diagonalWeight,
+			diagonalFilterHits,diagonalFilterSpan,diagonalRowK,"graded",penalty);
+	}
+
+	public FamilyTailCascade.LoadedClassifier loadWithConsensusRowScanWithDerivedFamilyGcPenalty(
+			int threads,int top,double ddlReject,double diagonalWeight,int diagonalFilterHits,
+			int diagonalFilterSpan,int diagonalRowK,String diagonalStreak,FamilyGcPenalty penalty)throws Exception{
+		return loadWithConsensusRowScanWithDerivedFamilyGcPenalty(threads,top,ddlReject,diagonalWeight,
+			diagonalFilterHits,diagonalFilterSpan,diagonalRowK,diagonalStreak,
+			DDLDimerDiagonal.DEFAULT_GRADUATED.toString(),penalty);
+	}
+
+	public FamilyTailCascade.LoadedClassifier loadWithConsensusRowScanWithDerivedFamilyGcPenalty(
+			int threads,int top,double ddlReject,double diagonalWeight,int diagonalFilterHits,
+			int diagonalFilterSpan,int diagonalRowK,String diagonalStreak,String diagonalGraduated,
+			FamilyGcPenalty penalty)throws Exception{
+		require(threads>0 && top>0 && ddlReject>=0 && Double.isFinite(diagonalWeight) && diagonalWeight>=0 &&
+				diagonalFilterHits>=0 && diagonalFilterSpan>=0,
+			"Consensus row-scan probes need positive workers/top, nonnegative floor, weight and X/Y filter");
+		require(penalty!=null,"Derived GC loading requires an explicit complete family binding");
+		require(compactFamily==null,"Compact family packages embed GC and cannot bind a derived GC sidecar");
+		require(!options.containsKey("familygc"),"Derived GC must not combine with a package-local GC sidecar");
+		final HashMap<String,String> selected=consensusRowScanOptions(top,ddlReject,diagonalWeight,
+			diagonalFilterHits,diagonalFilterSpan,diagonalRowK,diagonalStreak,diagonalGraduated);
+		return bindNegativeThresholds(loadPreTerminalSelected(selected,threads).withFamilyGcPenalty(penalty),
+			negativeThresholdParentOptions(selected));
+	}
+
+	private HashMap<String,String> consensusRowScanOptions(int top,double ddlReject,double diagonalWeight,
+			int diagonalFilterHits,int diagonalFilterSpan,int diagonalRowK){
+		return consensusRowScanOptions(top,ddlReject,diagonalWeight,diagonalFilterHits,diagonalFilterSpan,
+			diagonalRowK,"graded");
+	}
+
+	private HashMap<String,String> consensusRowScanOptions(int top,double ddlReject,double diagonalWeight,
+			int diagonalFilterHits,int diagonalFilterSpan,int diagonalRowK,String diagonalStreak){
+		return consensusRowScanOptions(top,ddlReject,diagonalWeight,diagonalFilterHits,diagonalFilterSpan,
+			diagonalRowK,diagonalStreak,DDLDimerDiagonal.DEFAULT_GRADUATED.toString());
+	}
+
+	private HashMap<String,String> consensusRowScanOptions(int top,double ddlReject,double diagonalWeight,
+			int diagonalFilterHits,int diagonalFilterSpan,int diagonalRowK,String diagonalStreak,
+			String diagonalGraduated){
+		require(diagonalRowK==0 || diagonalRowK==4 || diagonalRowK==5,
+			"Auxiliary diagonal rows use stored geometry(0), direct K4, or direct K5");
+		final HashMap<String,String> selected=new HashMap<String,String>(options);
+		selected.put("top",Integer.toString(top));
+		selected.put("ddlreject",FamilyTailCascade.formatDdlFloor(ddlReject));
+		selected.put("sharedassignment","t");
+		selected.put("consensusrowscan","t");
+		selected.put("diagonalweight",Double.toString(diagonalWeight));
+		selected.put("diagonalfilterhits",Integer.toString(diagonalFilterHits));
+		selected.put("diagonalfilterspan",Integer.toString(diagonalFilterSpan));
+		if(diagonalStreak==null || diagonalStreak.equals("graded")){selected.remove("diagonalstreak");}
+		else{selected.put("diagonalstreak",diagonalStreak);}
+		final String canonicalGraduated=
+			DDLDimerDiagonal.GraduatedParameters.parse(diagonalGraduated).toString();
+		if(canonicalGraduated.equals(DDLDimerDiagonal.DEFAULT_GRADUATED.toString())){
+			selected.remove("diagonalgraduated");
+		}else{
+			selected.put("diagonalgraduated",canonicalGraduated);
+		}
+		selected.remove("diagonalfilterbelow");
+		if(diagonalRowK==0){selected.remove("diagonalrowk");}
+		else{selected.put("diagonalrowk",Integer.toString(diagonalRowK));}
+		return selected;
+	}
+
+	private HashMap<String,String> sharedAssignmentControlOptions(int top,double ddlReject){
+		final HashMap<String,String> selected=new HashMap<String,String>(options);
+		selected.put("top",Integer.toString(top));
+		selected.put("ddlreject",FamilyTailCascade.formatDdlFloor(ddlReject));
+		selected.put("sharedassignment","t");
+		selected.put("consensusrowscan","f");
+		selected.remove("pseudorank");selected.remove("pseudoweight");
+		selected.put("diagonalweight","0");
+		selected.put("diagonalfilterhits","0");
+		selected.put("diagonalfilterspan","0");
+		selected.remove("diagonalrowk");
+		selected.remove("diagonalfilterbelow");
+		return selected;
+	}
+
+	/** Actual member rows bound into the loaded search index, including replacement-profile packages. */
+	char[][] loadMemberRows(FamilyTailCascade.SearchConfig config) throws Exception{
+		require(config!=null && config.families!=null,"Loaded member rows require a validated classifier");
+		if(!options.containsKey("ddlprofiles")){
+			final char[][] rows=new char[config.families.length][];
+			for(int i=0;i<rows.length;i++){
+				require(config.families[i].ddl!=null && config.families[i].ddl.length==config.width,
+					"Embedded DDL row differs from the loaded index width");
+				rows[i]=config.families[i].ddl.clone();
+			}
+			return rows;
+		}
+		return FamilyTailCascade.loadReplacementRows(config.families,
+			Paths.get(options.get("ddlprofiles")).toAbsolutePath().normalize(),config.geometry,
+			config.positionMode,config.partitions,config.overlap,config.blacklist,config.width,structuralInputs);
+	}
+
 	/** Explicit evaluator-only policy; preserve the package and every non-GC scoring option.
 	 * FamilyEval records this override separately from its original-package reference.
 	 */
-	FamilyTailCascade.LoadedClassifier loadForEvaluationWithoutGc(int threads,int top,int ddlReject)throws Exception{
+	FamilyTailCascade.LoadedClassifier loadForEvaluationWithoutGc(int threads,int top,double ddlReject)throws Exception{
 		require(threads>0 && top>=0 && ddlReject>=-1,
 			"Evaluation overrides need positive workers, optional positive cap and optional nonnegative raw-hit floor");
 		final HashMap<String,String> selected=new HashMap<String,String>(options);
 		if(top>0){selected.put("top",Integer.toString(top));}
-		if(ddlReject>=0){selected.put("ddlreject",Integer.toString(ddlReject));}
+		if(ddlReject>=0){selected.put("ddlreject",FamilyTailCascade.formatDdlFloor(ddlReject));}
 		for(String key:GC_RANKING){selected.remove(key);}
-		selected.remove("gcfilter");selected.remove("gc_z");
-		final FamilyTailCascade.LoadedClassifier result=loadSelected(selected,threads);
+		selected.remove("gcfilter");selected.remove("gc_z");selected.remove("familygcp");
+		selected.remove("familygcpolicy");selected.remove("familygcpolicysha80");
+		FamilyGcPolicyCodec.removeFields(selected);
+		final FamilyTailCascade.LoadedClassifier result=ddlReject>=0 ?
+			loadRuntimeFloorSelected(selected,threads) : loadSelected(selected,threads);
 		require(!result.usesFamilyGcPenalty(),"An explicit GC-off evaluation must not retain GC ranking or filtering");
 		return result;
 	}
 
 	/** Preserve default loading exactly; propagate the explicit structural context through every file reader. */
 	private FamilyTailCascade.LoadedClassifier loadSelected(HashMap<String,String> selected,int threads)throws Exception{
+		return bindNegativeThresholds(loadPreTerminalSelected(selected,threads),negativeThresholdParentOptions(selected));
+	}
+
+	/** Only explicit runtime-floor entry points may restore these fitted-policy fields.
+	 * Every other terminal-parent option and dependency remains strictly checked.
+	 */
+	private FamilyTailCascade.LoadedClassifier loadRuntimeFloorSelected(HashMap<String,String> selected,int threads)throws Exception{
+		require(FamilySumAdmission.Policy.parse(selected.get("sumadmission"))==FamilySumAdmission.Policy.OFF,
+			"A fixed runtime admission-floor override cannot combine with summed occupancy admission");
+		require(compactFamily==null || selected.get("ddlreject").equals(options.get("ddlreject")),
+			"Runtime admission-floor overrides require a direct classifier recipe; compact floors remain embedded");
+		final HashMap<String,String> parent=negativeThresholdParentOptions(selected);
+		parent.put("ddlreject",options.get("ddlreject"));
+		parent.put("top",options.get("top"));
+		final FamilyTailCascade.LoadedClassifier loaded=loadPreTerminalSelected(selected,threads);
+		final FamilyTailCascade.SearchConfig config=loaded.config();
+		require(config.sumAdmission==null && config.hitFloors==null && config.familyAdmission==null &&
+			!config.lengthScaledShortAdmission,
+			"A fixed runtime admission-floor override cannot replace family-specific admission policies");
+		return bindNegativeThresholds(loaded,parent);
+	}
+	/** Load ranking and family-side filters, leaving terminal negative gates to the final caller-owned step. */
+	private FamilyTailCascade.LoadedClassifier loadPreTerminalSelected(HashMap<String,String> selected,int threads)throws Exception{
 		if(compactFamily!=null){
 			structuralInputs.verify();
 			final FamilyCompactLoader.Loaded loaded=FamilyCompactLoader.load(compactFamily.toString(),threads,1000000);
@@ -213,13 +461,43 @@ public final class FamilyScoringPackage{
 		}
 		if(gcInputs!=null){gcInputs.verify();}
 		if(structuralInputs==null){
-			return bindRanking(FamilyTailCascade.loadCallable(baseOptions(selected),threads),selected,verificationMode,gcInputs);
+			return bindRanking(FamilyTailCascade.loadCallable(baseOptions(selected),threads),
+				selected,verificationMode,gcInputs);
 		}
 		structuralInputs.verify();
 		final FamilyTailCascade.LoadedClassifier base=FamilyTailCascade.loadCallableStructural(
 			baseOptions(selected,verificationMode),threads,structuralInputs);
 		final FamilyTailCascade.LoadedClassifier result=bindRanking(base,selected,verificationMode,gcInputs);
 		structuralInputs.verify();return result;
+	}
+	/** Attach a caller-side derived GC sidecar before terminal negative gates.
+	 * The original package recipe remains GC-off, so frozen negative thresholds are
+	 * still validated against their unchanged calibration-time resource record.
+	 */
+	public FamilyTailCascade.LoadedClassifier loadWithDerivedFamilyGcPenalty(int threads,
+			FamilyGcPenalty penalty)throws Exception{
+		require(penalty!=null,"Derived GC loading requires an explicit complete family binding");
+		require(compactFamily==null,"Compact family packages embed GC and cannot bind a derived GC sidecar");
+		require(!options.containsKey("familygc"),"Derived GC must not combine with a package-local GC sidecar");
+		final HashMap<String,String> selected=new HashMap<String,String>(options);
+		return bindNegativeThresholds(
+			loadPreTerminalSelected(selected,threads).withFamilyGcPenalty(penalty),selected);
+	}
+	/** The absent option returns the original object; explicit replacement is applied last. */
+	private static FamilyTailCascade.LoadedClassifier bindNegativeThresholds(FamilyTailCascade.LoadedClassifier parent,
+			HashMap<String,String> selected)throws Exception{
+		final String path=selected.get(FamilyNegativePercentile.KEY);
+		return path==null ? parent : FamilyNegativePercentile.load(Paths.get(path),parent,selected);
+	}
+
+	/** Runtime probe overrides are not part of the frozen terminal-gate parent policy. */
+	private HashMap<String,String> negativeThresholdParentOptions(final HashMap<String,String> selected){
+		final HashMap<String,String> result=new HashMap<String,String>(selected);
+		for(String key:RUNTIME_PROBE){
+			if(options.containsKey(key)){result.put(key,options.get(key));}
+			else{result.remove(key);}
+		}
+		return result;
 	}
 
 	/** Structural package recipes may omit component byte pins; make the
@@ -257,6 +535,20 @@ public final class FamilyScoringPackage{
 		}
 		return ProteinSubstitutionMatrix.load(name,file);
 	}
+	/** Resolve the complete alignment scoring descriptor. Legacy recipes bind residue matrices
+	 * through matrix/matrixbinding; PODSUM recipes bind one portable scoring descriptor.
+	 */
+	public static FamilyAlignmentScoring resolveScoring(HashMap<String,String> source){
+		require(source!=null,"Scoring selection requires explicit options");
+		final String binding=source.get("scoringbinding");
+		if(binding==null){return FamilyAlignmentScoring.residue(resolveMatrix(source));}
+		require(!source.containsKey("matrix") && !source.containsKey("matrixfile") &&
+				!source.containsKey("matrixfilesha80") && !source.containsKey("matrixbinding"),
+			"Choose scoringbinding or residue matrix options, not both");
+		final FamilyAlignmentScoring scoring=FamilyAlignmentScoring.parseBinding(binding);
+		scoring.requireAlignmentIdentity();
+		return scoring;
+	}
 	/** New preparation selects the current default and records portable scores explicitly.
 	 * Call after preparation has pinned external matrix inputs. Historical deserialization
 	 * deliberately continues to call resolveMatrix, whose absent selector means BLOSUM62.
@@ -276,14 +568,21 @@ public final class FamilyScoringPackage{
 	/** Explicit structural loading validates labels before removing the wrapper-only ranking fields. */
 	static HashMap<String,String> baseOptions(HashMap<String,String> source,FamilyCalibration.VerificationMode mode){
 		validateRankingOptions(source,mode);
+		FamilyNegativePercentile.validateBlendOptions(source);
 		final HashMap<String,String> result=new HashMap<String,String>(source);
 		for(String key:RANKING){result.remove(key);}
 		for(String key:GC_RANKING){result.remove(key);}
+		result.remove("familygcp");
+		result.remove("familygcpolicy");result.remove("familygcpolicysha80");
+		result.remove(FamilyNegativePercentile.KEY);result.remove(FamilyNegativePercentile.KEY+"sha80");
+		result.remove(FamilyNegativePercentile.BLEND_A);result.remove(FamilyNegativePercentile.BLEND_B);
 		return result;
 	}
 
 	/** Compact Q76 packages use one families.tsv per view plus shared package-root resources. */
 	private void bindCompactPackage() throws Exception{
+		require(compactHeader.get("familygcpolicy")==null && compactHeader.get("familygcpolicysha80")==null,
+			"Compact GC policies must be embedded completely, not supplied through an ignored policy-file locator");
 		require(Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS),
 			"Missing compact classifier family file: "+path);
 		final String view=path.getParent().getFileName().toString();
@@ -302,8 +601,18 @@ public final class FamilyScoringPackage{
 			"scalarscale","scalargates","scalarz","identityacceptfloor","blosumacceptfloor",
 			"partitions","overlap","blacklistk","blacklistmode","blacklistwords","blacklistprovenance",
 			"indexearlyreject","alignmentmode","alignmentminspan","alignmentminpaired",
-			"heuristic","minqueryaa","maxqueryaa","familygclambda","gcfilter","gc_z",
-			"minmemberaa","maxmemberaa");
+			"heuristic","minqueryaa","maxqueryaa","familygclambda","familygcp","gcfilter","gc_z",
+			"minmemberaa","maxmemberaa","consensuslookup","consensusdiagtolerance",
+			"memberweight","consensusweight","diagonalweight","consensusrowscan",
+			"diagonalfilterhits","diagonalfilterspan","diagonalfilterbelow","diagonalrowk",
+			"diagonalstreak","diagonalgraduated","sharedassignment");
+		if(FamilyGcPolicyCodec.hasFields(compactHeader.fields)){
+			FamilyGcPolicyCodec.rejectLegacyFields(compactHeader.fields);
+			final FamilyGcPolicy policy=FamilyGcPolicyCodec.readFields(compactHeader.fields);
+			FamilyGcPolicyCodec.requireInterval(policy,Integer.parseInt(required(compactHeader,"minqueryaa")),
+				Integer.parseInt(required(compactHeader,"maxqueryaa")));
+			options.putAll(FamilyGcPolicyCodec.policyFields(compactHeader.fields));
+		}
 		options.put("positionmode","fixed");
 		options.put("blacklist",blacklist.toString());
 		options.put("matrix",required(compactHeader,"matrix"));
@@ -500,24 +809,86 @@ public final class FamilyScoringPackage{
 		require(verificationMode!=null,"Ranking needs an explicit verification policy");
 		validateRankingOptions(source,verificationMode);
 		if(!source.containsKey("heuristic")){return base;}
+		//Legacy sidecars permit short-family medians even when no construction-member interval was recorded.
+		final MemberLengthRange metadataRange=source.containsKey(MemberLengthRange.MIN_KEY) ||
+			source.containsKey(MemberLengthRange.MAX_KEY) ? MemberLengthRange.from(source) : MemberLengthRange.LEGACY_CAPACITY;
 		final FamilyTailCascade.LoadedClassifier ranked=base.withHeuristicRanking(new FamilyHeuristicScore(base,
 			java.nio.file.Paths.get(source.get("lengthmedians")),
 			source.get("lengthmedianssha80"),java.nio.file.Paths.get(source.get("familyhydro")),source.get("familyhydrosha80"),
 			Integer.parseInt(source.get("minqueryaa")),Integer.parseInt(source.get("maxqueryaa")),
-			source.get("heuristic"),verificationMode));
+			source.get("heuristic"),verificationMode,metadataRange));
 		if(!source.containsKey("familygc")){return ranked;}
 		require(gcTracker!=null,"GC package loading requires an explicitly retained input-stability tracker");
 		if(verificationMode==FamilyCalibration.VerificationMode.SHA80){verifyGcIdentities(source);}
-		final FamilyGcPenalty penalty=FamilyGcInputs.load(
-			Paths.get(source.get("familygc")),Paths.get(source.get("familygcmap")),
-			Integer.parseInt(source.get("familygcfamilies")),Long.parseLong(source.get("familygcmembers")),
-			Double.parseDouble(source.get("familygclambda")),gcTracker);
+		final FamilyGcPenalty penalty;
+		if(source.containsKey("familygcpolicy")){
+			final FamilyGcPolicy policy=FamilyGcPolicyCodec.read(Paths.get(source.get("familygcpolicy")),gcTracker);
+			final int minimum=Integer.parseInt(source.get("minqueryaa")), maximum=Integer.parseInt(source.get("maxqueryaa"));
+			FamilyGcPolicyCodec.requireInterval(policy,minimum,maximum);
+			penalty=FamilyGcInputs.loadTailStats(Paths.get(source.get("familygc")),Paths.get(source.get("familygcmap")),
+				Integer.parseInt(source.get("familygcfamilies")),Long.parseLong(source.get("familygcmembers")),
+				minimum,maximum,policy,gcTracker);
+		}else{
+			penalty=FamilyGcInputs.load(Paths.get(source.get("familygc")),Paths.get(source.get("familygcmap")),
+				Integer.parseInt(source.get("familygcfamilies")),Long.parseLong(source.get("familygcmembers")),
+				Double.parseDouble(source.get("familygclambda")),gcTracker)
+				.withExponent(FamilyGcPenalty.parseExponent(source.get("familygcp")));
+		}
 		if(verificationMode==FamilyCalibration.VerificationMode.SHA80){verifyGcIdentities(source);}
 		return ranked.withPackagedFamilyGcPenalty(penalty);
 	}
+
+	/** Explicit caller ranking policy for a resident preparation, without metadata paths or GC. */
+	public static final class RankingBinding{
+		public static RankingBinding disabled(){return new RankingBinding(false,null,0,0);}
+		public static RankingBinding heuristic(final String arm,final int minimumQueryAa,final int maximumQueryAa){
+			validateHeuristicPolicy(arm,minimumQueryAa,maximumQueryAa);
+			return new RankingBinding(true,arm,minimumQueryAa,maximumQueryAa);
+		}
+		private RankingBinding(final boolean enabled_,final String arm_,final int min_,final int max_){
+			enabled=enabled_;arm=arm_;minQueryAa=min_;maxQueryAa=max_;
+		}
+		public boolean enabled(){return enabled;}
+		final boolean enabled;
+		final String arm;
+		final int minQueryAa,maxQueryAa;
+	}
+
+	/** Binds measured live-order values without re-reading median/KD sidecars.
+	 * Temporary numeric vectors are detached again by the existing scorer's metadata constructor.
+	 */
+	static FamilyTailCascade.LoadedClassifier bindRanking(final FamilyTailCascade.LoadedClassifier base,
+			final RankingBinding policy,final FamilyHeuristicMetadata metadata)throws Exception{
+		require(base!=null && policy!=null,"Resident ranking requires a loaded classifier and explicit policy");
+		if(!policy.enabled){
+			require(metadata==null,"Disabled resident ranking cannot silently discard supplied metadata");
+			return base;
+		}
+		validateHeuristicPolicy(policy.arm,policy.minQueryAa,policy.maxQueryAa);
+		final FamilyReference[] families=base.config().families;
+		require(metadata!=null && metadata.families()==families.length && metadata.hasHydrophobicity(),
+			"Resident common-pivot ranking needs complete live median and KD metadata");
+		final double[] medians=new double[families.length],hydro=new double[families.length];
+		for(int ordinal=0;ordinal<families.length;ordinal++){
+			final FamilyReference family=families[ordinal];
+			require(family.rank==metadata.rank(ordinal) && family.members==metadata.members(ordinal) &&
+				family.id.equals(metadata.id(ordinal)),"Resident ranking metadata must retain exact live ID, physical rank and member count");
+			medians[ordinal]=metadata.median(ordinal);hydro[ordinal]=metadata.hydrophobicity(ordinal);
+		}
+		return base.withHeuristicRanking(new FamilyHeuristicScore(base,medians,hydro,
+			policy.minQueryAa,policy.maxQueryAa,policy.arm,metadata.memberRange));
+	}
+
+	/** Shared policy checks; file-specific bundle and identity validation remains on the file path. */
+	private static void validateHeuristicPolicy(final String arm,final int min,final int max){
+		require("hitfourth_h020_c150".equals(arm),"A packaged heuristic must use the released common pivot");
+		require(min>=1 && max>=min && max<=Integer.MAX_VALUE-8,
+			"Packaged ranking requires an explicit positive query interval fitting Java arrays");
+	}
 	/** Strict loading verifies the recipe's content identities on both sides of the GC read. */
 	private static void verifyGcIdentities(HashMap<String,String> source){
-		for(String key:new String[]{"familygc","familygcmap"}){
+		for(String key:new String[]{"familygc","familygcmap","familygcpolicy"}){
+			if(!source.containsKey(key)){continue;}
 			require(source.get(key+"sha80").equals(DigestSuffix.file(source.get(key))),"GC resource fingerprint differs: "+key);
 		}
 	}
@@ -534,28 +905,42 @@ public final class FamilyScoringPackage{
 			require(source.containsKey(key)==enabled,"Heuristic recipe requires all ranking fields together: "+key);
 		}
 		final boolean gc=source.containsKey("familygc");
+		final boolean complete=source.containsKey("familygcpolicy");
+		require(!FamilyGcPolicyCodec.hasFields(source), "Direct recipes bind a policy file; embedded GC fields belong to compact headers");
+		require(!complete || gc, "Complete GC policy requires its measured family observations and map");
+		require(complete || !source.containsKey("familygcpolicysha80"), "GC policy identity requires its policy file");
+		if(complete){FamilyGcPolicyCodec.rejectLegacyFields(source);}
+		require(!source.containsKey("familygcp") || gc,"GC exponent requires its complete optional GC resource bundle");
+		FamilyGcPenalty.parseExponent(source.get("familygcp"));
 		for(String key:GC_RANKING){
+			if(complete && key.equals("familygclambda")){continue;}
 			require(source.containsKey(key)==gc,"GC recipe requires its complete optional resource bundle: "+key);
 		}
 		require(!gc || enabled,"GC ranking requires the released heuristic resource bundle");
 		if(gc){
 			final int families=Integer.parseInt(source.get("familygcfamilies"));
 			final long members=Long.parseLong(source.get("familygcmembers"));
-			final double coefficient=Double.parseDouble(source.get("familygclambda"));
 			require(families>0 && members>=families,"GC recipe must declare a complete nonempty family/member population");
-			require(Double.isFinite(coefficient) && coefficient>=0,"GC recipe coefficient must be finite and nonnegative");
+			if(!complete){
+				final double coefficient=Double.parseDouble(source.get("familygclambda"));
+				require(Double.isFinite(coefficient) && coefficient>=0,"GC recipe coefficient must be finite and nonnegative");
+			}
 			for(String key:new String[]{"familygcsha80","familygcmapsha80"}){
 				final String identity=source.get(key);
 				require(identity!=null && (identity.matches("[0-9a-f]{20}") ||
 					mode==FamilyCalibration.VerificationMode.STRUCTURAL && identity.equals("unmeasured")),
 					"GC resource requires a valid identity under "+mode+": "+key);
 			}
+			if(complete){
+				final String identity=source.get("familygcpolicysha80");
+				require(identity!=null && (identity.matches("[0-9a-f]{20}") ||
+					mode==FamilyCalibration.VerificationMode.STRUCTURAL && identity.equals("unmeasured")),
+					"Complete GC policy requires a declared identity under the selected verification mode");
+			}
 		}
 		if(!enabled){return;}
-		require("hitfourth_h020_c150".equals(source.get("heuristic")),
-			"A packaged heuristic must use the released common pivot");
 		final int min=Integer.parseInt(source.get("minqueryaa")),max=Integer.parseInt(source.get("maxqueryaa"));
-		require(min>=1 && max>=min && max<=200,"Packaged ranking requires explicit query bounds within1..200");
+		validateHeuristicPolicy(source.get("heuristic"),min,max);
 		for(String key:new String[]{"lengthmedianssha80","familyhydrosha80"}){
 			final String identity=source.get(key);
 			require(identity!=null && (identity.matches("[0-9a-f]{20}") ||
@@ -568,14 +953,19 @@ public final class FamilyScoringPackage{
 	HashMap<String,String> rankingOptions(){
 		final HashMap<String,String> result=new HashMap<String,String>();
 		if(compactFamily!=null){
+			result.putAll(FamilyGcPolicyCodec.policyFields(options));
 			for(String key:new String[]{"heuristic","minqueryaa","maxqueryaa",
-					"familygclambda","gcfilter","gc_z"}){
+					"familygclambda","familygcp","gcfilter","gc_z"}){
 				if(options.containsKey(key)){result.put(key,options.get(key));}
 			}
 			return result;
 		}
 		for(String key:RANKING){if(options.containsKey(key)){result.put(key,options.get(key));}}
 		for(String key:GC_RANKING){if(options.containsKey(key)){result.put(key,options.get(key));}}
+		if(options.containsKey("familygcp")){result.put("familygcp",options.get("familygcp"));}
+		for(String key:new String[]{"familygcpolicy","familygcpolicysha80"}){
+			if(options.containsKey(key)){result.put(key,options.get(key));}
+		}
 		return result;
 	}
 
@@ -619,11 +1009,11 @@ public final class FamilyScoringPackage{
 		return recipe(references,referencePin,top,-1);
 	}
 	/** Resolved recipe records the same independent fixed overrides actually supplied to the loader. */
-	ByteBuilder recipeWithOverrides(int top,int ddlReject){
+	ByteBuilder recipeWithOverrides(int top,double ddlReject){
 		require(top>=0 && ddlReject>=-1,"Recorded overrides must use the loader's cap and raw-hit floor domains");
 		return recipe(null,null,top,ddlReject);
 	}
-	private ByteBuilder recipe(Path references,String referencePin,int top,int ddlReject){
+	private ByteBuilder recipe(Path references,String referencePin,int top,double ddlReject){
 		require(compactFamily==null,"Compact packages do not emit legacy classifier.config");
 		require(references==null ? referencePin==null : Files.isRegularFile(references) && referencePin!=null &&
 			(referencePin.matches("[0-9a-f]{20}") || structuralInputs!=null && referencePin.equals("unmeasured")),
@@ -637,7 +1027,7 @@ public final class FamilyScoringPackage{
 				references.toAbsolutePath().normalize().toString() :
 				references!=null && key.equals("familyreferencessha80") ? referencePin :
 				top>0 && key.equals("top") ? Integer.toString(top) :
-				ddlReject>=0 && key.equals("ddlreject") ? Integer.toString(ddlReject) : options.get(key);
+				ddlReject>=0 && key.equals("ddlreject") ? FamilyTailCascade.formatDdlFloor(ddlReject) : options.get(key);
 			out.append(key).append('=').append(value).nl();
 		}
 		if(options.containsKey("matrix") && !options.containsKey("matrixbinding")){
@@ -672,6 +1062,7 @@ public final class FamilyScoringPackage{
 	private final FamilyCompactCodec.Header compactHeader;
 	/** Assigned once during compact construction; never exposed without copying the array. */
 	private Path[] compactInputs;
+	private final FamilyAlignmentScoring scoring;
 	private final ProteinSubstitutionMatrix matrix;
 	private final FamilyCalibration.VerificationMode verificationMode;
 	private final StructuralInputs structuralInputs;
@@ -680,11 +1071,14 @@ public final class FamilyScoringPackage{
 	public final MemberLengthRange memberRange;
 	private final HashMap<String,String> options=new HashMap<String,String>();
 	private static final String[] PATHS={"familyreferences","ddlprofiles","scalarbounds","blacklist",
-		"lengthmedians","familyhydro","matrixfile","familygc","familygcmap"};
+		"lengthmedians","familyhydro","matrixfile","familygc","familygcmap","familygcpolicy","negativethresholds"};
 	private static final String[] RANKING={"heuristic","lengthmedians","lengthmedianssha80","familyhydro",
 		"familyhydrosha80","minqueryaa","maxqueryaa"};
 	private static final String[] GC_RANKING={"familygc","familygcsha80","familygcmap","familygcmapsha80",
 		"familygcfamilies","familygcmembers","familygclambda"};
+	private static final String[] RUNTIME_PROBE={"sharedassignment","consensusrowscan","diagonalweight",
+		"diagonalfilterhits","diagonalfilterspan","diagonalfilterbelow","diagonalrowk",
+		"diagonalstreak","diagonalgraduated","pseudorank","pseudoweight"};
 	private static final String[] REQUIRED={"familyreferences","top","k","seed","width","ddlreject","ddlaccept",
 		"cosine","rankingfeatures","scalargates","identityacceptfloor","blosumacceptfloor","indexearlyreject"};
 	private static final String COMPACT_REFERENCE_MAGIC="#bbgap_compact_classifier_reference",

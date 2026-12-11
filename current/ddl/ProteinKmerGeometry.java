@@ -14,16 +14,33 @@ public final class ProteinKmerGeometry{
 
 	public static ProteinKmerGeometry exact(final int k){return make(k, null);}
 
+	/** Zero divisor selects the fixed border. The variable rule floors residue length/divisor. */
+	public int effectiveOverlap(final int maximum,final int lengthAa){
+		assert maximum>=borderMinAa && lengthAa>=0 : "Sketch border and protein length cannot be negative";
+		return borderDivisorAa==0 ? maximum : Math.max(borderMinAa,Math.min(maximum,lengthAa/borderDivisorAa));
+	}
+	public int borderDivisorAa(){return borderDivisorAa;}
+	public String profileGeometryName(){return borderDivisorAa==0 ? name : name+";borderminaa="+borderMinAa+";borderdivisoraa="+borderDivisorAa;}
+	public boolean sameSketchGeometry(ProteinKmerGeometry other){
+		return equals(other) && borderMinAa==other.borderMinAa && borderDivisorAa==other.borderDivisorAa;
+	}
+	private final int borderMinAa,borderDivisorAa;
+
 	public static ProteinKmerGeometry make(final int k, final String bits){
+		return forSketch(k,bits,0,0);
+	}
+	/** Position policy for resident sketches. Word encoding and blacklist identity are unchanged. */
+	public static ProteinKmerGeometry forSketch(final int k, final String bits, final int minimumAa,final int divisorAa){
+		if(minimumAa<0 || divisorAa<0 || divisorAa==0 && minimumAa!=0){throw new IllegalArgumentException("Invalid lower border or length divisor");}
 		final String clean=bits==null ? "" : bits.trim();
-		if(clean.regionMatches(true, 0, "all:", 0, 4)){return reduced(k, clean.substring(4));}
+		if(clean.regionMatches(true, 0, "all:", 0, 4)){return reduced(k, clean.substring(4),minimumAa,divisorAa);}
 		if(clean.startsWith("dimer:")){
 			final int split=clean.indexOf(':',6);
 			if(split<0){throw new IllegalArgumentException("Dimer geometry requires starts and groups");}
-			return dimers(k,clean.substring(6,split),clean.substring(split+1));
+			return dimers(k,clean.substring(6,split),clean.substring(split+1),minimumAa,divisorAa);
 		}
 		if(clean.length()==0 || clean.equalsIgnoreCase("none") || clean.equals("0")){
-			return new ProteinKmerGeometry(k, new int[0][], new int[0], "exact"+k);
+			return new ProteinKmerGeometry(k, new int[0][], new int[0], "exact"+k,minimumAa,divisorAa);
 		}
 		final String[] tokens=clean.split(",", -1);
 		final int[][] maps=new int[tokens.length][];
@@ -37,15 +54,18 @@ public final class ProteinKmerGeometry{
 			widths[i]=bits(maps[i]);
 			name.append('+').append(partition);
 		}
-		return new ProteinKmerGeometry(k, maps, widths, name.toString());
+		return new ProteinKmerGeometry(k, maps, widths, name.toString(),minimumAa,divisorAa);
 	}
 
 	/** Reduces every residue in the word; group order defines the packed symbol codes. */
 	public static ProteinKmerGeometry reduced(final int k, final String groups){
+		return reduced(k,groups,0,0);
+	}
+	private static ProteinKmerGeometry reduced(final int k,final String groups,final int minimumAa,final int divisorAa){
 		if(groups==null){throw new IllegalArgumentException("Full-word reduction requires an explicit amino-acid partition");}
 		final String canonical=partition(groups.trim());
 		final int[] map=multiwayMap(canonical, false);
-		return new ProteinKmerGeometry(k, map, bits(map), "reduced"+k+"+"+canonical);
+		return new ProteinKmerGeometry(k, map, bits(map), "reduced"+k+"+"+canonical,minimumAa,divisorAa);
 	}
 
 	public static ProteinKmerGeometry fromName(final String name){
@@ -72,7 +92,8 @@ public final class ProteinKmerGeometry{
 		return make(k, suffix);
 	}
 
-	private ProteinKmerGeometry(final int exact_, final int[][] maps_, final int[] widths_, final String name_){
+	private ProteinKmerGeometry(final int exact_, final int[][] maps_, final int[] widths_, final String name_,final int minimumAa,final int divisorAa){
+		borderMinAa=minimumAa;borderDivisorAa=divisorAa;
 		if(exact_<1 || exact_>12 || maps_==null || widths_==null || maps_.length!=widths_.length ||
 			exact_+maps_.length>12 || maps_.length>4){
 			throw new IllegalArgumentException("Protein k-mer geometry exceeds supported word width");
@@ -84,19 +105,20 @@ public final class ProteinKmerGeometry{
 		}
 		if(5*exact_+bits>62){throw new IllegalArgumentException("Protein k-mer geometry exceeds supported word width");}
 		k=exact_; exact=exact_; maps=maps_; widths=widths_; name=name_; span=exact+maps.length; suffixBits=bits;
-		fullMap=null; fullPairs=null; symbolBits=0; dimerPairs=null; dimerShifts=null;
+		fullMap=null; fullPairs=null; symbolBits=0; dimerPairs=null; dimerShifts=null; dimerSymbols=0;
 		suffixRawBits=5*maps.length; suffixRawMask=(1<<suffixRawBits)-1; suffixTable=makeSuffixTable(maps, widths, suffixBits);
 		keyBits=5*exact+suffixBits;
 		exactMask=(1L<<(5*exact))-1;
 		rollingMask=(1L<<(5*span))-1;
 	}
 
-	private ProteinKmerGeometry(final int k_, final int[] map_, final int bits_, final String name_){
+	private ProteinKmerGeometry(final int k_, final int[] map_, final int bits_, final String name_,final int minimumAa,final int divisorAa){
+		borderMinAa=minimumAa;borderDivisorAa=divisorAa;
 		if(k_<1 || k_>12 || map_==null || map_.length!=32 || bits_<1 || bits_>5 || k_*bits_>62){
 			throw new IllegalArgumentException("Reduced protein geometry must fit the raw and projected word widths");
 		}
 		k=k_; exact=0; span=k_; name=name_; fullMap=map_; symbolBits=bits_; keyBits=k_*bits_;
-		dimerPairs=null; dimerShifts=null;
+		dimerPairs=null; dimerShifts=null; dimerSymbols=0;
 		maps=new int[0][]; widths=new int[0]; suffixBits=0; suffixRawBits=0; suffixRawMask=0;
 		suffixTable=null; exactMask=0; rollingMask=(1L<<(5*k_))-1;
 		fullPairs=new int[1<<10];
@@ -105,10 +127,13 @@ public final class ProteinKmerGeometry{
 		}
 	}
 
-	/** Ordered adjacent-pair classes at explicit one-based starts within a raw K5 or K6 word. */
+	/** Ordered adjacent-pair classes at explicit one-based starts within a raw K4, K5 or K6 word. */
 	public static ProteinKmerGeometry dimers(final int k, final String starts, final String groups){
-		if((k!=5 && k!=6) || starts==null || groups==null){
-			throw new IllegalArgumentException("Dimer geometry requires K5 or K6, starts and a complete partition");
+		return dimers(k,starts,groups,0,0);
+	}
+	private static ProteinKmerGeometry dimers(final int k,final String starts,final String groups,final int minimumAa,final int divisorAa){
+		if((k<4 || k>6) || starts==null || groups==null){
+			throw new IllegalArgumentException("Dimer geometry requires K4, K5 or K6, starts and a complete partition");
 		}
 		final String[] positions=starts.split(",",-1), partitions=groups.split("/",-1);
 		if(positions.length<1 || positions.length>=k || partitions.length<2 || partitions.length>400){
@@ -136,7 +161,8 @@ public final class ProteinKmerGeometry{
 		}
 		if(count!=400){throw new IllegalArgumentException("Dimer partition must cover all400 ordered canonical pairs");}
 		final int width=32-Integer.numberOfLeadingZeros(partitions.length-1);
-		return new ProteinKmerGeometry(k,pairs,shifts,width,"dimer"+k+"+"+starts+"+"+groups);
+		return new ProteinKmerGeometry(k,pairs,shifts,width,partitions.length,
+			"dimer"+k+"+"+starts+"+"+groups,minimumAa,divisorAa);
 	}
 
 	private static int canonicalResidue(final char symbol){
@@ -147,10 +173,13 @@ public final class ProteinKmerGeometry{
 		return aa;
 	}
 
-	private ProteinKmerGeometry(final int k_, final int[] pairs_, final int[] shifts_, final int bits_, final String name_){
+	private ProteinKmerGeometry(final int k_, final int[] pairs_, final int[] shifts_, final int bits_,
+			final int symbols_, final String name_,final int minimumAa,final int divisorAa){
+		borderMinAa=minimumAa;borderDivisorAa=divisorAa;
 		k=k_; exact=0; span=k_; name=name_; symbolBits=bits_; keyBits=bits_*shifts_.length;
 		if(keyBits>60){throw new IllegalArgumentException("Dimer projection must leave space for positional tags");}
 		dimerPairs=pairs_; dimerShifts=shifts_; fullMap=null; fullPairs=null;
+		dimerSymbols=symbols_;
 		maps=new int[0][]; widths=new int[0]; suffixBits=0; suffixRawBits=0; suffixRawMask=0;
 		suffixTable=null; exactMask=0; rollingMask=(1L<<(5*k_))-1;
 	}
@@ -181,6 +210,35 @@ public final class ProteinKmerGeometry{
 		final long word=((rolling>>>suffixRawBits)<<suffixBits)|suffixTable[(int)(rolling&suffixRawMask)];
 		assert(word>=0 && word<(1L<<keyBits)) : "Projected protein word must fit its declared bit width";
 		return word;
+	}
+
+	/** Projects a dimer geometry into a dense base-symbolCount key for direct row scans. */
+	public int denseDimerWord(final long rolling){
+		if(dimerPairs==null || dimerSymbols<2){
+			throw new IllegalArgumentException("Dense dimer projection requires dimer geometry");
+		}
+		int word=0;
+		for(int shift:dimerShifts){
+			final int symbol=dimerPairs[(int)((rolling>>>shift)&1023)];
+			if(symbol<0){throw new IllegalArgumentException("Dimer word contains a noncanonical raw residue");}
+			word=word*dimerSymbols+symbol;
+		}
+		return word;
+	}
+
+	/** Returns the dense key-space cardinality of this ordered-dimer geometry. */
+	public int denseDimerKeySpace(){
+		if(dimerPairs==null || dimerSymbols<2){
+			throw new IllegalArgumentException("Dense dimer key space requires dimer geometry");
+		}
+		int space=1;
+		for(int i=0;i<dimerShifts.length;i++){
+			if(space>Integer.MAX_VALUE/dimerSymbols){
+				throw new IllegalArgumentException("Dense dimer key space exceeds int capacity");
+			}
+			space*=dimerSymbols;
+		}
+		return space;
 	}
 
 	/** Returns the exact prefix word before suffix bits are added. */
@@ -310,7 +368,8 @@ public final class ProteinKmerGeometry{
 	private static final String HYDRO_KD_HIGH10="IVLFCMAGTS";
 	private static final String BLOSUM62_HIGH10="ACILMFTWYV";
 	private static final String BLOSUM62_5X4="AGPST/RDQEK/NHFWY/CILMV";
-	private final int k, exact, span, keyBits, suffixBits, suffixRawBits, suffixRawMask, symbolBits;
+	private final int k, exact, span, keyBits, suffixBits, suffixRawBits, suffixRawMask, symbolBits,
+		dimerSymbols;
 	private final long exactMask, rollingMask;
 	private final int[][] maps;
 	private final int[] widths;

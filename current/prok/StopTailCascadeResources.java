@@ -12,15 +12,19 @@ import java.util.Locale;
 import java.util.Map;
 
 import dna.Data;
+import ddl.DDLDimerDiagonal;
 import ddl.DDLFamilySearch.StructuralInputs;
 import ddl.ProteinBlacklistPolicy;
 import ddl.ProteinKmerGeometry;
 import fileIO.ByteFile;
 import parse.LineParser1;
 import prot.DigestSuffix;
+import prot.FamilyAssignmentOptions.QueryCoverageRoutes;
 import prot.FamilyHeuristicRanking;
 import prot.FamilyHeuristicScore;
 import prot.FamilyGcInputs;
+import prot.FamilyGcPolicy;
+import prot.FamilyGcPolicyCodec;
 import prot.FamilyMemberScalarMeans;
 import prot.FamilyTailCascade;
 import prot.FamilyAlignmentMetric;
@@ -76,6 +80,183 @@ import shared.Tools;
  */
 public final class StopTailCascadeResources{
 
+	/** Bind one residue or dimer SHORT recipe without a LONG resource or compact-policy defaults.
+	 * The margin is mandatory companion metadata: classifier.config does not serialize
+	 * the selected fit margin. PREPARED uses explicit1; FINAL uses its own fit record.
+	 * The ordinary package loader retains all gates, ranking and GC policy.
+	 */
+	public static StopTailCascadeResources readShortPackage(final String name,final double margin)throws IOException{
+		return readShortPackage(name,margin,null);
+	}
+
+	/** Bind an optional terminal identity policy without changing the stored parent recipe. */
+	public static StopTailCascadeResources readShortPackage(final String name,final double margin,
+			final IdentityPolicy identityPolicy)throws IOException{
+		return readDirectPackage(name,margin,40,99,null,identityPolicy,false,null,DirectRole.SHORT);
+	}
+
+	/** Bind two independent packages to the existing cap100 LONG-first search.
+	 * Each half owns its scorer, margin, GC policy and dependencies. A compact
+	 * component is an explicit families.tsv(.gz), never an inferred paired root.
+	 */
+	public static StopTailCascadeResources readPairedPackages(final String tails,final double tailsMargin,
+			final String shortName,final double shortMargin)throws IOException{
+		return readPairedPackages(tails,tailsMargin,shortName,shortMargin,null);
+	}
+	public static StopTailCascadeResources readPairedPackages(final String tails,final double tailsMargin,
+			final String shortName,final double shortMargin,final HashMap<String,String> tailGc)throws IOException{
+		final StopTailCascadeResources small=readDirectPackage(shortName,shortMargin,40,99,null,null,true,null,
+			DirectRole.SHORT);
+		return readDirectPackage(tails,tailsMargin,100,100,small,null,true,tailGc,DirectRole.TAILS);
+	}
+
+	/** Bind one standalone fixed-length HEADS package for start-side queries. */
+	public static StopTailCascadeResources readHeadPackage(final String name)throws IOException{
+		return readHeadPackage(name,true,"unmeasured");
+	}
+
+	/** Bind either a legacy fixed100 manifest or a direct package as a HEADS resource. */
+	public static StopTailCascadeResources readHeadPackage(final String name,final boolean structural,
+			final String inheritedPin)throws IOException{
+		if(isDirectPackage(name)){
+			if(inheritedPin!=null && !"unmeasured".equals(inheritedPin)){
+				throw new IllegalArgumentException("Direct HEADS packages require an unmeasured structural pin");
+			}
+			return readDirectHeadPackage(name);
+		}
+		return structural ? readFixed100Structural(name,inheritedPin) : readFixed100(name);
+	}
+
+	/** Direct fixed-length HEADS path; legacy fixed100 manifests route through readHeadPackage. */
+	private static StopTailCascadeResources readDirectHeadPackage(final String name)throws IOException{
+		final int length=directHeadLength(name);
+		return readDirectPackage(name,1,length,length,null,null,false,null,DirectRole.HEADS);
+	}
+
+	/** Read a direct HEADS recipe's exact query length before binding the package. */
+	private static int directHeadLength(final String name)throws IOException{
+		try{
+			final FamilyScoringPackage pack=new FamilyScoringPackage(directRecipe(name,"HEADS"),
+				VerificationMode.STRUCTURAL);
+			final HashMap<String,String> options=pack.resolvedOptions();
+			final int min=Integer.parseInt(options.get("minqueryaa"));
+			final int max=Integer.parseInt(options.get("maxqueryaa"));
+			if(min<1 || min!=max || min>Integer.MAX_VALUE/3){
+				throw new IllegalArgumentException("Direct HEADS packages require equal positive query bounds: "+
+					min+".."+max);
+			}
+			return min;
+		}catch(RuntimeException e){throw e;}catch(IOException e){throw e;}catch(Exception e){
+			throw new IOException("Could not bind direct HEADS package: "+name,e);
+		}
+	}
+
+	/** Distinguishes direct classifier.config key-value files from legacy fixed100 manifests. */
+	private static boolean isDirectPackage(final String name)throws IOException{
+		final Path recipe=classifierRecipe(name,"HEADS classifier");
+		final ByteFile input=ByteFile.makeByteFile(recipe.toString(),false);
+		try{
+			for(byte[] line=input.nextLine();line!=null;line=input.nextLine()){
+				final String text=new String(line,StandardCharsets.UTF_8).trim();
+				if(HEADER.equals(text) || HEADER_V2.equals(text) || HEADER_V3.equals(text) ||
+						HEADER_V4.equals(text) || HEADER_V5.equals(text) || HEADER_V6.equals(text) ||
+						HEADER_V7.equals(text) || HEADER_V8.equals(text) || FITTED_HEADER.equals(text)){
+					return false;
+				}
+				if(text.isEmpty() || text.charAt(0)=='#'){continue;}
+				return text.indexOf('=')>=0;
+			}
+		}finally{if(input.close()){throw new IllegalStateException("HEADS classifier probe failed: "+recipe);}}
+		return false;
+	}
+
+	private static Path directRecipe(final String name, final String role)throws IOException{
+		final Path recipe=classifierRecipe(name,role);
+		if(Files.isSymbolicLink(recipe)){
+			throw new IllegalArgumentException("Direct package recipe must be a regular non-symlink file: "+recipe);
+		}
+		return recipe.toRealPath();
+	}
+
+	private static Path classifierRecipe(final String name, final String role)throws IOException{
+		if(name==null){throw new IllegalArgumentException("A "+role+" manifest is required");}
+		final String resolved=Data.findPath(name,false);
+		if(resolved==null){throw new IllegalArgumentException("Missing "+role+" manifest: "+name);}
+		Path recipe=Paths.get(resolved);
+		if(Files.isDirectory(recipe)){recipe=recipe.resolve("classifier.config");}
+		return recipe;
+	}
+
+	/** Shared structural binding; the old SHORT-only entry still rejects compact input. */
+	private static StopTailCascadeResources readDirectPackage(final String name,final double margin,
+			final int minimum,final int maximum,final StopTailCascadeResources shortView,
+			final IdentityPolicy identityPolicy,final boolean allowCompact,
+			final HashMap<String,String> tailGc,final DirectRole role)throws IOException{
+		assert(role!=null) : "Direct package loading must name its caller role";
+		assert(role==DirectRole.SHORT && minimum==40 && maximum==99 && shortView==null ||
+			role==DirectRole.TAILS && minimum==100 && maximum==100 && shortView!=null && identityPolicy==null ||
+			role==DirectRole.HEADS && minimum==maximum && minimum>0 &&
+				shortView==null && identityPolicy==null) :
+			"Direct caller views are SHORT40..99, paired exact100 TAILS or standalone fixed-length HEADS";
+		if(name==null || !Double.isFinite(margin) || margin<=0){
+			throw new IllegalArgumentException("Direct package loading requires a package and explicit positive margin");
+		}
+		Path recipe=directRecipe(name,"classifier package");
+		try{
+			final FamilyScoringPackage pack=new FamilyScoringPackage(recipe,VerificationMode.STRUCTURAL);
+			final HashMap<String,String> options=pack.resolvedOptions();
+			if(tailGc!=null && options.containsKey("familygc")){
+				throw new IllegalArgumentException("Direct derived GC must be supplied outside the original GC-off package");
+			}
+			if(options.containsKey("negativethresholds") && (margin!=1 || identityPolicy!=null)){
+				throw new IllegalArgumentException("Negative-percentile packages require margin1 and cannot compose another terminal identity policy");
+			}
+			if(pack.compactHeader()!=null && !allowCompact){
+				throw new IllegalArgumentException("Direct package loading requires a noncompact classifier.config");
+			}
+			// Validate the complete scorer here; model loading also checks its exact
+			// reference-header binding. PODSUM deliberately has no residue matrix.
+			FamilyScoringPackage.resolveScoring(options);
+			if(!Integer.toString(minimum).equals(options.get("minqueryaa")) ||
+				!Integer.toString(maximum).equals(options.get("maxqueryaa")) ||
+				!"hitfourth_h020_c150".equals(options.get("heuristic")) ||
+				Integer.parseInt(options.get("top"))!=50 || Double.parseDouble(options.get("ddlreject"))!=6){
+				throw new IllegalArgumentException("Direct package requires query bounds "+minimum+".."+maximum+", released ranking, top50 and six-hit admission");
+			}
+			if(role==DirectRole.HEADS && !"pin_left_trim_right_aligned_query".equals(options.get("alignmentmode"))){
+				throw new IllegalArgumentException("Standalone HEADS packages require left-pinned fixed-length scoring");
+			}
+			final StructuralInputs tracker=new StructuralInputs();
+			final ArrayList<Path> inputs=new ArrayList<Path>();
+			recipe=recipe.toAbsolutePath().normalize();
+			tracker.track(recipe);inputs.add(recipe);
+			// FamilyScoringPackage resolves these direct component paths; the profile
+			// list additionally names the actual member rows and sibling summaries.
+			for(String key:PREPARED_PATH_KEYS){
+				if(options.containsKey(key)){
+					final Path input=Paths.get(options.get(key));
+					tracker.track(input);inputs.add(input);
+				}
+			}
+			if(options.containsKey("ddlprofiles")){
+				addProfileInputs(Paths.get(options.get("ddlprofiles")),options.get("ddlprofilessha80"),inputs,tracker);
+			}
+			if(pack.compactHeader()!=null){
+				for(final Path input:pack.compactInputs()){
+					tracker.track(input);if(!inputs.contains(input)){inputs.add(input);}
+				}
+			}
+			if(identityPolicy!=null){identityPolicy.trackInputs(inputs,tracker);}
+			final GcPolicy gc=GcPolicy.read(tailGc,recipe.getParent(),inputs,tracker,minimum,maximum,role);
+			final StopTailCascadeResources result=new StopTailCascadeResources(recipe,"unmeasured",options,inputs,margin,
+				shortView,null,null,minimum,maximum,40,options.get("heuristic"),null,null,null,
+				true,false,false,true,null,tracker,null,gc,null,pack,identityPolicy);
+			result.verifyManifest();return result;
+		}catch(RuntimeException e){throw e;}catch(IOException e){throw e;}catch(Exception e){
+			throw new IOException("Could not bind direct classifier package: "+recipe,e);
+		}
+	}
+
 	/** Read bindings without loading models or changing global nucleotide input mode. */
 	public static StopTailCascadeResources read(final String name) throws IOException{
 		final StopTailCascadeResources result=read(name, false, false, false, false);
@@ -115,6 +296,7 @@ public final class StopTailCascadeResources{
 				compactFamily(root,"short"), VerificationMode.STRUCTURAL);
 			final FamilyScoringPackage tailPack=new FamilyScoringPackage(
 				compactFamily(root,"tails"), VerificationMode.STRUCTURAL);
+			verifyCompactGcPair(shortPack.compactHeader(),tailPack.compactHeader());
 			final Path[] shortInputs=shortPack.compactInputs(),tailInputs=tailPack.compactInputs();
 			assert(shortInputs.length==4 && tailInputs.length==4)
 				: "FamilyScoringPackage.compactInputs binds family, alphabet, blacklist and matrix in that order";
@@ -134,6 +316,25 @@ public final class StopTailCascadeResources{
 			result.verifyManifest();return result;
 		}catch(RuntimeException e){throw e;}catch(IOException e){throw e;}catch(Exception e){
 			throw new IOException("Could not bind compact caller package: "+root,e);
+		}
+	}
+
+	/** Corrected paired views share one policy/table; only their observation intervals differ. */
+	private static void verifyCompactGcPair(final FamilyCompactCodec.Header shortHeader,
+			final FamilyCompactCodec.Header tailHeader){
+		final boolean shortCorrected=FamilyGcPolicyCodec.hasFields(shortHeader.fields);
+		final boolean tailCorrected=FamilyGcPolicyCodec.hasFields(tailHeader.fields);
+		if(!shortCorrected && !tailCorrected){return;}
+		if(!shortCorrected || !tailCorrected){
+			throw new IllegalArgumentException("Corrected paired GC cannot mix corrected and legacy views");
+		}
+		final Map<String,String> shortPolicy=FamilyGcPolicyCodec.fields(FamilyGcPolicyCodec.readFields(shortHeader.fields));
+		final Map<String,String> tailPolicy=FamilyGcPolicyCodec.fields(FamilyGcPolicyCodec.readFields(tailHeader.fields));
+		for(String key:new String[]{"gc_policy_minimum_aa","gc_policy_maximum_aa"}){
+			shortPolicy.remove(key);tailPolicy.remove(key);
+		}
+		if(!shortPolicy.equals(tailPolicy)){
+			throw new IllegalArgumentException("Corrected paired GC views must share the complete policy and pooled table");
 		}
 	}
 	private static Path compactFamily(final Path root,final String view)throws IOException{
@@ -162,18 +363,31 @@ public final class StopTailCascadeResources{
 			throw new IllegalArgumentException(
 				"Compact caller views require SHORT40..99/margin0.985 and TAILS100/margin1 with the released ranking");
 		}
-		// The released caller uses this measured-tail policy; omission must not
-		// silently select the generic compact loader's optional no-GC path.
-		final String gcFilter=compactValue(header,"gcfilter");
-		if(Double.parseDouble(compactValue(header,"familygclambda"))!=24 ||
-			!(gcFilter.equals("true") || gcFilter.equals("t")) ||
-			Double.parseDouble(compactValue(header,"gc_z"))!=8 ||
-			Integer.parseInt(compactValue(header,"gc_minimum_members"))!=30 ||
-			Integer.parseInt(compactValue(header,"taillow"))!=minimum ||
-			Integer.parseInt(compactValue(header,"tailhigh"))!=maximum){
-			throw new IllegalArgumentException(
-				"Compact caller GC policy requires coefficient24, filter=true, z8, "
-				+ "minimum30 members and the matching tail interval");
+		if(FamilyGcPolicyCodec.hasFields(header.fields)){
+			FamilyGcPolicyCodec.rejectLegacyFields(header.fields);
+			FamilyGcPolicyCodec.requireInterval(FamilyGcPolicyCodec.readFields(header.fields),minimum,maximum);
+			if(Integer.parseInt(compactValue(header,"taillow"))!=minimum ||
+				Integer.parseInt(compactValue(header,"tailhigh"))!=maximum){
+				throw new IllegalArgumentException("Corrected compact GC requires the matching tail interval");
+			}
+		}else{
+			// The released caller uses this measured-tail policy; omission must not
+			// silently select the generic compact loader's optional no-GC path.
+			final String gcFilter=compactValue(header,"gcfilter");
+			final double gcLambda=Double.parseDouble(compactValue(header,"familygclambda"));
+			final double gcPower=prot.FamilyGcPenalty.parseExponent(header.get("familygcp"));
+			// Keep existing coefficient24 packages readable; only TAILS gains the adopted squared recipe.
+			final boolean adoptedTailGc=minimum==100 && maximum==100 && gcLambda==240 && gcPower==2;
+			if(!(gcLambda==24 || adoptedTailGc) ||
+				!(gcFilter.equals("true") || gcFilter.equals("t")) ||
+				Double.parseDouble(compactValue(header,"gc_z"))!=8 ||
+				Integer.parseInt(compactValue(header,"gc_minimum_members"))!=30 ||
+				Integer.parseInt(compactValue(header,"taillow"))!=minimum ||
+				Integer.parseInt(compactValue(header,"tailhigh"))!=maximum){
+				throw new IllegalArgumentException(
+					"Compact caller GC policy requires coefficient24 or TAILS coefficient240/power2, filter=true, z8, "
+					+ "minimum30 members and the matching tail interval");
+			}
 		}
 		final Path[] paths=pack.compactInputs();
 		final ArrayList<Path> inputs=new ArrayList<Path>(paths.length);
@@ -268,7 +482,8 @@ public final class StopTailCascadeResources{
 				final String key=parser.parseString(0).toLowerCase(Locale.ROOT), value=parser.parseString(1);
 				if((!contains(KEYS, key) && !(version>=2 && (key.equals("marginscale") || key.equals("indexearlyreject")))
 						&& !(version>=2 && contains(RANKING_KEYS,key))
-						&& !(version>=2 && contains(GC_KEYS,key))
+						&& !(version>=2 && (contains(GC_KEYS,key) || key.equals("familygcp") ||
+							key.equals("familygcpolicy") || key.equals("familygcpolicysha80")))
 						&& !(version>=2 && contains(METRIC_KEYS,key))
 						&& !(version>=2 && contains(DIAGNOSTIC_MATRIX_KEYS,key))
 						&& !(version>=2 && contains(GEOMETRY_KEYS,key))
@@ -541,6 +756,21 @@ public final class StopTailCascadeResources{
 			final boolean familyMeanAdmission_,final boolean allSets_,final FittedPolicy fitted_,
 			final StructuralInputs structural_,
 			final Payload evaluationMatrix_,final GcPolicy gc_,final FamilyScoringPackage compactPackage_){
+		this(manifest_,pin_,options_,inputs_,marginScale_,short40_,short100_,short150_,minAa_,maxAa_,shortMinimum_,
+			heuristicArm_,familyMedians_,familyHydro_,familyMeans_,firstStart_,scaledAdmission_,familyMeanAdmission_,
+			allSets_,fitted_,structural_,evaluationMatrix_,gc_,compactPackage_,null,null);
+	}
+
+	/** Direct recipes and compact roots retain distinct loaders and output-protection roots. */
+	private StopTailCascadeResources(final Path manifest_,final String pin_,final HashMap<String,String> options_,
+			final ArrayList<Path> inputs_,final double marginScale_,
+			final StopTailCascadeResources short40_,final StopTailCascadeResources short100_,
+			final StopTailCascadeResources short150_,final int minAa_,final int maxAa_,final int shortMinimum_,
+			final String heuristicArm_,final Payload familyMedians_,final Payload familyHydro_,final Payload familyMeans_,
+			final boolean firstStart_,final boolean scaledAdmission_,final boolean familyMeanAdmission_,
+			final boolean allSets_,final FittedPolicy fitted_,final StructuralInputs structural_,
+			final Payload evaluationMatrix_,final GcPolicy gc_,final FamilyScoringPackage compactPackage_,
+			final FamilyScoringPackage preparedPackage_,final IdentityPolicy identityPolicy_){
 		assert(Double.isFinite(marginScale_) && marginScale_>=0) :
 			"Resource load must preserve a validated immutable margin policy";
 		manifest=manifest_; sha80=pin_; options=options_; inputs=inputs_; marginScale=marginScale_;
@@ -556,6 +786,15 @@ public final class StopTailCascadeResources{
 		evaluationMatrix=evaluationMatrix_;
 		gc=gc_;
 		compactPackage=compactPackage_;
+		preparedPackage=preparedPackage_;
+		identityPolicy=identityPolicy_;
+		assert(identityPolicy==null || preparedPackage!=null && minQueryAa==40 && maxQueryAa==99) :
+			"Caller identity policies are terminal views of explicit SHORT packages only";
+		assert(preparedPackage==null || compactPackage==null && structuralInputs!=null &&
+			short100==null && short150==null && (minQueryAa==40 && maxQueryAa==99 && short40==null ||
+			minQueryAa==maxQueryAa && minQueryAa>0 &&
+			(short40==null || minQueryAa==100 && short40.preparedPackage!=null))) :
+			"Direct recipes own SHORT alone, standalone fixed-length HEADS or exact100 TAILS with one explicit SHORT child";
 		heuristicArm=heuristicArm_;familyMedians=familyMedians_;familyHydro=familyHydro_;familyMeans=familyMeans_;
 	}
 
@@ -691,22 +930,92 @@ public final class StopTailCascadeResources{
 	 */
 	public FamilyTailCascade.LoadedClassifier loadWithOverrides(final int threads,final int top,final int minHits,
 			final float identityLowerReduction)throws Exception{
+		return loadWithOverrides(threads,top,minHits,identityLowerReduction,0);
+	}
+	public FamilyTailCascade.LoadedClassifier loadWithOverrides(final int threads,final int top,final int minHits,
+			final float identityLowerReduction,final double queryCoverage)throws Exception{
+		return loadWithOverrides(threads,top,minHits,identityLowerReduction,queryCoverage,QueryCoverageRoutes.IDENTITY);
+	}
+	public FamilyTailCascade.LoadedClassifier loadWithOverrides(final int threads,final int top,final int minHits,
+			final float identityLowerReduction,final double queryCoverage,
+			final QueryCoverageRoutes queryCoverageRoutes)throws Exception{
+		return loadWithOverrides(threads,top,minHits,identityLowerReduction,queryCoverage,queryCoverageRoutes,
+			DirectLoadMode.STORED);
+	}
+	private FamilyTailCascade.LoadedClassifier loadWithOverrides(final int threads,final int top,final int minHits,
+			final float identityLowerReduction,final double queryCoverage,
+			final QueryCoverageRoutes queryCoverageRoutes,final DirectLoadMode directMode)throws Exception{
 		validateOverrides(threads,top,minHits,identityLowerReduction);
 		if((top>0 || minHits>=0 || identityLowerReduction!=0) &&
 			(fitted!=null || lengthScaledAdmission || familyMeanAdmission)){
 			throw new IllegalArgumentException("Caller overrides require an unfitted fixed-admission classifier");
 		}
+		if(directMode!=DirectLoadMode.STORED && preparedPackage==null && compactPackage==null){
+			throw new IllegalArgumentException("Shared-assignment controls require a direct classifier package");
+		}
 		verifyManifest();
+		if(preparedPackage!=null){
+			if(top!=0 && top!=50 ||
+					minHits!=-1 && minHits!=6 && !directMode.diagonalFilterTiered ||
+					identityLowerReduction!=0){
+				throw new IllegalArgumentException("Direct packages preserve top50, six hits and the original lower gate");
+			}
+			final int effectiveTop=top==0 ? 50 : top, effectiveMinHits=minHits<0 ? 6 : minHits;
+			final prot.FamilyGcPenalty gcPenalty=gc==null ? null : FamilyGcInputs.loadTailStats(
+				gc.stats.path,gc.map.path,gc.families,gc.members,minQueryAa,maxQueryAa,
+				gc.policy,structuralInputs);
+			FamilyTailCascade.LoadedClassifier loaded;
+			if(directMode.consensusRowScan){
+				if(gcPenalty!=null && directMode.diagonalFilterTiered){
+					throw new IllegalArgumentException("Tiered consensus row-scan probes are GC-free direct experiments");
+				}
+				loaded=gcPenalty==null ?
+					preparedPackage.loadWithConsensusRowScan(threads,effectiveTop,effectiveMinHits,
+							directMode.diagonalWeight,directMode.diagonalFilterHits,
+							directMode.diagonalFilterSpan,directMode.diagonalRowK,
+							directMode.diagonalStreak,directMode.diagonalGraduated,
+							directMode.diagonalFilterTiered,
+							directMode.diagonalFilterBelowHits) :
+					preparedPackage.loadWithConsensusRowScanWithDerivedFamilyGcPenalty(threads,
+						effectiveTop,effectiveMinHits,directMode.diagonalWeight,directMode.diagonalFilterHits,
+						directMode.diagonalFilterSpan,directMode.diagonalRowK,
+						directMode.diagonalStreak,directMode.diagonalGraduated,gcPenalty);
+			}else if(directMode.sharedAssignmentControl){
+				loaded=gcPenalty==null ?
+					preparedPackage.loadSharedAssignmentControl(threads,effectiveTop,effectiveMinHits) :
+					preparedPackage.loadSharedAssignmentControlWithDerivedFamilyGcPenalty(threads,
+						effectiveTop,effectiveMinHits,gcPenalty);
+			}else{
+				loaded=gcPenalty==null ? preparedPackage.load(threads) :
+					preparedPackage.loadWithDerivedFamilyGcPenalty(threads,gcPenalty);
+			}
+			loaded=loaded.withEvaluationMarginScale(marginScale);
+			if(identityPolicy!=null){loaded=identityPolicy.apply(loaded,threads);}
+			loaded=loaded.withQueryCoverage(queryCoverage,queryCoverageRoutes);
+			verifyManifest();return loaded;
+		}
 		if(compactPackage!=null){
-			FamilyTailCascade.LoadedClassifier loaded=compactPackage.loadWithOverrides(threads,top,minHits)
-				.withEvaluationMarginScale(marginScale);
+			final int effectiveTop=top==0 ? 50 : top, effectiveMinHits=minHits<0 ? 6 : minHits;
+			if(directMode.consensusRowScan && directMode.diagonalFilterTiered){
+				throw new IllegalArgumentException("Tiered consensus row-scan probes require a direct prepared package");
+			}
+			FamilyTailCascade.LoadedClassifier loaded=(directMode.consensusRowScan ?
+				compactPackage.loadWithConsensusRowScan(threads,effectiveTop,effectiveMinHits,
+					directMode.diagonalWeight,directMode.diagonalFilterHits,directMode.diagonalFilterSpan,
+					directMode.diagonalRowK,directMode.diagonalStreak,
+					directMode.diagonalGraduated,false,0) :
+				directMode.sharedAssignmentControl ?
+					compactPackage.loadSharedAssignmentControl(threads,effectiveTop,effectiveMinHits) :
+					compactPackage.loadWithOverrides(threads,top,(double)minHits)).withEvaluationMarginScale(marginScale);
 			if(identityLowerReduction!=0){loaded=loaded.withIdentityLowerReduction(identityLowerReduction);}
+			loaded=loaded.withQueryCoverage(queryCoverage,queryCoverageRoutes);
 			verifyManifest();return loaded;
 		}
 		if(fitted!=null){
 			final FamilyHitFloorBinding binding=new FamilyHitFloorBinding(fitted.parent.path,fitted.parent.pin,
 				marginScale,fitted.cohorts.path,fitted.cohorts.pin,threads);
-			final FamilyTailCascade.LoadedClassifier loaded=binding.load(fitted.floors.path,fitted.floors.pin);
+			final FamilyTailCascade.LoadedClassifier loaded=binding.load(fitted.floors.path,fitted.floors.pin)
+				.withQueryCoverage(queryCoverage,queryCoverageRoutes);
 			verifyManifest();return loaded;
 		}
 		final HashMap<String,String> selected=new HashMap<String,String>(options);
@@ -729,11 +1038,12 @@ public final class StopTailCascadeResources{
 		if(identityLowerReduction!=0){loaded=loaded.withIdentityLowerReduction(identityLowerReduction);}
 		if(gc!=null){
 			loaded=loaded.withFamilyGcPenalty(FamilyGcInputs.loadTailStats(gc.stats.path,gc.map.path,gc.families,gc.members,
-				minQueryAa,maxQueryAa,gc.lambda,gc.filter,gc.z,structuralInputs));
+				minQueryAa,maxQueryAa,gc.policy,structuralInputs));
 		}
 		if(evaluationMatrix!=null){
 			loaded=loaded.withUncalibratedMatrix(ProteinSubstitutionMatrix.read(evaluationMatrix.path.toString()));
 		}
+		loaded=loaded.withQueryCoverage(queryCoverage,queryCoverageRoutes);
 		verifyManifest();
 		return loaded;
 	}
@@ -759,8 +1069,197 @@ public final class StopTailCascadeResources{
 	public StopTailCascadeSupport loadSupportWithOverrides(final int threads,final int top,final int minHits,
 			final float identityLowerReduction,final prot.FamilyMatchInformation information,
 			final FamilyLengthPolicy lengthPolicy)throws Exception{
+		return loadSupportWithOverrides(threads,top,minHits,identityLowerReduction,information,lengthPolicy,0,
+			QueryCoverageRoutes.IDENTITY);
+	}
+	public StopTailCascadeSupport loadSupportWithOverrides(final int threads,final int top,final int minHits,
+			final float identityLowerReduction,final prot.FamilyMatchInformation information,
+			final FamilyLengthPolicy lengthPolicy,final double queryCoverage)throws Exception{
+		return loadSupportWithOverrides(threads,top,minHits,identityLowerReduction,information,lengthPolicy,
+			queryCoverage,QueryCoverageRoutes.IDENTITY);
+	}
+	public StopTailCascadeSupport loadSupportWithOverrides(final int threads,final int top,final int minHits,
+			final float identityLowerReduction,final prot.FamilyMatchInformation information,
+			final FamilyLengthPolicy lengthPolicy,final double queryCoverage,
+			final QueryCoverageRoutes queryCoverageRoutes)throws Exception{
+		return loadSupportWithOverrides(threads,top,minHits,identityLowerReduction,information,lengthPolicy,
+			queryCoverage,queryCoverageRoutes,DirectLoadMode.STORED);
+	}
+	public StopTailCascadeSupport loadSharedAssignmentControlSupport(final int threads,
+			final prot.FamilyMatchInformation information,final double queryCoverage,
+			final QueryCoverageRoutes queryCoverageRoutes)throws Exception{
+		return loadSupportWithOverrides(threads,0,-1,0,information,null,queryCoverage,queryCoverageRoutes,
+			DirectLoadMode.SHARED_ASSIGNMENT_CONTROL);
+	}
+	public StopTailCascadeSupport loadShortConsensusRowScanSupport(final int threads,
+			final prot.FamilyMatchInformation information,final double queryCoverage,
+			final QueryCoverageRoutes queryCoverageRoutes,final double diagonalWeight,
+			final int diagonalFilterHits,final int diagonalFilterSpan)throws Exception{
+		return loadShortConsensusRowScanSupport(threads,information,queryCoverage,queryCoverageRoutes,
+			diagonalWeight,diagonalFilterHits,diagonalFilterSpan,0);
+	}
+
+	/** Explicit auxiliary key length applies to SHORT alone; any LONG partner keeps its stored policy. */
+	public StopTailCascadeSupport loadShortConsensusRowScanSupport(final int threads,
+			final prot.FamilyMatchInformation information,final double queryCoverage,
+			final QueryCoverageRoutes queryCoverageRoutes,final double diagonalWeight,
+			final int diagonalFilterHits,final int diagonalFilterSpan,final int diagonalRowK)throws Exception{
+		return loadShortConsensusRowScanSupport(threads,information,queryCoverage,queryCoverageRoutes,
+			-1,diagonalWeight,diagonalFilterHits,diagonalFilterSpan,diagonalRowK,false,0);
+	}
+
+	/** Optional tier boundary keeps H at or above the boundary on the saved terminal path. */
+	public StopTailCascadeSupport loadShortConsensusRowScanSupport(final int threads,
+			final prot.FamilyMatchInformation information,final double queryCoverage,
+			final QueryCoverageRoutes queryCoverageRoutes,final int minHits,final double diagonalWeight,
+			final int diagonalFilterHits,final int diagonalFilterSpan,final int diagonalRowK,
+			final boolean diagonalFilterTiered,final double diagonalFilterBelowHits)throws Exception{
+		return loadShortConsensusRowScanSupport(threads,information,queryCoverage,queryCoverageRoutes,minHits,
+			diagonalWeight,diagonalFilterHits,diagonalFilterSpan,diagonalRowK,"graded",
+			diagonalFilterTiered,diagonalFilterBelowHits);
+	}
+
+	public StopTailCascadeSupport loadShortConsensusRowScanSupport(final int threads,
+			final prot.FamilyMatchInformation information,final double queryCoverage,
+			final QueryCoverageRoutes queryCoverageRoutes,final int minHits,final double diagonalWeight,
+			final int diagonalFilterHits,final int diagonalFilterSpan,final int diagonalRowK,
+			final String diagonalStreak,final boolean diagonalFilterTiered,
+			final double diagonalFilterBelowHits)throws Exception{
+		return loadShortConsensusRowScanSupport(threads,information,queryCoverage,queryCoverageRoutes,minHits,
+			diagonalWeight,diagonalFilterHits,diagonalFilterSpan,diagonalRowK,diagonalStreak,
+			DDLDimerDiagonal.DEFAULT_GRADUATED.toString(),diagonalFilterTiered,diagonalFilterBelowHits);
+	}
+
+	public StopTailCascadeSupport loadShortConsensusRowScanSupport(final int threads,
+			final prot.FamilyMatchInformation information,final double queryCoverage,
+			final QueryCoverageRoutes queryCoverageRoutes,final int minHits,final double diagonalWeight,
+			final int diagonalFilterHits,final int diagonalFilterSpan,final int diagonalRowK,
+			final String diagonalStreak,final String diagonalGraduated,final boolean diagonalFilterTiered,
+			final double diagonalFilterBelowHits)throws Exception{
+		return loadShortConsensusRowScanSupport(threads,50,50,information,queryCoverage,queryCoverageRoutes,
+			minHits,diagonalWeight,diagonalFilterHits,diagonalFilterSpan,diagonalRowK,diagonalStreak,
+			diagonalGraduated,diagonalFilterTiered,diagonalFilterBelowHits);
+	}
+
+	/** Independent runtime caps retain each view's fitted gates; diagonal scoring remains SHORT-only.
+	 * Both caps50 use the original loaders, including legacy manifest and compact support.
+	 * A changed cap requires a direct package with unchanged six-hit admission.
+	 */
+	public StopTailCascadeSupport loadShortConsensusRowScanSupport(final int threads,
+			final int tailsTop,final int shortTop,final prot.FamilyMatchInformation information,
+			final double queryCoverage,final QueryCoverageRoutes queryCoverageRoutes,
+			final int minHits,final double diagonalWeight,final int diagonalFilterHits,
+			final int diagonalFilterSpan,final int diagonalRowK,final String diagonalStreak,
+			final String diagonalGraduated,final boolean diagonalFilterTiered,
+			final double diagonalFilterBelowHits)throws Exception{
+		if(threads<1 || tailsTop<1 || shortTop<1){
+			throw new IllegalArgumentException("Independent shortlist caps require positive workers and caps for both views");
+		}
+		final DirectLoadMode rowScan=DirectLoadMode.consensusRowScan(diagonalWeight,
+			diagonalFilterHits,diagonalFilterSpan,diagonalRowK,diagonalStreak,diagonalGraduated,
+			diagonalFilterTiered,diagonalFilterBelowHits);
+		if(preparedPackage!=null && minQueryAa==40 && maxQueryAa==99){
+			if(tailsTop!=50){throw new IllegalArgumentException("SHORT-only calling has no TAILS view to override");}
+			return StopTailCascadeSupport.shortOnly(loadWithShortlistCap(threads,shortTop,minHits,
+				queryCoverage,queryCoverageRoutes,rowScan),threads,firstStart,information);
+		}
+		if(minQueryAa!=100 || maxQueryAa!=100 || !allFamilySets || short40==null ||
+				short100!=null || short150!=null){
+			throw new IllegalArgumentException("SHORT row-scan probes require an exact paired LONG100/SHORT40 direct package");
+		}
+		verifyManifest();
+		final FamilyTailCascade.LoadedClassifier full=loadWithShortlistCap(threads,tailsTop,-1,
+			queryCoverage,queryCoverageRoutes,DirectLoadMode.STORED);
+		final FamilyTailCascade.LoadedClassifier tiny=short40.loadWithShortlistCap(threads,shortTop,minHits,
+			queryCoverage,queryCoverageRoutes,rowScan);
+		verifyManifest();
+		return StopTailCascadeSupport.capped100(full,tiny,threads,firstStart,information);
+	}
+
+	/** The explicit cap experiment uses the existing fitted-parent restoration, never ordinary loadWithTop. */
+	private FamilyTailCascade.LoadedClassifier loadWithShortlistCap(final int threads,final int top,
+			final int minHits,final double queryCoverage,final QueryCoverageRoutes queryCoverageRoutes,
+			final DirectLoadMode mode)throws Exception{
+		assert(top>0 && mode!=null && !mode.sharedAssignmentControl) :
+			"Independent-cap routing supplies a positive per-view cap and only stored or SHORT row-scan ranking";
+		if(top==50){return loadWithOverrides(threads,0,minHits,0,queryCoverage,queryCoverageRoutes,mode);}
+		if(preparedPackage==null || gc!=null || identityPolicy!=null || minHits!=-1 && minHits!=6){
+			throw new IllegalArgumentException("Changed shortlist caps require direct packages, six hits and no derived GC or identity policy");
+		}
+		verifyManifest();
+		final FamilyTailCascade.LoadedClassifier loaded=mode.consensusRowScan ?
+			preparedPackage.loadWithConsensusRowScan(threads,top,6,mode.diagonalWeight,
+				mode.diagonalFilterHits,mode.diagonalFilterSpan,mode.diagonalRowK,mode.diagonalStreak,
+				mode.diagonalGraduated,mode.diagonalFilterTiered,mode.diagonalFilterBelowHits) :
+			preparedPackage.loadWithOverrides(threads,top,6.0);
+		final FamilyTailCascade.LoadedClassifier result=loaded.withEvaluationMarginScale(marginScale)
+			.withQueryCoverage(queryCoverage,queryCoverageRoutes);
+		verifyManifest();return result;
+	}
+	/** Change ranking only in the calibrated TAILS view; the paired SHORT view keeps its stored policy.
+	 * The caller selects either the existing K4 diagonal term or the shared pseudo-ranking mode.
+	 * This neither rewrites either package nor changes its gates, query bounds or margin. */
+	public StopTailCascadeSupport loadTailRankingSupport(final int threads,
+			final prot.FamilyMatchInformation information,final double queryCoverage,
+			final QueryCoverageRoutes queryCoverageRoutes,final boolean rowScan,final double diagonalWeight,
+			final String pseudoMode,final double pseudoWeight)throws Exception{
+		return loadTailRankingSupport(threads,50,information,queryCoverage,queryCoverageRoutes,rowScan,
+			diagonalWeight,pseudoMode,pseudoWeight);
+	}
+	public StopTailCascadeSupport loadTailRankingSupport(final int threads,final int top,
+			final prot.FamilyMatchInformation information,final double queryCoverage,
+			final QueryCoverageRoutes queryCoverageRoutes,final boolean rowScan,final double diagonalWeight,
+			final String pseudoMode,final double pseudoWeight)throws Exception{
+		if(preparedPackage==null || minQueryAa!=100 || maxQueryAa!=100 || !allFamilySets ||
+			short40==null || short40.preparedPackage==null || short100!=null || short150!=null ||
+			top<1 ||
+			!("off".equals(pseudoMode) || "sole".equals(pseudoMode) || "additive".equals(pseudoMode)) ||
+			!Double.isFinite(pseudoWeight) || pseudoWeight<0 ||
+			!"additive".equals(pseudoMode) && pseudoWeight!=0 ||
+			!Double.isFinite(diagonalWeight) || diagonalWeight<0 ||
+			!rowScan && diagonalWeight!=0 || rowScan && !"off".equals(pseudoMode)){
+			throw new IllegalArgumentException("TAILS ranking needs paired exact100 direct packages and one explicit ranking method");
+		}
+		verifyManifest();
+		if(gc!=null && top!=50){
+			throw new IllegalArgumentException("Derived GC is not part of TAILS top-override experiments");
+		}
+		final FamilyTailCascade.LoadedClassifier full;
+		if(!"off".equals(pseudoMode)){
+			if(gc!=null){throw new IllegalArgumentException("Derived GC is not part of the TAILS pseudo-ranking experiment");}
+			full=preparedPackage.loadWithPseudoRanking(threads,top,6,pseudoMode,pseudoWeight)
+				.withEvaluationMarginScale(marginScale).withQueryCoverage(queryCoverage,queryCoverageRoutes);
+		}else if(rowScan){
+			final prot.FamilyGcPenalty gcPenalty=gc==null ? null : FamilyGcInputs.loadTailStats(
+				gc.stats.path,gc.map.path,gc.families,gc.members,minQueryAa,maxQueryAa,
+				gc.policy,structuralInputs);
+			full=(gcPenalty==null ?
+				preparedPackage.loadWithConsensusRowScan(threads,top,6,diagonalWeight,0,0,4) :
+				preparedPackage.loadWithConsensusRowScanWithDerivedFamilyGcPenalty(threads,top,6,
+					diagonalWeight,0,0,4,gcPenalty))
+				.withEvaluationMarginScale(marginScale).withQueryCoverage(queryCoverage,queryCoverageRoutes);
+		}else{
+			full=top==50 ? loadWithOverrides(threads,0,-1,0,queryCoverage,queryCoverageRoutes,DirectLoadMode.STORED) :
+				preparedPackage.loadWithOverrides(threads,top,6.0)
+					.withEvaluationMarginScale(marginScale).withQueryCoverage(queryCoverage,queryCoverageRoutes);
+		}
+		final FamilyTailCascade.LoadedClassifier tiny=short40.loadWithOverrides(threads,0,-1,0,
+			queryCoverage,queryCoverageRoutes,DirectLoadMode.STORED);
+		verifyManifest();
+		return StopTailCascadeSupport.capped100(full,tiny,threads,firstStart,information);
+	}
+
+	private StopTailCascadeSupport loadSupportWithOverrides(final int threads,final int top,final int minHits,
+			final float identityLowerReduction,final prot.FamilyMatchInformation information,
+			final FamilyLengthPolicy lengthPolicy,final double queryCoverage,
+			final QueryCoverageRoutes queryCoverageRoutes,final DirectLoadMode directMode)throws Exception{
 		validateOverrides(threads,top,minHits,identityLowerReduction);
 		if(lengthPolicy!=null){validateLengthPolicy(lengthPolicy,top,minHits,identityLowerReduction);}
+		if(preparedPackage!=null && minQueryAa==40 && maxQueryAa==99){
+			return StopTailCascadeSupport.shortOnly(loadWithOverrides(threads,top,minHits,identityLowerReduction,
+				queryCoverage,queryCoverageRoutes,directMode),
+				threads,firstStart,information);
+		}
 		final boolean capped100=minQueryAa==100 && maxQueryAa==100 && allFamilySets;
 		final boolean capped120=minQueryAa==120 && maxQueryAa==120;
 		final boolean capped150=minQueryAa==150 && maxQueryAa==150;
@@ -768,27 +1267,36 @@ public final class StopTailCascadeResources{
 			throw new IllegalArgumentException("Caller support requires a full-length or explicit capped root manifest");
 		}
 		verifyManifest();
-		FamilyTailCascade.LoadedClassifier full=loadWithOverrides(threads,top,minHits,identityLowerReduction);
+		FamilyTailCascade.LoadedClassifier full=loadWithOverrides(threads,top,minHits,identityLowerReduction,
+			queryCoverage,queryCoverageRoutes,directMode);
 		FamilyTailCascade.LoadedClassifier tiny=short40==null ? null :
-			short40.loadWithOverrides(threads,top,minHits,identityLowerReduction);
+			short40.loadWithOverrides(threads,top,minHits,identityLowerReduction,queryCoverage,
+				queryCoverageRoutes,directMode);
 		final FamilyTailCascade.LoadedClassifier small=short100==null ? null :
-			short100.loadWithOverrides(threads,top,minHits,identityLowerReduction);
+			short100.loadWithOverrides(threads,top,minHits,identityLowerReduction,queryCoverage,
+				queryCoverageRoutes,directMode);
 		final FamilyTailCascade.LoadedClassifier medium=short150==null ? null :
-			short150.loadWithOverrides(threads,top,minHits,identityLowerReduction);
+			short150.loadWithOverrides(threads,top,minHits,identityLowerReduction,queryCoverage,
+				queryCoverageRoutes,directMode);
 		if(lengthPolicy!=null){
 			full=full.withLengthPolicy(lengthPolicy);
 			tiny=tiny.withLengthPolicy(lengthPolicy);
 		}
 		verifyManifest();
+		final boolean aliasShort100=allFamilySets && maxQueryAa==StopTailCandidateScan.TAIL_LENGTH && small!=null;
+		final boolean aliasShort150=allFamilySets && maxQueryAa==StopTailCandidateScan.TAIL_LENGTH && medium!=null;
 		if(information!=null){
 			return new StopTailCascadeSupport(full,small,medium,threads,false,
 				tiny!=null || short100!=null && short100.maxQueryAa==149,tiny,shortMinimum,firstStart,
-				allFamilySets,maxQueryAa,information);
+				allFamilySets,maxQueryAa,information,aliasShort100,aliasShort150);
 		}
 		if(capped100){return StopTailCascadeSupport.capped100(full,tiny,threads,firstStart);}
 		if(capped120){return StopTailCascadeSupport.capped120(full,tiny,small,threads,firstStart);}
 		if(capped150){return StopTailCascadeSupport.capped150(full,tiny,small,threads,firstStart);}
-		if(allFamilySets){return StopTailCascadeSupport.allFamilySets(full,tiny,small,medium,threads,firstStart);}
+		if(allFamilySets){
+			return new StopTailCascadeSupport(full,small,medium,threads,false,true,tiny,40,firstStart,
+				true,maxQueryAa,null,aliasShort100,aliasShort150);
+		}
 		if(tiny!=null){
 			return StopTailCascadeSupport.independent40To99(full, tiny, small, medium, threads,
 				shortMinimum, firstStart);
@@ -830,7 +1338,22 @@ public final class StopTailCascadeResources{
 			}
 		}
 	}
-	public boolean hasShortBins(){return short40!=null || short100!=null || short150!=null;}
+	public boolean hasShortBins(){return preparedPackage!=null || short40!=null || short100!=null || short150!=null;}
+	/** Actual independent SHORT package manifest, or null when this resource has no SHORT set. */
+	public Path shortObservationManifest(){
+		final StopTailCascadeResources resource=shortObservationResource();
+		return resource==null ? null : resource.manifest;
+	}
+	/** Existing package identity only; structural/unmeasured inputs never acquire a new hash here. */
+	public String shortObservationSha80(){
+		final StopTailCascadeResources resource=shortObservationResource();
+		return resource==null ? null : resource.sha80;
+	}
+	/** Direct40..99 packages own SHORT; composite packages retain the explicitly loaded short40 child. */
+	private StopTailCascadeResources shortObservationResource(){
+		return short40!=null ? short40 : (preparedPackage!=null || compactPackage!=null) &&
+			minQueryAa==40 && maxQueryAa==99 ? this : null;
+	}
 	/** Read-only development access to the explicitly bound independent40..99 child.
 	 * No child inference, overrides or substitute package are permitted.
 	 */
@@ -844,11 +1367,104 @@ public final class StopTailCascadeResources{
 		verifyManifest();return loaded;
 	}
 	/** Configured query ranges; longer intervals are clipped to the explicitly bound root cap. */
-	public String queryLengths(){return minQueryAa==100 && maxQueryAa==100 ?
+	public String queryLengths(){return preparedPackage!=null && minQueryAa==40 && maxQueryAa==99 ? "40-99,terminal99" :
+		short40==null && short100==null && short150==null && minQueryAa==maxQueryAa ? Integer.toString(minQueryAa) : minQueryAa==100 && maxQueryAa==100 ?
 		(short40==null ? "100" : shortMinimum+"-99,100") :
 		(short40==null ? "" : shortMinimum+"-99,")+(short100==null ? "" : "100-"+short100.maxQueryAa+",")+
 		(short150==null ? "" : "150-199,")+(minQueryAa==120 && maxQueryAa==120 ? "120" :
 			minQueryAa==150 && maxQueryAa==150 ? "150" : "200");}
+
+	/** Empty for the original loader so omitted options preserve existing provenance bytes. */
+	public String identityPolicyRecipe(){return identityPolicy==null ? "" : identityPolicy.recipe();}
+
+	/** Immutable caller binding for the qualified evaluator's terminal identity views.
+	 * This contains controls only: the shared protein API validates actual evidence,
+	 * constructs gates and scores queries. No caller-specific acceptance predicate exists.
+	 */
+	public static final class IdentityPolicy{
+		private IdentityPolicy(final Path raw_,final Path references_,final Path binding_,
+				final double buffer_,final double minimum_){
+			if(!Double.isFinite(buffer_) || buffer_<0 || !Double.isFinite(minimum_) || minimum_<0 || minimum_>100){
+				throw new IllegalArgumentException("Identity buffer must be finite/nonnegative; minimum must be within0..100 percent");
+			}
+			raw=raw_;references=references_;binding=binding_;buffer=buffer_;minimum=minimum_;
+		}
+
+		/** Bind every required evidence component; paths retain their literal absolute identity. */
+		public static IdentityPolicy combined(final Path raw,final Path references,final Path binding,
+				final double buffer,final double minimum){
+			for(Path path:new Path[]{raw,references,binding}){
+				if(path==null || !path.isAbsolute() || !path.normalize().equals(path)){
+					throw new IllegalArgumentException("Caller maxima require three normalized absolute evidence paths");
+				}
+			}
+			return new IdentityPolicy(raw,references,binding,buffer,minimum);
+		}
+
+		/** Bypass only the per-family identity upper; no maximum evidence is consumed. */
+		public static IdentityPolicy globalOnly(final double minimum){
+			return new IdentityPolicy(null,null,null,0,minimum);
+		}
+
+		/** Discover the small binding graph before outputs open; the qualified loader
+		 * subsequently validates its roles, metadata, exact roster, scorer and populations.
+		 */
+		private void trackInputs(final ArrayList<Path> paths,final StructuralInputs tracker)throws IOException{
+			assert(paths!=null && tracker!=null) : "Direct SHORT resources own output protection and file-stability tracking";
+			if(raw==null){return;}
+			for(Path path:new Path[]{raw,references,binding}){tracker.track(path);paths.add(path);}
+			final ByteFile input=ByteFile.makeByteFile(binding.toString(),false);
+			final LineParser1 row=new LineParser1('\t');
+			try{
+				final byte[] version=input.nextLine(),header=input.nextLine();
+				if(version==null || header==null ||
+					!new String(version,StandardCharsets.US_ASCII).equals("#family_identity_maximum_binding\t1") ||
+					!new String(header,StandardCharsets.US_ASCII).equals("kind\tname\tpath\tbytes\tmtime_ns\tqueries")){
+					throw new IllegalArgumentException("Caller identity evidence needs the version1 maximum-binding header");
+				}
+				int count=0;
+				for(byte[] line=input.nextLine();line!=null;line=input.nextLine()){
+					row.set(line);
+					if(row.terms()!=6 || ++count>8){
+						throw new IllegalArgumentException("Maximum binding needs eight six-field dependency rows");
+					}
+					final Path path=Paths.get(row.parseString(2));
+					if(!path.isAbsolute() || !path.normalize().equals(path)){
+						throw new IllegalArgumentException("Maximum dependency must be a normalized absolute path: "+path);
+					}
+					tracker.track(path);if(!paths.contains(path)){paths.add(path);}
+				}
+				if(count!=8){throw new IllegalArgumentException("Incomplete identity maximum dependency binding");}
+			}finally{
+				if(input.close()){throw new IOException("Could not read identity maximum dependencies: "+binding);}
+			}
+		}
+
+		/** Apply only after the parent margin and before any caller search worker exists. */
+		private FamilyTailCascade.LoadedClassifier apply(final FamilyTailCascade.LoadedClassifier parent,
+				final int threads)throws Exception{
+			assert(parent!=null && threads>0) : "Resource loading supplies the after-margin parent before search construction";
+			if(raw==null){return parent.withIdentityGlobalMinimumOnly(minimum);}
+			final FamilyTailCascade.IdentityMaxima maxima=FamilyTailCascade.IdentityMaxima.load(parent,raw,references,binding,threads);
+			final FamilyTailCascade.LoadedClassifier result=parent.withIdentityEffectiveFloors(maxima,buffer,minimum);
+			maxima.verify();return result;
+		}
+
+		/** Replayable policy provenance; these controls supplement, never replace, the parent recipe. */
+		private String recipe(){
+			final String common="tailidentityglobalminimum="+minimum+"\nidentity_policy_order=original_margin_then_identity_upper\n"+
+				"identity_policy_unchanged=score_gate,identity_lower,ranking,shortlists,scalar_gates,reference_bytes\n";
+			if(raw==null){return "tailidentityglobalonly=true\n"+common+"identity_maximum_evidence_consumed=false\n";}
+			return "tailidentitymaxima="+raw+"\ntailidentitymaximareferences="+references+"\ntailidentitymaximabinding="+binding+
+				"\ntailidentitymaxbuffer="+buffer+"\n"+common+
+				"identity_effective_formula=max(original_after_margin,round_up_float32(observed_maximum+buffer),global_minimum)\n"+
+				"identity_unobserved_formula=max(original_after_margin,global_minimum)\n"+
+				"identity_bound_scope=retained_measured_pairs;not_a_new_negative_panel_grade\n";
+		}
+
+		private final Path raw,references,binding;
+		private final double buffer,minimum;
+	}
 
 	/** Call before opening any caller output; existing hard links are checked as well as canonical names. */
 	public void protectOutputs(final String[] outputs) throws IOException{
@@ -881,6 +1497,37 @@ public final class StopTailCascadeResources{
 		return options.get(key);
 	}
 
+	/** Effective frozen shortlist cap before caller-side explicit overrides. */
+	public String topSummary(){return policySummary("top");}
+	public String rootTop(){return canonicalPolicy(options,"top");}
+	public String short40Top(){return short40==null ? rootTop() : canonicalPolicy(short40.options,"top");}
+	/** Effective frozen raw-hit floor before caller-side explicit overrides. */
+	public String hitFloorSummary(){return policySummary("ddlreject");}
+	public String rootHitFloor(){return canonicalPolicy(options,"ddlreject");}
+	public String short40HitFloor(){return short40==null ? rootHitFloor() : canonicalPolicy(short40.options,"ddlreject");}
+	private String policySummary(final String key){
+		final String root=canonicalPolicy(options,key);
+		final String s40=short40==null ? null : canonicalPolicy(short40.options,key);
+		final String s100=short100==null ? null : canonicalPolicy(short100.options,key);
+		final String s150=short150==null ? null : canonicalPolicy(short150.options,key);
+		if((s40==null || s40.equals(root)) && (s100==null || s100.equals(root)) &&
+				(s150==null || s150.equals(root))){
+			return root;
+		}
+		final StringBuilder sb=new StringBuilder("root=").append(root);
+		if(s40!=null){sb.append(",short40=").append(s40);}
+		if(s100!=null){sb.append(",short100=").append(s100);}
+		if(s150!=null){sb.append(",short150=").append(s150);}
+		return sb.toString();
+	}
+	private static String canonicalPolicy(final HashMap<String,String> options,final String key){
+		final String value=options.get(key);
+		if(value==null){throw new IllegalStateException("Missing stop-tail policy option: "+key);}
+		if(key.equals("top")){return Integer.toString(Integer.parseInt(value));}
+		if(key.equals("ddlreject")){return FamilyTailCascade.formatDdlFloor(FamilyTailCascade.parseDdlFloor(value));}
+		throw new IllegalArgumentException("Unsupported stop-tail policy option: "+key);
+	}
+
 	/** Detached resource roles, including child-local policy inputs and profile dependencies.
 	 * Uses this reader's existing discovery order; never loads classifier arrays. */
 	public Map<String, Path> resolvedResourceBindings()throws IOException{
@@ -894,10 +1541,18 @@ public final class StopTailCascadeResources{
 	private void resourceBindings(String prefix, LinkedHashMap<String, Path> result){
 		final LinkedHashMap<String, Path> local=new LinkedHashMap<String, Path>();
 		local.put("manifest", manifest);
+		if(identityPolicy!=null && identityPolicy.raw!=null){
+			local.put("identitymaxima",identityPolicy.raw);
+			local.put("identitymaximareferences",identityPolicy.references);
+			local.put("identitymaximabinding",identityPolicy.binding);
+		}
 		for(String key:PATH_KEYS){
 			if(options.containsKey(key)){
 				local.put(key, Paths.get(options.get(key)));
 			}
+		}
+		if(options.containsKey("negativethresholds")){
+			local.put("negativethresholds",Paths.get(options.get("negativethresholds")));
 		}
 		if(familyMedians!=null){local.put("familymedians", familyMedians.path);}
 		if(familyHydro!=null){local.put("familyhydro", familyHydro.path);}
@@ -925,13 +1580,19 @@ public final class StopTailCascadeResources{
 	public void verify()throws IOException{verifyManifest();}
 	private void verifyManifest()throws IOException{
 		verifyEvaluationMatrices();
+		if(preparedPackage!=null){
+			try{preparedPackage.verify();}
+			catch(RuntimeException e){throw e;}catch(IOException e){throw e;}catch(Exception e){
+				throw new IOException("Direct package verification failed: "+manifest,e);
+			}
+		}
 		if(compactPackage!=null){
 			try{compactPackage.verify();}
 			catch(RuntimeException e){throw e;}catch(IOException e){throw e;}catch(Exception e){
 				throw new IOException("Compact caller input verification failed: "+manifest,e);
 			}
-			if(short40!=null){short40.verifyManifest();}
 		}
+		if(short40!=null){short40.verifyManifest();}
 		if(structuralInputs!=null){structuralInputs.verify();return;}
 		if(!sha80.equals(DigestSuffix.file(manifest.toString()))){
 			throw new IllegalStateException("Classifier manifest changed after it was read: "+manifest);
@@ -959,36 +1620,65 @@ public final class StopTailCascadeResources{
 		for(String value:values){if(value.equals(key)){return true;}}
 		return false;
 	}
-	/** Optional inputs are paired, pinned and protected exactly like mandatory resources. */
+	/** Caller-side binding retains the complete shared policy plus its measured population. */
 	private static final class GcPolicy{
-		GcPolicy(Payload stats_,Payload map_,int families_,long members_,double lambda_,boolean filter_,double z_){
-			stats=stats_;map=map_;families=families_;members=members_;lambda=lambda_;filter=filter_;z=z_;
+		GcPolicy(Payload stats_,Payload map_,int families_,long members_,FamilyGcPolicy policy_){
+			stats=stats_;map=map_;families=families_;members=members_;policy=policy_;
 		}
+
+		/** Legacy manifests keep their tuple; an explicit corrected policy replaces the whole tuple. */
 		static GcPolicy read(HashMap<String,String> options,Path parent,ArrayList<Path> inputs,
 				StructuralInputs structural,int minAa,int maxAa)throws IOException{
-			boolean present=false;for(String key:GC_KEYS){present|=options.containsKey(key);}
+			return read(options,parent,inputs,structural,minAa,maxAa,null);
+		}
+
+		/** Direct HEADS packages may bind any fixed-length interval declared in their package metadata. */
+		static GcPolicy read(HashMap<String,String> options,Path parent,ArrayList<Path> inputs,
+				StructuralInputs structural,int minAa,int maxAa,DirectRole role)throws IOException{
+			if(options==null){return null;}
+			final boolean complete=options.containsKey("familygcpolicy");
+			boolean present=complete || options.containsKey("familygcpolicysha80") || options.containsKey("familygcp");
+			for(String key:GC_KEYS){present|=options.containsKey(key);}
 			if(!present){return null;}
-			for(String key:GC_KEYS){
-				if(!options.containsKey(key)){
-					throw new IllegalArgumentException("Incomplete caller GC binding: "+key);
-				}
+			if(complete){FamilyGcPolicyCodec.rejectLegacyFields(options);}
+			else if(options.containsKey("familygcpolicysha80")){
+				throw new IllegalArgumentException("Caller GC policy identity requires its policy file");
 			}
-			if(structural==null || !(minAa==40 && maxAa==99 || minAa==100 && maxAa==100)){
-				throw new IllegalArgumentException("Caller GC experiments require structural SHORT40..99 or LONG100 resources");
+			for(String key:GC_KEYS){
+				if(complete && (key.equals("familygclambda") || key.equals("familygcfilter") || key.equals("familygcz"))){continue;}
+				if(!options.containsKey(key)){throw new IllegalArgumentException("Incomplete caller GC binding: "+key);}
+			}
+			final boolean releasedInterval=(minAa==40 && maxAa==99) || (minAa==100 && maxAa==100) ||
+				(role==DirectRole.HEADS && minAa==maxAa && minAa>0);
+			if(structural==null || !releasedInterval){
+				throw new IllegalArgumentException(
+					"Caller GC experiments require structural SHORT40..99, LONG100 or fixed-length direct HEADS resources");
 			}
 			final Payload stats=Payload.read(options,parent,inputs,"familygc",structural);
 			final Payload map=Payload.read(options,parent,inputs,"familygcmap",structural);
 			final int families=Integer.parseInt(options.remove("familygcfamilies"));
 			final long members=Long.parseLong(options.remove("familygcmembers"));
-			final double lambda=parseMarginScale(options.remove("familygclambda"));
-			final double z=parseMarginScale(options.remove("familygcz"));
-			final String filter=options.remove("familygcfilter");
-			if(families<1 || members<families || !(filter.equals("t") || filter.equals("f"))){
-				throw new IllegalArgumentException("GC binding requires positive full-roster counts and filter=t/f");
+			if(families<1 || members<families){throw new IllegalArgumentException("GC binding requires positive full-roster counts");}
+			final FamilyGcPolicy policy;
+			if(complete){
+				final Payload supplied=Payload.read(options,parent,inputs,"familygcpolicy",structural);
+				policy=FamilyGcPolicyCodec.read(supplied.path,structural);
+				FamilyGcPolicyCodec.requireInterval(policy,minAa,maxAa);
+			}else{
+				final double lambda=parseMarginScale(options.remove("familygclambda"));
+				final double exponent=prot.FamilyGcPenalty.parseExponent(options.remove("familygcp"));
+				final double z=parseMarginScale(options.remove("familygcz"));
+				final String filter=options.remove("familygcfilter");
+				if(!(filter.equals("t") || filter.equals("f"))){throw new IllegalArgumentException("GC binding requires filter=t/f");}
+				policy=FamilyGcPolicy.legacy(lambda,exponent,filter.equals("t"),z,30);
 			}
-			return new GcPolicy(stats,map,families,members,lambda,filter.equals("t"),z);
+			return new GcPolicy(stats,map,families,members,policy);
 		}
-		final Payload stats,map;final int families;final long members;final double lambda,z;final boolean filter;
+
+		final Payload stats,map;
+		final int families;
+		final long members;
+		final FamilyGcPolicy policy;
 	}
 
 	/** Optional inputs are paired, pinned and protected exactly like mandatory resources. */
@@ -1068,10 +1758,72 @@ public final class StopTailCascadeResources{
 	private final FittedPolicy fitted;
 	private final StructuralInputs structuralInputs;
 	private final FamilyScoringPackage compactPackage;
+	/** Nonnull for an explicitly selected direct SHORT or paired TAILS component. */
+	private final FamilyScoringPackage preparedPackage;
+	/** Null retains the original direct-package policy; nonnull applies after its margin. */
+	private final IdentityPolicy identityPolicy;
 	private final int shortMinimum;
 	private final HashMap<String,String> options;
 	private final ArrayList<Path> inputs;
 	private final StopTailCascadeResources short40, short100, short150;
+	private static final class DirectLoadMode{
+		DirectLoadMode(final boolean sharedAssignmentControl_,final boolean consensusRowScan_,
+				final double diagonalWeight_,final int diagonalFilterHits_,final int diagonalFilterSpan_,
+				final int diagonalRowK_,final String diagonalStreak_,
+				final String diagonalGraduated_,
+				final boolean diagonalFilterTiered_,final double diagonalFilterBelowHits_){
+			sharedAssignmentControl=sharedAssignmentControl_;
+			consensusRowScan=consensusRowScan_;
+			diagonalWeight=diagonalWeight_;
+			diagonalFilterHits=diagonalFilterHits_;
+			diagonalFilterSpan=diagonalFilterSpan_;
+			diagonalRowK=diagonalRowK_;
+			diagonalStreak=diagonalStreak_;
+			diagonalGraduated=diagonalGraduated_;
+			diagonalFilterTiered=diagonalFilterTiered_;
+			diagonalFilterBelowHits=diagonalFilterBelowHits_;
+		}
+		static DirectLoadMode consensusRowScan(final double diagonalWeight,final int diagonalFilterHits,
+				final int diagonalFilterSpan,final int diagonalRowK){
+			return consensusRowScan(diagonalWeight,diagonalFilterHits,diagonalFilterSpan,diagonalRowK,false,0);
+		}
+		static DirectLoadMode consensusRowScan(final double diagonalWeight,final int diagonalFilterHits,
+				final int diagonalFilterSpan,final int diagonalRowK,final boolean diagonalFilterTiered,
+				final double diagonalFilterBelowHits){
+			return consensusRowScan(diagonalWeight,diagonalFilterHits,diagonalFilterSpan,diagonalRowK,
+				"graded",diagonalFilterTiered,diagonalFilterBelowHits);
+		}
+		static DirectLoadMode consensusRowScan(final double diagonalWeight,final int diagonalFilterHits,
+				final int diagonalFilterSpan,final int diagonalRowK,final String diagonalStreak,
+				final boolean diagonalFilterTiered,final double diagonalFilterBelowHits){
+			return consensusRowScan(diagonalWeight,diagonalFilterHits,diagonalFilterSpan,diagonalRowK,
+				diagonalStreak,DDLDimerDiagonal.DEFAULT_GRADUATED.toString(),
+				diagonalFilterTiered,diagonalFilterBelowHits);
+		}
+		static DirectLoadMode consensusRowScan(final double diagonalWeight,final int diagonalFilterHits,
+				final int diagonalFilterSpan,final int diagonalRowK,final String diagonalStreak,
+				final String diagonalGraduated,final boolean diagonalFilterTiered,
+				final double diagonalFilterBelowHits){
+			if(!Double.isFinite(diagonalWeight) || diagonalWeight<0 ||
+					diagonalFilterHits<0 || diagonalFilterSpan<0 ||
+					!Double.isFinite(diagonalFilterBelowHits) || diagonalFilterBelowHits<0 ||
+					(diagonalRowK!=0 && diagonalRowK!=4 && diagonalRowK!=5)){
+				throw new IllegalArgumentException("Consensus row-scan probes need nonnegative settings and stored(0) or direct K4/K5 geometry");
+			}
+			return new DirectLoadMode(false,true,diagonalWeight,diagonalFilterHits,diagonalFilterSpan,
+				diagonalRowK,diagonalStreak,diagonalGraduated,diagonalFilterTiered,diagonalFilterBelowHits);
+		}
+		final boolean sharedAssignmentControl,consensusRowScan,diagonalFilterTiered;
+		final double diagonalWeight,diagonalFilterBelowHits;
+		final String diagonalStreak,diagonalGraduated;
+		final int diagonalFilterHits,diagonalFilterSpan,diagonalRowK;
+		static final DirectLoadMode STORED=new DirectLoadMode(false,false,0,0,0,0,
+			"graded",DDLDimerDiagonal.DEFAULT_GRADUATED.toString(),false,0);
+		static final DirectLoadMode SHARED_ASSIGNMENT_CONTROL=new DirectLoadMode(true,false,0,0,0,0,
+			"graded",DDLDimerDiagonal.DEFAULT_GRADUATED.toString(),false,0);
+	}
+	/** Role-specific direct-package validation gates. */
+	private enum DirectRole{SHORT, TAILS, HEADS}
 	private static final String HEADER="#bbgap_tail_cascade\t1";
 	private static final String FITTED_HEADER="#bbgap_tail_fitted\t1";
 	private static final String[] FITTED_KEYS={"parent","parentsha80","cohorts","cohortssha80",
@@ -1085,6 +1837,8 @@ public final class StopTailCascadeResources{
 	private static final String HEADER_V8="#bbgap_tail_cascade\t8";
 	private static final String[] SHORT_KEYS={"short100manifest", "short100sha80", "short150manifest", "short150sha80"};
 	private static final String[] PATH_KEYS={"familyreferences", "ddlprofiles", "blacklist", "scalarbounds"};
+	private static final String[] PREPARED_PATH_KEYS={"familyreferences","ddlprofiles","scalarbounds","blacklist",
+		"lengthmedians","familyhydro","matrixfile","familygc","familygcmap","familygcpolicy","negativethresholds"};
 	private static final String[] RANKING_KEYS={"heuristicarm","familymedians","familymedianssha80",
 		"familyhydro","familyhydrosha80","familymeans","familymeanssha80"};
 	private static final String[] METRIC_KEYS={"alignmentmode","alignmentminspan","alignmentminpaired",

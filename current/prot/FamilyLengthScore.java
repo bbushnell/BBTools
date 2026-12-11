@@ -76,7 +76,7 @@ public final class FamilyLengthScore{
 	final class Worker{
 		Worker(){net=CellNetParser.loadInferenceFromLines(modelLines);validateModel(net);}
 		/** A generation denotes one raw query, shared by its three ranking variants. */
-		float predict(int length,int ordinal,int hits,double cosine,long generation){
+		float predict(int length,int ordinal,double hits,double cosine,long generation){
 			require(generation>0 && ordinal>=0 && ordinal<families.length,"Prediction cache needs a current query generation and live family ordinal");
 			if(stamps[ordinal]!=generation){
 				require(length>=100 && length<=199 && hits>0 && occupied[ordinal]>=hits && Double.isFinite(cosine) && cosine>=0 && cosine<=1,

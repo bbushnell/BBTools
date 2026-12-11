@@ -20,6 +20,80 @@ public final class FamilyReferenceLoader{
 
 	private FamilyReferenceLoader(){}
 
+	public static final String STRUCTURAL_METADATA_HEADER="rank\tfamily_id\tmembers\tresidues\tlength_median\thydrophobicity_mean\tlength_mean\tlength_sample_sd\tgc_mean\tgc_sample_sd\thh\tcaga";
+	public static final String STRUCTURAL_METADATA_HEADER_V2=STRUCTURAL_METADATA_HEADER+"\thh_sample_sd\tcaga_sample_sd";
+
+	/** Small ranking/length table accompanies the normal reference payload. Reserved fields stay unavailable. */
+	public static final class StructuralMetadata{
+		public StructuralMetadata(Loaded references,String path){
+			if(references==null || !references.structuralOnly){throw new IllegalArgumentException("Metadata requires structural references");}
+			final int n=references.all.length;
+			lengthMedians=new double[references.live.length];kdMeans=new double[lengthMedians.length];
+			lengthMeans=new double[n];lengthSampleSds=new double[n];
+			gcMeans=new double[n];gcSampleSds=new double[n];hhMeans=new double[n];hhSampleSds=new double[n];
+			cagaMeans=new double[n];cagaSampleSds=new double[n];hasGc=new boolean[n];hasDimers=new boolean[n];
+			java.util.Arrays.fill(lengthMeans,Double.NaN);
+			final ByteFile input=ByteFile.makeByteFile1(path,false);
+			final LineParser1 row=new LineParser1('\t');
+			int physical=0,live=0;
+			try{
+				final byte[] header=input.nextLine();
+				final boolean measured=java.util.Arrays.equals(header,STRUCTURAL_METADATA_HEADER_V2.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+				if(!measured && !java.util.Arrays.equals(header,STRUCTURAL_METADATA_HEADER.getBytes(java.nio.charset.StandardCharsets.US_ASCII))){
+					throw new IllegalArgumentException("Unexpected saved member metadata header");
+				}
+				for(byte[] line=input.nextLine();line!=null;line=input.nextLine()){
+					row.set(line);
+					if(row.terms()!=(measured ? 14 : 12) || physical>=n){throw new IllegalArgumentException("Unexpected saved member row");}
+					final FamilyReference f=references.all[physical++];
+					if(row.parseInt(0)!=f.rank || !row.termEquals(f.id,1) || row.parseLong(2)!=f.members || row.parseLong(3)!=f.residues){
+						throw new IllegalArgumentException("Saved metadata family/census differs: "+f.id);
+					}
+					if(!measured || f.members==0){
+						for(int col=8;col<row.terms();col++){if(!row.termEquals("NA",col)){throw new IllegalArgumentException("Unmeasured GC/HH/CAGA fields must be NA");}}
+					}else{
+						hasGc[f.rank]=moments(row,8,9,f,gcMeans,gcSampleSds);
+						final boolean hh=moments(row,10,12,f,hhMeans,hhSampleSds);
+						final boolean caga=moments(row,11,13,f,cagaMeans,cagaSampleSds);
+						if(hh!=caga){throw new IllegalArgumentException("HH and CAGA must describe the same measured member set");}
+						hasDimers[f.rank]=hh;
+					}
+					if(f.members==0){
+						for(int col=4;col<8;col++){if(!row.termEquals("NA",col)){throw new IllegalArgumentException("Empty family has no length statistics");}}
+						continue;
+					}
+					lengthMedians[live]=finite(row,4);kdMeans[live++]=finite(row,5);
+					final double mean=finite(row,6),sd=finite(row,7);
+					if(mean!=(double)f.residues/f.members || sd<0 || f.members==1 && sd!=0 || lengthMedians[live-1]<=0){
+						throw new IllegalArgumentException("Inconsistent saved length statistics: "+f.id);
+					}
+					lengthMeans[f.rank]=mean;lengthSampleSds[f.rank]=sd;
+				}
+			}finally{if(input.close()){throw new IllegalStateException("Saved member metadata read failed");}}
+			if(physical!=n || live!=references.live.length){throw new IllegalArgumentException("Incomplete saved member metadata");}
+		}
+		private static double finite(LineParser1 row,int col){
+			final double x=Double.parseDouble(row.parseString(col));
+			if(!Double.isFinite(x)){throw new IllegalArgumentException("Nonfinite saved family statistic");}
+			return x;
+		}
+		private static boolean moments(LineParser1 row,int meanCol,int sdCol,FamilyReference f,double[] means,double[] sds){
+			if(row.termEquals("NA",meanCol)){
+				if(!row.termEquals("NA",sdCol)){throw new IllegalArgumentException("Unavailable mean must have unavailable sample SD");}
+				return false;
+			}
+			final double mean=finite(row,meanCol),sd=finite(row,sdCol);
+			if(mean<0 || mean>1 || sd<0 || sd>1 || f.members==1 && sd!=0){
+				throw new IllegalArgumentException("Invalid saved composition moments for family "+f.id);
+			}
+			means[f.rank]=mean;sds[f.rank]=sd;return true;
+		}
+		public final double[] lengthMedians,kdMeans,lengthMeans,lengthSampleSds;
+		/** Indexed by physical rank. Presence bits guard inactive zero array entries. */
+		public final double[] gcMeans,gcSampleSds,hhMeans,hhSampleSds,cagaMeans,cagaSampleSds;
+		public final boolean[] hasGc,hasDimers;
+	}
+
 	/** Validates an already constructed roster without serialization or parsing.
 	 * Records own immutable payloads; copy only the outer array so caller reuse cannot reorder it.
 	 */
@@ -32,9 +106,22 @@ public final class FamilyReferenceLoader{
 		return fromMemory(header, records, true);
 	}
 
+	/** Resident structure has no fitted gates. The explicit structural wire loader
+	 * preserves this mode; ordinary wire/fromMemory entries must never infer it.
+	 * An explicit fixed policy supplies acceptance at the cascade boundary. */
+	static Loaded fromMemoryStructural(FamilyReferenceCodec.Header header,FamilyReference[] records){
+		if(header==null || records==null || records.length!=header.totalFamilies || records.length>1000000 || header.scalarZ!=0){
+			throw new IllegalArgumentException("Structural references require matching resident census and no fitted scalar gates");
+		}
+		return validate(header,records.clone(),0,true,true);
+	}
+
 	private static Loaded fromMemory(FamilyReferenceCodec.Header header, FamilyReference[] records, boolean metricAware){
 		if(header==null || records==null || records.length!=header.totalFamilies || records.length>1000000){
 			throw new IllegalArgumentException("Resident references require a matching header and at most1000000 families");
+		}
+		if(FamilyReferenceCodec.structuralSchema(header.schema)){
+			throw new IllegalArgumentException("Structural references require explicit fixed-policy loading, including resident records");
 		}
 		return validate(header, records.clone(), 0, metricAware);
 	}
@@ -55,9 +142,21 @@ public final class FamilyReferenceLoader{
 		return load(path, threads, maxFamilies, true);
 	}
 
+	/** Only the fixed-policy cascade may load the explicit member-derived wire schema. */
+	public static Loaded loadStructural(String path,int threads,int maxFamilies){
+		return load(path,threads,maxFamilies,true,true);
+	}
+
 	private static Loaded load(String path, int threads, int maxFamilies, boolean metricAware){
+		return load(path,threads,maxFamilies,metricAware,false);
+	}
+
+	private static Loaded load(String path,int threads,int maxFamilies,boolean metricAware,boolean structural){
 		if(path==null || path.isEmpty() || threads<1 || maxFamilies<0){
 			throw new IllegalArgumentException("Require a reference path, positive threads and nonnegative maxFamilies");
+		}
+		if(FamilyReferenceA48.recognizes(path)){
+			return FamilyReferenceA48.load(path, maxFamilies, metricAware, structural);
 		}
 		final long start=System.nanoTime();
 		final Metrics metrics=new Metrics();
@@ -87,6 +186,9 @@ public final class FamilyReferenceLoader{
 				}
 			}
 			if(header==null){throw new IllegalArgumentException("Missing five-line reference header");}
+			if(structural!=FamilyReferenceCodec.structuralSchema(header.schema)){
+				throw new IllegalArgumentException("Saved structural profiles require the explicit fixed-policy loader");
+			}
 			final FamilyReference[] all=new FamilyReference[header.totalFamilies];
 			for(ProcessThread worker : workers){
 				for(ParsedBlock block : worker.blocks){
@@ -102,7 +204,7 @@ public final class FamilyReferenceLoader{
 			}
 			metrics.merge=System.nanoTime()-mergeStart;
 			final long censusStart=System.nanoTime();
-			loaded=validate(header, all, blocks, metricAware);
+			loaded=validate(header, all, blocks, metricAware,structural);
 			metrics.census=System.nanoTime()-censusStart;
 		}catch(Throwable problem){failure=problem; throw propagate(problem);}
 		finally{
@@ -124,8 +226,9 @@ public final class FamilyReferenceLoader{
 		assert(input!=null && count>0) : "Worker claims require an open reader and at least one parser";
 		final long start=System.nanoTime();
 		final AtomicReference<Throwable> failure=new AtomicReference<>();
+		final AtomicReference<FamilyReferenceCodec.Header> sharedHeader=new AtomicReference<>();
 		final ProcessThread[] workers=new ProcessThread[count];
-		for(int i=0; i<count; i++){workers[i]=new ProcessThread(input, maxFamilies, failure, i, metricAware);}
+		for(int i=0; i<count; i++){workers[i]=new ProcessThread(input, maxFamilies, failure, sharedHeader, i, metricAware);}
 		int started=0;
 		boolean interrupted=false;
 		try{
@@ -154,12 +257,18 @@ public final class FamilyReferenceLoader{
 
 	/** Checks the whole-file identity contract and builds the live-only search view. */
 	private static Loaded validate(FamilyReferenceCodec.Header header, FamilyReference[] all, int blocks, boolean metricAware){
+		return validate(header,all,blocks,metricAware,false);
+	}
+
+	private static Loaded validate(FamilyReferenceCodec.Header header,FamilyReference[] all,int blocks,
+			boolean metricAware,boolean structuralOnly){
 		assert(all.length==header.totalFamilies) : "Result storage is allocated from the validated header census";
 		if(!metricAware && !header.alignmentMetric.same(FamilyAlignmentMetric.LEGACY)){
 			throw new IllegalArgumentException("Metric-bound references require an explicitly metric-aware scoring consumer");
 		}
 		final boolean[] ranks=new boolean[all.length];
 		final boolean explicitAlignment=FamilyReferenceCodec.alignmentStateSchema(header.schema);
+		final boolean explicitCosine=FamilyReferenceCodec.cosineStateSchema(header.schema);
 		final HashSet<String> ids=new HashSet<>();
 		final FamilyReference[] live=new FamilyReference[header.liveFamilies];
 		int next=0;
@@ -167,6 +276,9 @@ public final class FamilyReferenceLoader{
 		for(int i=0; i<all.length; i++){
 			final FamilyReference family=all[i];
 			if(family==null){throw new IllegalArgumentException("Missing family at file ordinal "+i+" of "+all.length);}
+			// Wire formula floors/states describe fitted packages. Resident structure instead
+			// requires absent calibration below; it never grants acceptance from these zeros.
+			if(!structuralOnly){FamilyReferenceCodec.validateGates(family,header);}
 			if(header.scalarZ==0 && family.scalarMask!=0){throw new IllegalArgumentException("Scalar-enabled family in a z=0 package: "+family.id);}
 			if(family.rank>=ranks.length || ranks[family.rank]){throw new IllegalArgumentException("Duplicate or out-of-range family rank: "+family.rank);}
 			ranks[family.rank]=true;
@@ -176,8 +288,19 @@ public final class FamilyReferenceLoader{
 					throw new IllegalArgumentException("Reference DDL width disagrees with package header: "+family.id+
 						" observed="+family.ddl.length+" expected="+header.width);
 				}
-				if(family.explicitAlignmentCalibration!=explicitAlignment){
+				if(structuralOnly){
+					if(!family.explicitAlignmentCalibration || !family.explicitCosineCalibration ||
+						family.alignmentCalibration!=FamilyReference.AlignmentCalibration.UNAVAILABLE ||
+						family.cosineCalibration!=FamilyReference.CosineCalibration.UNAVAILABLE || family.scalarMask!=0 ||
+						family.cosineLower!=0 || family.identityLower!=0 || family.blosumLower!=0 ||
+						family.cosineAccept!=0 || family.identityUpper!=0 || family.blosumFinal!=0){
+						throw new IllegalArgumentException("Structural live rows must declare absent calibration and zero unused gates: "+family.id);
+					}
+				}else if(family.explicitAlignmentCalibration!=explicitAlignment){
 					throw new IllegalArgumentException("Reference alignment-state row disagrees with package header: "+family.id);
+				}
+				if(!structuralOnly && family.explicitCosineCalibration!=explicitCosine){
+					throw new IllegalArgumentException("Reference cosine-state row disagrees with package header: "+family.id);
 				}
 				if(family.spectrum.length!=header.spectrumWidth){
 					throw new IllegalArgumentException("Reference spectrum width disagrees with package header: "+family.id+
@@ -195,7 +318,15 @@ public final class FamilyReferenceLoader{
 		if(next!=header.liveFamilies || all.length-next!=header.emptyFamilies){
 			throw new IllegalArgumentException("Reference live/empty census does not match header");
 		}
-		return new Loaded(header, all, live, members, residues, words, blocks);
+		return new Loaded(header, all, live, members, residues, words, blocks,structuralOnly);
+	}
+
+	static Loaded fromDecodedWire(final FamilyReferenceCodec.Header header, final FamilyReference[] all,
+			final int blocks, final boolean metricAware, final boolean structuralOnly){
+		if(header==null || all==null || all.length!=header.totalFamilies || all.length>1000000){
+			throw new IllegalArgumentException("Decoded references require a matching header and at most1000000 families");
+		}
+		return validate(header, all, blocks, metricAware, structuralOnly);
 	}
 
 	private static RuntimeException propagate(Throwable problem){
@@ -209,11 +340,13 @@ public final class FamilyReferenceLoader{
 		private Loaded(Loaded data, Timing timing){
 			header=data.header; all=data.all; live=data.live; members=data.members;
 			residues=data.residues; validWords=data.validWords; blocks=data.blocks; this.timing=timing;
+			structuralOnly=data.structuralOnly;
 		}
 		private Loaded(FamilyReferenceCodec.Header header, FamilyReference[] all, FamilyReference[] live,
-				long members, long residues, long validWords, int blocks){
+				long members, long residues, long validWords, int blocks,boolean structuralOnly_){
 			this.header=header; this.all=all; this.live=live; this.members=members;
 			this.residues=residues; this.validWords=validWords; this.blocks=blocks; timing=null;
+			structuralOnly=structuralOnly_;
 		}
 		public final FamilyReferenceCodec.Header header;
 		public final FamilyReference[] all, live;
@@ -221,6 +354,8 @@ public final class FamilyReferenceLoader{
 		/** Physical 200-line batches, including the batch containing the header. */
 		public final int blocks;
 		public final Timing timing;
+		/** True only for the explicit resident entry; never a wire-schema or measured-gate claim. */
+		public final boolean structuralOnly;
 	}
 
 	/** Master phases are disjoint. Worker read/parse sums overlap each other and
@@ -249,10 +384,11 @@ public final class FamilyReferenceLoader{
 	}
 
 	private static final class ProcessThread extends Thread{
-		ProcessThread(ByteFile input, int maxFamilies, AtomicReference<Throwable> failure, int id, boolean metricAware){
+		ProcessThread(ByteFile input, int maxFamilies, AtomicReference<Throwable> failure,
+				AtomicReference<FamilyReferenceCodec.Header> sharedHeader, int id, boolean metricAware){
 			super("FamilyReferenceLoader-"+id);
 			this.input=input; this.maxFamilies=maxFamilies; this.failure=failure;
-			this.metricAware=metricAware;
+			this.sharedHeader=sharedHeader; this.metricAware=metricAware;
 		}
 		@Override
 		public void run(){
@@ -278,24 +414,38 @@ public final class FamilyReferenceLoader{
 			final byte[][] lines=batch.list.toArray(new byte[size][]);
 			final boolean first=batch.firstRecordNum==0;
 			final int offset=first ? FamilyReferenceCodec.LINES_PER_FAMILY : 0;
+			final FamilyReferenceCodec.Header parseHeader;
 			if(first){
 				header=metricAware ? FamilyReferenceCodec.parseMetricBoundHeader(lines, 0, parser) :
 					FamilyReferenceCodec.parseHeader(lines, 0, parser);
 				if(header.totalFamilies>maxFamilies){throw new IllegalArgumentException("Reference census exceeds maxFamilies="+maxFamilies);}
-			}
+				if(!sharedHeader.compareAndSet(null, header)){throw new IllegalArgumentException("Duplicate reference header batch");}
+				parseHeader=header;
+			}else{parseHeader=awaitHeader();}
 			final long ordinal=first ? 0 : batch.firstRecordNum/FamilyReferenceCodec.LINES_PER_FAMILY-1;
 			final int count=(size-offset)/FamilyReferenceCodec.LINES_PER_FAMILY;
 			if(ordinal>maxFamilies-count){throw new IllegalArgumentException("Reference data exceeds maxFamilies at ordinal "+ordinal);}
 			final FamilyReference[] records=new FamilyReference[count];
 			for(int i=0; i<count; i++){
-				try{records[i]=FamilyReferenceCodec.parseFiveLinesAnySpectrum(lines, offset+i*FamilyReferenceCodec.LINES_PER_FAMILY, parser, codecTiming);}
+				try{records[i]=FamilyReferenceCodec.parseFiveLinesAnySpectrum(lines,
+					offset+i*FamilyReferenceCodec.LINES_PER_FAMILY, parser, codecTiming, parseHeader);}
 				catch(IllegalArgumentException problem){throw new IllegalArgumentException("Invalid family at file ordinal "+(ordinal+i)+": "+problem.getMessage(), problem);}
 			}
 			blocks.add(new ParsedBlock((int)ordinal, records));
 		}
+		private FamilyReferenceCodec.Header awaitHeader(){
+			FamilyReferenceCodec.Header h=null;
+			while((h=sharedHeader.get())==null){
+				final Throwable problem=failure.get();
+				if(problem!=null){throw propagate(problem);}
+				Thread.yield();
+			}
+			return h;
+		}
 		private final ByteFile input;
 		private final int maxFamilies;
 		private final AtomicReference<Throwable> failure;
+		private final AtomicReference<FamilyReferenceCodec.Header> sharedHeader;
 		private final boolean metricAware;
 		private final ArrayList<ParsedBlock> blocks=new ArrayList<>();
 		private FamilyReferenceCodec.Header header;

@@ -5,6 +5,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReadWriteLock;
@@ -24,7 +27,7 @@ import template.ThreadWaiter;
 
 /** One bounded worker pool scores complete labeled panels through a loaded classifier.
  * Worker counts and optional calibration maxima are merged only after join.
- * @author Brian, Keqing
+ * @author Brian, Keqing, Fischl
  */
 public final class FamilyPanelRunner implements Accumulator<FamilyPanelRunner.ProcessThread>{
 
@@ -143,12 +146,264 @@ public final class FamilyPanelRunner implements Accumulator<FamilyPanelRunner.Pr
 		hitHistograms=newHitHistograms();
 	}
 
+	/** Creates one exact margin trial, optionally reusing a certified lower-margin set.
+	 * Only frozen shared alignment-only policies are supported. The caller verifies
+	 * original input metadata across the complete session; no sequence cache is written.
+	 */
+	public static FamilyPanelRunner marginTrial(final FamilyTailCascade.LoadedClassifier parent,
+			final Panel[] panels,final int threads,final int inputThreads,final PrintStream out,
+			final int minimum,final int maximum,final double scale,final MarginCapture lower){
+		require(parent!=null && Double.isFinite(scale) && scale>=0,"A margin trial requires a finite absolute scale and frozen parent");
+		final FamilyTailCascade.SearchConfig c=parent.config();
+		requireCapturePolicy(parent);
+		if(lower!=null){
+			require(!lower.calibration && lower.parent==parent && lower.scale<=scale && lower.minimum==minimum && lower.maximum==maximum &&
+				lower.panels.length==panels.length,"Replay must retain the same parent, query bounds and certified lower margin");
+			for(int p=0;p<panels.length;p++){
+				require(lower.panels[p]==panels[p],"Replay panel identity and original population cannot change");
+			}
+		}
+		// Construct even for an empty survivor set: native nonfinite-gate guards still run.
+		final FamilyTailCascade.LoadedClassifier view=parent.withEvaluationMarginScale(scale);
+		if(lower!=null){
+			for(int f=0;f<parent.familyCount();f++){
+				final FamilyReference family=c.families[f];
+				require(view.familyIdentityGateAt(f)>=FamilyTailCascade.evaluationGate(
+					family.identityLower,family.identityUpper,c.identityFloor,lower.scale) &&
+					view.familyBlosumGateAt(f)>=FamilyTailCascade.evaluationGate(
+					family.blosumLower,family.blosumFinal,c.blosumFloor,lower.scale),
+					"A certified reject cannot be omitted unless both actual native gates are nondecreasing");
+			}
+		}
+		final FamilyPanelRunner runner=new FamilyPanelRunner(view,panels,
+			threads,inputThreads,null,out,"Margin "+scale,null,minimum,maximum,true,false,false);
+		runner.initializeCapture(parent,scale,lower);
+		return runner;
+	}
+
+	/** One fitting round reuses only rejects certified by a joined earlier round.
+	 * The first round streams every original record. Updates still observe the complete
+	 * accepting set through the ordinary worker and publish only after its join. */
+	static FamilyPanelRunner calibrationRound(final FamilyTailCascade.LoadedClassifier parent,
+			final Panel[] panels,final int threads,final int inputThreads,final FamilyCalibrationUpdates updates,
+			final PrintStream out,final String label,final int minimum,final int maximum,
+			final double scale,final MarginCapture lower){
+		requireCapturePolicy(parent);
+		require(updates!=null && updates.boundTo(parent.config()),
+			"Survivor fitting requires updates bound to this exact raw parent");
+		for(Panel panel:panels){require(panel!=null && !panel.positive,"Only negative panels may guide calibration");}
+		final FamilyPanelRunner runner=new FamilyPanelRunner(parent,panels,threads,inputThreads,updates,out,label,
+			null,minimum,maximum,true,false,false,scale,null);
+		if(lower!=null){
+			require(lower.calibration && lower.scale==scale && lower.minimum==minimum && lower.maximum==maximum &&
+				lower.panels.length==panels.length,"Calibration replay must preserve its margin, bounds and panel roster");
+			for(int p=0;p<panels.length;p++){
+				require(lower.panels[p]==panels[p],"Calibration replay cannot substitute an original panel");
+			}
+			requireCalibrationTransition(lower.parent,parent,lower.view,runner.classifier);
+		}
+		runner.initializeCapture(parent,scale,lower);
+		return runner;
+	}
+
+	/** Both capture users require a fixed exhaustive shortlist and alignment-only acceptance. */
+	private static void requireCapturePolicy(final FamilyTailCascade.LoadedClassifier parent){
+		require(parent!=null,"A survivor capture requires a loaded classifier");
+		final FamilyTailCascade.SearchConfig c=parent.config();
+		require(c.sharedAssignment && parent.hasAlignmentOnlyAcceptance() && c.margins==null &&
+			c.ddlAccept>c.width*(c.assignmentMemberWeight+c.assignmentConsensusWeight) &&
+			!c.union && c.truth==null && !c.candidateOnly && !c.floorAudit &&
+			c.familyGcPenalty==null && c.lengthPolicy==null && c.lengthRanking==null &&
+			c.hitFloors==null && c.familyAdmission==null && !c.lengthScaledShortAdmission &&
+			c.heuristicRanking!=null && c.heuristicRanking.armName().equals("hitfourth_h020_c150") &&
+			c.inverseRarityRanking==null && c.scalarBounds!=null && c.combinedSpectra!=null &&
+			c.cosineMode==FamilyTailCascade.CosineMode.RANKING && c.features==FamilyTailCascade.RankingFeatures.COMBINED25 &&
+			c.identityLowerReduction==0 && c.identityFloor>=0 && c.blosumFloor>=0 &&
+			!c.index.usesPruning() && !c.index.usesDirectCompletion(),
+			"Survivor replay requires an unscaled exhaustive shared alignment-only parent without GC, learned admission or diagnostic views");
+	}
+
+	/** Identity checks retain ranking and availability; numeric monotonicity alone is insufficient.
+	 * FamilyAssignment fixes its strict top set before availability filtering, never backfills,
+	 * and uses unchanged lower gates plus these two upper gates for acceptance. */
+	private static void requireCalibrationTransition(final FamilyTailCascade.LoadedClassifier before,
+			final FamilyTailCascade.LoadedClassifier after,final FamilyTailCascade.LoadedClassifier oldView,
+			final FamilyTailCascade.LoadedClassifier newView){
+		final FamilyTailCascade.SearchConfig a=before.config(),b=after.config();
+		require(a.index==b.index && a.consensusIndex==b.consensusIndex && a.overlayIndex==b.overlayIndex && a.geometry==b.geometry &&
+			a.sumAdmission==b.sumAdmission &&
+			a.blacklist==b.blacklist && a.alignmentMetric==b.alignmentMetric && a.heuristicRanking==b.heuristicRanking &&
+			a.scalarBounds==b.scalarBounds && a.combinedSpectra==b.combinedSpectra && a.combinedNorms==b.combinedNorms &&
+			a.memberScalarMeans==b.memberScalarMeans && a.top==b.top && a.ddlReject==b.ddlReject && a.ddlAccept==b.ddlAccept &&
+			a.assignmentMemberWeight==b.assignmentMemberWeight && a.assignmentConsensusWeight==b.assignmentConsensusWeight &&
+			a.assignmentDiagonalWeight==b.assignmentDiagonalWeight && a.consensusDiagonal==b.consensusDiagonal &&
+			a.consensusGraded==b.consensusGraded && a.consensusDiagonalTolerance==b.consensusDiagonalTolerance &&
+			a.scalarGates==b.scalarGates && a.identityFloor==b.identityFloor && a.blosumFloor==b.blosumFloor &&
+			a.positionMode==b.positionMode && a.positional==b.positional && a.partitions==b.partitions &&
+			a.overlap==b.overlap && a.k==b.k && a.seed==b.seed && a.width==b.width && a.families.length==b.families.length,
+			"Certified calibration rejects require unchanged indexes, ranking, metric, scalars and shortlist policy");
+		for(int f=0;f<a.families.length;f++){
+			final FamilyReference x=a.families[f],y=b.families[f];
+			require(x.id.equals(y.id) && x.rank==y.rank && x.members==y.members && x.residues==y.residues &&
+				x.validWords==y.validWords && x.consensus==y.consensus && x.consensusRaw==y.consensusRaw &&
+				x.ddl==y.ddl && x.spectrum==y.spectrum && x.scalarMask==y.scalarMask && x.scalarBounds==y.scalarBounds &&
+				x.alignmentCalibration==y.alignmentCalibration && x.explicitAlignmentCalibration==y.explicitAlignmentCalibration &&
+				x.cosineCalibration==y.cosineCalibration && x.explicitCosineCalibration==y.explicitCosineCalibration &&
+				x.cosineLower==y.cosineLower && x.cosineAccept==y.cosineAccept &&
+				x.identityLower==y.identityLower && x.blosumLower==y.blosumLower &&
+				y.identityUpper>=x.identityUpper && y.blosumFinal>=x.blosumFinal &&
+				newView.familyEffectiveIdentityLowerAt(f)==oldView.familyEffectiveIdentityLowerAt(f) &&
+				newView.familyIdentityGateAt(f)>=oldView.familyIdentityGateAt(f) &&
+				newView.familyBlosumGateAt(f)>=oldView.familyBlosumGateAt(f),
+				"Certified calibration rejection lost its immutable model, availability or monotone gates at family "+f);
+		}
+	}
+
+	/** Shared storage and worker path for frozen-margin trials and monotone fitting rounds. */
+	private void initializeCapture(final FamilyTailCascade.LoadedClassifier parent,final double scale,
+			final MarginCapture lower){
+		assert(!started && captured==null) : "A capture must be initialized once before panel workers start";
+		marginParent=parent;marginScale=scale;lowerCapture=lower;
+		captured=new ArrayList<ArrayList<MarginQuery>>(panels.length);
+		rejectedCounts=new PanelCounts[panels.length];
+		rejectedAdmission=new long[panels.length][6];
+		residentNext=new AtomicInteger[panels.length];
+		for(int p=0;p<panels.length;p++){
+			captured.add(new ArrayList<MarginQuery>());
+			rejectedCounts[p]=new PanelCounts(parent.familyCount());
+			residentNext[p]=new AtomicInteger();
+		}
+	}
+
+	/** Immutable accepted records and aggregate certified rejects for one absolute scale. */
+	public static final class MarginCapture{
+		private MarginCapture(final FamilyPanelRunner runner,final MarginQuery[][] accepted_){
+			parent=runner.marginParent;scale=runner.marginScale;panels=runner.panels.clone();
+			view=runner.classifier;calibration=runner.updates!=null;
+			minimum=runner.minQueryAa;maximum=runner.maxQueryAa;accepted=accepted_;
+			rejected=runner.rejectedCounts;admission=runner.rejectedAdmission;
+		}
+		public int size(final int panel){return accepted[panel].length;}
+		public MarginQuery query(final int panel,final int index){return accepted[panel][index];}
+		public final double scale;
+		private final FamilyTailCascade.LoadedClassifier parent;
+		private final FamilyTailCascade.LoadedClassifier view;
+		private final boolean calibration;
+		private final Panel[] panels;
+		private final int minimum,maximum;
+		private final MarginQuery[][] accepted;
+		private final PanelCounts[] rejected;
+		private final long[][] admission;
+	}
+
+	/** One original record, identified by panel and input ordinal, plus its measured winner.
+	 * Sequence storage is owned by the first capture and thereafter shared read-only.
+	 */
+	public static final class MarginQuery{
+		private MarginQuery(final String id_,final byte[] raw_,final long ordinal_,final FamilyAssignment.Result result){
+			id=id_;raw=raw_;ordinal=ordinal_;family=result.familyId;rank=result.winnerRank;
+			identity=result.identity;ratio=result.ratio;rawScore=result.rawScore;selfScore=result.denominatorSelf;
+			queryStart=result.queryStart;queryEnd=result.queryEnd;
+			referenceStart=result.referenceStart;referenceEnd=result.referenceEnd;
+		}
+		public final String id;
+		public final long ordinal;
+		public final int family,rank,rawScore,selfScore;
+		public final int queryStart,queryEnd,referenceStart,referenceEnd;
+		public final double identity,ratio;
+		private final byte[] raw;
+	}
+
+	/** Only completed native scoring can certify a reusable accepted set. */
+	public MarginCapture marginCapture(){
+		require(complete && completedCapture!=null && !completedCapture.calibration,"Accepted capture requires a completed margin trial");
+		return completedCapture;
+	}
+	/** Only a joined calibration round can certify rejects for its next round. */
+	MarginCapture calibrationCapture(){
+		require(complete && completedCapture!=null && completedCapture.calibration,
+			"Calibration capture requires a completed fitting round");
+		return completedCapture;
+	}
+	/** Reporting needs the actual executed mode, not merely a requested option. */
+	boolean usesCalibrationReplay(){return updates!=null && marginParent!=null;}
+	/** Executed queries are distinct from original population and equivalent replay work. */
+	public long actuallyScored(final int panel){completedPanel(panel);return actualCounts==null ? counts[panel].queries : actualCounts[panel].queries;}
+	public long actuallyAligned(final int panel){completedPanel(panel);return actualCounts==null ? sharedAlignmentCalls(panel) : actualCounts[panel].sharedAlignmentCalls;}
+	/** Terminal observations include explicitly certified omitted rejects in margin mode. */
+	public long terminalQueries(final int panel,final String terminal){return completedPanel(panel).stages[stage(terminal)];}
+	public long familyAccepts(final int panel,final int family){return completedPanel(panel).winners[family];}
+
+	/** Distinguishes executed work from cached full-replay equivalents on every panel. */
+	void appendMarginWork(final ByteBuilder out,final int trial,final double scale){
+		require(complete && actualCounts!=null,"Margin work requires a completed captured trial");
+		for(int p=0;p<panels.length;p++){
+			final PanelCounts actual=actualCounts[p],equivalent=counts[p];
+			actual.validateSharedWork(panels[p].name);
+			out.append(trial).tab().appendSlow(scale).tab().append(panels[p].name).tab()
+				.append(equivalent.queries).tab().append(equivalent.accepted).tab()
+				.append(actual.queries).tab().append(equivalent.queries-actual.queries).tab()
+				.append(actual.alignmentAttempts).tab().append(actual.alignmentUnavailable).tab()
+				.append(actual.sharedAlignmentInputSkips).tab().append(actual.sharedAlignmentCalls).tab()
+				.append(actual.alignmentFailures-actual.sharedAlignmentInputSkips).tab()
+				.append(equivalent.sharedAlignmentCalls).nl();
+		}
+	}
+
+	/** Fitting work separates executed scoring from the complete scientific population. */
+	static ByteBuilder calibrationWorkHeader(){
+		return new ByteBuilder("#bbgap_shared_alignment_work\tversion=2\n"+
+			"evaluation\tpanel\tclass\toriginal_queries\tactual_scored_queries\tcertified_rejected_queries"+
+			"\tactual_alignment_attempts\tactual_alignment_unavailable\tactual_alignment_input_skips"+
+			"\tactual_alignment_calls\tactual_alignment_failed\tactual_alignment_measured"+
+			"\tequivalent_full_replay_alignment_calls\n");
+	}
+
+	/** Never charges certified rejected-query work to the current round's actual counters. */
+	void appendCalibrationWork(final ByteBuilder out,final int evaluation){
+		require(complete && completedCapture!=null && completedCapture.calibration && actualCounts!=null &&
+			out!=null && evaluation>0,"Survivor work requires a joined calibration capture");
+		for(int p=0;p<panels.length;p++){
+			final PanelCounts actual=actualCounts[p],equivalent=counts[p];
+			actual.validateSharedWork(panels[p].name);
+			final long failed=actual.alignmentFailures-actual.sharedAlignmentInputSkips;
+			out.append(evaluation).tab().append(panels[p].name).append("\tnegative\t")
+				.append(equivalent.queries).tab().append(actual.queries).tab()
+				.append(equivalent.queries-actual.queries).tab().append(actual.alignmentAttempts).tab()
+				.append(actual.alignmentUnavailable).tab().append(actual.sharedAlignmentInputSkips).tab()
+				.append(actual.sharedAlignmentCalls).tab().append(failed).tab()
+				.append(actual.sharedAlignmentCalls-failed).tab().append(equivalent.sharedAlignmentCalls).nl();
+		}
+	}
+
+	/** Sorts retained records only; duplicate text IDs stay separate original records. */
+	private void finishCapture(){
+		final MarginQuery[][] accepted=new MarginQuery[panels.length][];
+		for(int p=0;p<panels.length;p++){
+			final ArrayList<MarginQuery> list=captured.get(p);
+			Collections.sort(list,Comparator.comparingLong(q->q.ordinal));
+			long previous=-1;
+			for(MarginQuery q:list){
+				require(q.ordinal>previous && q.ordinal<counts[p].queries,
+					"Accepted records must retain unique original ordinals within the complete panel");
+				previous=q.ordinal;
+			}
+			require(list.size()==counts[p].accepted && rejectedCounts[p].accepted==0 &&
+				Math.addExact(rejectedCounts[p].queries,list.size())==counts[p].queries,
+				"Accepted records and certified rejects must partition the original population");
+			accepted[p]=list.toArray(new MarginQuery[0]);
+		}
+		completedCapture=new MarginCapture(this,accepted);
+		captured=null;
+	}
+
 	/** The caller pins inputs and publishes output; this method only scores and reduces. */
 	public void process(){
 		require(!started,"A panel runner represents one evaluation; use a fresh runner for each round");started=true;
 		verifyQueryGc();
 		final Streamer[] inputs=new Streamer[panels.length];
 		for(int i=0;i<inputs.length;i++){
+			if(lowerCapture!=null){continue;}
 			final FileFormat format=FileFormat.testInput(panels[i].path.toString(),FileFormat.FASTA,null,true,true);
 			require(format.fasta() || format.fastq(),"Protein panels must be FASTA or FASTQ: "+panels[i].path);
 			inputs[i]=StreamerFactory.makeStreamer(format,null,true,-1,false,true,inputThreads);
@@ -156,21 +411,37 @@ public final class FamilyPanelRunner implements Accumulator<FamilyPanelRunner.Pr
 		final ArrayList<ProcessThread> workers=new ArrayList<ProcessThread>(threads);
 		for(int i=0;i<threads;i++){workers.add(new ProcessThread(i,inputs));}
 		try{
-			for(Streamer input:inputs){input.start();}
+			for(Streamer input:inputs){if(input!=null){input.start();}}
 			if(!ThreadWaiter.startAndWait(workers,this)){errorState=true;}
 		}catch(Throwable problem){
 			problem.printStackTrace(outstream);
 			KillSwitch.kill("Family panel execution could not start or join its scoring workers");
 		}
-		for(Streamer input:inputs){errorState|=ReadWrite.closeStream(input);}
+		for(Streamer input:inputs){if(input!=null){errorState|=ReadWrite.closeStream(input);}}
 		if(failure.get()!=null){
 			throw new IllegalStateException("Family panel execution failed; no completed report is available",
 				failure.get());
 		}
 		require(!errorState,"Family panel input or worker failed");
+		long omitted=0;
+		if(marginParent!=null){
+			actualCounts=new PanelCounts[panels.length];
+			for(int p=0;p<panels.length;p++){
+				actualCounts[p]=new PanelCounts(classifier.familyCount());
+				actualCounts[p].add(counts[p]);
+				if(lowerCapture!=null){
+					final PanelCounts certified=lowerCapture.rejected[p];
+					omitted=Math.addExact(omitted,certified.queries);
+					counts[p].add(certified);rejectedCounts[p].add(certified);
+					mergeAdmission(admissionCounts[p][0],lowerCapture.admission[p]);
+					mergeAdmission(rejectedAdmission[p],lowerCapture.admission[p]);
+				}
+			}
+		}
 		long total=0;
 		for(int i=0;i<counts.length;i++){
 			counts[i].validate(panels[i].name);total=Math.addExact(total,counts[i].queries);
+			if(classifier.config().sharedAssignment){counts[i].validateSharedWork(panels[i].name);}
 			if(queryGc!=null){
 				final PanelCounts c=counts[i];
 				require(Math.addExact(c.measuredGcQueries, c.neutralGcQueries)==c.queries &&
@@ -182,7 +453,8 @@ public final class FamilyPanelRunner implements Accumulator<FamilyPanelRunner.Pr
 				"Panel "+panels[i].name+" count differs from its declared population: "+
 				counts[i].queries+" != "+panels[i].expectedQueries);
 		}
-		require(total==progress.get(),"Worker totals disagree with processed input batches");
+		require(total==Math.addExact(progress.get(),omitted),
+			"Panel totals must equal actual scored queries plus certified lower-margin rejections");
 		validateLengths();
 		validateHitHistograms();
 		if(acceptingRanks!=null){
@@ -209,6 +481,8 @@ public final class FamilyPanelRunner implements Accumulator<FamilyPanelRunner.Pr
 			for(ProcessThread worker:workers){stageCpuCounts.add(worker.stageCpuCountsT);}
 		}
 		verifyQueryGc();complete=true;
+		if(marginParent!=null){finishCapture();}
+		if(acceptedNegatives!=null){finishAcceptedNegatives();}
 	}
 	/** Metadata verification is outside workers; a changed input invalidates the entire round. */
 	private void verifyQueryGc(){
@@ -245,15 +519,28 @@ public final class FamilyPanelRunner implements Accumulator<FamilyPanelRunner.Pr
 	public long[] copyWinnerBins(final int panel){return completedHistogram(panel).copyWinnerBins();}
 	/** Detached uncensored raw-hit rows for a negative panel, including derived zero bins. */
 	public long[] copyRawBins(final int panel){return completedHistogram(panel).copyRawBins();}
-	/** Actual completed valid queries in this panel, never multiplied by the family count. */
+	/** Complete original panel denominator, including certified rejects in margin mode.
+	 * actuallyScored reports executed classifications when capture/replay is enabled. */
 	public long completedQueries(final int panel){return completedPanel(panel).queries;}
 	public long acceptedQueries(final int panel){return completedPanel(panel).accepted;}
-	/** Candidate alignment-stage visits, including unavailable calibration; requires admission capture. */
+	/** Candidate visits including unavailable calibration; equivalent full replay in margin mode. */
 	public long dpAttempts(final int panel){return completedAdmission(panel)[5];}
-	/** Actual alignment invocations, including calls that returned no usable measurement. */
+	/** Historical attempts-minus-unavailable total, retained for existing report compatibility.
+	 * Includes short-input visits; sharedAlignmentCalls supplies the exact shared-path DP count. */
 	public long alignmentCalls(final int panel){
 		final PanelCounts c=completedPanel(panel);
 		return c.alignmentAttempts-c.alignmentUnavailable;
+	}
+	/** Exact shared-path DP count, or the equivalent full replay count in margin mode.
+	 * actuallyAligned reports executed calls, excluding cached work. */
+	public long sharedAlignmentCalls(final int panel){
+		require(classifier.config().sharedAssignment,"Shared alignment work requires sharedassignment=t");
+		return completedPanel(panel).sharedAlignmentCalls;
+	}
+	/** Exact shared-path candidate skips, not terminal-query counts. */
+	public long sharedAlignmentInputSkips(final int panel){
+		require(classifier.config().sharedAssignment,"Shared alignment work requires sharedassignment=t");
+		return completedPanel(panel).sharedAlignmentInputSkips;
 	}
 	public long alignmentUnavailable(final int panel){return completedPanel(panel).alignmentUnavailable;}
 	public long alignmentFailures(final int panel){return completedPanel(panel).alignmentFailures;}
@@ -341,8 +628,10 @@ public final class FamilyPanelRunner implements Accumulator<FamilyPanelRunner.Pr
 				if(b==0 || b==lengthEdges.length+1){out.append("NA");}else{out.append(lengthEdges[b-1]);}
 				out.tab().append(row[0]).tab().append(row[1]).tab();
 				if(row[0]==0){out.append("NA\tNA\tNA\tNA\t0\tNA\n");}
-				else{out.appendSlow(row[1]/(double)row[0]).tab().append(row[2]).tab().append(row[3]).tab().append(row[4])
-					.tab().append(row[5]).tab().appendSlow(row[5]/(double)row[0]).nl();}
+				else{out.appendSlow(row[1]/(double)row[0]).tab().append(row[2]).tab()
+					.append(FamilyTailCascade.formatDdlFloor(row[3]*0.5)).tab()
+					.append(FamilyTailCascade.formatDdlFloor(row[4]*0.5)).tab()
+					.append(row[5]).tab().appendSlow(row[5]/(double)row[0]).nl();}
 			}
 		}
 		write(path,out);
@@ -352,6 +641,47 @@ public final class FamilyPanelRunner implements Accumulator<FamilyPanelRunner.Pr
 		require(!started && updates==null && acceptingRanks==null,
 			"Accepting ranks require one fresh frozen evaluation, never calibration updates or repeated enablement");
 		acceptingRanks=newAcceptingRankHistograms();
+	}
+
+	/** Capture the ordinary shared result, with no repeat search and no retained query rows. */
+	public void enableDiagonalStats(){
+		require(!started && updates==null && marginParent==null && diagonalStats==null &&
+			classifier.config().sharedAssignment && (classifier.config().consensusRows!=null ||
+			classifier.config().directConsensusRows!=null ||
+			classifier.config().directConsensusLongRows!=null),
+			"Diagonal statistics require a fresh ordinary shared row-scan evaluation without fitting or replay");
+		diagonalStats=new FamilyDiagonalRankStats[panels.length];
+		for(int p=0; p<panels.length; p++){diagonalStats[p]=new FamilyDiagonalRankStats();}
+	}
+
+	/** Final per-panel summaries preserve the existing count and distribution schemas as columns. */
+	public void writeDiagonalStats(final Path summary, final Path distributions){
+		require(complete && diagonalStats!=null,"Diagonal reports require a completed opt-in evaluation");
+		final ByteBuilder sums=new ByteBuilder("#family_diagonal_summary\t1\npanel\tclass\tmetric\tvalue\n");
+		final ByteBuilder dists=new ByteBuilder("#family_diagonal_distributions\t1\npanel\tclass\tmetric\tcount\tmin\tp1\tp5\tp10\tp25\tp50\tp90\tp95\tp99\tmax\tmean\n");
+		final ByteBuilder rows=new ByteBuilder();
+		for(int p=0; p<panels.length; p++){
+			require(diagonalStats[p].queries()==counts[p].queries && diagonalStats[p].accepted()==counts[p].accepted,
+				"Diagonal evidence must cover every ordinary panel query and final acceptance exactly once");
+			rows.clear();diagonalStats[p].appendSummary(rows,false);
+			appendPanelRows(sums,rows,panels[p],false);
+			rows.clear();diagonalStats[p].appendDistributions(rows);
+			appendPanelRows(dists,rows,panels[p],true);
+		}
+		write(summary,sums);write(distributions,dists);
+	}
+
+	/** Prefix completed aggregate rows only; no per-query string allocation enters the scoring path. */
+	private static void appendPanelRows(final ByteBuilder out, final ByteBuilder rows, final Panel panel,
+			final boolean skipHeader){
+		assert(out!=null && rows!=null && panel!=null) : "Panel report rows require one validated panel label";
+		boolean skip=skipHeader,first=true;
+		for(byte value:rows.toBytes()){
+			if(skip){if(value=='\n'){skip=false;}continue;}
+			if(first){out.append(panel.name).tab().append(panel.positive ? "positive" : "negative").tab();first=false;}
+			out.append((char)value);
+			if(value=='\n'){first=true;}
+		}
 	}
 	private AcceptingRankHistogram[] newAcceptingRankHistograms(){
 		final int cap=Math.min(classifier.config().top,classifier.familyCount());
@@ -441,7 +771,7 @@ public final class FamilyPanelRunner implements Accumulator<FamilyPanelRunner.Pr
 	/** Final evaluation only: each compared pair is an actual candidate DP, not a unique query.
 	 * Input-too-short and unavailable candidates are excluded; failed-span DPs are included. */
 	public void enableOverhangDiagnostics(){
-		require(!started && updates==null && classifier.config().alignmentMetric.mode==
+		require(!started && updates==null && marginParent==null && classifier.config().alignmentMetric.mode==
 			FamilyAlignmentMetric.Mode.PIN_RIGHT_OVERHANG_ONLY_ALIGNED_QUERY,
 			"Overhang diagnostics require a fresh frozen overhang evaluation, never calibration updates");
 		overhangDiagnostics=true;
@@ -462,6 +792,7 @@ public final class FamilyPanelRunner implements Accumulator<FamilyPanelRunner.Pr
 		}
 		write(path,out);
 	}
+	/** Preserves the historical schema and arithmetic; clean shared work is a separate opt-in report. */
 	void writeAlignments(Path path){
 		require(complete,"Alignment reporting requires a completed evaluation");
 		final ByteBuilder out=new ByteBuilder(
@@ -475,6 +806,33 @@ public final class FamilyPanelRunner implements Accumulator<FamilyPanelRunner.Pr
 				.tab().appendSlow(calls/(double)c.queries).nl();
 		}
 		write(path,out);
+	}
+	/** Writes actual work from this completed scientific pass without rescoring any query. */
+	public void writeSharedAlignmentWork(final Path path){
+		final ByteBuilder out=sharedAlignmentWorkHeader();
+		appendSharedAlignmentWork(out,1);
+		write(path,out);
+	}
+	/** A small final report can hold every calibration round without intermediate files. */
+	static ByteBuilder sharedAlignmentWorkHeader(){
+		return new ByteBuilder("#bbgap_shared_alignment_work\tversion=1\n"+
+			"evaluation\tpanel\tclass\tqueries\talignment_attempts\talignment_unavailable"+
+			"\talignment_input_skips\talignment_calls\talignment_failed\talignment_measured\n");
+	}
+	/** Appends one row per complete panel; failed calls exclude pre-DP short-input skips. */
+	void appendSharedAlignmentWork(final ByteBuilder out,final int evaluation){
+		require(complete && marginParent==null && classifier.config().sharedAssignment && out!=null && evaluation>0,
+			"Ordinary executed-work reporting requires a complete non-replay evaluation; margin trials use explicitly separated actual/equivalent work");
+		for(int p=0;p<panels.length;p++){
+			final PanelCounts c=counts[p];
+			c.validateSharedWork(panels[p].name);
+			final long failed=c.alignmentFailures-c.sharedAlignmentInputSkips;
+			out.append(evaluation).tab().append(panels[p].name).tab()
+				.append(panels[p].positive ? "positive" : "negative").tab().append(c.queries)
+				.tab().append(c.alignmentAttempts).tab().append(c.alignmentUnavailable)
+				.tab().append(c.sharedAlignmentInputSkips).tab().append(c.sharedAlignmentCalls)
+				.tab().append(failed).tab().append(c.sharedAlignmentCalls-failed).nl();
+		}
 	}
 	void writeStageCpu(Path path){
 		require(complete && stageCpu && stageCpuCounts!=null,"Stage CPU reporting requires a completed timed evaluation");
@@ -497,12 +855,29 @@ public final class FamilyPanelRunner implements Accumulator<FamilyPanelRunner.Pr
 		return admissionReport ? new long[panels.length]
 			[lengthEdges==null ? 1 : lengthEdges.length+2][6] : null;
 	}
-	private static void observeAdmission(long[] row,int floor,int maximum,int pool,int dp){
-		assert(row!=null && row.length==6 && floor>=0 && maximum>=floor && pool>=0 && dp>=0 && dp<=pool) :
+	private static void observeAdmission(long[] row,double floor,double maximum,int pool,int dp){
+		assert(row!=null && row.length==6 && Double.isFinite(floor) && Double.isFinite(maximum) &&
+			floor>=0 && maximum>=floor && pool>=0 && dp>=0 && dp<=pool) :
 			"Admission telemetry must describe the raw pool and its actual downstream DP attempts";
-		row[3]=row[0]==0 ? floor : Math.min(row[3],floor);row[4]=Math.max(row[4],maximum);
+		final long floor2=scaledFloor(floor), maximum2=scaledFloor(maximum);
+		row[3]=row[0]==0 ? floor2 : Math.min(row[3],floor2);row[4]=Math.max(row[4],maximum2);
 		row[0]++;row[1]+=pool;row[2]=Math.max(row[2],pool);
 		row[5]+=dp;
+	}
+	/** Combines equivalent-replay admission counts without adding extrema as counts. */
+	private static void mergeAdmission(final long[] target,final long[] source){
+		assert(target.length==6 && source.length==6) : "Admission aggregation uses query, sum, maximum, floor bounds and attempts";
+		if(source[0]==0){return;}
+		target[3]=target[0]==0 ? source[3] : Math.min(target[3],source[3]);
+		target[0]=Math.addExact(target[0],source[0]);target[1]=Math.addExact(target[1],source[1]);
+		target[2]=Math.max(target[2],source[2]);target[4]=Math.max(target[4],source[4]);
+		target[5]=Math.addExact(target[5],source[5]);
+	}
+	private static long scaledFloor(double floor){
+		final double scaled=floor*2;
+		final long rounded=(long)scaled;
+		require(rounded==scaled,"Admission telemetry supports integer and half-integer floors");
+		return rounded;
 	}
 
 	/** Bins are [lower,upper); underflow and overflow retain every input query, including empty bins. */
@@ -559,7 +934,7 @@ public final class FamilyPanelRunner implements Accumulator<FamilyPanelRunner.Pr
 	}
 
 	/** Uses observed denominators; only positive panels have TPR/FNR fields. */
-	void writeSummary(Path path){
+	public void writeSummary(Path path){
 		require(complete,"Panel results may only be published after every worker has finished");
 		final ByteBuilder out=new ByteBuilder(
 			"panel\tclass\tqueries\taccepted\trejected\tTPR\tFNR\tFPR\tfalse_accepts_per_million");
@@ -576,11 +951,158 @@ public final class FamilyPanelRunner implements Accumulator<FamilyPanelRunner.Pr
 		write(path,out);
 	}
 
+	/** Final grading keeps accepted identities only, never peptide payloads or rejected IDs.
+	 * Fitting and margin trials retain their existing count/capture contracts. */
+	void enableAcceptedNegativeReport(){
+		enableAcceptedNegativeReport(false);
+	}
+	/** Optional scores belong to the same ordinary pass and immutable effective gates.
+	 * Shortcut and length-penalty policies cannot use these unadjusted family gates. */
+	void enableAcceptedNegativeReport(final boolean scores){
+		enableAcceptedNegativeReport(scores,false);
+	}
+	/** Positive capture is separately requested; panel labels and scoring are unchanged. */
+	void enableAcceptedNegativeReport(final boolean scores,final boolean positiveScores){
+		require(!started && updates==null && marginParent==null && acceptedNegatives==null,
+			"Accepted-negative reporting must be enabled once before ordinary final grading");
+		require(!(scores || positiveScores) || classifier.hasAlignmentOnlyAcceptance() && !classifier.usesLengthPolicy(),
+			"Accepted score reports require alignment-only acceptance without a length-penalty policy");
+		acceptedNegativeScores=scores;acceptedPositiveScores=positiveScores;
+		acceptedNegatives=newAcceptedNegativeLists();
+	}
+	private ArrayList<ArrayList<AcceptedQuery>> newAcceptedNegativeLists(){
+		final ArrayList<ArrayList<AcceptedQuery>> lists=new ArrayList<ArrayList<AcceptedQuery>>(panels.length);
+		for(Panel panel:panels){lists.add(panel.positive && !acceptedPositiveScores ? null : new ArrayList<AcceptedQuery>());}
+		return lists;
+	}
+	/** Sort once after worker reduction; repeated textual IDs remain distinct by input ordinal. */
+	private void finishAcceptedNegatives(){
+		for(int p=0;p<panels.length;p++){
+			final ArrayList<AcceptedQuery> rows=acceptedNegatives.get(p);
+			if(rows==null){continue;}
+			require(rows.size()==counts[p].accepted,"Accepted query rows must conserve the labeled panel acceptance count");
+			Collections.sort(rows,Comparator.comparingLong(q->q.ordinal));
+			long previous=-1;
+			for(AcceptedQuery row:rows){
+				require(row.ordinal>previous && row.ordinal<counts[p].queries,
+					"Accepted query rows must retain unique original zero-based input ordinals");
+				previous=row.ordinal;
+			}
+		}
+	}
+	/** One row per accepted negative, in panel/input order. Empty results still emit the header. */
+	void writeAcceptedNegatives(Path path){
+		require(complete && acceptedNegatives!=null,"Accepted-negative reports require completed final grading");
+		final ByteStreamWriter writer=new ByteStreamWriter(path.toString(),false,false,false);writer.start();
+		try{
+			FamilyEval.writeTestModeHeader(writer);
+			writer.println("panel\tinput_ordinal\tquery_id\tfamily_id\troster_rank\tstage");
+			final ByteBuilder line=new ByteBuilder();
+			for(int p=0;p<panels.length;p++){
+				if(panels[p].positive){continue;}
+				for(AcceptedQuery row:acceptedNegatives.get(p)){
+					line.clear().append(panels[p].name).tab().append(row.ordinal).tab().append(row.id).tab()
+						.append(classifier.familyIdAt(row.family)).tab().append(classifier.familyRankAt(row.family)).tab()
+						.append(METRIC_STAGES[row.stage]).nl();
+					writer.print(line);
+				}
+			}
+		}finally{require(!writer.poisonAndWait(),"Accepted-negative query writer failed");}
+	}
+	/** Emits actual comparison floats promoted exactly to double, not rounded display values.
+	 * Both excesses are signed: only the terminal channel must exceed its upper gate.
+	 * Version2 appends existing winning residue spans and the loaded metric's minima;
+	 * PODSUM endpoints already bound residues, while its paired minimum counts tokens. */
+	void writeAcceptedNegativeScores(final Path path){
+		writeAcceptedScores(path,false);
+	}
+	/** Positive winners use the same21 measured fields without changing their panel role. */
+	void writeAcceptedPositiveScores(final Path path){
+		writeAcceptedScores(path,true);
+	}
+	/** One writer preserves identical measurement and gate semantics for both labeled roles. */
+	private void writeAcceptedScores(final Path path,final boolean positive){
+		require(complete && acceptedNegatives!=null && (positive ? acceptedPositiveScores : acceptedNegativeScores),
+			"Accepted scores require a completed evaluation with explicit capture for this panel role");
+		final ByteStreamWriter writer=new ByteStreamWriter(path.toString(),false,false,false);writer.start();
+		try{
+			FamilyEval.writeTestModeHeader(writer);
+			writer.println(positive ? "#family_accepted_positive_scores\t1" : "#family_accepted_negative_scores\t2");
+			writer.println("panel\tinput_ordinal\tquery_id\tfamily_id\troster_rank\tstage\tidentity_unit"+
+				"\tidentity_pct\tidentity_upper_gate_pct\tidentity_excess_pp\tidentity_lower_gate_pct"+
+				"\tscore_ratio\tscore_gate\tscore_excess\talignment_state"+
+				"\tquery_length_aa\tquery_span_aa\treference_span_aa\tminimum_span_aa"+
+				"\tminimum_paired_columns\tpaired_column_unit");
+			final String identityUnit=classifier.alignmentScoring().identityUnit.label;
+			final String pairedUnit=classifier.alignmentScoring().kind==FamilyAlignmentScoring.Kind.PODSUM ?
+				"dimer_token" : "residue";
+			final int minimumSpan=classifier.alignmentMinimumSpan();
+			final int minimumPaired=classifier.alignmentMinimumPaired();
+			final ByteBuilder line=new ByteBuilder();
+			for(int p=0;p<panels.length;p++){
+				if(panels[p].positive!=positive){continue;}
+				for(AcceptedQuery row:acceptedNegatives.get(p)){
+					require(row instanceof ScoredAcceptedQuery,"Every requested score row must retain its original observation");
+					final ScoredAcceptedQuery measured=(ScoredAcceptedQuery)row;
+					final double identity=measured.identity,ratio=measured.ratio;
+					final double identityGate=classifier.familyIdentityGateAt(row.family);
+					final double scoreGate=classifier.familyBlosumGateAt(row.family);
+					final double lower=classifier.familyEffectiveIdentityLowerAt(row.family);
+					final double identityExcess=identity-identityGate,scoreExcess=ratio-scoreGate;
+					require(Double.isFinite(identityGate) && Double.isFinite(scoreGate) && Double.isFinite(lower) &&
+						Double.isFinite(identityExcess) && Double.isFinite(scoreExcess) &&
+						(row.stage==2 ? identityExcess>0 : identityExcess<=0 && identity>=lower && scoreExcess>0),
+						"Accepted score row must reproduce its terminal route against the same effective gates");
+					line.clear().append(panels[p].name).tab().append(row.ordinal).tab().append(row.id).tab()
+						.append(classifier.familyIdAt(row.family)).tab().append(classifier.familyRankAt(row.family)).tab()
+						.append(METRIC_STAGES[row.stage]).tab().append(identityUnit).tab()
+						.appendSlow(identity).tab().appendSlow(identityGate).tab().appendSlow(identityExcess).tab()
+						.appendSlow(lower).tab().appendSlow(ratio).tab().appendSlow(scoreGate).tab()
+						.appendSlow(scoreExcess).append("\tMEASURED\t").append(measured.queryLength).tab()
+						.append(measured.querySpan).tab().append(measured.referenceSpan).tab()
+						.append(minimumSpan).tab().append(minimumPaired).tab().append(pairedUnit).nl();
+					writer.print(line);
+				}
+			}
+		}finally{require(!writer.poisonAndWait(),"Accepted score writer failed");}
+	}
+
+	/** Original identity-only row; default grading retains no score payload. */
+	private static class AcceptedQuery{
+		AcceptedQuery(String id_,long ordinal_,int family_,int stage_){
+			assert(id_!=null && ordinal_>=0 && family_>=0 && stage_>=1 && stage_<=3) :
+				"Final-grade rows require a real input identity and terminal accepting family/stage";
+			id=id_;ordinal=ordinal_;family=family_;stage=stage_;
+		}
+		final String id;
+		final long ordinal;
+		final int family,stage;
+	}
+
+	/** Optional primitive measurements; no peptide or borrowed worker state is retained. */
+	private static final class ScoredAcceptedQuery extends AcceptedQuery{
+		ScoredAcceptedQuery(final String id,final long ordinal,final int family,final int stage,
+				final float identity_,final float ratio_,final FamilyAlignmentMetric.State state,
+				final int queryLength_,final int querySpan_,final int referenceSpan_){
+			super(id,ordinal,family,stage);
+			require((stage==2 || stage==3) && state==FamilyAlignmentMetric.State.MEASURED &&
+				Float.isFinite(identity_) && identity_>=0 && identity_<=100 && Float.isFinite(ratio_),
+				"Score reporting requires the actual finite measured identity/ratio of an alignment winner");
+			require(queryLength_>0 && querySpan_>0 && querySpan_<=queryLength_ && referenceSpan_>0,
+				"Winning spans from AssignmentObserver must bound residues within the normalized query; reference span may exceed query length");
+			identity=identity_;ratio=ratio_;
+			queryLength=queryLength_;querySpan=querySpan_;referenceSpan=referenceSpan_;
+		}
+		final float identity,ratio;
+		final int queryLength,querySpan,referenceSpan;
+	}
+
 	/** Emits terminal winners for all callable families, including zero-count rows. */
 	void writeFamilies(Path path){
 		require(complete,"Per-family results require a completed evaluation");
 		final ByteStreamWriter writer=new ByteStreamWriter(path.toString(),false,false,false);writer.start();
 		try{
+			FamilyEval.writeTestModeHeader(writer);
 			writer.println("panel\troster_rank\tfamily_id\tnegative_queries\tfalse_accepts\tfalse_accepts_per_million");
 			final ByteBuilder line=new ByteBuilder();
 			for(int p=0;p<panels.length;p++){
@@ -607,6 +1129,18 @@ public final class FamilyPanelRunner implements Accumulator<FamilyPanelRunner.Pr
 			}
 		}
 		for(int i=0;i<counts.length;i++){counts[i].add(worker.countsT[i]);}
+		if(acceptedNegatives!=null && worker.success){
+			for(int p=0;p<panels.length;p++){
+				if(acceptedNegatives.get(p)!=null){acceptedNegatives.get(p).addAll(worker.acceptedNegativesT.get(p));}
+			}
+		}
+		if(marginParent!=null && worker.success){
+			for(int p=0;p<panels.length;p++){
+				captured.get(p).addAll(worker.capturedT.get(p));
+				rejectedCounts[p].add(worker.rejectedT[p]);
+				mergeAdmission(rejectedAdmission[p],worker.rejectedAdmissionT[p]);
+			}
+		}
 		if(acceptingRanks!=null && worker.success){
 			for(int p=0;p<panels.length;p++){
 				worker.acceptingRanksT[p].validate(worker.countsT[p].accepted);
@@ -652,28 +1186,51 @@ public final class FamilyPanelRunner implements Accumulator<FamilyPanelRunner.Pr
 			admissionCountsT=newAdmissionCounts();
 			hitHistogramsT=newHitHistograms();
 			acceptingRanksT=acceptingRanks==null ? null : newAcceptingRankHistograms();
+			acceptedNegativesT=acceptedNegatives==null ? null : newAcceptedNegativeLists();
+			capturedT=marginParent==null ? null : new ArrayList<ArrayList<MarginQuery>>(panels.length);
+			rejectedT=marginParent==null ? null : new PanelCounts[panels.length];
+			rejectedAdmissionT=marginParent==null ? null : new long[panels.length][6];
+			if(marginParent!=null){
+				for(int p=0;p<panels.length;p++){
+					capturedT.add(new ArrayList<MarginQuery>());
+					rejectedT[p]=new PanelCounts(classifier.familyCount());
+				}
+			}
 		}
 		@Override public void run(){
 			try{
-				final FamilyTailCascade.Worker scorer=classifier.newWorker(stageCpu);
+				final FamilyTailCascade.Worker scorer=classifier.newWorker(stageCpu,diagonalStats!=null);
 				if(overhangDiagnostics){scorer.enableOverhangDiagnostics();}
 				for(int panel=0;panel<inputs.length;panel++){
+					diagonalStatsT=diagonalStats==null ? null : new FamilyDiagonalRankStats();
 					final long attempts=scorer.alignmentAttempts(), unavailable=scorer.alignmentUnavailable(),
 						failed=scorer.alignmentFailures();
+					final boolean shared=classifier.config().sharedAssignment;
+					final long calls=shared ? scorer.sharedAlignmentCalls() : 0;
+					final long inputSkips=shared ? scorer.sharedAlignmentInputSkips() : 0;
 					final long compared=scorer.overhangCompared(),trimPositive=scorer.overhangTrimPositive(),
 						crossed=scorer.overhangTrimPositiveNonpositive(),measured=scorer.overhangMeasured(),
 						spanFailed=scorer.overhangSpanFailed(),
 						identityEligible=scorer.overhangIdentityEligible(),identityRemoved=scorer.overhangIdentityRemoved();
-					for(ListNum<Read> batch=inputs[panel].nextList();batch!=null;batch=inputs[panel].nextList()){
-						try{
-							if(failure.get()==null){
-								currentCounts=countsT[panel];currentPanel=panel;negative=!panels[panel].positive;process(batch,scorer);
-							}
-						}catch(Throwable problem){failure.compareAndSet(null,problem);}
+					if(lowerCapture!=null){
+						currentCounts=countsT[panel];currentPanel=panel;negative=!panels[panel].positive;
+						processResident(scorer);
+					}else{
+						for(ListNum<Read> batch=inputs[panel].nextList();batch!=null;batch=inputs[panel].nextList()){
+							try{
+								if(failure.get()==null){
+									currentCounts=countsT[panel];currentPanel=panel;negative=!panels[panel].positive;process(batch,scorer);
+								}
+							}catch(Throwable problem){failure.compareAndSet(null,problem);}
+						}
 					}
 					countsT[panel].alignmentAttempts=scorer.alignmentAttempts()-attempts;
 					countsT[panel].alignmentUnavailable=scorer.alignmentUnavailable()-unavailable;
 					countsT[panel].alignmentFailures=scorer.alignmentFailures()-failed;
+					if(shared){
+						countsT[panel].sharedAlignmentCalls=scorer.sharedAlignmentCalls()-calls;
+						countsT[panel].sharedAlignmentInputSkips=scorer.sharedAlignmentInputSkips()-inputSkips;
+					}
 					countsT[panel].overhangCompared=scorer.overhangCompared()-compared;
 					countsT[panel].overhangTrimPositive=scorer.overhangTrimPositive()-trimPositive;
 					countsT[panel].overhangTrimPositiveNonpositive=scorer.overhangTrimPositiveNonpositive()-crossed;
@@ -681,6 +1238,13 @@ public final class FamilyPanelRunner implements Accumulator<FamilyPanelRunner.Pr
 					countsT[panel].overhangSpanFailed=scorer.overhangSpanFailed()-spanFailed;
 					countsT[panel].overhangIdentityEligible=scorer.overhangIdentityEligible()-identityEligible;
 					countsT[panel].overhangIdentityRemoved=scorer.overhangIdentityRemoved()-identityRemoved;
+					if(diagonalStatsT!=null){
+						require(diagonalStatsT.queries()==countsT[panel].queries &&
+							diagonalStatsT.accepted()==countsT[panel].accepted,
+							"Worker diagonal and ordinary counts must cover the same completed panel records");
+						synchronized(diagonalStats[panel]){diagonalStats[panel].add(diagonalStatsT);}
+						diagonalStatsT=null;
+					}
 				}
 				stageCpuCountsT=scorer.stageCpuCounts();
 				success=failure.get()==null;
@@ -698,6 +1262,11 @@ public final class FamilyPanelRunner implements Accumulator<FamilyPanelRunner.Pr
 						"Structural panels require nonempty query identities");
 				}
 				final String id=FamilyTailCascade.firstToken(read.id);
+				if(acceptedNegativesT!=null){currentId=id;currentOrdinal=read.numericID;}
+				if(marginParent!=null){
+					processMarginQuery(id,read.bases,read.numericID,scorer,true);
+					continue;
+				}
 				if(queryGc==null){
 					if(hitHistogramsT==null){scorer.assignObserve(id, read.bases, this);}
 					else{scorer.assignObserve(id, read.bases, this, this);}
@@ -707,19 +1276,57 @@ public final class FamilyPanelRunner implements Accumulator<FamilyPanelRunner.Pr
 					scorer.assignObserve(id, read.bases, currentGcMeasured, gc.fraction(read.numericID), this,
 						hitHistogramsT==null ? null : this);
 				}
+				if(diagonalStatsT!=null){diagonalStatsT.addQuery(scorer.lastSharedAssignment());}
 			}
 			final long total=progress.addAndGet(batch.size()),next=nextProgress.get();
 			if(total>=next && nextProgress.compareAndSet(next,total+1000000)){
 				outstream.println(label+" progress: "+total+" queries scored.");
 			}
 		}
+		/** Resident records use the same observer and scorer as the original stream. */
+		private void processResident(final FamilyTailCascade.Worker scorer){
+			final MarginQuery[] records=lowerCapture.accepted[currentPanel];
+			for(int first=residentNext[currentPanel].getAndAdd(200);first<records.length;
+					first=residentNext[currentPanel].getAndAdd(200)){
+				if(failure.get()!=null){return;}
+				final int end=Math.min(first+200,records.length);
+				try{
+					for(int i=first;i<end;i++){
+						final MarginQuery q=records[i];
+						processMarginQuery(q.id,q.raw,q.ordinal,scorer,false);
+					}
+					progress.addAndGet(end-first);
+				}catch(Throwable problem){failure.compareAndSet(null,problem);return;}
+			}
+		}
+
+		/** Captures winners only; failed-query work is certified for later tighter gates. */
+		private void processMarginQuery(final String id,final byte[] raw,final long ordinal,
+				final FamilyTailCascade.Worker scorer,final boolean copy){
+			require(ordinal>=0,"Resident capture requires the original nonnegative panel ordinal");
+			scorer.assignObserve(id,raw,this);
+			final FamilyAssignment.Result result=scorer.lastSharedAssignment();
+			if(result.familyId>=0){
+				capturedT.get(currentPanel).add(new MarginQuery(id,copy ? raw.clone() : raw,ordinal,result));
+			}else{
+				final PanelCounts rejected=rejectedT[currentPanel];
+				rejected.alignmentAttempts+=result.attempted;
+				rejected.alignmentUnavailable+=result.alignmentUnavailable;
+				rejected.alignmentFailures+=result.alignmentFailed;
+				rejected.sharedAlignmentCalls+=result.alignmentCalls;
+				rejected.sharedAlignmentInputSkips+=result.inputSkips;
+				observeAdmission(rejectedAdmissionT[currentPanel],marginFloor,marginMaximum,result.admitted,result.attempted);
+			}
+		}
 		@Override public void accept(final int[] touched,final int[] scores,final int size){
 			require(hitHistogramsT!=null && currentCounts!=null,"Raw observation needs an active telemetry panel");
 			hitHistogramsT[currentPanel].beginQuery(touched,scores,size);
 		}
-		@Override public void admission(int length,int floor,int maximum,int pool,int dp){
+		@Override public void admission(int length,double floor,double maximum,int pool,int dp){
+			if(marginParent!=null){marginFloor=floor;marginMaximum=maximum;}
 			if(admissionCountsT==null){return;}
-			require(currentCounts!=null && length>=0 && floor>=0 && maximum>=floor &&
+			require(currentCounts!=null && length>=0 && Double.isFinite(floor) &&
+					Double.isFinite(maximum) && floor>=0 && maximum>=floor &&
 					pool>=0 && pool<=classifier.familyCount() && dp>=0 && dp<=pool,
 				"Admission callback must describe one query in the currently claimed panel and the loaded roster");
 			observeAdmission(admissionCountsT[currentPanel][0],floor,maximum,pool,dp);
@@ -740,6 +1347,10 @@ public final class FamilyPanelRunner implements Accumulator<FamilyPanelRunner.Pr
 		}
 		@Override public void accept(int length,String terminal,int family,int ddl,float identity,float blosum,
 				FamilyAlignmentMetric.State alignmentState){
+			accept(length,terminal,family,ddl,ddl,identity,blosum,alignmentState,0,0);
+		}
+		@Override public void accept(int length,String terminal,int family,int ddl,double ddlScore,
+				float identity,float blosum,FamilyAlignmentMetric.State alignmentState,int querySpan,int referenceSpan){
 			assert(currentCounts!=null) : "The synchronous observer counts against the currently claimed panel batch";
 			if(length<minQueryAa || length>maxQueryAa){
 				throw new IllegalArgumentException("Panel "+panels[currentPanel].name+": normalized query length "+length+
@@ -767,14 +1378,26 @@ public final class FamilyPanelRunner implements Accumulator<FamilyPanelRunner.Pr
 				require(stage>=1 && stage<=3 && family<count.winners.length,
 					"Accepted query has inconsistent terminal family/stage");
 				count.accepted++;count.winners[family]++;
+				if(acceptedNegativesT!=null && (negative || acceptedPositiveScores)){
+					acceptedNegativesT.get(currentPanel).add((negative ? acceptedNegativeScores : acceptedPositiveScores) ?
+						new ScoredAcceptedQuery(currentId,currentOrdinal,family,stage,identity,blosum,alignmentState,
+							length,querySpan,referenceSpan) :
+						new AcceptedQuery(currentId,currentOrdinal,family,stage));
+				}
 				if(negative && updatesT!=null){
 					if(stage==1 || alignmentState==FamilyAlignmentMetric.State.MEASURED){
-						updatesT.observeAtMargin(family,stage,ddl,identity,blosum,alignmentState,updateMarginScale);
+					updatesT.observeAtMargin(family,stage,ddlScore,identity,blosum,alignmentState,updateMarginScale);
 					}else{
 						throw new IllegalArgumentException("Accepted family lacks a measured alignment: "+terminal);
 					}
 				}
-			}else{require(stage!=1 && stage!=2 && stage!=3,"Accepting stage has no winner");}
+			}else{
+				require(stage!=1 && stage!=2 && stage!=3,"Accepting stage has no winner");
+				if(marginParent!=null){
+					final PanelCounts rejected=rejectedT[currentPanel];
+					rejected.queries++;rejected.residues+=length;rejected.stages[stage]++;
+				}
+			}
 			if(hitHistogramsT!=null){hitHistogramsT[currentPanel].finishQuery(family,ddl);}
 		}
 		final Streamer[] inputs;
@@ -784,8 +1407,17 @@ public final class FamilyPanelRunner implements Accumulator<FamilyPanelRunner.Pr
 		final long[][][] admissionCountsT;
 		final FamilyHitHistogram[] hitHistogramsT;
 		final AcceptingRankHistogram[] acceptingRanksT;
+		final ArrayList<ArrayList<MarginQuery>> capturedT;
+		final ArrayList<ArrayList<AcceptedQuery>> acceptedNegativesT;
+		String currentId;
+		long currentOrdinal;
+		final PanelCounts[] rejectedT;
+		final long[][] rejectedAdmissionT;
+		double marginFloor,marginMaximum;
 		int acceptingFamily=-1;
 		FamilyTailCascade.StageCpuCounts stageCpuCountsT;
+		/** Only the active panel's histograms are retained per worker; merge and release at its boundary. */
+		FamilyDiagonalRankStats diagonalStatsT;
 		int currentPanel;
 		PanelCounts currentCounts;
 		boolean negative,success,currentGcMeasured;
@@ -830,6 +1462,8 @@ public final class FamilyPanelRunner implements Accumulator<FamilyPanelRunner.Pr
 			alignmentAttempts=Math.addExact(alignmentAttempts,other.alignmentAttempts);
 			alignmentUnavailable=Math.addExact(alignmentUnavailable,other.alignmentUnavailable);
 			alignmentFailures=Math.addExact(alignmentFailures,other.alignmentFailures);
+			sharedAlignmentCalls=Math.addExact(sharedAlignmentCalls,other.sharedAlignmentCalls);
+			sharedAlignmentInputSkips=Math.addExact(sharedAlignmentInputSkips,other.sharedAlignmentInputSkips);
 			overhangCompared=Math.addExact(overhangCompared,other.overhangCompared);
 			overhangTrimPositive=Math.addExact(overhangTrimPositive,other.overhangTrimPositive);
 			overhangTrimPositiveNonpositive=Math.addExact(overhangTrimPositiveNonpositive,other.overhangTrimPositiveNonpositive);
@@ -860,9 +1494,20 @@ public final class FamilyPanelRunner implements Accumulator<FamilyPanelRunner.Pr
 			require(hits==accepted && total==queries && stages[1]+stages[2]+stages[3]==accepted,
 				"Per-family, terminal and panel counts disagree: "+name);
 		}
+		/** Core attempts partition into disabled, short-input and actual-DP visits.
+		 * FamilyAssignment counts short-input visits among alignmentFailed, so remove them only here. */
+		void validateSharedWork(final String name){
+			require(sharedAlignmentCalls>=0 && sharedAlignmentInputSkips>=0 && alignmentUnavailable>=0 &&
+				alignmentAttempts==Math.addExact(alignmentUnavailable,
+					Math.addExact(sharedAlignmentInputSkips,sharedAlignmentCalls)) &&
+				alignmentFailures>=sharedAlignmentInputSkips &&
+				alignmentFailures-sharedAlignmentInputSkips<=sharedAlignmentCalls,
+				"Shared attempts must partition into unavailable, input skips and actual calls; failed calls exclude skips: "+name);
+		}
 		long queries,accepted,residues;
 		long measuredGcQueries,neutralGcQueries,measuredGcAccepts,neutralGcAccepts;
 		long alignmentAttempts,alignmentUnavailable,alignmentFailures;
+		long sharedAlignmentCalls,sharedAlignmentInputSkips;
 		long overhangCompared,overhangTrimPositive,overhangTrimPositiveNonpositive;
 		long overhangMeasured,overhangSpanFailed,overhangIdentityEligible,overhangIdentityRemoved;
 		final long[] winners,stages=new long[METRIC_STAGES.length];
@@ -873,11 +1518,14 @@ public final class FamilyPanelRunner implements Accumulator<FamilyPanelRunner.Pr
 		throw new IllegalStateException("Unknown classifier terminal stage: "+terminal);
 	}
 	private String[] stages(){
-		return classifier.config().alignmentMetric.same(FamilyAlignmentMetric.LEGACY) ? STAGES : METRIC_STAGES;
+		final FamilyTailCascade.SearchConfig config=classifier.config();
+		return config.queryCoverage>0 ? METRIC_STAGES :
+			config.alignmentMetric.same(FamilyAlignmentMetric.LEGACY) ? STAGES : METRIC_STAGES_NO_COVERAGE;
 	}
 	private static void require(boolean valid,String why){if(!valid){throw new IllegalArgumentException(why);}}
 	private static void write(Path path,ByteBuilder text){
 		final ByteStreamWriter writer=new ByteStreamWriter(path.toString(),false,false,false);writer.start();
+		FamilyEval.writeTestModeHeader(writer);
 		writer.print(text);require(!writer.poisonAndWait(),"Panel summary writer failed");
 	}
 	private final FamilyTailCascade.LoadedClassifier classifier;
@@ -896,11 +1544,21 @@ public final class FamilyPanelRunner implements Accumulator<FamilyPanelRunner.Pr
 	private final boolean hitTelemetry;
 	private final FamilyHitHistogram[] hitHistograms;
 	private AcceptingRankHistogram[] acceptingRanks;
+	private FamilyDiagonalRankStats[] diagonalStats;
 	private final long[][][] admissionCounts;
 	private FamilyTailCascade.StageCpuCounts stageCpuCounts;
 	final FamilyCalibrationUpdates updates;
 	private boolean errorState,started,complete;
 	private boolean overhangDiagnostics;
+	private FamilyTailCascade.LoadedClassifier marginParent;
+	private double marginScale;
+	private MarginCapture lowerCapture,completedCapture;
+	private ArrayList<ArrayList<MarginQuery>> captured;
+	private ArrayList<ArrayList<AcceptedQuery>> acceptedNegatives;
+	private boolean acceptedNegativeScores,acceptedPositiveScores;
+	private PanelCounts[] rejectedCounts,actualCounts;
+	private long[][] rejectedAdmission;
+	private AtomicInteger[] residentNext;
 	private final AtomicReference<Throwable> failure=new AtomicReference<Throwable>();
 	private final AtomicLong progress=new AtomicLong(),nextProgress=new AtomicLong(1000000);
 	private final ReadWriteLock lock=new ReentrantReadWriteLock();
@@ -908,6 +1566,9 @@ public final class FamilyPanelRunner implements Accumulator<FamilyPanelRunner.Pr
 		"identity_reject","blosum_reject",
 		"no_hit","scalar_reject"};
 	static final String[] METRIC_STAGES={"ddl_reject","ddl_accept","identity_accept","blosum_accept",
+			"identity_reject","blosum_reject","no_hit","scalar_reject","alignment_unavailable",
+			"input_too_short","no_alignment","span_too_short","query_coverage_reject"};
+	static final String[] METRIC_STAGES_NO_COVERAGE={"ddl_reject","ddl_accept","identity_accept","blosum_accept",
 		"identity_reject","blosum_reject","no_hit","scalar_reject","alignment_unavailable",
 		"input_too_short","no_alignment","span_too_short"};
 }
