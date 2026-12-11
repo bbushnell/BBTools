@@ -202,7 +202,7 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 			args=pp.args;
 			outstream=pp.outstream;
 		}
-		familyModeOptions=FamilyModeOptions.prepare(args);
+		familyModeOptions=FamilyModeOptions.prepare(args, true);
 		args=familyModeOptions.arguments();
 		familySearchPolicy=familyModeOptions.rowScan() ? FamilySearchPolicy.SHORT_CONSENSUS_K4 : searchPolicy;
 		

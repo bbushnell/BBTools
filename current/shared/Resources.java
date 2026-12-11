@@ -204,6 +204,9 @@ public class Resources {
 
 	private static final HashMap<String, String> RESOURCE_URLS=new HashMap<>();
 	static{
+		RESOURCE_URLS.put("bbgap_short_v3.tar", SOURCEFORGE_URL+"bbgap_short_v3.tar");
+		RESOURCE_URLS.put("bbgap_tails_v3.tar", SOURCEFORGE_URL+"bbgap_tails_v3.tar");
+		RESOURCE_URLS.put("bbgap_heads_v3.tar", SOURCEFORGE_URL+"bbgap_heads_v3.tar");
 		RESOURCE_URLS.put("magqc_composite_v1.8.8_shrunk_18bit.bbnet.gz", PROKCC_ARCHIVE);
 		RESOURCE_URLS.put("magqc_subnets_v1.8.8_32bit.bbnets", PROKCC_ARCHIVE);
 		RESOURCE_URLS.put("magqc_composite_v1.5.graft", PROKCC_V15_ARCHIVE);

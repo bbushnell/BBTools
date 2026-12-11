@@ -8,12 +8,14 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Map;
 
 import dna.Data;
 import fileIO.ByteFile;
 import parse.Parse;
+import shared.Resources;
 import shared.Tools;
 
 /** Expands mode defaults after config expansion, before ordinary caller parsing.
@@ -30,6 +32,11 @@ public final class FamilyModeOptions{
 
 	/** Accepts PreParser's already expanded arguments; does not expand config files again. */
 	public static Selection prepare(final String[] expanded){
+		return prepare(expanded, false);
+	}
+
+	/** The caller checks installed directories; expansion alone also supports prospective installs. */
+	static Selection prepare(final String[] expanded, final boolean requireInstalled){
 		if(expanded==null){throw new IllegalArgumentException("Caller arguments are required");}
 		final HashMap<String,String> explicit=new HashMap<String,String>();
 		final ArrayList<String> retained=new ArrayList<String>(expanded.length);
@@ -102,9 +109,15 @@ public final class FamilyModeOptions{
 					"r4startnormalizer", "heads/chooser/log.moments.tsv.gz", "r4bresources", "heads/chooser/r4b.config");
 			}
 		}else{add(defaults, "r4startmode", "off");}
-		boolean needsLocator=locatorSet;
-		for(String key:entries.keySet()){needsLocator|=!explicit.containsKey(key);}
-		final PackageRoots roots=needsLocator ? readRoots(locatorSet ? locator : DEFAULT_LOCATOR) : null;
+		final LinkedHashSet<String> requiredRoles=new LinkedHashSet<String>();
+		for(Map.Entry<String,String> entry:entries.entrySet()){
+			if(!explicit.containsKey(entry.getKey())){
+				final String path=entry.getValue();
+				requiredRoles.add(path.substring(0, path.indexOf('/')));
+			}
+		}
+		final PackageRoots roots=locatorSet || !requiredRoles.isEmpty()
+			? readRoots(locatorSet ? locator : DEFAULT_LOCATOR, mode, requiredRoles, requireInstalled) : null;
 		for(Map.Entry<String,String> entry:entries.entrySet()){
 			if(!explicit.containsKey(entry.getKey())){
 				assert(roots!=null) : "An omitted release resource needs the validated package locator";
@@ -265,11 +278,13 @@ public final class FamilyModeOptions{
 	}
 
 	/** The tiny locator names only three roots; package-local formats retain all scientific metadata. */
-	private static PackageRoots readRoots(final String name){
+	private static PackageRoots readRoots(final String name, final Mode mode,
+			final LinkedHashSet<String> requiredRoles, final boolean requireInstalled){
 		final String found=Data.findPath(name, false);
 		if(found==null || !Files.isRegularFile(Paths.get(found))){
 			throw new IllegalArgumentException("Missing family package locator: "+name+
-				". Install the matching small, tails and heads packages, or set familyreference=<locator>.");
+				". Restore the shipped bbgap/family.config or set familyreference=<locator>."+
+				(requireInstalled && DEFAULT_LOCATOR.equals(name) ? downloadHelp(mode, requiredRoles) : ""));
 		}
 		try{
 			final Path manifest=Paths.get(found).toRealPath(), parent=manifest.getParent();
@@ -297,8 +312,30 @@ public final class FamilyModeOptions{
 				}
 			}finally{if(input.close()){throw new IOException("Could not read family package locator: "+manifest);}}
 			if(roots.size()!=3){throw new IllegalArgumentException("Family locator must name small, tails and heads: "+manifest);}
+			if(requireInstalled){
+				final LinkedHashSet<String> missing=new LinkedHashSet<String>();
+				for(String role:requiredRoles){
+					if(!Files.isDirectory(roots.get(role))){missing.add(role);}
+				}
+				if(!missing.isEmpty()){
+					throw new IllegalArgumentException("Missing family package directories for "+manifest+downloadHelp(mode, missing));
+				}
+			}
 			return new PackageRoots(manifest, roots);
 		}catch(IOException e){throw new IllegalArgumentException("Could not read family package locator: "+name, e);}
+	}
+
+	/** Only list packages used by this mode and still needed after explicit resource overrides. */
+	private static String downloadHelp(final Mode mode, final LinkedHashSet<String> roles){
+		if(roles.isEmpty()){return "";}
+		final StringBuilder message=new StringBuilder("\nFor familymode=");
+		message.append(mode==Mode.TAILS ? "tails" : "heads+tails");
+		message.append(", download and extract the following into BBTools/resources/:");
+		for(String role:roles){
+			final String archive="bbgap_"+(role.equals("small") ? "short" : role)+"_v3.tar";
+			message.append("\n  ").append(archive).append("  ").append(Resources.downloadURL(archive));
+		}
+		return message.toString();
 	}
 
 	private static final class PackageRoots{
