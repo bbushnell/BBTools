@@ -14,6 +14,7 @@ import java.util.HashSet;
 import fileIO.ByteFile;
 import fileIO.ByteStreamWriter;
 import ml.CellNet;
+import parse.LineParser1;
 import parse.Parse;
 import parse.PreParser;
 import structures.ByteBuilder;
@@ -42,6 +43,10 @@ public final class MagQCNetworkHarness {
 			}
 		}
 		// Match MagQCVectorMaker deterministic=t before subnet or final-network inference.
+		if(options.containsKey("netmetadata")!=options.containsKey("netmetadatasha80") ||
+			options.containsKey("netmetadata") && !options.containsKey("net")){
+			throw new IllegalArgumentException("Model metadata requires its identity pin and the bound network");
+		}
 		if(options.containsKey("deterministic") && Parse.parseBoolean(required(options, "deterministic"))){
 			shared.Shared.SIMD_FMA=false; shared.Shared.SIMD_FEED_FORWARD=false;
 		}
@@ -67,7 +72,12 @@ public final class MagQCNetworkHarness {
 		final String family=pinned(options, "familylist", "familylistsha80");
 		final String release=pinned(options, "subnetmanifest", "subnetmanifestsha80");
 		final String table=pinned(options, "expectedcopytable", "expectedcopytablesha80");
-		final String populations=pinned(options, "subnetpopulations", "subnetpopulationssha80");
+		final boolean v19=v19Inputs(options);
+		final boolean v193=v193Inputs(options);
+		if(assembly && v193 && !MagQCCallerProfile.enabled(options)){
+			throw new IllegalArgumentException("Expanded RNA assembly input requires the complete two-pass MAG-QC caller profile");
+		}
+		final String populations=v19 ? null : pinned(options, "subnetpopulations", "subnetpopulationssha80");
 		final boolean extended=MagQCAssemblyBatch.v14Configured(options), eight=eightFeatures(options), v17=v17Inputs(options);
 		if(v17 && !eight){throw new IllegalArgumentException("v17inputs requires subnetfeatures=eight");}
 		if(eight && !extended){throw new IllegalArgumentException("subnetfeatures=eight requires requiredness and size-marker resources");}
@@ -77,7 +87,13 @@ public final class MagQCNetworkHarness {
 		}
 		// Classification/calling precedes subnet initialization: no classifier can alter loaded NN state.
 		final MagQCPreparedBin prepared=assembly ? MagQCAssemblyInput.build(options) : null;
-		final MagQCVectorMaker vm=v17 ? MagQCVectorMaker.initializePreparedV17(bundle, family, release,
+		final MagQCVectorMaker vm=v193 ? MagQCVectorMaker.initializePreparedV193(bundle, family, release,
+			options.get("subnetmanifestsha80"), table, options.get("expectedcopytablesha80"),
+			options.get("requiredness"), options.get("requirednesssha80"), options.get("sizemarkers"),
+			options.get("sizemarkerssha80"), false) : v19 ? MagQCVectorMaker.initializePreparedV19(bundle, family, release,
+			options.get("subnetmanifestsha80"), table, options.get("expectedcopytablesha80"),
+			options.get("requiredness"), options.get("requirednesssha80"), options.get("sizemarkers"),
+			options.get("sizemarkerssha80"), false) : v17 ? MagQCVectorMaker.initializePreparedV17(bundle, family, release,
 			options.get("subnetmanifestsha80"), table, options.get("expectedcopytablesha80"),
 			populations, options.get("subnetpopulationssha80"), options.get("requiredness"), options.get("requirednesssha80"),
 			options.get("sizemarkers"), options.get("sizemarkerssha80"), false) : extended ? (eight ? MagQCVectorMaker.initializePreparedV16(bundle, family, release,
@@ -185,7 +201,7 @@ public final class MagQCNetworkHarness {
 	static void appendBindings(ByteBuilder out, HashMap<String,String> options){
 		assert(options!=null) : "Output provenance must use the validated inference configuration";
 		out.append("#layout\t").append(expectedLayout(options)).nl();
-		for(String key:PIN_KEYS){out.append('#').append(key).tab().append(options.get(key)).nl();}
+		for(String key:pinKeys(options)){out.append('#').append(key).tab().append(options.get(key)).nl();}
 		MagQCAssemblyInput.appendProvenance(out, options);
 	}
 
@@ -200,6 +216,8 @@ public final class MagQCNetworkHarness {
 
 	/** Shared declaration for emitted vectors, model binding and both private and locked serving. */
 	static String expectedLayout(java.util.Map<String,String> options){
+		if(v193Inputs(options)){return MagQCVectorMaker.JOINT_V193_COMPOSITE_LAYOUT;}
+		if(v19Inputs(options)){return MagQCVectorMaker.JOINT_V19_COMPOSITE_LAYOUT;}
 		if(v17Inputs(options)){
 			if(!eightFeatures(options)){throw new IllegalArgumentException("v17inputs requires subnetfeatures=eight");}
 			return MagQCVectorMaker.JOINT_V17_COMPOSITE_LAYOUT;
@@ -215,6 +233,37 @@ public final class MagQCNetworkHarness {
 		if("t".equalsIgnoreCase(value) || "true".equalsIgnoreCase(value)){return true;}
 		throw new IllegalArgumentException("v17inputs must be t or f: "+value);
 	}
+
+	/** Schema6 embeds its native-v2 population order and cannot accept a legacy declaration. */
+	static boolean v19Inputs(java.util.Map<String,String> options){
+		assert(options!=null) : "Versioned input selection must use the same options as bundle loading";
+		final String value=options.get("v19inputs");
+		if(value==null || "f".equalsIgnoreCase(value) || "false".equalsIgnoreCase(value)){return false;}
+		if(!"t".equalsIgnoreCase(value) && !"true".equalsIgnoreCase(value)){
+			throw new IllegalArgumentException("v19inputs must be t or f: "+value);
+		}
+		if(v17Inputs(options)){throw new IllegalArgumentException("v19inputs and v17inputs are mutually exclusive");}
+		if(!eightFeatures(options)){throw new IllegalArgumentException("v19inputs requires subnetfeatures=eight");}
+		if(options.containsKey("subnetpopulations") || options.containsKey("subnetpopulationssha80")){
+			throw new IllegalArgumentException("v19inputs uses the embedded population order; omit subnetpopulations and its pin");
+		}
+		return true;
+	}
+
+	/** The expanded RNA contract is explicit, while retaining the V19 family/context configuration. */
+	static boolean v193Inputs(java.util.Map<String,String> options){
+		assert(options!=null) : "The RNA layout must use the same configuration as its validated bundle";
+		final String value=options.get("v193inputs");
+		if(value==null || "f".equalsIgnoreCase(value) || "false".equalsIgnoreCase(value)){return false;}
+		if(!"t".equalsIgnoreCase(value) && !"true".equalsIgnoreCase(value)){
+			throw new IllegalArgumentException("v193inputs must be t or f: "+value);
+		}
+		if(!v19Inputs(options)){throw new IllegalArgumentException("v193inputs requires v19inputs=t and its existing family/context contract");}
+		return true;
+	}
+
+	/** Shared with the final-net binder; schema6 authenticates population order through its bundle. */
+	static String[] pinKeys(java.util.Map<String,String> options){return (v19Inputs(options) ? V19_PIN_KEYS : PIN_KEYS).clone();}
 
 	/** Uses the established native digest implementation without exposing the full digest. */
 	static String sha80(String path){return ReferenceCdsSurvivalLabelReader.sha256File(path).substring(44);}
@@ -233,10 +282,28 @@ public final class MagQCNetworkHarness {
 		return bytes.toBytes();
 	}
 
+	/** Authenticates and decodes one stored snapshot for ordinary native network transports. */
+	static byte[] readPinnedNetworkBytes(final String path, final String pin) throws IOException{
+		assert(path!=null && pin!=null) : "Composite loading requires the declared model path and stored-byte identity";
+		final HashMap<String,String> binding=new HashMap<String,String>();
+		binding.put("net", path); binding.put("netsha80", pin);
+		final int compression=fileIO.FileFormat.testInput(path, fileIO.FileFormat.TEXT, null, true, false).compression();
+		if(compression==fileIO.FileFormat.RAW || compression==fileIO.FileFormat.GZIP){
+			try{return MagQCNetBundle.pinnedLooseNet(binding, "net", "netsha80");}
+			catch(IOException e){throw new IllegalArgumentException("Could not read or authenticate final network: "+path, e);}
+		}
+		// Preserve ByteFile's other supported transports; the native snapshot reader handles gzip/plain.
+		pinned(binding, "net", "netsha80");
+		return readNetworkBytes(path);
+	}
+
 	/** Owns only temporary paths created by this invocation, never final or preexisting outputs. */
 	private static final class OwnedPartials implements AutoCloseable {
 		/** A null destination stages stdout in the configured temporary directory. */
 		Path create(Path destination, String prefix) throws IOException{
+			//TODO: Confirmed bug - Output selects compression from this .partial name, so a final .gz
+			//destination receives plain text (assignment_swap_chunk00_20261204_v1). Preserve the requested
+			//encoding when staging; this does not affect numeric vectors or scoring. Behavior fix is pending.
 			final Path temporary;
 			if(destination==null){temporary=Files.createTempFile(prefix, ".partial");}
 			else{
@@ -275,7 +342,7 @@ public final class MagQCNetworkHarness {
 
 		/** Infers width only for parallel resource loading, never for ordinary supplied vectors. */
 		private Scorer(HashMap<String,String> options, int width, boolean retainModel, boolean inferWidth) throws Exception{
-			final String file=pinned(options, "net", "netsha80");
+			final String file=required(options, "net"), pin=required(options, "netsha80");
 			final String flag=options.containsKey("dummy") ? required(options, "dummy") : "f";
 			if(!Arrays.asList("t", "true", "f", "false").contains(flag)){
 				throw new IllegalArgumentException("dummy= must be t or f");
@@ -284,10 +351,13 @@ public final class MagQCNetworkHarness {
 			final MagQCGraftModel.Descriptor descriptor=MagQCGraftModel.describe(file);
 			if(descriptor!=null){
 				if(dummy){throw new IllegalArgumentException("A graft cannot be a dummy network");}
-				MagQCGraftModel.verify(descriptor.baseFile, descriptor.basePin);
+				pinned(options, "net", "netsha80");// The small descriptor has its own independent identity.
+			}else if(options.containsKey("netmetadata")){
+				pinned(options, "net", "netsha80");// Preserve the optional producer-metadata contract.
 			}
 			final MagQCNetBundle.InferenceModel parsed=MagQCNetBundle.parseInferenceModel(
-				readNetworkBytes(descriptor==null ? file : descriptor.baseFile), "harness final net");
+				readPinnedNetworkBytes(descriptor==null ? file : descriptor.baseFile,
+					descriptor==null ? pin : descriptor.basePin), "harness final net");
 			model=retainModel ? parsed : null; sharedBinding=null;
 			if(inferWidth){width=parsed.inputs();}
 			worker=parsed.newWorker();
@@ -313,7 +383,7 @@ public final class MagQCNetworkHarness {
 			requireTag("magqc_harness_contract", "prepared_raw_v1");
 			requireTag("magqc_layout", expectedLayout(options));
 			requireTag("magqc_encoding", "raw");
-			for(String key:PIN_KEYS){requireTag("magqc_"+key, options.get(key));}
+			for(String key:pinKeys(options)){requireTag("magqc_"+key, options.get(key));}
 			names=prediction==null ? contract.names : prediction.outputNames(); outputMode=contract.mode;
 			output=new float[names.length];
 			fixtureTag=worker.getTag("magqc_fixture");
@@ -361,18 +431,28 @@ public final class MagQCNetworkHarness {
 				"Batch final-network inference requires private activations and input scratch";
 		}
 
-		/** No model load: the first synchronized API call validates and loads this binding. */
+		/** Reuses metadata from preloaded composites; lazy callers scan metadata before first load. */
 		Scorer(MagQCCompositeInference.Binding binding){
+			assert(binding!=null) : "Shared scoring requires the authenticated binding that owns its composite and reporting contract";
 			sharedBinding=binding; model=null; worker=null; dummy=false;
-			graftModel=null; graftWorker=null;
-			final String[] metadata=readOutputMetadata(binding.options());
-			final OutputContract contract=parseOutputContract(metadata[0]);
-			prediction=predictionContract(metadata[1], contract.names, false);
-			validateErrorDecoding(contract, prediction);
-			rawOutputs=contract.names.length;
-			names=prediction==null ? contract.names : prediction.outputNames(); outputMode=contract.mode;
+			graftModel=null; graftWorker=null; fixtureTag=null;
+			final String reuse=System.getProperty("bbtools.magqc.compositemetadatareuse","true");
+			if(!reuse.equals("true") && !reuse.equals("false")){
+				throw new IllegalArgumentException("bbtools.magqc.compositemetadatareuse requires true or false");
+			}
+			final OutputMetadata metadata=reuse.equals("true") ? binding.outputMetadata() : null;
+			if(metadata==null){
+				final String[] raw=readOutputMetadata(binding.options());
+				final OutputContract contract=parseOutputContract(raw[0]);
+				prediction=predictionContract(raw[1], contract.names, false);
+				validateErrorDecoding(contract, prediction);
+				rawOutputs=contract.names.length;
+				names=prediction==null ? contract.names : prediction.outputNames(); outputMode=contract.mode;
+			}else{
+				prediction=metadata.prediction; rawOutputs=metadata.rawOutputs;
+				names=metadata.outputNames(); outputMode=metadata.outputMode;
+			}
 			input=new float[binding.inputs()]; output=new float[names.length];
-			fixtureTag=null;
 		}
 
 		/** Private result storage keeps report formatting outside the composite lock. */
@@ -409,6 +489,9 @@ public final class MagQCNetworkHarness {
 
 		/** One caller retains this private scorer for its entire worker lifetime. */
 		public Scorer newWorker(){return new Scorer(this);}
+
+		/** Copies the validated reporting contract without retaining mutable output-name arrays. */
+		OutputMetadata outputMetadata(){return new OutputMetadata(prediction, rawOutputs, names, outputMode);}
 
 		/** Resource identity and semantic mismatches fail before any output is opened. */
 		private void requireTag(String key, String expected){
@@ -502,6 +585,17 @@ public final class MagQCNetworkHarness {
 		private final int rawOutputs;
 		private float[] output;
 
+		static final class OutputMetadata {
+			OutputMetadata(MagQCPredictionContract prediction_, int rawOutputs_, String[] names_, String outputMode_){
+				prediction=prediction_; rawOutputs=rawOutputs_; names=names_.clone(); outputMode=outputMode_;
+			}
+			String[] outputNames(){return names.clone();}
+			final MagQCPredictionContract prediction;
+			final int rawOutputs;
+			private final String[] names;
+			final String outputMode;
+		}
+
 		final CellNet worker;
 		private final MagQCNetBundle.InferenceModel model;
 		final float[] input;
@@ -521,13 +615,18 @@ public final class MagQCNetworkHarness {
 				if(path!=null || prepared.families.length!=familyCount){
 					throw new IllegalArgumentException("Assembly family width must match the bound subnet roster");
 				}
-				prepared.validate(); input=null; bin=prepared; return;
+				prepared.validate(); input=null; bin=prepared; expectedColumns=0; return;
 			}
 			input=ByteFile.makeByteFile(path, true); bin=new MagQCPreparedBin(familyCount);
 			try{
-				requireLine("#schema_version\t"+MagQCPreparedBin.SCHEMA);
+				final byte[] schema=input.nextLine();
+				final boolean legacy=Arrays.equals(schema,("#schema_version\t"+MagQCPreparedBin.SCHEMA).getBytes(StandardCharsets.UTF_8));
+				final boolean v2=Arrays.equals(schema,("#schema_version\t"+MagQCPreparedBin.SCHEMA_V2).getBytes(StandardCharsets.UTF_8));
+				final boolean v3=Arrays.equals(schema,("#schema_version\t"+MagQCPreparedBin.SCHEMA_V3).getBytes(StandardCharsets.UTF_8));
+				if(!legacy && !v2 && !v3){throw new IllegalArgumentException("Prepared schema/header binding mismatch");}
+				expectedColumns=v3 ? 23 : v2 ? 22 : 20;
 				requireLine("#family_list_sha80\t"+familyPin);
-				requireLine("#columns\t"+MagQCPreparedBin.COLUMNS);
+				requireLine("#columns\t"+(v3 ? MagQCPreparedBin.COLUMNS_V3 : v2 ? MagQCPreparedBin.COLUMNS_V2 : MagQCPreparedBin.COLUMNS));
 			}catch(RuntimeException|Error failure){
 				try{close();}catch(RuntimeException cleanup){failure.addSuppressed(cleanup);}
 				throw failure;
@@ -546,6 +645,10 @@ public final class MagQCNetworkHarness {
 			if(input==null){if(consumed){return null;} consumed=true; return bin;}
 			final byte[] line=input.nextLine();
 			if(line==null){return null;}
+			rowParser.set(line);
+			if(rowParser.terms()!=expectedColumns){
+				throw new IllegalArgumentException("Prepared body width differs from declared header: expected "+expectedColumns+" fields, found "+rowParser.terms());
+			}
 			bin.parse(line); return bin;
 		}
 		/** Input close errors prevent final publication, including under try-with-resources cleanup. */
@@ -555,6 +658,8 @@ public final class MagQCNetworkHarness {
 		}
 		final ByteFile input;
 		final MagQCPreparedBin bin;
+		final int expectedColumns;
+		final LineParser1 rowParser=new LineParser1('\t');
 		boolean closed;
 		boolean consumed;
 	}
@@ -570,6 +675,7 @@ public final class MagQCNetworkHarness {
 
 	private static final String[] PIN_KEYS={"bundlesha80", "familylistsha80", "subnetmanifestsha80",
 		"expectedcopytablesha80", "subnetpopulationssha80"};
+	private static final String[] V19_PIN_KEYS={"bundlesha80", "familylistsha80", "subnetmanifestsha80", "expectedcopytablesha80"};
 	private static final String[] DUMMY_NAMES={"dummy_0", "dummy_1", "dummy_2"};
 	private static final String[] SIX_NAMES={"gene_completeness", "gene_contamination",
 		"abs_residual_gene_completeness", "abs_residual_gene_contamination", "contamination_ge_0.01", "completeness_gt_0.99"};
@@ -650,9 +756,9 @@ public final class MagQCNetworkHarness {
 	private static final HashMap<String,Boolean> ALLOWED=new HashMap<String,Boolean>();
 	static{
 		for(String key:new String[]{"in", "out", "idsout", "bundle", "familylist", "subnetmanifest",
-			"expectedcopytable", "subnetpopulations", "net", "netsha80", "scores", "dummy", "deterministic"}){ALLOWED.put(key, true);}
+			"expectedcopytable", "subnetpopulations", "net", "netsha80", "netmetadata", "netmetadatasha80", "scores", "dummy", "deterministic"}){ALLOWED.put(key, true);}
 		for(String key:PIN_KEYS){ALLOWED.put(key, true);}
-		for(String key:new String[]{"subnetfeatures", "v17inputs", "requiredness", "requirednesssha80", "sizemarkers", "sizemarkerssha80"}){ALLOWED.put(key, true);}
+		for(String key:new String[]{"subnetfeatures", "v17inputs", "v19inputs", "v193inputs", "requiredness", "requirednesssha80", "sizemarkers", "sizemarkerssha80"}){ALLOWED.put(key, true);}
 		for(String key:MagQCAssemblyInput.OPTIONS){ALLOWED.put(key, true);}
 	}
 }

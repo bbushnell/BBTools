@@ -49,6 +49,7 @@ public final class CellNetGraft{
 
 	/** The shared exporter stores explicit zero/one normalization even on affine components. */
 	private static void requireIdentity(final CellNet model){
+		require(model.inputClip()==0, "Graft affine components cannot clip upstream activations");
 		if(!model.hasInputNormalization()){return;}
 		final float[] mean=model.inputMeanCopy(), inverse=model.inputInverseStdCopy();
 		for(int i=0; i<mean.length; i++){

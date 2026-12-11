@@ -26,7 +26,7 @@ import structures.ByteBuilder;
 /** Reads self-contained compact HBM counts and optional per-model annotations.
  * All rows and headers are covered by one LF-normalized sha80 footer. The
  * entire file is validated before graphs are published to scoring callers.
- * @author Collei
+ * @author Collei, Yoimiya
  */
 public final class HbmCompactTextReader {
 
@@ -46,12 +46,21 @@ public final class HbmCompactTextReader {
 
 	/** Bounded family tasks preserve file order; no model escapes before all checks pass. */
 	static Result read(String path, int threads, Timings timings) throws IOException{
+		final Parsed parsed=readInternal(path, threads, timings, false);
+		return new Result(parsed.ids, parsed.graphs, parsed.metadata, parsed.provenance, parsed.filter);
+	}
+
+	/** Indexed reads validate every body but retain its bytes instead of constructing family graphs. */
+	private static Parsed readInternal(String path, int threads, Timings timings, final boolean indexed) throws IOException{
 		if(threads<1 || threads>256){throw bad("threads must be in [1,256]");}
+		// Check the common constructor settings once, without materializing a bundle family.
+		if(indexed){HbmBundleLoader.checkGraphKnobs(new AAGraph(new byte[]{0}, 0));}
 		final long start=timings==null ? 0 : System.nanoTime();
 		final Input input=new Input(path, BLOCK_INPUT, timings); boolean complete=false;
 		final ArrayList<String> ids=new ArrayList<String>();
 		final ArrayList<AAGraph> graphs=new ArrayList<AAGraph>();
 		final ArrayList<HbmCompactMetadata> metadata=new ArrayList<HbmCompactMetadata>();
+		final ArrayList<IndexedFamily> bodies=indexed ? new ArrayList<IndexedFamily>() : null;
 		final HashSet<String> names=new HashSet<String>(), headers=new HashSet<String>();
 		final String[] provenance=new String[16];
 		final ExecutorService pool=threads==1 ? null : Executors.newFixedThreadPool(threads);
@@ -121,21 +130,23 @@ public final class HbmCompactTextReader {
 				if(timings!=null){timings.headerNanos+=System.nanoTime()-reading-(input.lineNanos-ioBefore)-(input.hashNanos-hashBefore);}
 				final Rows lines=input.rows(count);
 				ids.add(id); metadata.add(info);
+				if(indexed){bodies.add(new IndexedFamily(lines, alphabet, pivot, lossy));}
 				line=input.next();
 				if(timings!=null){timings.readNanos+=System.nanoTime()-reading;}
-				if(pool==null){append(family(lines, alphabet, pivot, lossy, timings!=null), graphs, timings);}
+				if(pool==null){append(family(lines, alphabet, pivot, lossy, timings!=null, !indexed), graphs, timings, indexed);}
 				else{
-					pending.addLast(pool.submit(() -> family(lines, alphabet, pivot, lossy, timings!=null)));
-					if(pending.size()>=2*threads){append(get(pending.removeFirst()), graphs, timings);}
+					pending.addLast(pool.submit(() -> family(lines, alphabet, pivot, lossy, timings!=null, !indexed)));
+					if(pending.size()>=2*threads){append(get(pending.removeFirst()), graphs, timings, indexed);}
 				}
 			}
 			input.fields.set(required(line));
 			if(!input.fields.termEquals("#checksum", 0) || !field(input.fields).equals(DigestSuffix.fromDigest(input.digest.digest()))){throw bad("missing or incorrect checksum");}
 			if(input.next()!=null){throw bad("trailing data");}
-			while(!pending.isEmpty()){append(get(pending.removeFirst()), graphs, timings);}
+			while(!pending.isEmpty()){append(get(pending.removeFirst()), graphs, timings, indexed);}
 			complete=true;
-			return new Result(ids.toArray(new String[0]), graphs.toArray(new AAGraph[0]),
-				metadata.toArray(new HbmCompactMetadata[0]), provenance, filter);
+			return new Parsed(ids.toArray(new String[0]), indexed ? null : graphs.toArray(new AAGraph[0]),
+				metadata.toArray(new HbmCompactMetadata[0]), provenance, filter,
+				indexed ? bodies.toArray(new IndexedFamily[0]) : null);
 		}finally{
 			if(pool!=null){
 				pool.shutdownNow(); boolean interrupted=false;
@@ -155,13 +166,14 @@ public final class HbmCompactTextReader {
 	}
 
 	/** One primitive buffer separates numeric decoding from graph allocation without per-cell objects. */
-	private static Family family(Rows rows, int[] alphabet, byte[] pivot, boolean lossy, boolean timed){
+	private static Family family(Rows rows, int[] alphabet, byte[] pivot, boolean lossy, boolean timed, boolean reconstruct){
 		final long splitStart=timed ? System.nanoTime() : 0;
 		final ArrayList<byte[]> lines=rows.lines();
 		final long start=timed ? System.nanoTime() : 0;
 		final int stride=3+alphabet.length;
 		if((long)lines.size()*stride>Integer.MAX_VALUE-8){throw bad("decoded family exceeds array cap");}
-		final int[] decoded=new int[lines.size()*stride];
+		// Validation checks every value but need not allocate a reconstruction buffer.
+		final int[] decoded=reconstruct ? new int[lines.size()*stride] : null;
 		final LineParser1 row=new LineParser1('\t');
 		int anchor=-1, chain=0;
 		for(int r=0, pos=0; r<lines.size(); r++, pos+=stride){
@@ -174,26 +186,27 @@ public final class HbmCompactTextReader {
 				if(++anchor>=pivot.length){throw bad("too many reference rows");}
 				chain=0;
 			}
-			decoded[pos]=insertion ? 1 : 0;
-			final int sum=HbmDenseTextLoader.integer(row, offset); decoded[pos+1]=sum;
+			final int sum=HbmDenseTextLoader.integer(row, offset);
+			if(reconstruct){decoded[pos]=insertion ? 1 : 0; decoded[pos+1]=sum;}
 			int end=row.terms();
 			if(end>offset+1 && row.termStartsWith("-", end-1)){
 				if(insertion || anchor==0 || anchor==pivot.length-1){throw bad("invalid deletion position");}
 				final int n=HbmDenseTextLoader.integer(row, --end, 1);
 				if(n<1){throw bad("zero deletion must be omitted");}
-				decoded[pos+2]=n;
+				if(reconstruct){decoded[pos+2]=n;}
 			}
 			final int width=end-offset-1;
 			if(sum<1 || width<0 || width>alphabet.length){throw bad("invalid row sum/count width");}
 			long actual=0;
 			for(int c=0; c<width; c++){
 				final int n=HbmDenseTextLoader.integer(row, offset+1+c);
-				decoded[pos+3+c]=n; actual+=n;
+				if(reconstruct){decoded[pos+3+c]=n;} actual+=n;
 			}
 			if(actual>sum || (!lossy && actual!=sum)){throw bad("residue count sum disagrees with declared filtering");}
 		}
 		if(anchor!=pivot.length-1){throw bad("missing reference rows");}
 		final long parsed=timed ? System.nanoTime() : 0;
+		if(!reconstruct){return new Family(null, parsed-start, 0, start-splitStart);}
 		final AAGraph graph=new AAGraph(pivot, 0); HbmBundleLoader.checkGraphKnobs(graph);
 		anchor=-1; AAGraphNode tail=null;
 		for(int pos=0; pos<decoded.length; pos+=stride){
@@ -219,9 +232,9 @@ public final class HbmCompactTextReader {
 		final AAGraph graph;
 		final long parse, reconstruct, split;
 	}
-	private static void append(Family family, ArrayList<AAGraph> graphs, Timings timings){
-		assert(family.graph!=null) : "A failed compact family must throw before ordered publication";
-		graphs.add(family.graph);
+	private static void append(Family family, ArrayList<AAGraph> graphs, Timings timings, boolean indexed){
+		assert(indexed==(family.graph==null)) : "Indexed validation retains bytes; eager validation must publish its graph";
+		if(!indexed){graphs.add(family.graph);}
 		if(timings!=null){timings.parseNanos+=family.parse; timings.reconstructNanos+=family.reconstruct; timings.splitNanos+=family.split;}
 	}
 	private static Family get(Future<Family> future) throws IOException{
@@ -237,25 +250,92 @@ public final class HbmCompactTextReader {
 
 	static HbmBundleLoader.Loaded loadVerified(String path, List<String> roster,
 			HbmBundleLoader.ConsensusProvider consensus, byte[][] trusted, int minCount) throws IOException{
+		final Parsed result=readBound(path, roster, consensus, trusted, minCount, false);
+		for(AAGraph graph:result.graphs){filter(graph, minCount);}
+		return new HbmBundleLoader.Loaded(result.ids, result.graphs);
+	}
+
+	/** All checks complete before the opaque index can be used by the score cache. */
+	static Indexed loadIndexedVerified(String path, List<String> roster,
+			HbmBundleLoader.ConsensusProvider consensus, byte[][] trusted, int minCount) throws IOException{
+		return new Indexed(readBound(path, roster, consensus, trusted, minCount, true), minCount);
+	}
+
+	private static Parsed readBound(String path, List<String> roster,
+			HbmBundleLoader.ConsensusProvider consensus, byte[][] trusted, int minCount, boolean indexed) throws IOException{
 		if(roster==null || consensus==null || trusted==null || (trusted.length!=8 && trusted.length!=16)){
 			throw bad("roster, consensus and8/16 trusted semantic pins required");
 		}
-		final Result result=read(path);
+		if(minCount<1){throw bad("minCount must be at least1");}
+		final int threads=indexed ? Math.min(64, Math.min(Shared.threads(), Runtime.getRuntime().availableProcessors())) : Math.min(256, Shared.threads());
+		final Parsed result=readInternal(path, threads, null, indexed);
 		if(roster.size()!=result.ids.length){throw bad("external roster size differs");}
 		for(int i=0; i<trusted.length; i++){
 			if(trusted[i]==null || !result.provenance[i].equals(DigestSuffix.fromDigest(trusted[i]))){throw bad("semantic provenance mismatch "+i);}
 		}
 		for(int i=0; i<result.ids.length; i++){
-			if(!result.ids[i].equals(roster.get(i)) || !Arrays.equals(result.graphs[i].pivot, consensus.consensusFor(result.ids[i]))){throw bad("external family/consensus differs");}
-			if(minCount>1){
-				final AAGraph graph=result.graphs[i];
-				for(int p=0; p<graph.ref.length; p++){
-					HbmDenseTextLoader.filterCounts(graph.ref[p], minCount, graph.pivot[p]);
-					HbmDenseTextLoader.filterChain(graph.ref[p], minCount);
-				}
+			final byte[] pivot=indexed ? result.bodies[i].pivot : result.graphs[i].pivot;
+			if(!result.ids[i].equals(roster.get(i)) || !Arrays.equals(pivot, consensus.consensusFor(result.ids[i]))){throw bad("external family/consensus differs");}
+		}
+		return result;
+	}
+
+	private static void filter(AAGraph graph, int minCount){
+		assert(graph!=null && minCount>0) : "Filtering consumes a validated graph and the caller's positive minimum count";
+		if(minCount>1){
+			for(int p=0; p<graph.ref.length; p++){
+				HbmDenseTextLoader.filterCounts(graph.ref[p], minCount, graph.pivot[p]);
+				HbmDenseTextLoader.filterChain(graph.ref[p], minCount);
 			}
 		}
-		return result.loaded;
+	}
+
+	/** Only PositionModels owns this index; its per-family lock guards materialize/release. */
+	static final class Indexed{
+		private Indexed(Parsed parsed, int minCount_){
+			assert(parsed.graphs==null && parsed.bodies.length==parsed.ids.length) : "An indexed bundle must retain every validated family body";
+			bodies=parsed.bodies; minCount=minCount_;
+		}
+		int size(){return bodies.length;}
+		byte[] consensus(int rank){return body(rank).pivot.clone();}
+		AAGraph materialize(int rank){
+			final IndexedFamily body=body(rank);
+			final AAGraph graph=family(body.rows, body.alphabet, body.pivot, body.lossy, false, true).graph;
+			filter(graph, minCount); return graph;
+		}
+		void release(int rank){
+			assert(bodies[rank]!=null) : "The score cache releases each verified byte block only after publishing its model";
+			bodies[rank]=null;
+		}
+		private IndexedFamily body(int rank){
+			if(rank<0 || rank>=bodies.length || bodies[rank]==null){throw new IllegalStateException("Missing or released indexed HBM family: "+rank);}
+			return bodies[rank];
+		}
+		private final IndexedFamily[] bodies;
+		private final int minCount;
+	}
+
+	private static final class IndexedFamily{
+		IndexedFamily(Rows rows_, int[] alphabet_, byte[] pivot_, boolean lossy_){
+			assert(rows_!=null && alphabet_.length>0 && pivot_.length>0) : "Family framing supplies owned bytes and validated alphabet/consensus";
+			rows=rows_; alphabet=alphabet_; pivot=pivot_; lossy=lossy_;
+		}
+		final Rows rows;
+		final int[] alphabet;
+		final byte[] pivot;
+		final boolean lossy;
+	}
+
+	private static final class Parsed{
+		Parsed(String[] ids_, AAGraph[] graphs_, HbmCompactMetadata[] metadata_, String[] provenance_, String filter_, IndexedFamily[] bodies_){
+			assert((graphs_==null)!=(bodies_==null)) : "A completed parse contains either eager graphs or validated indexed bodies";
+			ids=ids_; graphs=graphs_; metadata=metadata_; provenance=provenance_; filter=filter_; bodies=bodies_;
+		}
+		final String[] ids, provenance;
+		final AAGraph[] graphs;
+		final HbmCompactMetadata[] metadata;
+		final String filter;
+		final IndexedFamily[] bodies;
 	}
 
 	/** Graphs are privately owned; exposed consensus arrays are copies. */

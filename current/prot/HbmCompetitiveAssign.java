@@ -148,22 +148,48 @@ public final class HbmCompetitiveAssign {
 		}
 	}
 
-	/** Loads all dependency bindings before exposing a selectable library. */
+	/** Loads all dependency bindings before exposing a selectable library.
+	 * Compact family graphs and positional score matrices are created on demand.
+	 * Validation stays eager; -Dbbtools.hbm.ondemand=false restores eager construction. */
 	public static final class Library{
 		Library(HashMap<String,String> o) throws java.io.IOException{
-			final byte[][] provenance=HbmBundleLoader.loadSemanticProvenance(o.get("provenance"));
+			this(o, true);
+		}
+
+		Library(HashMap<String,String> o, final boolean legacyShortlist) throws java.io.IOException{
+			final String deferred=System.getProperty("bbtools.hbm.ondemand","true");
+			require(deferred.equals("true") || deferred.equals("false"),"bbtools.hbm.ondemand requires true or false");
+			final byte[][] provenance;
+			try(MagQCAssemblyBatch.DetailPhase ignored=
+					MagQCAssemblyBatch.startDetailTiming(MagQCAssemblyBatch.DETAIL_HBM_MODELS_LOAD)){
+				provenance=HbmBundleLoader.loadSemanticProvenance(o.get("provenance"));
+			}
 			// HbmFamilyUnion.writeProvenance binds its identity table as cluster_membership.
 			require(o.get("identitysha80").equals(DigestSuffix.fromDigest(provenance[13])), "Union identity table differs from HBM cluster-membership provenance");
-			final List<ProteinSequence> sequences=ProteinSearch.readFasta(o.get("consensus")); final int n=sequences.size();
-			require(n>=50, "Competitive experiment requires at least50 families"); refs=new byte[n][]; ids=new String[n]; familyIds=new int[n]; memberCounts=new long[n];
-			final ArrayList<String> roster=new ArrayList<String>(); final HashMap<String,byte[]> byId=new HashMap<String,byte[]>();
-			for(int i=0; i<n; i++){final ProteinSequence p=sequences.get(i); refs[i]=p.enc; ids[i]=p.id; roster.add(p.id); require(byId.put(p.id, p.enc)==null, "Duplicate consensus ID");}
-			sidecar=FamilyShortlistSidecar.load(o.get("sidecar"), o.get("consensus"), o.get("kmers"));
-			require(sidecar.schemaVersion==1 && Arrays.equals(ids, sidecar.repIds), "Competitive shortlist must have the same roster and no production thresholds");
-			final List<String[]> identities=HmmComparisonData.rows(o.get("identity"));
-			require(identities.size()==n+1 && String.join("\t", identities.get(0)).equals("active_index\tfamily_id\tsource_active_index\trep_id\tmembers\traw_residues"), "Unsupported union identity table");
-			final List<String[]> cores=HmmComparisonData.rows(o.get("cores")); final int[] first=new int[n], last=new int[n];
-			require(cores.size()==n+1 && String.join("\t", cores.get(0)).equals("active_index\tfamily_id\trep_id\tmembers\tconsensus_length\tcoverage_threshold\tcore_start\tcore_end\tcore_length"), "Unsupported core table");
+			final List<ProteinSequence> sequences;
+			final int n;
+			final ArrayList<String> roster;
+			final HashMap<String,byte[]> byId;
+			try(MagQCAssemblyBatch.DetailPhase ignored=
+					MagQCAssemblyBatch.startDetailTiming(MagQCAssemblyBatch.DETAIL_FAMILY_KMER_INDEX_LOAD)){
+				sequences=ProteinSearch.readFasta(o.get("consensus")); n=sequences.size();
+				require(n>=50, "Competitive experiment requires at least50 families"); refs=new byte[n][]; ids=new String[n]; familyIds=new int[n]; memberCounts=new long[n];
+				roster=new ArrayList<String>(); byId=new HashMap<String,byte[]>();
+				for(int i=0; i<n; i++){final ProteinSequence p=sequences.get(i); refs[i]=p.enc; ids[i]=p.id; roster.add(p.id); require(byId.put(p.id, p.enc)==null, "Duplicate consensus ID");}
+				if(legacyShortlist){
+					sidecar=FamilyShortlistSidecar.load(o.get("sidecar"), o.get("consensus"), o.get("kmers"));
+					require(sidecar.schemaVersion==1 && Arrays.equals(ids, sidecar.repIds),
+						"Competitive shortlist must have the same roster and no production thresholds");
+				}else{sidecar=null;}
+			}
+			final int[] first=new int[n], last=new int[n];
+			final double[] bg=new double[20];
+			try(MagQCAssemblyBatch.DetailPhase ignored=
+					MagQCAssemblyBatch.startDetailTiming(MagQCAssemblyBatch.DETAIL_FAMILY_METADATA_TABLES_LOAD)){
+				final List<String[]> identities=HmmComparisonData.rows(o.get("identity"));
+				require(identities.size()==n+1 && String.join("\t", identities.get(0)).equals("active_index\tfamily_id\tsource_active_index\trep_id\tmembers\traw_residues"), "Unsupported union identity table");
+				final List<String[]> cores=HmmComparisonData.rows(o.get("cores"));
+				require(cores.size()==n+1 && String.join("\t", cores.get(0)).equals("active_index\tfamily_id\trep_id\tmembers\tconsensus_length\tcoverage_threshold\tcore_start\tcore_end\tcore_length"), "Unsupported core table");
 			final HashSet<Integer> stable=new HashSet<Integer>();
 			for(int i=0; i<n; i++){
 				final String[] a=identities.get(i+1), c=cores.get(i+1);
@@ -183,11 +209,20 @@ public final class HbmCompetitiveAssign {
 			try{for(byte[] line=bf.nextLine(); line!=null; line=bf.nextLine()){if(line.length==0 || line[0]!='#'){break;} requiredHeaders.remove(new String(line, java.nio.charset.StandardCharsets.UTF_8));}}
 			finally{require(!bf.close(), "Core metadata read failed");}
 			require(requiredHeaders.isEmpty(), "Core metadata does not bind the requested model registry, profile, consensus and background");
-			final List<String[]> bgRows=HmmComparisonData.rows(o.get("background"));
-			require(bgRows.size()==21 && String.join("\t", bgRows.get(0)).equals("residue_code\tprobability"), "Invalid frozen background table"); final double[] bg=new double[20];
-			for(int i=0; i<20; i++){final String[] row=bgRows.get(i+1); require(row.length==2 && Integer.parseInt(row[0])==i, "Invalid background residue ordering"); bg[i]=Double.parseDouble(row[1]);}
-			final HbmBundleLoader.Loaded loaded=HbmBundleLoader.load(Paths.get(o.get("hbm")), roster, id->byId.get(id), provenance);
-			gate=new HbmCompetitiveGate(ids, refs, loaded.positionModels("logodds", .01, true, -4, bg), first, last);
+				final List<String[]> bgRows=HmmComparisonData.rows(o.get("background"));
+				require(bgRows.size()==21 && String.join("\t", bgRows.get(0)).equals("residue_code\tprobability"), "Invalid frozen background table");
+				for(int i=0; i<20; i++){final String[] row=bgRows.get(i+1); require(row.length==2 && Integer.parseInt(row[0])==i, "Invalid background residue ordering"); bg[i]=Double.parseDouble(row[1]);}
+			}
+			try(MagQCAssemblyBatch.DetailPhase ignored=
+					MagQCAssemblyBatch.startDetailTiming(MagQCAssemblyBatch.DETAIL_HBM_MODELS_LOAD)){
+				if(deferred.equals("true")){
+					gate=HbmCompetitiveGate.withOnDemandProfiles(ids,refs,
+						HbmBundleLoader.loadPositionModelsOnDemand(Paths.get(o.get("hbm")),roster,id->byId.get(id),provenance,"logodds",.01,true,-4,bg),first,last);
+				}else{
+					final HbmBundleLoader.Loaded loaded=HbmBundleLoader.load(Paths.get(o.get("hbm")), roster, id->byId.get(id), provenance);
+					gate=new HbmCompetitiveGate(ids,refs,loaded.positionModels("logodds",.01,true,-4,bg),first,last);
+				}
+			}
 		}
 		public final byte[][] refs;
 		public final String[] ids;

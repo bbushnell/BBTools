@@ -50,9 +50,10 @@ public class Resources {
 			" to create bbgap/"+view+"/, then try again.\n";
 	}
 
-	/** Identifies the current archive and the explicitly retained previous release. */
+	/** Identifies the current archive and the explicitly retained previous releases. */
 	private static boolean isProkccArchive(String url){
-		return PROKCC_ARCHIVE.equals(url) || PROKCC_V15_ARCHIVE.equals(url) || PROKCC_LEGACY_ARCHIVE.equals(url);
+		return PROKCC_ARCHIVE.equals(url) || PROKCC_V188_ARCHIVE.equals(url) ||
+			PROKCC_V15_ARCHIVE.equals(url) || PROKCC_LEGACY_ARCHIVE.equals(url);
 	}
 
 	/** Locates a resource file.  If fname contains commas, tries each
@@ -61,6 +62,16 @@ public class Resources {
 	 * @return Resource path */
 	public static String find(String fname){
 		return find(fname, true);
+	}
+
+	/** Resolves one library resource, throwing the standard download message without exiting its JVM. */
+	public static String findOrThrow(final String fname){
+		if(fname==null || fname.isEmpty()){throw new IllegalArgumentException("Resource filename is required");}
+		final ArrayList<String> candidates=new ArrayList<String>(1);
+		candidates.add(fname);
+		final String path=find(candidates, false);
+		if(path==null){throwMissing(candidates);}
+		return path;
 	}
 
 	/** Locates a resource file, optionally exiting when no candidate is present.
@@ -92,7 +103,7 @@ public class Resources {
 	 * @return Resource path, or null if missing and exit is false */
 	public static String find(ArrayList<String> fnames, boolean exit){
 		for(String f : fnames){
-			String path=Data.findPath(f, false);
+			String path=existingPath(f);
 			if(path!=null){return path;}
 		}
 		if(fnames.isEmpty()){return null;}
@@ -125,7 +136,7 @@ public class Resources {
 	/** Locates a single resource file.  If missing, prints download
 	 * instructions and optionally exits. */
 	private static String findSingle(String fname, boolean exit){
-		String path=Data.findPath(fname, false);
+		String path=existingPath(fname);
 		if(path!=null){return path;}
 
 		StringBuilder sb=new StringBuilder();
@@ -135,6 +146,14 @@ public class Resources {
 			System.exit(1);
 		}
 		return null;
+	}
+
+	/** Data leaves literal paths unchecked; missing literals need the same guidance as ?resources. */
+	private static String existingPath(final String fname){
+		assert(fname!=null) : "Resource resolution requires a name before Data.findPath examines its prefix";
+		final String path=Data.findPath(fname, false);
+		return path!=null && (path.startsWith("jar:") ||
+			new java.io.File(path).exists()) ? path : null;
 	}
 
 	private static void appendMissingMessage(StringBuilder sb, String fname){
@@ -193,7 +212,8 @@ public class Resources {
 	private static final String NERSC_URL="https://portal.nersc.gov/cfs/bbtools/";
 	private static final String SOURCEFORGE_URL="https://sourceforge.net/projects/bbmap/files/Resources/";
 	/** One archive contains the matching ProkCC release config, model files and tables. */
-	private static final String PROKCC_ARCHIVE=SOURCEFORGE_URL+"prokcc_v1.8.8.tar";
+	private static final String PROKCC_ARCHIVE=SOURCEFORGE_URL+"prokcc_v1.9.3.tar";
+	private static final String PROKCC_V188_ARCHIVE=SOURCEFORGE_URL+"prokcc_v1.8.8.tar";
 	private static final String PROKCC_V15_ARCHIVE=SOURCEFORGE_URL+"prokcc_v1.5.tar";
 	private static final String PROKCC_LEGACY_ARCHIVE=SOURCEFORGE_URL+"prokcc_v1.2.1.tar";
 	private static final String BBGAP_SHORT_ARCHIVE="bbgap_short_v2.tar";
@@ -204,11 +224,11 @@ public class Resources {
 
 	private static final HashMap<String, String> RESOURCE_URLS=new HashMap<>();
 	static{
+		RESOURCE_URLS.put("magqc_composite_v1.8.8_shrunk_18bit.bbnet.gz", PROKCC_V188_ARCHIVE);
+		RESOURCE_URLS.put("magqc_subnets_v1.8.8_32bit.bbnets", PROKCC_V188_ARCHIVE);
 		RESOURCE_URLS.put("bbgap_short_v3.tar", SOURCEFORGE_URL+"bbgap_short_v3.tar");
 		RESOURCE_URLS.put("bbgap_tails_v3.tar", SOURCEFORGE_URL+"bbgap_tails_v3.tar");
 		RESOURCE_URLS.put("bbgap_heads_v3.tar", SOURCEFORGE_URL+"bbgap_heads_v3.tar");
-		RESOURCE_URLS.put("magqc_composite_v1.8.8_shrunk_18bit.bbnet.gz", PROKCC_ARCHIVE);
-		RESOURCE_URLS.put("magqc_subnets_v1.8.8_32bit.bbnets", PROKCC_ARCHIVE);
 		RESOURCE_URLS.put("magqc_composite_v1.5.graft", PROKCC_V15_ARCHIVE);
 		RESOURCE_URLS.put("magqc_graft_private_v1.5_18bit.bbnet", PROKCC_V15_ARCHIVE);
 		RESOURCE_URLS.put("magqc_graft_heads_v1.5_18bit.bbnet", PROKCC_V15_ARCHIVE);
@@ -220,9 +240,15 @@ public class Resources {
 		RESOURCE_URLS.put("v1.bbnets.gz", PROKCC_V15_ARCHIVE);
 		RESOURCE_URLS.put("magqc_subnets_v1.bbnets.gz", PROKCC_V15_ARCHIVE);
 		RESOURCE_URLS.put("magqc_subnets_v1.full_fallback.bbnets.gz", PROKCC_V15_ARCHIVE);
-		RESOURCE_URLS.put("magqc_hbm_v1.rare01.a48.mqhb.bgz", PROKCC_ARCHIVE);
-		RESOURCE_URLS.put("magqc_hbm_v1.rare01.hbmt.gz", PROKCC_ARCHIVE);
-		RESOURCE_URLS.put("magqc_sidecar_v1.tsv.gz", PROKCC_ARCHIVE);
+		RESOURCE_URLS.put("magqc_hbm_v1.rare01.a48.mqhb.bgz", PROKCC_V188_ARCHIVE);
+		RESOURCE_URLS.put("magqc_hbm_v1.rare01.hbmt.gz", PROKCC_V188_ARCHIVE);
+		RESOURCE_URLS.put("magqc_sidecar_v1.tsv.gz", PROKCC_V188_ARCHIVE);
+		RESOURCE_URLS.put("magqc_composite_v1.9.3_shrunk_13.878708pct_18bit.bbnet.gz", PROKCC_ARCHIVE);
+		RESOURCE_URLS.put("magqc_subnets_v1.9.3_corrected_rna_shrunk_99.600503pct_32bit.bbnets.gz", PROKCC_ARCHIVE);
+		RESOURCE_URLS.put("reject_2048_key14_20261206.bbnet", PROKCC_ARCHIVE);
+		RESOURCE_URLS.put("reject_2048_key14_20261206.cutoffs.tsv", PROKCC_ARCHIVE);
+		RESOURCE_URLS.put("reject_2048_key14_20261206.exempt.tsv", PROKCC_ARCHIVE);
+		RESOURCE_URLS.put("reject_2048_key14_20261206.scaler.tsv", PROKCC_ARCHIVE);
 		RESOURCE_URLS.put("all_euk_18S_best_taxsorted.fa.gz", GITHUB_V3982);
 		RESOURCE_URLS.put("all_prok_16S_best_taxsorted.fa.gz", GITHUB_V3982);
 		RESOURCE_URLS.put("refseqSketchDDL_k25e5b4096.tsv.gz", GITHUB_V4000+"refseqSketchDDL_k25e5b4096.tsv.gz");

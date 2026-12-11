@@ -36,8 +36,13 @@ public final class FamilyReferenceLoader{
 			final ByteFile input=ByteFile.makeByteFile1(path,false);
 			final LineParser1 row=new LineParser1('\t');
 			int physical=0,live=0;
+			ddl.DDLKeyLayout layout=ddl.DDLKeyLayout.LEGACY16;
 			try{
-				final byte[] header=input.nextLine();
+				byte[] header=input.nextLine();
+				if(header!=null && header.length>0 && header[0]=='#'){
+					layout=ddl.DDLKeyLayout.fromMetadata(new String(header,java.nio.charset.StandardCharsets.US_ASCII));
+					header=input.nextLine();
+				}
 				final boolean measured=java.util.Arrays.equals(header,STRUCTURAL_METADATA_HEADER_V2.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
 				if(!measured && !java.util.Arrays.equals(header,STRUCTURAL_METADATA_HEADER.getBytes(java.nio.charset.StandardCharsets.US_ASCII))){
 					throw new IllegalArgumentException("Unexpected saved member metadata header");
@@ -71,6 +76,12 @@ public final class FamilyReferenceLoader{
 				}
 			}finally{if(input.close()){throw new IllegalStateException("Saved member metadata read failed");}}
 			if(physical!=n || live!=references.live.length){throw new IllegalArgumentException("Incomplete saved member metadata");}
+			keyLayout=layout;
+			for(final FamilyReference family:references.live){
+				for(final char key:family.ddl){
+					if(!layout.validStored(key)){throw new IllegalArgumentException("Saved DDL key violates "+layout.name+" storage: "+family.id);}
+				}
+			}
 		}
 		private static double finite(LineParser1 row,int col){
 			final double x=Double.parseDouble(row.parseString(col));
@@ -92,6 +103,7 @@ public final class FamilyReferenceLoader{
 		/** Indexed by physical rank. Presence bits guard inactive zero array entries. */
 		public final double[] gcMeans,gcSampleSds,hhMeans,hhSampleSds,cagaMeans,cagaSampleSds;
 		public final boolean[] hasGc,hasDimers;
+		public final ddl.DDLKeyLayout keyLayout;
 	}
 
 	/** Validates an already constructed roster without serialization or parsing.
@@ -318,7 +330,7 @@ public final class FamilyReferenceLoader{
 		if(next!=header.liveFamilies || all.length-next!=header.emptyFamilies){
 			throw new IllegalArgumentException("Reference live/empty census does not match header");
 		}
-		return new Loaded(header, all, live, members, residues, words, blocks,structuralOnly);
+		return new Loaded(header, all, live, members, residues, words, blocks, structuralOnly);
 	}
 
 	static Loaded fromDecodedWire(final FamilyReferenceCodec.Header header, final FamilyReference[] all,

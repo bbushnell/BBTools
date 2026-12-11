@@ -23,7 +23,7 @@ import structures.ListNum;
  * Limits are forwarded unchanged: selected readers define their counting units
  * (for example, interleaved FASTQ counts pairs). Negative limits mean unlimited.
  *
- * @author Isla
+ * @author Isla, Yoimiya
  * @date October 31, 2025
  */
 public class StreamerFactory{
@@ -358,7 +358,8 @@ public class StreamerFactory{
 	public static ArrayList<Read> getReads(final long maxReads, final boolean keepSamHeader,
 		final FileFormat ff1, final FileFormat ff2, final String qf1, final String qf2){
 		final Streamer st=makeStreamer(ff1, ff2, qf1, qf2, true, maxReads, keepSamHeader, true, 1);
-		st.start();
+		try{st.start();}
+		catch(RuntimeException | Error failure){closeAfterRead(st,failure); throw failure;}
 		return getReads(st);
 	}
 
@@ -366,17 +367,21 @@ public class StreamerFactory{
 	 * Drains and closes an already-started, nonnull reader supporting nextList().
 	 * Copies list entries into one result list without copying the Read objects.
 	 * After normal exhaustion and close, a reported read error terminates the process
-	 * rather than returning partial reference data. Exceptions during iteration
-	 * propagate; this method does not provide a finally-based close guarantee.
+	 * rather than returning partial reference data. Initialization and iteration
+	 * failures still close the reader. A closing failure is suppressed onto an
+	 * existing failure, so cleanup cannot hide the cause of a bad reference read.
 	 * @param st Started reader; SAM/BAM readers must have Read conversion enabled
 	 * @return Collected entries in the order supplied by the reader
 	 */
 	public static ArrayList<Read> getReads(final Streamer st){
-		final ArrayList<Read> out=new ArrayList<Read>();
-		for(ListNum<Read> ln=st.nextList(); ln!=null; ln=st.nextList()){
-			out.addAll(ln.list);
-		}
-		st.close();
+		assert(st!=null) : "The draining helper owns a started nonnull reader and must close it on every exit";
+		final ArrayList<Read> out;
+		Throwable failure=null;
+		try{
+			out=new ArrayList<Read>();
+			for(ListNum<Read> ln=st.nextList(); ln!=null; ln=st.nextList()){out.addAll(ln.list);}
+		}catch(RuntimeException | Error problem){failure=problem; throw problem;}
+		finally{closeAfterRead(st,failure);}
 		//[stream/StreamerFactory#001 FIXED 2026-06-21] crash LOUD on a read error instead of returning PARTIAL reads with only a stderr
 		//warning: a truncated/corrupt input silently yields fewer reads, and st is already closed so the caller can't re-check errorState().
 		//The ~6 callers (ddl SSU loaders, ifa aligners) load this as REFERENCE data -> partial reference = wrong results. KillSwitch.kill
@@ -386,6 +391,16 @@ public class StreamerFactory{
 				+"; aborting rather than returning partial/incorrect read data.");
 		}
 		return out;
+	}
+
+	/** Closes exactly once, preserving an existing read/start failure as the primary cause. */
+	private static void closeAfterRead(final Streamer reader,final Throwable failure){
+		assert(reader!=null) : "Only the helper that owns a constructed reader may close it";
+		try{reader.close();}
+		catch(RuntimeException | Error closing){
+			if(failure==null){throw closing;}
+			if(closing!=failure){failure.addSuppressed(closing);}
+		}
 	}
 
 	/*--------------------------------------------------------------*/

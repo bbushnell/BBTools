@@ -15,6 +15,8 @@ resources/refseqGenomeDDLBlacklist_k25e5b65536.fa.gz
 resources/tree.taxtree.gz
 resources/old
 resources/old/*
+resources/*.tar
+resources/*.tar.gz
 old
 old/*
 resources/prokcc

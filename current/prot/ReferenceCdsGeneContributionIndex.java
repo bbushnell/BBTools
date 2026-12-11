@@ -130,13 +130,35 @@ public final class ReferenceCdsGeneContributionIndex {
 		public static Reader load(final String path, final String expectedIndexSha256,
 				final String expectedManifestSha256, final String expectedCacheSha256,
 				final int expectedFamilies) throws IOException{
+			return loadBound(path, expectedIndexSha256, expectedManifestSha256,
+				expectedCacheSha256, expectedFamilies, false);
+		}
+
+		/**
+		 * Loads an unchanged index bound to its historical cache identity. A geometry
+		 * caller separately validates its new artifact and source roster; the lineage
+		 * suffix is never treated as the digest of that new artifact. All index-byte,
+		 * contribution-manifest, family-width and record-directory checks still apply.
+		 */
+		static Reader loadWithHistoricalCache(final String path, final String expectedIndexSha256,
+				final String expectedManifestSha256, final String historicalCacheSha80,
+				final int expectedFamilies) throws IOException{
+			DigestSuffix.requireSuffix(historicalCacheSha80, "historical whole cache");
+			return loadBound(path, expectedIndexSha256, expectedManifestSha256,
+				historicalCacheSha80, expectedFamilies, true);
+		}
+
+		/** Preserves strict legacy pins while sharing the complete immutable-index validation. */
+		private static Reader loadBound(final String path, final String expectedIndexSha256,
+				final String expectedManifestSha256, final String expectedCacheSha256,
+				final int expectedFamilies, final boolean historical) throws IOException{
 			if(expectedFamilies<1 || expectedFamilies>Character.MAX_VALUE){
 				throw new IllegalArgumentException("Schema 1 requires expectedFamilies in [1,"+
 					(int)Character.MAX_VALUE+"]: "+expectedFamilies);
 			}
 			requireHex64(expectedIndexSha256,"index SHA-256");
 			requireHex64(expectedManifestSha256,"manifest SHA-256");
-			requireHex64(expectedCacheSha256,"cache SHA-256");
+			if(!historical){requireHex64(expectedCacheSha256,"cache SHA-256");}
 			verifySha256(path,expectedIndexSha256,"contribution index");
 			final FileChannel channel=FileChannel.open(Paths.get(path),StandardOpenOption.READ);
 			boolean success=false;
@@ -161,8 +183,9 @@ public final class ReferenceCdsGeneContributionIndex {
 						size!=directoryOffset+(long)nTids*DIRECTORY_BYTES){
 					throw new IllegalArgumentException("Contribution index header/count mismatch: "+path);
 				}
+				final String cacheIdentity=historical ? DigestSuffix.fromDigest(cacheHash) : hex(cacheHash);
 				if(!expectedManifestSha256.equals(hex(manifestHash)) ||
-						!expectedCacheSha256.equals(hex(cacheHash))){
+						!expectedCacheSha256.equals(cacheIdentity)){
 					throw new IllegalArgumentException("Contribution index source binding mismatch: "+path);
 				}
 				final int[] tids=new int[nTids],counts=new int[nTids];

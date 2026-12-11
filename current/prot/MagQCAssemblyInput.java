@@ -8,6 +8,7 @@ import clade.Clade;
 import clade.CladeSearcher;
 import clade.SendClade;
 import fileIO.FileFormat;
+import fileIO.ByteFile1;
 import parse.Parse;
 import prok.CallGenes;
 import prok.GeneModel;
@@ -86,9 +87,15 @@ public final class MagQCAssemblyInput {
 
 	/** Reads a complete assembly through the native single-reader FASTA path. */
 	static ArrayList<Read> readContigs(String path){
-		final FileFormat input=FileFormat.testInput(path, FileFormat.FASTA, null, true, true);
+		return readContigs(path,false);
+	}
+
+	/** Parallel source loaders explicitly own synchronous readers; legacy callers keep factory selection. */
+	static ArrayList<Read> readContigs(final String path,final boolean synchronous){
+		final FileFormat input=FileFormat.testInput(path, FileFormat.FASTA, null, !synchronous, true);
 		if(!input.fasta()){throw new IllegalArgumentException("fasta= requires an assembly FASTA");}
-		final ArrayList<Read> contigs=StreamerFactory.getReads(-1, false, input, null, null, null);
+		final ArrayList<Read> contigs=synchronous ? MagQCCoordinateTable.readFasta(input,new ByteFile1(input))
+			: StreamerFactory.getReads(-1, false, input, null, null, null);
 		if(contigs.isEmpty()){throw new IllegalArgumentException("Assembly FASTA contains no contigs");}
 		return contigs;
 	}
@@ -97,7 +104,7 @@ public final class MagQCAssemblyInput {
 	 * Resolves an explicit offline override without a server call or header-derived TID.
 	 * A phylum requires its domain; domain-only overrides retain unknown phylum.
 	 */
-	static Taxonomy overrideTaxonomy(HashMap<String,String> options){
+	public static Taxonomy overrideTaxonomy(HashMap<String,String> options){
 		assert(options!=null) : "Taxonomy selection requires the parsed assembly configuration";
 		if(!options.containsKey("taxdomain") && !options.containsKey("taxphylum")){return null;}
 		final String value=required(options, "taxdomain");
@@ -113,7 +120,7 @@ public final class MagQCAssemblyInput {
 	}
 
 	/** Uses the C1 CallGenes request recipe; all classification precedes MAG-QC network loading. */
-	static Taxonomy classify(ArrayList<Read> contigs, String address){
+	public static Taxonomy classify(ArrayList<Read> contigs, String address){
 		synchronized(Clade.class){
 			try(SketchSession session=openSketchSession()){return session.classify(contigs, address);}
 		}
@@ -131,12 +138,12 @@ public final class MagQCAssemblyInput {
 	 * dedicated client JVM must not run unrelated Clade configuration concurrently.
 	 * Classification finishes before subnet initialization and gene-model loading.
 	 */
-	static SketchSession openSketchSession(){
+	public static SketchSession openSketchSession(){
 		return openSketchSession(false);
 	}
 
 	/** Fixes one immutable search policy for every worker in this C1 sketch session. */
-	static SketchSession openSketchSession(boolean normalSearch){
+	public static SketchSession openSketchSession(boolean normalSearch){
 		synchronized(Clade.class){
 			if(activeSketchSession!=null){throw new IllegalStateException("A taxonomy sketch session is already active");}
 			final SketchSettings previous=new SketchSettings();
@@ -152,16 +159,20 @@ public final class MagQCAssemblyInput {
 	}
 
 	/** Owns setup/restoration; per-bin sketch arrays and entropy counters are private. */
-	static final class SketchSession implements AutoCloseable{
+	public static final class SketchSession implements AutoCloseable{
 		private SketchSession(SketchSettings previous_, boolean normalSearch_){
 			previous=previous_; normalSearch=normalSearch_;
 		}
 
 		/** Sends the same one-query C1 wire request as the legacy single-bin path. */
 		Taxonomy classify(ArrayList<Read> contigs, String address){
+			return classify(request(contigs), address);
+		}
+
+		/** A completed request needs only the immutable search policy and can outlive the sketch session. */
+		Taxonomy classify(SketchRequest request, String address){
 			final String endpoint=address==null || address.equals("refseq") ? null : address;
 			if(endpoint!=null && endpoint.isEmpty()){throw new IllegalArgumentException("Empty taxaddress");}
-			final SketchRequest request=request(contigs);
 			final String response=SendClade.sendMessage(request.bytes, endpoint, false);
 			return parseResponse(machineBody(response), request.bases, request.contigs);
 		}
@@ -305,7 +316,7 @@ public final class MagQCAssemblyInput {
 		 * Serializes while the recipe is fixed. Network I/O and response parsing no
 		 * longer depend on sketch globals and need not hold their configuration lock.
 		 */
-		SketchRequest request(ArrayList<Read> contigs){
+		public SketchRequest request(ArrayList<Read> contigs){
 			final Clade query=query(contigs);
 			return request(query, contigs.size());
 		}
@@ -355,7 +366,7 @@ public final class MagQCAssemblyInput {
 		}
 
 		/** Diagnostic overlap count; it is not a throughput measurement. */
-		int peakWorkers(){synchronized(Clade.class){return peak;}}
+		public int peakWorkers(){synchronized(Clade.class){return peak;}}
 
 		/** Restores prior settings only after the caller has joined sketch workers. */
 		@Override public void close(){
@@ -373,14 +384,14 @@ public final class MagQCAssemblyInput {
 	}
 
 	/** Fully serialized request: no mutable Clade instance escapes to a later phase. */
-	static final class SketchRequest{
+	public static final class SketchRequest{
 		SketchRequest(byte[] bytes_, long bases_, long contigs_){
 			assert(bytes_!=null && bytes_.length>0 && bases_>0 && contigs_>0) :
 				"A serialized nonempty assembly must carry bytes and echoed query counts";
 			bytes=bytes_; bases=bases_; contigs=contigs_;
 		}
-		final byte[] bytes;
-		final long bases, contigs;
+		public final byte[] bytes;
+		public final long bases, contigs;
 	}
 
 	/** Fully serialized multi-query request plus the expected echo counts per query. */
@@ -416,11 +427,11 @@ public final class MagQCAssemblyInput {
 	 * The lineage field is found independently of optional SSU/sketch columns. Confidence is not
 	 * a taxonomy filter: C1 used the returned reference lineage, not ConfLevel/Confidence.
 	 */
-	static Taxonomy parseResponse(String response, long bases, long contigs){
+	public static Taxonomy parseResponse(String response, long bases, long contigs){
 		return parseResponses(response, new long[]{bases}, new long[]{contigs})[0];
 	}
 
-	/** Local displays may omit the domain; an isolated phylum then stays unknown. */
+	/** The legacy local-mode flag is retained; all transports project domain-absent lineages to unknown. */
 	public static Taxonomy parseResponse(String response, long bases, long contigs, boolean isolatedPhylumUnknown){
 		return parseResponses(response, new long[]{bases}, new long[]{contigs}, isolatedPhylumUnknown)[0];
 	}
@@ -430,7 +441,7 @@ public final class MagQCAssemblyInput {
 		return parseResponses(response, bases, contigs, false);
 	}
 
-	/** Accepts ordered machine queries and at most one result per query. */
+	/** Legacy local-mode flag retained for callers; taxonomy projection is transport-independent. */
 	public static Taxonomy[] parseResponses(String response, long[] bases, long[] contigs, boolean isolatedPhylumUnknown){
 		if(bases==null || contigs==null || bases.length!=contigs.length || bases.length<1){
 			throw malformed("invalid expected counts");
@@ -471,7 +482,12 @@ public final class MagQCAssemblyInput {
 			}
 			if(lineage<0){throw malformed("missing lineage field");}
 			for(int i=17; i<lineage; i++){finite(fields[i]);}
-			final Taxonomy ranks=parseLineage(fields[lineage], isolatedPhylumUnknown);
+			final Taxonomy ranks;
+			try{ranks=parseLineage(fields[lineage], isolatedPhylumUnknown);}
+			catch(IllegalArgumentException failure){
+				throw new IllegalArgumentException(failure.getMessage()+"; reference="+fields[4]+
+					"; reference_taxid="+fields[5]+"; lineage="+fields[lineage], failure);
+			}
 			// Comparison.appendResultMachine writes six DDL fields immediately before
 			// lineage, optionally preceded by one SSU field. ANI is a fraction.
 			final int optional=lineage-17;
@@ -517,7 +533,10 @@ public final class MagQCAssemblyInput {
 				if(!name.isEmpty()){phylum=name;}
 			}
 		}
-		if(isolatedPhylumUnknown && domain.equals("unknown") && !phylum.equals("unknown")){phylum="unknown";}
+		// Viral lineages can have a phylum without a domain. Match the local
+		// projection for every transport, without changing explicit Eukaryota or
+		// other-domain behavior that the model was trained with (2026-12-11).
+		if(domain.equals("unknown") && !phylum.equals("unknown")){phylum="unknown";}
 		return new Taxonomy(domain, phylum);
 	}
 
@@ -527,7 +546,7 @@ public final class MagQCAssemblyInput {
 	}
 
 	/** Adds assembly-only provenance without changing existing prepared-input output bytes. */
-	static void appendProvenance(ByteBuilder out, HashMap<String,String> options){
+	public static void appendProvenance(ByteBuilder out, HashMap<String,String> options){
 		if(!options.containsKey("fasta")){return;}
 		out.append("#input_mode\tassembly_fasta\n#taxonomy_source\t")
 			.append(taxonomySource(options)).nl();
@@ -575,7 +594,7 @@ public final class MagQCAssemblyInput {
 
 	/** Immutable deployment taxonomy; reference identity is retained only for reporting. */
 	public static final class Taxonomy{
-		Taxonomy(String domain_, String phylum_){
+		public Taxonomy(String domain_, String phylum_){
 			this(domain_, phylum_, "NA", -1, -1);
 		}
 		Taxonomy(String domain_, String phylum_, String name_, long taxId_, double ani_){
@@ -595,13 +614,13 @@ public final class MagQCAssemblyInput {
 			return value==null || value.isEmpty() || value.equals(".") ? "NA" : value;
 		}
 		public final String status, domain, phylum;
-		final String name;
-		final String confidentLevel, confidenceProfile;
-		final long taxId;
-		final double ani;
+		public final String name;
+		public final String confidentLevel, confidenceProfile;
+		public final long taxId;
+		public final double ani;
 	}
 
-	static final String QUERY_NAME="magqc_bin";
+	public static final String QUERY_NAME="magqc_bin";
 	static final String[] OPTIONS={"fasta", "binid", "pgmmode", "passes", "taxaddress", "taxmode", "normalsearch", "taxsketch", "taxsketchsha80", "taxdomain", "taxphylum", "profile", "profilesha80",
 		"roster", "ref", "rolemanifest", "core", "coveringsets", "sidecar",
 		"hbmbundle", "hbmprovenance", "policy", "lookahead"};

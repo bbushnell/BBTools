@@ -8,15 +8,26 @@ import java.util.Map;
  * The denominator is therefore the number of observed tracked protein copies.
  * @author Brian Bushnell, Yoimiya
  */
-final class MagQCV14Features {
+public final class MagQCV14Features {
 
 	/** Binds the population resource and explicit marker-population declarations once. */
-	MagQCV14Features(final MagQCRequirednessTable table, final Map<String,int[]> markers,
+	public MagQCV14Features(final MagQCRequirednessTable table, final Map<String,int[]> markers,
 			final double minimumPresence, final double minimumMulticopyCarriers){
+		this(table, markers, minimumPresence, minimumMulticopyCarriers, null);
+	}
+
+	/** Excludes disabled winners from derived features without changing full-reference ranks.
+	 * Null preserves the legacy all-family contract; the supplied mask is copied once. */
+	public MagQCV14Features(final MagQCRequirednessTable table, final Map<String,int[]> markers,
+			final double minimumPresence, final double minimumMulticopyCarriers, final boolean[] enabled){
 		if(table==null || markers==null || !fraction(minimumPresence) || !fraction(minimumMulticopyCarriers)){
 			throw new IllegalArgumentException("v1.4 inputs require a population table, marker bindings and thresholds in [0,1]");
 		}
 		families=table.families;
+		if(enabled!=null && enabled.length!=families){
+			throw new IllegalArgumentException("Feature eligibility must use the requiredness table's full family ordering");
+		}
+		enabledFamilies=enabled==null ? null : enabled.clone();
 		global=presence(table.global); bacteria=presence(table.bacteria); archaea=presence(table.archaea);
 		phylumPresence=new HashMap<String,double[]>();
 		for(String phylum:table.phylumNames()){
@@ -30,13 +41,16 @@ final class MagQCV14Features {
 			}
 			final boolean[] seen=new boolean[families];
 			for(int rank:ranks){
-				if(rank<0 || rank>=families || seen[rank]){throw new IllegalArgumentException("Invalid or repeated marker family rank: "+rank);}
+				if(rank<0 || rank>=families || seen[rank] || enabledFamilies!=null && !enabledFamilies[rank]){
+					throw new IllegalArgumentException("Invalid, repeated or disabled marker family rank: "+rank);
+				}
 				seen[rank]=true;
 			}
 			markerRanks.put(entry.getKey(), ranks.clone());
 		}
 		multicopyInverseMean=new double[families];
 		for(int rank=0; rank<families; rank++){
+			if(enabledFamilies!=null && !enabledFamilies[rank]){continue;}
 			final long carriers=table.global.carriers[rank];
 			final long multiple=carriers-table.global.singletons[rank];
 			if(carriers>0 && global[rank]>=minimumPresence && multiple/(double)carriers>=minimumMulticopyCarriers){
@@ -46,7 +60,7 @@ final class MagQCV14Features {
 	}
 
 	/** Fills ten appended inputs; absent counts and unknown phyla have explicit finite fallbacks. */
-	void compute(final MagQCPreparedBin bin, final double[] out){
+	public void compute(final MagQCPreparedBin bin, final double[] out){
 		if(bin==null || bin.families.length!=families || out==null || out.length!=WIDTH){
 			throw new IllegalArgumentException("v1.4 feature buffers must match the frozen family and input widths");
 		}
@@ -62,7 +76,7 @@ final class MagQCV14Features {
 		for(int rank=0; rank<families; rank++){
 			final int count=bin.families[rank];
 			if(count<0){throw new IllegalArgumentException("Negative observed family count at "+rank);}
-			if(count==0){continue;}
+			if(count==0 || enabledFamilies!=null && !enabledFamilies[rank]){continue;}
 			copies+=count;
 			universal+=global[rank]; bacterial+=bacteria[rank]; archaeal+=archaea[rank]; local+=phylum[rank];
 			if(multicopyInverseMean[rank]>0){multipleSum+=count*multicopyInverseMean[rank]; multipleFound++;}
@@ -100,6 +114,7 @@ final class MagQCV14Features {
 	private static boolean fraction(final double value){return Double.isFinite(value) && value>=0 && value<=1;}
 
 	private final int families;
+	private final boolean[] enabledFamilies;
 	private final double[] global, bacteria, archaea, multicopyInverseMean;
 	private final HashMap<String,double[]> phylumPresence;
 	private final HashMap<String,int[]> markerRanks;

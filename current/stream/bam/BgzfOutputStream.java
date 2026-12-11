@@ -151,7 +151,6 @@ public class BgzfOutputStream extends OutputStream{
 		//(0xff00, above) so BSIZE always fits, AND give the compressed buffer +1024 headroom + a finish-loop
 		//(mirrors the MT engine) so the tail is never dropped even on an incompressible block. assert(bsize)
 		//is the loud backstop.
-		byte[] compressed=new byte[MAX_BLOCK_SIZE+1024];
 		int compressedSize=0;
 		while(!deflater.finished()){
 			int n=deflater.deflate(compressed, compressedSize, compressed.length-compressedSize);
@@ -246,6 +245,8 @@ public class BgzfOutputStream extends OutputStream{
 	private final CRC32 crc;
 	/** Uncompressed input for the next block. */
 	private final byte[] buffer=new byte[MAX_BLOCK_SIZE];
+	/** Reused across frames; OutputStream.write consumes the slice before returning. */
+	private byte[] compressed=new byte[MAX_BLOCK_SIZE+1024];
 	/** Number of pending input bytes. */
 	private int bufferPos=0;
 

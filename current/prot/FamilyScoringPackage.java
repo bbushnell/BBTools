@@ -179,22 +179,7 @@ public final class FamilyScoringPackage{
 	}
 	/** Runtime admission overrides preserve the fitted parent and its terminal cutoffs. */
 	public FamilyTailCascade.LoadedClassifier loadWithOverrides(int threads,int top,int ddlReject) throws Exception{
-		require(threads>0 && top>=0 && ddlReject>=-1,
-			"Overrides need positive workers, optional positive cap and optional nonnegative raw-hit floor");
-		final HashMap<String,String> selected=new HashMap<String,String>(options);
-		if(top>0){selected.put("top",Integer.toString(top));}
-		if(ddlReject>=0){selected.put("ddlreject",Integer.toString(ddlReject));}
-		return loadSelected(selected,threads);
-	}
-
-	/** Fractional floors retain their exact value through this double overload. */
-	public FamilyTailCascade.LoadedClassifier loadWithOverrides(int threads,int top,double ddlReject) throws Exception{
-		require(threads>0 && top>=0 && ddlReject>=-1,
-			"Overrides need positive workers, optional positive cap and optional nonnegative raw-hit floor");
-		final HashMap<String,String> selected=new HashMap<String,String>(options);
-		if(top>0){selected.put("top",Integer.toString(top));}
-		if(ddlReject>=0){selected.put("ddlreject",FamilyTailCascade.formatDdlFloor(ddlReject));}
-		return ddlReject>=0 ? loadRuntimeFloorSelected(selected,threads) : loadSelected(selected,threads);
+		return loadWithOverrides(threads,top,(double)ddlReject);
 	}
 
 	/** Consensus-lookup probes alter only the supplementary runtime index and fixed cap/floor controls. */
@@ -211,6 +196,15 @@ public final class FamilyScoringPackage{
 		return loadSelected(selected,threads);
 	}
 
+	/** Fractional floors retain their exact value through this double overload. */
+	public FamilyTailCascade.LoadedClassifier loadWithOverrides(int threads,int top,double ddlReject) throws Exception{
+		require(threads>0 && top>=0 && ddlReject>=-1,
+			"Overrides need positive workers, optional positive cap and optional nonnegative raw-hit floor");
+		final HashMap<String,String> selected=new HashMap<String,String>(options);
+		if(top>0){selected.put("top",Integer.toString(top));}
+		if(ddlReject>=0){selected.put("ddlreject",FamilyTailCascade.formatDdlFloor(ddlReject));}
+		return ddlReject>=0 ? loadRuntimeFloorSelected(selected,threads) : loadSelected(selected,threads);
+	}
 	/** Unindexed consensus-row probes keep the saved H stream and attach only diagnostic diagonal scoring. */
 	public FamilyTailCascade.LoadedClassifier loadWithConsensusRowScan(int threads,int top,double ddlReject,
 			double diagonalWeight,int diagonalFilterHits,int diagonalFilterSpan) throws Exception{

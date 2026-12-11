@@ -54,15 +54,22 @@ public final class FamilyAssignment{
 				(ScoredAcceptance)refinement : null;
 			final double hitRatio=scoredRefinement==null ? NO_HIT_RATIO : scoredRefinement.minHitRatio();
 			final LengthAdmission lengthAdmission=scoredRefinement==null ? null : scoredRefinement.lengthAdmission();
+			final RankAdmission rankAdmission=scoredRefinement==null ? null : scoredRefinement.rankAdmission();
 			final int patience=scoredRefinement==null ? 0 : scoredRefinement.patience();
+			final boolean hbmOnly=scoredRefinement!=null && scoredRefinement.hbmOnly();
 			final PatienceExtension extension=scoredRefinement==null ? PatienceExtension.OFF : scoredRefinement.patienceExtension();
 			require(hitRatio>=0 && hitRatio<=1,"Minimum hit ratio must be in [0,1]");
 			require(patience>=0,"HBM patience must be nonnegative");
 			require(patience==0 || out.measurements==null && !options.bestAlignedCompatibility,
 				"Positive HBM patience is a first-passing selection policy, not an exhaustive or best-aligned diagnostic");
+			require(!hbmOnly || patience>0 && out.diagnostics==null && out.measurements==null &&
+				extension==PatienceExtension.OFF && options.queryCoverage==0,
+				"HBM-only comparison requires fixed-rank HBM patience with ordinary diagnostics and coverage gates disabled");
 			require(extension!=null && (extension==PatienceExtension.OFF || patience>0 && !out.retainPreXy
 				&& out.diagnostics==null && (!extension.ratio || hitRatio>0)),
 				"Patience extension requires positive patience, no diagnostic view, and a relative floor to bypass in ratio mode");
+			require(rankAdmission==null || extension==PatienceExtension.OFF,
+				"Pre-alignment candidate filtering requires a rank order that is complete before alignment");
 			double relativeFloor=0;
 			if(hitRatio>0){
 				double best=0;
@@ -107,14 +114,14 @@ public final class FamilyAssignment{
 				if(lengthAdmission!=null && !lengthAdmission.admit(candidates.familyIds[i],query.length())){continue;}
 				source.afterHitAdmission(query,candidates,i);
 				if(out.retainPreXy){
-					rankCandidate(query,descriptors,candidates,i,complete,floor,options,work,gcAvailable,queryGc,hits);
+					rankCandidate(query,descriptors,candidates,i,complete,floor,lengthAdmission,options,work,gcAvailable,queryGc,hits);
 					work.preXyOrder[out.preXyAdmitted++]=i;
 				}
 				if(options.appliesDiagonalFilter(hits) && candidates.diagonalFilterHits[i]<options.diagonalFilterHits){
 					out.diagonalRejected++; continue;
 				}
 				if(!out.retainPreXy){
-					rankCandidate(query,descriptors,candidates,i,complete,floor,options,work,gcAvailable,queryGc,hits);
+					rankCandidate(query,descriptors,candidates,i,complete,floor,lengthAdmission,options,work,gcAvailable,queryGc,hits);
 				}
 				work.order[out.admitted++]=i;
 			}
@@ -123,6 +130,12 @@ public final class FamilyAssignment{
 			out.preXyWorkspace=out.retainPreXy ? work : null;out.preXyGeneration=work.generation;
 			out.rankedWorkspace=work;out.rankedGeneration=work.generation;
 			out.shortlist=Math.min(options.shortlist,out.admitted);
+			final int[] shortlistOrder;
+			if(rankAdmission==null || out.admitted==0){shortlistOrder=work.order;}
+			else{
+				screenRankedCandidates(rankAdmission,query.length(),work,out);
+				shortlistOrder=work.screenedOrder;
+			}
 			work.ensureShortlist(out.shortlist);
 			if(out.measurements!=null){out.measurements.reset(out.shortlist);}
 			Arrays.fill(work.outcomes,0,out.shortlist,Outcome.UNVISITED);
@@ -130,11 +143,11 @@ public final class FamilyAssignment{
 			Arrays.fill(work.alignmentStates,0,out.shortlist,FamilyAlignmentMetric.State.NO_ALIGNMENT);
 			// Filter the complete strict top set before early acceptance; never backfill.
 			for(int rank=0;rank<out.shortlist;rank++){
-				filterRank(descriptors,candidates,work.order[rank],options,work,out,rank,gcAvailable,queryGc);
+				filterRank(descriptors,candidates,shortlistOrder[rank],options,work,out,rank,gcAvailable,queryGc);
 			}
 			if(out.eligible==0){return;}
-			work.bindAlignment(options.alignmentMetric);
-			final int self=options.alignmentMetric.scoring.kind==FamilyAlignmentScoring.Kind.PODSUM ?
+			if(!hbmOnly){work.bindAlignment(options.alignmentMetric);}
+			final int self=hbmOnly || options.alignmentMetric.scoring.kind==FamilyAlignmentScoring.Kind.PODSUM ?
 				0 : ProteinSearcher.selfScore(query);
 			final boolean queryCoverageEnabled=options.queryCoverage>0;
 			final boolean firstPassing=out.firstPassingWinner;
@@ -162,7 +175,7 @@ public final class FamilyAssignment{
 					remainingPatience--;
 				}
 				final boolean extended=rank>=out.shortlist;
-				final int candidate=extended ? work.extensionOrder[rank-out.shortlist] : work.order[rank];
+				final int candidate=extended ? work.extensionOrder[rank-out.shortlist] : shortlistOrder[rank];
 				if(extended){
 					out.extendedVisited++;
 					if(rank>=options.shortlist){out.visitedPastCap=true;}
@@ -178,34 +191,40 @@ public final class FamilyAssignment{
 					work.alignmentStates[rank]=out.terminalAlignmentState=FamilyAlignmentMetric.State.NO_ALIGNMENT;
 					out.alignmentUnavailable++;continue;
 				}
-				validateThresholds(family);
-				work.alignment.measure(query.enc,family.consensusEncoded,self,work.observation);
-				final FamilyAlignmentMetric.Observation measured=work.observation;
-				if(measured.state==FamilyAlignmentMetric.State.INPUT_TOO_SHORT){out.inputSkips++;}
-				else{out.alignmentCalls++;}
-				if(!measured.measured()){
+				final FamilyAlignmentMetric.Observation measured;
+				final double identity,ratio;
+				final Outcome outcome;
+				if(hbmOnly){
+					measured=null;identity=ratio=0;outcome=Outcome.REFINEMENT_ACCEPT;
+				}else{
+					validateThresholds(family);
+					work.alignment.measure(query.enc,family.consensusEncoded,self,work.observation);
+					measured=work.observation;
+					if(measured.state==FamilyAlignmentMetric.State.INPUT_TOO_SHORT){out.inputSkips++;}
+					else{out.alignmentCalls++;}
+					if(!measured.measured()){
+						if(out.measurements!=null){out.measurements.capture(rank,candidates.familyIds[candidate],
+							out.alignmentCalls,measured,0,0);}
+						work.outcomes[rank]=out.terminalOutcome=Outcome.ALIGNMENT_FAILED;
+						work.alignmentStates[rank]=out.terminalAlignmentState=measured.state;
+						out.alignmentFailed++;continue;
+					}
+					identity=identity(measured,family);
+					ratio=family.floatMeasurements ? (float)measured.blosum() : measured.blosum();
 					if(out.measurements!=null){out.measurements.capture(rank,candidates.familyIds[candidate],
-						out.alignmentCalls,measured,0,0);}
-					work.outcomes[rank]=out.terminalOutcome=Outcome.ALIGNMENT_FAILED;
-					work.alignmentStates[rank]=out.terminalAlignmentState=measured.state;
-					out.alignmentFailed++;continue;
+						out.alignmentCalls,measured,identity,ratio);}
+					if(out.diagnostics!=null){
+						out.diagnostics.measure(identity>=family.identityLower,
+							family.strictScoreCutoff ? ratio>family.scoreCutoff : ratio>=family.scoreCutoff,
+							!family.requirePositiveScore || measured.rawScore>0);
+					}
+					outcome=queryCoverageEnabled ?
+						acceptance(family,measured.rawScore,identity,ratio,
+							queryCoverage(measured,query.length()),options.queryCoverage,options.queryCoverageRoutes) :
+						acceptance(family,measured.rawScore,identity,ratio);
 				}
-				final double identity=identity(measured,family);
-				final double ratio=family.floatMeasurements ? (float)measured.blosum() : measured.blosum();
-				if(out.measurements!=null){out.measurements.capture(rank,candidates.familyIds[candidate],
-					out.alignmentCalls,measured,identity,ratio);}
-				if(out.diagnostics!=null){
-					out.diagnostics.measure(identity>=family.identityLower,
-						family.strictScoreCutoff ? ratio>family.scoreCutoff : ratio>=family.scoreCutoff,
-						!family.requirePositiveScore || measured.rawScore>0);
-				}
-				// A disabled coverage gate needs no per-pair span division; retain the actual diagnostic coordinates.
-				final Outcome outcome=queryCoverageEnabled ?
-					acceptance(family,measured.rawScore,identity,ratio,
-						queryCoverage(measured,query.length()),options.queryCoverage,options.queryCoverageRoutes) :
-					acceptance(family,measured.rawScore,identity,ratio);
 				work.outcomes[rank]=out.terminalOutcome=outcome;
-				work.alignmentStates[rank]=out.terminalAlignmentState=measured.state;
+				work.alignmentStates[rank]=out.terminalAlignmentState=measured==null ? FamilyAlignmentMetric.State.NO_ALIGNMENT : measured.state;
 				if(outcome==Outcome.IDENTITY_REJECT){out.identityRejected++;continue;}
 				if(outcome==Outcome.QUERY_COVERAGE_REJECT){out.queryCoverageRejected++;continue;}
 				if(outcome==Outcome.SCORE_REJECT){out.scoreRejected++;continue;}
@@ -245,6 +264,29 @@ public final class FamilyAssignment{
 		}
 	}
 
+	/** Score the original order once, then fill the cap from survivors without spending patience. */
+	private static void screenRankedCandidates(final RankAdmission admission,final int queryLength,
+			final Workspace work,final Result out){
+		assert(out.admitted>0 && out.shortlist<=out.admitted) :
+			"Pre-alignment screening requires a nonempty complete rank order before applying the cap";
+		final int cap=out.shortlist;
+		work.ensureScreened(out.admitted,cap);
+		final double topHits=work.weightedHits[work.order[0]];
+		int kept=0;
+		for(int rank=0;rank<out.admitted;rank++){
+			final int candidate=work.order[rank];
+			if(admission.reject(work.candidates.familyIds[candidate],queryLength,rank,
+					work.weightedHits[candidate],topHits,work.cosines[candidate],work.pivotScores[candidate])){
+				work.screenedRanks[rank]=Result.REJECTED_BEFORE_SHORTLIST;
+				out.rankRejected++;
+			}else if(kept<cap){
+				work.screenedRanks[rank]=kept;
+				work.screenedOrder[kept++]=candidate;
+			}else{work.screenedRanks[rank]=-1;}
+		}
+		out.rankFiltered=true;
+		out.shortlist=kept;
+	}
 	/** Second-phase rows keep normal admission and ranking except the explicitly relaxed bounds. */
 	private static int extensionOrder(final ProteinSequence query,final CandidateSource source,final FamilyDescriptors descriptors,
 			final FamilyAssignmentOptions options,final Workspace work,final Result out,final PatienceExtension extension,
@@ -261,7 +303,7 @@ public final class FamilyAssignment{
 			final boolean complete=loadAdmission(descriptors,candidates,candidate,work.view);
 			final double floor=work.view.hasHitFloor ? work.view.hitFloor : options.hitFloor;
 			assert hits>=floor : "Deferred relative-floor rows must preserve the absolute floor from FamilyAssignment.assign";
-			rankCandidate(query,descriptors,candidates,candidate,complete,floor,options,work,gcAvailable,queryGc,hits);
+			rankCandidate(query,descriptors,candidates,candidate,complete,floor,lengthAdmission,options,work,gcAvailable,queryGc,hits);
 			order[count++]=candidate;
 		}
 		if(extension.cap){
@@ -362,7 +404,7 @@ public final class FamilyAssignment{
 	}
 
 	private static void rankCandidate(ProteinSequence query,FamilyDescriptors descriptors,Candidates candidates,
-			int index,boolean complete,double floor,FamilyAssignmentOptions options,Workspace work,
+			int index,boolean complete,double floor,LengthAdmission lengthAdmission,FamilyAssignmentOptions options,Workspace work,
 			boolean gcAvailable,double queryGc,double hits){
 		final FamilyView family=work.view;
 		if(!complete){
@@ -372,11 +414,15 @@ public final class FamilyAssignment{
 				"(FamilyAssignment.assign admission); family="+candidates.familyIds[index];
 		}
 		validateRanking(family);
-		final double cosine=FamilyTailCascade.combinedCosine(work.queryCombined,family.combined25,
-			work.queryCombinedNorm,family.combinedNorm);
+		final double cosine=lengthAdmission==null ? FamilyTailCascade.combinedCosine(work.queryCombined,family.combined25,
+			work.queryCombinedNorm,family.combinedNorm) : lengthAdmission.rankCosine(candidates.familyIds[index],query.length(),
+			work.queryCombined,family.combined25,work.queryCombinedNorm,family.combinedNorm);
 		final double hydro=options.hydroWeight==0 ? 0 : hydrophobicity(work,family);
-		final double pivot=rankScore(hits,cosine,query.length(),family.medianLength,hydro,options.hydroWeight)+
-			options.diagonalWeightC*candidates.diagonalScores[index]-gcPenalty(family,options,gcAvailable,queryGc);
+		final double originalPivot=rankScore(hits,cosine,query.length(),family.medianLength,hydro,options.hydroWeight)+
+			options.diagonalWeightC*candidates.diagonalScores[index]-gcPenalty(family,options,gcAvailable,queryGc)-
+			(lengthAdmission==null ? 0 : lengthAdmission.rankPenalty(candidates.familyIds[index],query.length()));
+		final double pivot=lengthAdmission==null ? originalPivot : lengthAdmission.rankPivot(
+			candidates.familyIds[index],query.length(),hits,family.medianLength,cosine,originalPivot);
 		int pseudo=0;
 		if(options.pseudoRank!=FamilyAssignmentOptions.PseudoRank.OFF){
 			require(family.pseudoK4Row!=null && candidates.pseudoQueryRow!=null,
@@ -562,7 +608,8 @@ public final class FamilyAssignment{
 	public interface ModelVersion{}
 
 	/** Deliberate acceptance policy, NOT a measurement observer. False continues ranked traversal.
-	 * Called only for ordinary passing pairs while a winner is still being selected. The query,
+	 * Called for ordinary passing pairs, or directly in explicit HBM-only mode with measured=null.
+	 * In both cases a winner is still being selected. The query,
 	 * captured model token and ordinary observation are borrowed read-only for this call; do not
 	 * retain/mutate them or recursively use the assignment worker. Runtime IDs are live ordinals;
 	 * the captured FamilyReference carries permanent identity. Exceptions propagate to the caller.
@@ -580,9 +627,11 @@ public final class FamilyAssignment{
 	 */
 	public interface ScoredAcceptance extends Acceptance{
 		default int patience(){return 0;}
+		default boolean hbmOnly(){return false;}
 		default double minHitRatio(){return NO_HIT_RATIO;}
 		default PatienceExtension patienceExtension(){return PatienceExtension.OFF;}
 		default LengthAdmission lengthAdmission(){return null;}
+		default RankAdmission rankAdmission(){return null;}
 		int score();
 		default void selected(){}
 	}
@@ -594,9 +643,22 @@ public final class FamilyAssignment{
 		final boolean cap,ratio;
 	}
 
-	/** Optional veto immediately after the hit floors, before ranking and the shortlist cap. */
-	public interface LengthAdmission{boolean admit(int familyOrdinal,int queryLength);}
+	/** Optional veto over the original ranked candidates, before the shortlist cap and ordinary alignment. */
+	public interface RankAdmission{
+		boolean reject(int familyOrdinal,int queryLength,int admittedRank,double hits,double topHits,double cosine,double pivot);
+	}
 
+	/** Optional veto immediately after the hit floors, before ranking and the shortlist cap. */
+	public interface LengthAdmission{
+		boolean admit(int familyOrdinal,int queryLength);
+		default double rankPenalty(int familyOrdinal,int queryLength){return 0;}
+		/** Optional component reweighting; the default returns the exact existing pivot without arithmetic. */
+		default double rankPivot(int familyOrdinal,int queryLength,double hits,double median,double cosine,double pivot){return pivot;}
+		/** Optional replacement of cosine only; callers retain the existing pivot coefficients and admission. */
+		default double rankCosine(int familyOrdinal,int queryLength,double[] query,double[] reference,double qNorm,double rNorm){
+			return FamilyTailCascade.combinedCosine(query,reference,qNorm,rNorm);
+		}
+	}
 	public static final double NO_HIT_RATIO=0;
 	private static double weightedHits(final Candidates rows,final int i,final FamilyAssignmentOptions options){
 		return options.memberWeightA*rows.memberHits[i]+options.consensusWeightB*rows.consensusHits[i];
@@ -615,8 +677,9 @@ public final class FamilyAssignment{
 	public interface FamilyDescriptors{
 		void load(int familyId,ModelVersion modelVersion,FamilyView out);
 
-		/** Called only for finite hits below the global floor. True certifies no family-floor
-		 * override and validates the captured token and nonempty consensus without filling a view.
+		/** Called only for finite hits below the global floor. True certifies no family override
+		 * can admit such a row, and validates the captured token/nonempty consensus without filling a view.
+		 * A bound raise-only family floor retains this shortcut; a lowering override does not.
 		 * False preserves loadAdmission, including all construction and family-dependent adapters.
 		 */
 		default boolean validateGlobalFloorRejection(int familyId,ModelVersion modelVersion){return false;}
@@ -639,7 +702,7 @@ public final class FamilyAssignment{
 	public enum Outcome{
 		UNVISITED,SCALAR_REJECT,GC_REJECT,ALIGNMENT_UNAVAILABLE,ALIGNMENT_FAILED,
 		IDENTITY_REJECT,QUERY_COVERAGE_REJECT,SCORE_REJECT,IDENTITY_ACCEPT,SCORE_ACCEPT,
-		REFINEMENT_REJECT,REFINEMENT_SKIPPED
+		REFINEMENT_REJECT,REFINEMENT_SKIPPED,REFINEMENT_ACCEPT
 	}
 
 	/** Reusable primitive candidate buffer with borrowed typed model tokens. */
@@ -797,6 +860,10 @@ public final class FamilyAssignment{
 		private void ensureExtension(int needed){
 			if(needed>extensionOrder.length){extensionOrder=new int[grow(needed)];}
 		}
+		private void ensureScreened(final int admitted,final int cap){
+			if(admitted>screenedRanks.length){screenedRanks=new int[grow(admitted)];}
+			if(cap>screenedOrder.length){screenedOrder=new int[grow(cap)];}
+		}
 		private void bindAlignment(FamilyAlignmentMetric metric){
 			require(metric!=null,"Assignment options must name the alignment geometry and score policy");
 			if(alignmentMetric!=metric){alignmentMetric=metric;alignment=metric.newWorker();}
@@ -823,6 +890,7 @@ public final class FamilyAssignment{
 		private byte[] raw=new byte[0];
 		private int[] sortScratch=new int[16];
 		private int[] extensionOrder=new int[0];
+		private int[] screenedRanks=new int[0],screenedOrder=new int[0];
 		private FamilyAlignmentMetric alignmentMetric;
 		private FamilyAlignmentMetric.Worker alignment;
 		private final FamilyAlignmentMetric.Observation observation=new FamilyAlignmentMetric.Observation();
@@ -1050,6 +1118,11 @@ public final class FamilyAssignment{
 			return rankedWorkspace.alignmentStates[rank];
 		}
 
+		/** Maps an original admitted rank to the filtered shortlist, or reports exclusion. */
+		public int shortlistRankOfAdmittedRank(final int rank){
+			rankedCandidateAt(rank);
+			return rankFiltered ? rankedWorkspace.screenedRanks[rank] : rank<shortlist ? rank : -1;
+		}
 		/** Validates borrowed lifetime before touching candidate arrays. */
 		private int rankedCandidateAt(final int rank){
 			require(rankedWorkspace!=null && !rankedWorkspace.busy &&
@@ -1083,6 +1156,7 @@ public final class FamilyAssignment{
 			winnerOutcome=terminalOutcome=null;terminalAlignmentState=FamilyAlignmentMetric.State.NO_ALIGNMENT;
 			preXyAdmitted=admitted=shortlist=eligible=attempted=alignmentCalls=inputSkips=alignmentUnavailable=alignmentFailed=0;
 			hitRejected=diagonalRejected=scalarRejected=gcRejected=identityRejected=queryCoverageRejected=scoreRejected=accepted=unvisitedAfterAccept=0;
+			rankRejected=0;rankFiltered=false;
 			refinementCalls=refinementRejected=refinementSkipped=0;
 			visitedPastCap=visitedBelowHitRatio=false;
 			strictFamilyIdAtExtension=-1;extendedVisited=0;
@@ -1093,6 +1167,7 @@ public final class FamilyAssignment{
 				Outcome outcome,FamilyAlignmentMetric.Observation observed){
 			familyId=candidates.familyIds[index];candidateIndex=index;modelVersion=candidates.modelVersions[index];
 			winnerRank=rank+1;winnerAttempt=attempt;winnerOutcome=outcome;identity=identity_;ratio=ratio_;
+			if(observed==null){return;}
 			measuredRatio=observed.blosum();measuredIdentityFraction=observed.identities/(double)observed.columns;
 			rawScore=observed.rawScore;denominatorSelf=observed.denominatorSelf;
 			queryStart=observed.queryStart;queryEnd=observed.queryEnd;
@@ -1108,6 +1183,9 @@ public final class FamilyAssignment{
 		final boolean firstPassingWinner;
 		public int preXyAdmitted,admitted,shortlist,eligible,attempted,alignmentCalls,inputSkips,alignmentUnavailable,alignmentFailed;
 		public int hitRejected,diagonalRejected,scalarRejected,gcRejected,identityRejected,queryCoverageRejected,scoreRejected;
+		public int rankRejected;
+		public static final int REJECTED_BEFORE_SHORTLIST=-2;
+		private boolean rankFiltered;
 		public int accepted,unvisitedAfterAccept;
 		/** Skipped refinement denotes an ordinary diagnostic pass after a first winner, not an alignment skip. */
 		public int refinementCalls,refinementRejected,refinementSkipped;

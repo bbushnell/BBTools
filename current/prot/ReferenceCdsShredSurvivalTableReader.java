@@ -138,8 +138,39 @@ public final class ReferenceCdsShredSurvivalTableReader {
 	 * is the shred id). Completeness is always required. Unpinned loading exists only package-private ({@link #loadTables}).
 	 */
 	public static ReferenceCdsShredSurvivalTableReader load(final String manifestPath, final String expectedManifestSha256, final String expectedShredsSha256){
+		return load(manifestPath,expectedManifestSha256,expectedShredsSha256,null);
+	}
+
+	/** Optional metadata observer; callers must discard its provisional state if the complete load fails. */
+	public interface SourceSink {
+		void source(String tablePath, int tid, int genes, String assemblyPath, String assemblySha256, String gffPath, String gffSha256);
+	}
+
+	/** Shares the validated native parser and exact legacy indices with a source-directory builder. */
+	public static ReferenceCdsShredSurvivalTableReader load(final String manifestPath, final String expectedManifestSha256,
+			final String expectedShredsSha256, final SourceSink sink){
+		return loadBound(manifestPath, expectedManifestSha256, expectedShredsSha256, sink, false);
+	}
+
+	/**
+	 * Loads unchanged reference tables using an explicitly pinned historical cache
+	 * identity. The geometry consumer must separately verify its own input bytes,
+	 * complete shred roster and ordering; this pin does not identify those bytes.
+	 * Manifest, table hashes, complete coverage and native indices retain the same
+	 * checks as the original cache-backed entry point.
+	 */
+	static ReferenceCdsShredSurvivalTableReader loadWithHistoricalCache(final String manifestPath,
+			final String expectedManifestSha256, final String historicalCacheSha80, final SourceSink sink){
+		DigestSuffix.requireSuffix(historicalCacheSha80, "historical primary cache");
+		return loadBound(manifestPath, expectedManifestSha256, historicalCacheSha80, sink, true);
+	}
+
+	/** Shares byte and structural validation without accepting short pins through the legacy API. */
+	private static ReferenceCdsShredSurvivalTableReader loadBound(final String manifestPath,
+			final String expectedManifestSha256, final String expectedShredsSha256,
+			final SourceSink sink, final boolean historical){
 		if(manifestPath==null || manifestPath.isEmpty()){throw new IllegalArgumentException("Missing table manifest path");}
-		if(!isHex64(expectedShredsSha256)){throw new IllegalArgumentException("A 64-hex shred-list (cache) sha256 is required to bind the tables to the caller's input; got "+expectedShredsSha256);}
+		if(!historical && !isHex64(expectedShredsSha256)){throw new IllegalArgumentException("A 64-hex shred-list (cache) sha256 is required to bind the tables to the caller's input; got "+expectedShredsSha256);}
 		if(!isHex64(expectedManifestSha256)){throw new IllegalArgumentException("A 64-hex table-manifest sha256 pin is required at the production entry point; got "+expectedManifestSha256);}
 		{
 			final String actual=ReferenceCdsSurvivalLabelReader.sha256File(manifestPath);
@@ -184,7 +215,13 @@ public final class ReferenceCdsShredSurvivalTableReader {
 		}
 		if(!schema || !columns || !end || shredsSha==null || listed<0 || declaredTables<0){throw new IllegalArgumentException("Incomplete table manifest headers/trailer: "+manifestPath);}
 		if(declaredTables!=paths.size()){throw new IllegalArgumentException(manifestPath+": #tables "+declaredTables+" != rows "+paths.size());}
-		if(!shredsSha.equalsIgnoreCase(expectedShredsSha256)){throw new IllegalArgumentException("Table manifest shred-list sha256 "+shredsSha+" != the caller's shred list (cache) sha256 "+expectedShredsSha256+"; the tables were built from a different shred list");}
+		final boolean cacheMatches=historical ? DigestSuffix.normalizeRecorded(
+			shredsSha.toLowerCase(java.util.Locale.ROOT), "manifest cache lineage").equals(expectedShredsSha256)
+			: shredsSha.equalsIgnoreCase(expectedShredsSha256);
+		if(!cacheMatches){
+			throw new IllegalArgumentException(historical ? "Survival manifest was built from a different reference cache: "+manifestPath
+				: "Table manifest reference identity != the caller's shred list (cache) sha256; the tables were built from a different shred list: "+manifestPath);
+		}
 		// Bytes first: every table must hash to its manifest row before it is parsed.
 		final ArrayList<String> resolved=new ArrayList<String>();
 		for(int i=0; i<paths.size(); i++){
@@ -194,7 +231,7 @@ public final class ReferenceCdsShredSurvivalTableReader {
 			resolved.add(p);
 		}
 		final ArrayList<FileTotals> totals=new ArrayList<FileTotals>();
-		final ReferenceCdsShredSurvivalTableReader r=loadTables(resolved, true, shredsSha, totals);
+		final ReferenceCdsShredSurvivalTableReader r=loadTables(resolved, true, shredsSha, totals, sink);
 		if(r.shredsListed!=listed){throw new IllegalArgumentException("Manifest #shreds_listed "+listed+" != tables' "+r.shredsListed);}
 		for(int i=0; i<paths.size(); i++){
 			final FileTotals ft=totals.get(i);
@@ -227,6 +264,11 @@ public final class ReferenceCdsShredSurvivalTableReader {
 
 	private static ReferenceCdsShredSurvivalTableReader loadTables(final ArrayList<String> paths, final boolean requireComplete,
 			final String expectedShredsSha, final ArrayList<FileTotals> totalsOut){
+		return loadTables(paths,requireComplete,expectedShredsSha,totalsOut,null);
+	}
+
+	private static ReferenceCdsShredSurvivalTableReader loadTables(final ArrayList<String> paths, final boolean requireComplete,
+			final String expectedShredsSha, final ArrayList<FileTotals> totalsOut, final SourceSink sink){
 		if(paths.isEmpty()){throw new IllegalArgumentException("No table paths");}
 		final ArrayList<String> ids=new ArrayList<String>();
 		final IntList tids=new IntList(), rangeOff=new IntList(), ranges=new IntList();
@@ -234,7 +276,7 @@ public final class ReferenceCdsShredSurvivalTableReader {
 		long listed=-1, inAssemblySum=0; String shredsSha=null;
 		rangeOff.add(0);
 		for(String path : paths){
-			final FileTotals ft=readOne(path, ids, tids, rangeOff, ranges, cds, minTotal);
+			final FileTotals ft=readOne(path, ids, tids, rangeOff, ranges, cds, minTotal, sink);
 			if(totalsOut!=null){totalsOut.add(ft);}
 			if(listed<0){listed=ft.listed; shredsSha=ft.shredsSha;}
 			else if(listed!=ft.listed || !shredsSha.equalsIgnoreCase(ft.shredsSha)){
@@ -261,11 +303,12 @@ public final class ReferenceCdsShredSurvivalTableReader {
 	private static final class FileTotals { long listed=-1, inAssembly=-1, aRows=0; String shredsSha=null; }
 
 	private static FileTotals readOne(final String path, final ArrayList<String> ids, final IntList tids, final IntList rangeOff,
-			final IntList ranges, final IntHashMap cds, final IntHashMap minTotal){
+			final IntList ranges, final IntHashMap cds, final IntHashMap minTotal, final SourceSink sink){
 		final FileTotals ft=new FileTotals();
 		final ByteFile bf=ByteFile.makeByteFile(path, true);
 		final LineParser1 lp=new LineParser1((byte)'\t');
 		boolean schema=false, end=false, ok=false; long sRows=0, aRows=0, lineNo=0, genesSum=0, containedSum=0, partialSum=0;
+		String assemblyPath=null,assemblyHash=null,gffPath=null,gffHash=null;
 		try{
 			for(byte[] line=bf.nextLine(); line!=null; line=bf.nextLine()){
 				lineNo++;
@@ -276,6 +319,12 @@ public final class ReferenceCdsShredSurvivalTableReader {
 					if(lp.termEquals("#schema_version", 0)){
 						if(schema || lp.terms()!=2 || !lp.termEquals(ReferenceCdsShredSurvivalTable.SCHEMA, 1)){throw bad(path, lineNo, "invalid schema line");}
 						schema=true;
+					}else if(sink!=null && lp.termEquals("#assembly_sha256",0)){
+						if(assemblyPath!=null || lp.terms()!=3 || !isHex64(lp.parseString(2))){throw bad(path,lineNo,"invalid source assembly binding");}
+						assemblyPath=lp.parseString(1); assemblyHash=lp.parseString(2);
+					}else if(sink!=null && lp.termEquals("#gff_sha256",0)){
+						if(gffPath!=null || lp.terms()!=3 || !isHex64(lp.parseString(2))){throw bad(path,lineNo,"invalid source GFF binding");}
+						gffPath=lp.parseString(1); gffHash=lp.parseString(2);
 					}else if(lp.termEquals("#shreds_listed", 0)){
 						if(ft.listed>=0 || lp.terms()!=2){throw bad(path, lineNo, "duplicate/invalid #shreds_listed");}
 						ft.listed=parseCount(lp, 1, path, lineNo);
@@ -331,6 +380,10 @@ public final class ReferenceCdsShredSurvivalTableReader {
 					final int tid=parseIntCount(lp, 1, path, lineNo), total=parseIntCount(lp, 2, path, lineNo);
 					if(cds.get(tid)>=0){throw bad(path, lineNo, "duplicate A row for tid "+tid+" (within or across tables)");}
 					cds.put(tid, total);
+					if(sink!=null){
+						if(assemblyPath==null || gffPath==null){throw bad(path,lineNo,"source metadata callback requires assembly/GFF bindings");}
+						sink.source(path,tid,total,assemblyPath,assemblyHash,gffPath,gffHash);
+					}
 					aRows++; genesSum+=total;
 				}else{throw bad(path, lineNo, "unknown row type");}
 			}

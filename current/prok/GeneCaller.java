@@ -16,6 +16,7 @@ import map.LongHashSet;
 import ml.CellNet;
 import ml.CellNetParser;
 import shared.KillSwitch;
+import shared.Shared;
 import shared.Tools;
 import simd.Vector;
 import stream.Read;
@@ -34,6 +35,14 @@ public class GeneCaller extends ProkObject {
 	/*--------------------------------------------------------------*/
 	/*----------------             Init             ----------------*/
 	/*--------------------------------------------------------------*/
+
+	public static interface PhaseTimingSink {
+		long wallNanos();
+		long cpuNanos();
+		void record(long wallNanos, long cpuNanos);
+	}
+
+	public static final ThreadLocal<PhaseTimingSink> rnaTimingSink=new ThreadLocal<PhaseTimingSink>();
 	
 	/**
 	 * Constructs a GeneCaller with specified thresholds and gene model.
@@ -1235,7 +1244,7 @@ public class GeneCaller extends ProkObject {
 		final byte[] bases=r.bases;
 		assert(iterationCandidates==null || (iterationBases==bases && breakOrfs))
 			: KillSwitch.assertDie("Candidate reuse is confined to one unchanged contig with ordinary CDS start enumeration");
-		contigGC=calcContigGC(bases);
+		contigGC=calcContigGC(bases, Shared.SIMD ? contigBaseCounts : null);
 		activeNet=selectNet(contigGC);
 		activeStopNet=selectStopNet(contigGC);
 		activeMetaNet=selectMetaNet(contigGC);
@@ -1294,41 +1303,50 @@ public class GeneCaller extends ProkObject {
 		final int rlen=r.length();
 		if(calltRNA || (call16S && rlen>800) || (call23S && rlen>1500) || call5S ||
 			(call18S && rlen>1000) || !ncrnaFamilies.isEmpty()){
-			rnaLists=makeRnas(name, bases, brokenLists);
-			if(ncrnaCpuProfile!=null){ncrnaCpuProfile.begin(ncrnaFamilies.size(), NcrnaCpuProfile.SSU_APPLY);}
-			try{applySsuCompetition(rnaLists, bases);}
-			finally{if(ncrnaCpuProfile!=null){ncrnaCpuProfile.end();}}
-			if(NcrnaScavenger.DEBUG){
-				for(ArrayList<Orf> list : rnaLists){for(Orf o : list){
-				System.err.println("DEBUG rnaList candidate: "+o.start+"-"+o.stop+" strand="+o.strand+
-					" type="+o.type+" score="+o.orfScore);
-				}}
-				for(Orf o : brokenLists[0]){
-					if(o.stop>=100 && o.start<=400){
-						System.err.println("DEBUG brokenLists[0] near locus: "+o.start+"-"+o.stop+
-							" score="+o.orfScore+" type="+o.type);
+			final PhaseTimingSink timing=rnaTimingSink.get();
+			final long rnaWall=timing==null ? 0 : timing.wallNanos();
+			final long rnaCpu=timing==null ? 0 : timing.cpuNanos();
+			try{
+				rnaLists=makeRnas(name, bases, brokenLists);
+				if(ncrnaCpuProfile!=null){ncrnaCpuProfile.begin(ncrnaFamilies.size(), NcrnaCpuProfile.SSU_APPLY);}
+				try{applySsuCompetition(rnaLists, bases);}
+				finally{if(ncrnaCpuProfile!=null){ncrnaCpuProfile.end();}}
+				if(NcrnaScavenger.DEBUG){
+					for(ArrayList<Orf> list : rnaLists){for(Orf o : list){
+					System.err.println("DEBUG rnaList candidate: "+o.start+"-"+o.stop+" strand="+o.strand+
+						" type="+o.type+" score="+o.orfScore);
+					}}
+					for(Orf o : brokenLists[0]){
+						if(o.stop>=100 && o.start<=400){
+							System.err.println("DEBUG brokenLists[0] near locus: "+o.start+"-"+o.stop+
+								" score="+o.orfScore+" type="+o.type);
+						}
 					}
 				}
-			}
-			// Private experiment: reuse retained, scored starts before shared path search.
-			// No score, codon, stop or RNA report is changed. The accepted RNA may still
-			// lose the path, so this option stays off pending whole-genome CDS evaluation.
-			selectRnaAwareCdsStarts(brokenLists, rnaLists);
-			if(rnaLists[0]!=null && !rnaLists[0].isEmpty()) {
-				brokenLists[0].addAll(rnaLists[0]);
-				Collections.sort(brokenLists[0]);
-			}
-			if(rnaLists[1]!=null && !rnaLists[1].isEmpty()) {
-				brokenLists[3].addAll(rnaLists[1]);
-				Collections.sort(brokenLists[3]);
-			}
-			if(NcrnaScavenger.DEBUG){
-				System.err.println("DEBUG brokenLists[0] AFTER merge, near locus:");
-				for(Orf o : brokenLists[0]){
-					if(o.stop>=100 && o.start<=400){
-						System.err.println("DEBUG   "+o.start+"-"+o.stop+" score="+o.orfScore+
-							" type="+o.type);
+				// Preserve the upstream opt-in start selection inside the measured RNA phase.
+				selectRnaAwareCdsStarts(brokenLists, rnaLists);
+				if(rnaLists[0]!=null && !rnaLists[0].isEmpty()) {
+					brokenLists[0].addAll(rnaLists[0]);
+					Collections.sort(brokenLists[0]);
+				}
+				if(rnaLists[1]!=null && !rnaLists[1].isEmpty()) {
+					brokenLists[3].addAll(rnaLists[1]);
+					Collections.sort(brokenLists[3]);
+				}
+				if(NcrnaScavenger.DEBUG){
+					System.err.println("DEBUG brokenLists[0] AFTER merge, near locus:");
+					for(Orf o : brokenLists[0]){
+						if(o.stop>=100 && o.start<=400){
+							System.err.println("DEBUG   "+o.start+"-"+o.stop+" score="+o.orfScore+
+								" type="+o.type);
+						}
 					}
+				}
+			}finally{
+				if(timing!=null){
+					final long rnaCpuEnd=timing.cpuNanos();
+					timing.record(timing.wallNanos()-rnaWall,
+						rnaCpu<0 || rnaCpuEnd<rnaCpu ? -1 : rnaCpuEnd-rnaCpu);
 				}
 			}
 		}
@@ -4457,6 +4475,17 @@ public class GeneCaller extends ProkObject {
 	 * Borrows a nonnull sequence without changing it; zero defined bases returns zero.
 	 */
 	public static float calcContigGC(byte[] bases){
+		return calcContigGC(bases, null);
+	}
+
+	/** Optionally fills reusable A/C/G/T/N counts while computing the GC fraction. */
+	public static float calcContigGC(byte[] bases, int[] counts){
+		assert(bases!=null) : "GeneCaller computes composition from its complete nonnull contig before selecting GC-specific models";
+		if(counts!=null || Shared.SIMD){
+			final int[] acgtn=Vector.countACGTN(bases, counts);
+			final int gc=acgtn[1]+acgtn[2];
+			return (float)(gc/(double)Tools.max(1, acgtn[0]+acgtn[3]+gc));
+		}
 		long gc=0, at=0;
 		for(byte b : bases){
 			int x=AminoAcid.baseToNumber[b];
@@ -4466,6 +4495,7 @@ public class GeneCaller extends ProkObject {
 		return (float)(gc/(double)Tools.max(1, gc+at));
 	}
 
+	private final int[] contigBaseCounts=new int[5];
 	float contigGC;
 	CellNet activeNet;
 	CellNet activeStopNet;

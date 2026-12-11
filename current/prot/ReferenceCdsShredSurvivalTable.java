@@ -92,7 +92,7 @@ public final class ReferenceCdsShredSurvivalTable {
 	 * per-tid gene ordinals used by the survival tables. Several CDS rows may
 	 * share one ordinal when their identity attributes name one multipart gene.
 	 */
-	interface GeneContributionSink {
+	public interface GeneContributionSink {
 		void observe(String contig, int localGeneIndex, int tid, int geneOrdinal,
 				int start0, int end0);
 	}
@@ -268,25 +268,80 @@ public final class ReferenceCdsShredSurvivalTable {
 	 * for per-gene breakpoint contribution tables; it deliberately does not
 	 * duplicate GFF identity or coordinate logic.
 	 */
-	static Summary scanGenes(final String gffPath, final String assemblyPath,
+	public static Summary scanGenes(final String gffPath, final String assemblyPath,
 			final int tidFallback, final GeneContributionSink sink){
 		if(sink==null){throw new IllegalArgumentException("Gene contribution sink is null");}
-		final Summary sum=new Summary();
 		final HashMap<String,ContigRec> contigs=new HashMap<String,ContigRec>(1<<16);
 		final ArrayList<ContigRec> contigOrder=new ArrayList<ContigRec>();
 		readAssembly(assemblyPath, contigs, contigOrder, tidFallback);
+		final ByteFile gff=ByteFile.makeByteFile(gffPath,true); Throwable failure=null;
+		try{return scanParsedGenes(gff,gffPath,contigs,contigOrder,sink);}
+		catch(RuntimeException | Error problem){failure=problem; throw problem;}
+		finally{closeGeneInput(gff,gffPath,failure);}
+	}
+
+	/**
+	 * Scans a supplied GFF using already parsed assembly metadata, in its original
+	 * contig encounter order. Names must already use normalizeHeader's spelling;
+	 * lengths are positive and TIDs nonnegative, matching the filename parser.
+	 * An encoded TID must agree with the supplied value; names without one use
+	 * the explicit supplied TID as the filename API's fallback would.
+	 * This entry point owns every nonnull input immediately, including when metadata
+	 * validation or a callback fails. The label is diagnostic only and is never
+	 * opened. Callbacks are provisional until the entire scan returns successfully.
+	 */
+	public static Summary scanGenes(final ByteFile gff, final String label, final String[] names,
+			final int[] lengths, final int[] tids, final GeneContributionSink sink){
+		if(gff==null){throw new IllegalArgumentException("Supplied GFF reader is null");}
+		Throwable failure=null;
+		try{
+			if(label==null || label.isEmpty() || sink==null || !gff.isOpen() || names==null || lengths==null || tids==null
+					|| names.length==0 || names.length!=lengths.length || names.length!=tids.length){
+				throw new IllegalArgumentException("Supplied gene scan requires an open GFF, label, sink and paired nonempty contig arrays");
+			}
+			final HashMap<String,ContigRec> contigs=new HashMap<String,ContigRec>();
+			final ArrayList<ContigRec> order=new ArrayList<ContigRec>(names.length);
+			for(int i=0; i<names.length; i++){
+				final String name=names[i];
+				if(name==null || name.isEmpty() || !name.equals(ReferenceCdsSurvivalSidecar.normalizeHeader(name)) || lengths[i]<1 || tids[i]<0){
+					throw new IllegalArgumentException("Invalid normalized contig metadata at index "+i+" ("+label+")");
+				}
+				final int encoded=tidFromKey(name);
+				if(encoded>=0 && encoded!=tids[i]){throw new IllegalArgumentException("Contig name and supplied TID differ: "+name);}
+				putContig(contigs,order,name,lengths[i],tids[i],label);
+			}
+			return scanParsedGenes(gff,label,contigs,order,sink);
+		}catch(RuntimeException | Error problem){failure=problem; throw problem;}
+		finally{closeGeneInput(gff,label,failure);}
+	}
+
+	/** Both entry points reuse the same canonical ordinal assignment; their callers own the byte reader. */
+	private static Summary scanParsedGenes(final ByteFile gff, final String label, final HashMap<String,ContigRec> contigs,
+			final ArrayList<ContigRec> contigOrder, final GeneContributionSink sink){
+		assert(!contigs.isEmpty() && contigs.size()==contigOrder.size()) : "Canonical gene scanning requires complete, unique assembly metadata";
+		final Summary sum=new Summary();
 		final TidStats ts=new TidStats();
 		for(ContigRec c : contigOrder){TidStats.inc(ts.contigs, c.tid, 1);}
 		final ArrayList<String> shredId=new ArrayList<String>();
 		final IntList shredStart=new IntList(), shredEnd=new IntList();
 		final ArrayList<ContigRec> shredContig=new ArrayList<ContigRec>();
 		final long[] sRows=new long[1];
-		readGffAndEmit(gffPath, contigs, shredId, shredStart, shredEnd, shredContig,
+		readGffAndEmit(gff, label, contigs, shredId, shredStart, shredEnd, shredContig,
 			ts, null, new ByteBuilder(1), sum, sRows, sink);
 		assert(sRows[0]==0) : "Gene-only scan emitted shred rows without a shred input";
 		sum.tids=ts.contigs.size();
 		sum.contigs=contigOrder.size();
 		return sum;
+	}
+
+	/** Closes exactly once, retaining an original parse/callback failure if close also fails. */
+	private static void closeGeneInput(final ByteFile input, final String label, final Throwable failure){
+		try{
+			if(input.close()){throw new RuntimeException("I/O error reading "+label);}
+		}catch(RuntimeException | Error closing){
+			if(failure==null){throw closing;}
+			if(closing!=failure){failure.addSuppressed(closing);}
+		}
 	}
 
 	/*--------------------------------------------------------------*/
@@ -435,14 +490,24 @@ public final class ReferenceCdsShredSurvivalTable {
 			final ByteStreamWriter bsw, final ByteBuilder bb, final Summary sum, final long[] sRows,
 			final GeneContributionSink geneSink){
 		final ByteFile bf=ByteFile.makeByteFile(path, true);
+		Throwable failure=null;
+		try{readGffAndEmit(bf,path,contigs,shredId,shredStart,shredEnd,shredContig,ts,bsw,bb,sum,sRows,geneSink);}
+		catch(RuntimeException | Error problem){failure=problem; throw problem;}
+		finally{closeGeneInput(bf,path,failure);}
+	}
+
+	/** Borrows an already open reader; wrappers close it on every exit, including a failed callback. */
+	private static void readGffAndEmit(final ByteFile bf, final String path, final HashMap<String,ContigRec> contigs, final ArrayList<String> shredId,
+			final IntList shredStart, final IntList shredEnd, final ArrayList<ContigRec> shredContig, final TidStats ts,
+			final ByteStreamWriter bsw, final ByteBuilder bb, final Summary sum, final long[] sRows,
+			final GeneContributionSink geneSink){
 		final LineParser1 lp=new LineParser1((byte)'\t');
 		// Open contig group state.
 		ContigRec cur=null; byte[] curKeyBytes=null; int curKeyLen=0;
 		final IntList gStart=new IntList(1024), gEnd=new IntList(1024), gOrd=new IntList(1024);
 		final HashMap<String,Integer> idToLocal=new HashMap<String,Integer>();//only touched for rows that carry a gene identity attribute
 		final LongList sortBuf=new LongList(1024); final IntList prefMax=new IntList(1024), ordBuf=new IntList(256);
-		long lineNo=0; int localGeneIndex=0; boolean ok=false;
-		try{
+		long lineNo=0; int localGeneIndex=0;
 		for(byte[] line=bf.nextLine(); line!=null; line=bf.nextLine()){
 			lineNo++;
 			if(line.length==0 || line[0]=='#'){continue;}
@@ -497,10 +562,6 @@ public final class ReferenceCdsShredSurvivalTable {
 			sum.cdsRows++;
 		}
 		if(cur!=null){finishContig(cur, gStart, gEnd, gOrd, shredId, shredStart, shredEnd, ts, bsw, bb, sortBuf, prefMax, ordBuf, sum, sRows);}
-		ok=true;
-		}finally{
-			if(bf.close() && ok){throw new RuntimeException("I/O error reading "+path);}
-		}
 	}
 
 	/** Containment for one closed contig group: sorts genes by start, evaluates every shred of the contig, emits its S rows. */

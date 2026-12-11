@@ -1052,6 +1052,32 @@ public final class Vector{
 		return positions.size();
 	}
 
+
+	/** Counts ASCII A, C, G, T/U and undefined bases, ignoring case. A supplied array
+	 * has its first five entries overwritten; use null to allocate a result. */
+	public static int[] countACGTN(final byte[] bases, final int[] counts){
+		if(counts!=null && counts.length<5){throw new IllegalArgumentException("Need five base counters");}
+		final int[] result=counts==null ? new int[5] : counts;
+		if(Shared.SIMD && simd128 && bases.length>=(simd256 ? 32 : 16)){
+			if(simd256){SIMDByte256.countACGTN(bases, result);}
+			else{SIMDByte128.countACGTN(bases, result);}
+		}else{
+			Arrays.fill(result, 0, 5, 0);
+			addACGTNScalar(bases, 0, result);
+		}
+		assert((long)result[0]+result[1]+result[2]+result[3]+result[4]==bases.length)
+			: "GC composition requires canonical and undefined counts to partition the complete contig";
+		return result;
+	}
+
+	/** Adds the scalar tail using the existing nucleotide-counting alphabet. */
+	static void addACGTNScalar(final byte[] bases, final int from, final int[] counts){
+		assert(from>=0 && from<=bases.length && counts!=null && counts.length>=5)
+			: "The scalar suffix starts after complete vector blocks and writes the five A/C/G/T/N counters";
+		final byte[] codes=AminoAcid.baseToNumber4;
+		for(int i=from; i<bases.length; i++){counts[codes[bases[i]]]++;}
+	}
+
 	/** Counts occurrences of a byte in the half-open range.
 	 * Null arrays return zero. Range bounds are unchecked.
 	 * @param array Byte array to search

@@ -154,8 +154,25 @@ public final class ByteFile1 extends ByteFile{
 	 * @param ff Non-null input description */
 	public ByteFile1(FileFormat ff){
 		super(ff);
+		suppliedStream=false;
 		if(verbose){System.err.println("ByteFile1("+ff+")");}
 		is=open();
+	}
+
+	/** Owns an already decoded stream, retaining this reader's normal byte-line buffering.
+	 * This permits a caller to authenticate stored bytes below a decompressor without
+	 * copying the file or replacing the line parser. No subprocess may own the stream.
+	 * Closing uses the usual finishReading ownership rule (literal System.in stays
+	 * open). Other supplied streams close with this reader. Reset is unavailable because
+	 * reopening the path would discard the caller's wrappers and authentication state. */
+	public ByteFile1(final FileFormat ff, final InputStream input){
+		super(ff);
+		if(input==null || ff.subprocess){
+			throw new IllegalArgumentException("A supplied byte stream must be nonnull and have no subprocess owner");
+		}
+		suppliedStream=true;
+		is=input;
+		open=true;
 	}
 
 	/*--------------------------------------------------------------*/
@@ -164,9 +181,11 @@ public final class ByteFile1 extends ByteFile{
 
 	/** Closes and reopens the same named input, discarding buffered input and clearing
 	 * newline positions, list IDs and record origins. Retains the accumulated error flag.
-	 * Reopening a non-seekable source does not guarantee a return to its beginning. */
+	 * Reopening a non-seekable source does not guarantee a return to its beginning.
+	 * Caller-supplied streams cannot be reopened and cause UnsupportedOperationException. */
 	@Override
 	public final void reset(){
+		if(suppliedStream){throw new UnsupportedOperationException("Cannot reopen a caller-supplied byte stream: "+name());}
 		close();
 		//FIO-007: open() resets cached SIMD positions along with byte offsets; stale positions
 		//after a partial read previously made the reopened input appear exhausted.
@@ -599,6 +618,8 @@ public final class ByteFile1 extends ByteFile{
 
 	/** Input lifecycle flag; not a lock or a complete EOF predicate. */
 	private boolean open=false;
+	/** True when reopening by name would discard the caller's stream wrappers. */
+	private final boolean suppliedStream;
 	/** Owned input storage, expanded when a line exceeds its current capacity. */
 	private byte[] buffer=new byte[bufferlen];
 	/** Shared zero-length array for empty lines. */

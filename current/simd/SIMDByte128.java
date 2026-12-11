@@ -6,6 +6,7 @@ import dna.AminoAcid;
 import jdk.incubator.vector.ByteVector;
 import jdk.incubator.vector.IntVector;
 import jdk.incubator.vector.LongVector;
+import jdk.incubator.vector.ShortVector;
 import jdk.incubator.vector.VectorMask;
 import jdk.incubator.vector.VectorOperators;
 import jdk.incubator.vector.VectorShuffle;
@@ -321,6 +322,51 @@ final class SIMDByte128{
 		}
 
 		return positions.size();
+	}
+
+
+	/** Accumulates at most 127 increments in each signed byte lane before widening. */
+	static void countACGTN(final byte[] bases, final int[] counts){
+		assert(bases!=null && counts!=null && counts.length>=5)
+			: "Vector.countACGTN supplies one contig and five reusable composition counters";
+		final int end=BSPECIES128.loopBound(bases.length);
+		final ByteVector zero=ByteVector.zero(BSPECIES128);
+		ByteVector seen=zero;
+		int i=0, a=0, c=0, g=0, t=0;
+		while(i<end){
+			final int stop=i+Math.min(127, (end-i)/BWIDTH128)*BWIDTH128;
+			ByteVector va=zero, vc=zero, vg=zero, vt=zero;
+			for(; i<stop; i+=BWIDTH128){
+				final ByteVector raw=ByteVector.fromArray(BSPECIES128, bases, i);
+				seen=seen.or(raw);
+				final ByteVector upper=raw.and((byte)0xDF);
+				va=va.add((byte)1, upper.eq((byte)'A'));
+				vc=vc.add((byte)1, upper.eq((byte)'C'));
+				vg=vg.add((byte)1, upper.eq((byte)'G'));
+				vt=vt.add((byte)1, upper.eq((byte)'T').or(upper.eq((byte)'U')));
+			}
+			a+=sumCompositionLanes(va);
+			c+=sumCompositionLanes(vc);
+			g+=sumCompositionLanes(vg);
+			t+=sumCompositionLanes(vt);
+		}
+		if(seen.compare(VectorOperators.LT, (byte)0).anyTrue()){
+			throw new ArrayIndexOutOfBoundsException("Non-ASCII nucleotide byte");
+		}
+		counts[0]=a;
+		counts[1]=c;
+		counts[2]=g;
+		counts[3]=t;
+		counts[4]=i-a-c-g-t;
+		Vector.addACGTNScalar(bases, i, counts);
+	}
+
+	private static int sumCompositionLanes(final ByteVector counts){
+		assert(counts.length()==BWIDTH128 && !counts.compare(VectorOperators.LT, (byte)0).anyTrue())
+			: "The 127-block chunk bound keeps signed byte lanes nonnegative before widening";
+		final ShortVector lo=(ShortVector)counts.convertShape(VectorOperators.B2S, ShortVector.SPECIES_128, 0);
+		final ShortVector hi=(ShortVector)counts.convertShape(VectorOperators.B2S, ShortVector.SPECIES_128, 1);
+		return lo.add(hi).reduceLanes(VectorOperators.ADD);
 	}
 
 	/**

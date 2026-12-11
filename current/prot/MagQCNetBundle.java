@@ -1,6 +1,5 @@
 package prot;
 
-import java.io.BufferedInputStream;
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.ByteArrayInputStream;
@@ -27,14 +26,20 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
-import java.util.zip.GZIPInputStream;
-import java.util.zip.GZIPOutputStream;
+import java.util.concurrent.atomic.AtomicInteger;
 
+import fileIO.ReadWrite;
 import ml.CellNet;
 import ml.CellNetParser;
+import stream.bam.BgzfInputStream;
+import stream.bam.BgzfOutputStream;
+import shared.Shared;
+import shared.Resources;
+import structures.ByteBuilder;
 
 /**
  * Self-contained, deterministic container for the MAG-QC subnet model set.
@@ -54,6 +59,7 @@ public final class MagQCNetBundle {
     /** Raw-count gene subnets with the C1 taxonomy vocabulary and frozen context scaling. */
     private static final String FROZEN_INPUT_SCHEMA="gene_subnet_inputs_v1";
     private static final int WRAP = 76;
+	private static final int MAX_DECODE_WORKERS = 8;
     private static final String[] DOMAIN_VOCAB = {
         "bacteria", "archaea", "fungi", "plant", "animal", "protist", "virus", "other"
     };
@@ -88,6 +94,10 @@ public final class MagQCNetBundle {
 		"131 ordered six-output ordinary subnets: blended values, errors in percentage points, raw magnifiers; unchanged ten-output size member; composite width10246";
 	private static final String SCHEMA5_OUTPUT_SEMANTICS=
 		"131 ordered six-output ordinary subnets and a retrained ten-output size member; CDS+rRNA+tRNA completeness; appended tracked_to_called input; composite width10247";
+	private static final String SCHEMA6_OUTPUT_SEMANTICS=
+		"132 ordered six-output ordinary subnets in full-reference coordinates; terminal size member; 8422 enabled raw-family pairs; composite width18025";
+	private static final String SCHEMA7_OUTPUT_SEMANTICS=
+		"132 ordered six-output ordinary subnets in full-reference coordinates with rrna widened to rna_v193; terminal size member; 8422 enabled raw-family pairs; composite width18051";
 	private static final String[] SIX_OUTPUT_NAMES={"gene_completeness", "gene_contamination",
 		"abs_residual_gene_completeness", "abs_residual_gene_contamination", "magnified_completeness", "magnified_contamination"};
 	private static final String[] SIX_OUTPUT_UNITS={"fraction [0,1]", "fraction [0,1]",
@@ -102,7 +112,6 @@ public final class MagQCNetBundle {
 		"model-declared gene blend capped to [0,1]; inverse log errors in percentage points; endpoint features decoded, capped and re-encoded in original log units";
 	private static final String CAPPED_SIZE_INTERPRETATION=
 		"bounded size outputs capped to [0,1]; size_lin and size_lin_error unchanged";
-
 	/** Unknown profiles and older layouts fail before exposing any inference member. */
 	private static boolean capProfile(final Map<String,String> metadata) throws IOException{
 		final String profile=metadata.get("subnet_output_cap_profile");
@@ -446,11 +455,39 @@ public final class MagQCNetBundle {
 
     public int size() { return subnets.size(); }
 	/** Schema3 keeps the size member outside all ordinary expected-copy and six-output loops. */
-	public int ordinarySize(){return "3".equals(metadata("schema_version")) || eightFeatures() ? 131 : size();}
+	public int ordinarySize(){return v19Layout() || v193Layout() ? 132 : "3".equals(metadata("schema_version")) || eightFeatures() ? 131 : size();}
 	/** Explicit opt-in identifies the new eight-feature ordinary-subnet layout. */
 	public boolean eightFeatures(){return "4".equals(metadata("schema_version")) || trackedRatio();}
 	/** Schema5 appends one explicitly defined observation to each network's old input prefix. */
 	public boolean trackedRatio(){return "5".equals(metadata("schema_version"));}
+	/** Schema6 keeps full-reference ranks while enabling only an explicit raw-family projection. */
+	public boolean v19Layout(){return "6".equals(metadata("schema_version"));}
+	/** Schema7 keeps V19 full-reference ranks and widens only the rrna member to rna_v193. */
+	public boolean v193Layout(){return "7".equals(metadata("schema_version"));}
+	/** Returns the validated full-reference family ranks for schema6 raw-family inputs. */
+	public int[] v19EnabledFamilyRanks(){
+		if(!v19Layout() && !v193Layout()){throw new IllegalStateException("Schema6/7 enabled full-reference ranks require a V19 bundle");}
+		final int[] ranks;
+		try{ranks=parseInts(req(metadata,"v19_enabled_family_ranks"),",","schema6 enabled full-reference ranks");}
+		catch(IOException e){throw new IllegalStateException("Schema6 enabled full-reference ranks are malformed", e);}
+		if(ranks.length!=8422){throw new IllegalStateException("Schema6 requires 8422 enabled full-reference ranks");}
+		return ranks;
+	}
+	/** Reuses the authenticated training view without reopening deployment-time loose artifacts. */
+	public V19Inputs v19Inputs() throws IOException{
+		if(!v19Layout() && !v193Layout()){throw new IOException("A trained V19 input view requires schema6 or schema7");}
+		final String projectionPin=req(metadata,"v19_projection_receipt_sha80");
+		DigestSuffix.requireSuffix(projectionPin,"schema6 projection receipt");
+		final int[] ids=parseInts(req(metadata,"v19_family_ids"),",","schema6 family ids");
+		final int[] enabled=v19EnabledFamilyRanks();
+		final boolean[] mask=parseV19Roles(req(metadata,"v19_family_eligibility"),
+			req(metadata,"v19_legacy_membership"),enabled);
+		final int[][] ranks=new int[ordinarySize()][];
+		for(int i=0; i<ranks.length; i++){ranks[i]=subnet(i).familyRanks==null ? null : subnet(i).familyRanks.clone();}
+		return new V19Inputs(new LinkedHashMap<String,String>(metadata),
+			parseV19Membership(decode(req(metadata,"membership_layout_values_b64"),"schema6 membership")),
+			ranks,ids,mask,requireFrozenInputs(),projectionPin);
+	}
 	MagQCV14Contract v14Contract() throws IOException{return new MagQCV14Contract(metadata);}
     public Subnet subnet(int index) { return subnets.get(index); }
     public Subnet subnet(String id) {
@@ -510,6 +547,29 @@ public final class MagQCNetBundle {
 		}
 		assert(subnet(131).expectedInputs==214 && replacement.subnet(131).expectedInputs==214) :
 			"loadV17 validates the schema5 size observation width before an eleven-column replacement is admitted";
+	}
+
+	/** A six-column RNA update cannot change another model or any observation definition. */
+	void requireRnaReplacement(final MagQCNetBundle replacement) throws IOException{
+		if(replacement==null || !v193Layout() || !replacement.v193Layout() || size()!=133 || replacement.size()!=133){
+			throw new IOException("RNA replacement requires complete V193 bundles");
+		}
+		final Map<String,String> a=new LinkedHashMap<String,String>(metadata),b=new LinkedHashMap<String,String>(replacement.metadata);
+		for(final String key:new String[]{"canonical_payload_sha256","release_manifest_values_b64","release_manifest_sha256"}){a.remove(key);b.remove(key);}
+		if(!a.equals(b)){throw new IOException("RNA replacement changed frozen bundle metadata");}
+		for(int i=0;i<size();i++){
+			final Subnet x=subnet(i),y=replacement.subnet(i);
+			if(!x.id.equals(y.id) || !x.type.equals(y.type) || !x.name.equals(y.name) || x.order!=y.order ||
+				x.numObs!=y.numObs || x.expectedInputs!=y.expectedInputs || x.expectedOutputs!=y.expectedOutputs || x.seed!=y.seed ||
+				!Arrays.equals(x.familyRanks,y.familyRanks) || !Arrays.equals(x.dims,y.dims) ||
+				!x.subsetSha256.equals(y.subsetSha256) || !Arrays.equals(x.outputNames,y.outputNames) ||
+				!Arrays.equals(x.outputUnits,y.outputUnits) || i!=125 && !Arrays.equals(x.netBytes,y.netBytes)){
+				throw new IOException("RNA replacement changed another member or its observation contract: "+i);
+			}
+		}
+		if(!subnet(125).id.equals("rrna") || !subnet(125).type.equals("rna_v193") || subnet(125).expectedInputs!=120){
+			throw new IOException("The six RNA columns require the original member125/120-input layout");
+		}
 	}
 
 	/**
@@ -644,6 +704,60 @@ public final class MagQCNetBundle {
 		return bytes;
 	}
 
+	/** Verifies the stored transport pin, then returns decoded CellNet bytes for embedding. */
+	static byte[] pinnedLooseNet(Map<String,String> args,String pathKey,String pinKey) throws IOException{
+		final Path path=Paths.get(req(args,pathKey));
+		final String pin=req(args,pinKey);
+		final byte[] stored=readStoredLooseNet(path);
+		if(!pin.matches("[0-9a-f]{20}") || !pin.equals(DigestSuffix.bytes(stored))){
+			throw new IOException(pathKey+" stored sha80 mismatch");
+		}
+		return decodeLooseNet(path,stored);
+	}
+
+	/** Reads a loose network in plain text or BBTools-recognized compressed transport form. */
+	static byte[] readLooseNet(final Path path) throws IOException{
+		return decodeLooseNet(path,readStoredLooseNet(path));
+	}
+
+	/** Reads the exact stored loose-network transport bytes once before hashing or decoding. */
+	private static byte[] readStoredLooseNet(final Path path) throws IOException{
+		assert(path!=null) : "Loose/bundle identity verification needs a concrete selected CellNet path";
+		return readLooseBytes(Files.newInputStream(path),path.toString());
+	}
+
+	/** Decodes an immutable stored snapshot, preserving pin-to-payload identity. */
+	private static byte[] decodeLooseNet(final Path path, final byte[] stored) throws IOException{
+		assert(path!=null) : "Loose/bundle decompression needs a selected CellNet path for suffix detection";
+		assert(stored!=null) : "Loose/bundle decompression reads from one previously-hashed stored snapshot";
+		if(!compressedLooseNet(path)){return stored;}
+		return readLooseBytes(new BgzfInputStream(new ByteArrayInputStream(stored)),
+			path.toString()+" decoded");
+	}
+
+	/** Reads one owned stream into a bounded ByteBuilder and owns stream closure. */
+	private static byte[] readLooseBytes(final InputStream in, final String label) throws IOException{
+		final ByteBuilder out=new ByteBuilder(8192);
+		final byte[] buffer=new byte[8192];
+		long total=0;
+		try(final InputStream owned=in){
+			for(int len=owned.read(buffer); len>=0; len=owned.read(buffer)){
+				if(len>0){
+					total+=len;
+					if(total>ByteBuilder.MAXLEN){throw new IOException(label+" exceeds ByteBuilder capacity");}
+					out.append(buffer,0,len);
+				}
+			}
+		}
+		return out.toBytes();
+	}
+
+	/** Mirrors the loose transport suffixes produced by the V19 selected-reference workflow. */
+	private static boolean compressedLooseNet(final Path path){
+		final String name=path.getFileName().toString().toLowerCase(Locale.ROOT);
+		return name.endsWith(".gz") || name.endsWith(".gzip") || name.endsWith(".bgz") || name.endsWith(".bgzip");
+	}
+
     /** Fails closed unless the consumer's family-list bytes are exactly the pinned release bytes. */
     public void requireFamilyList(java.nio.file.Path familyList) throws IOException {
         final byte[] bytes=MagQCTextResource.bytes(familyList.toString());
@@ -697,7 +811,7 @@ public final class MagQCNetBundle {
     }
 
     public static void main(String[] args) throws Exception {
-        if(args.length<1) throw new IllegalArgumentException("Usage: pack|packv14|packv16|packv17|verify|list key=value ...; selftest. packv17 accepts subnetcaps=none|decoded (default none)");
+        if(args.length<1) throw new IllegalArgumentException("Usage: pack|packv14|packv16|packv17|packv19|packv193|verify|list key=value ...; selftest. packv17 accepts subnetcaps=none|decoded (default none)");
         final String command=args[0].toLowerCase();
         final Map<String,String> a=parseArgs(args, 1);
         if(a.containsKey("subnetcaps") && !command.equals("packv17")){
@@ -705,12 +819,27 @@ public final class MagQCNetBundle {
         }
 		if("selftest".equals(command)){
 			if(!a.isEmpty()){throw new IllegalArgumentException("Bundle selftest accepts no producer arguments");}
-			MagQCNetBundleSpecialTest.main(new String[0]);
+			// Developer fixtures depend on corpus-building tools, which ordinary
+			// bundle loading must not require at compile time or startup.
+			try{
+				Class.forName("test.prot.MagQCNetBundleSpecialTest").getMethod("main", String[].class)
+					.invoke(null, (Object)new String[0]);
+			}catch(ClassNotFoundException failure){
+				throw new IllegalStateException("Bundle selftest requires the developer test classes. "+
+					"Compile the complete BBTools source tree, including current/test/, to run it.", failure);
+			}catch(java.lang.reflect.InvocationTargetException failure){
+				final Throwable cause=failure.getCause();
+				if(cause instanceof Error){throw (Error)cause;}
+				if(cause instanceof Exception){throw (Exception)cause;}
+				throw failure;
+			}
 		}
         else if("pack".equals(command)) pack(a);
 		else if("packv14".equals(command)) packV14(a);
 		else if("packv16".equals(command)) packV16(a);
 		else if("packv17".equals(command)) packV17(a);
+		else if("packv19".equals(command)) packV19(a);
+		else if("packv193".equals(command)) packV193(a);
         else if("sanitize".equals(command)) sanitizeRelease(a);
         else if("verify".equals(command)) verify(a);
         else if("list".equals(command)) list(a);
@@ -722,7 +851,7 @@ public final class MagQCNetBundle {
      * from its recorded roots and command headers. Numeric model bytes are never
      * decoded/re-encoded. The normal writer recomputes and validates every pin.
      */
-    static void sanitizeRelease(Map<String,String> args) throws Exception {
+    public static void sanitizeRelease(Map<String,String> args) throws Exception {
         final Path in=requiredPath(args,"in"), out=requiredPath(args,"out");
         final String pin=req(args,"insha80");
         if(!pin.matches("[0-9a-f]{20}") || !pin.equals(DigestSuffix.file(in.toString()))){
@@ -755,7 +884,7 @@ public final class MagQCNetBundle {
     }
 
     /** Leaves all body bytes and non-command headers intact; only absolute command operands lose directories. */
-    static byte[] portableCommands(byte[] bytes) throws IOException {
+    public static byte[] portableCommands(byte[] bytes) throws IOException {
         final ByteArrayOutputStream out=new ByteArrayOutputStream(bytes.length);
         int start=0;
         while(start<bytes.length){
@@ -933,6 +1062,255 @@ public final class MagQCNetBundle {
 			" ordinary=131 learned_outputs=6 composite_features=8 size_outputs=10");
 	}
 
+	/** Immutable observation contract, usable before any subnet weights exist. */
+	public static final class V19Inputs {
+		private V19Inputs(final LinkedHashMap<String,String> md, final ArrayList<V19Member> members,
+				final int[][] ranks, final int[] ids, final boolean[] enabled, final FrozenInputs frozen, final String projectionPin) throws IOException{
+			assert(members.size()==133 && ranks.length==132 && ids.length==enabled.length) :
+				"openV19Inputs validates the complete roster and full-family mask before publishing the immutable view";
+			metadata=new LinkedHashMap<String,String>(md); this.members=new ArrayList<V19Member>(members);
+			this.ranks=ranks; familyIds=ids.clone(); this.enabled=enabled.clone(); this.frozen=frozen;
+			contract=new MagQCV14Contract(md);
+			this.projectionPin=projectionPin;
+		}
+		public int ordinarySize(){return 132;}
+		public int familyCount(){return familyIds.length;}
+		public int familyId(final int rank){return familyIds[rank];}
+		public String metadata(final String key){return metadata.get(key);}
+		public boolean v193Layout(){return "7".equals(metadata.get("schema_version"));}
+		public String id(final int order){return ordinary(order).id;}
+		public String type(final int order){return ordinary(order).type;}
+		public int observations(final int order){return ordinary(order).numObs;}
+		public int inputWidth(final int order){return ordinary(order).expectedInputs;}
+		public String populationType(final int order){return ordinary(order).populationType;}
+		/** The composer's global/all is the typed table's canonical global/- population. */
+		public String populationName(final int order){
+			final V19Member member=ordinary(order);
+			return "global".equals(member.populationType) ? "-" : member.populationName;
+		}
+		public int[] familyRanks(final int order){ordinary(order); return ranks[order]==null ? null : ranks[order].clone();}
+		public boolean[] enabledFamilies(){return enabled.clone();}
+		public FrozenInputs frozenInputs(){return frozen;}
+		public String projectionPin(){return projectionPin;}
+		private V19Member ordinary(final int order){
+			if(order<0 || order>=ordinarySize()){throw new IllegalArgumentException("Ordinary subnet order outside training layout: "+order);}
+			return members.get(order);
+		}
+		private final LinkedHashMap<String,String> metadata;
+		private final ArrayList<V19Member> members;
+		private final int[][] ranks;
+		private final int[] familyIds;
+		private final boolean[] enabled;
+		private final FrozenInputs frozen;
+		private final String projectionPin;
+		final MagQCV14Contract contract;
+	}
+
+	/** Authenticates the composition and every subset once, without constructing or reading a CellNet.
+	 * The context must already name the intended requiredness and size resources; this method
+	 * never silently replaces their pins with newly supplied resources. */
+	public static V19Inputs openV19Inputs(final Map<String,String> a) throws Exception{
+		return openV19Inputs(a,false);
+	}
+
+	/** Authenticates the V19.3 composition with rrna widened to the thirteen appended generic RNAs. */
+	public static V19Inputs openV193Inputs(final Map<String,String> a) throws Exception{
+		return openV19Inputs(a,true);
+	}
+
+	private static V19Inputs openV19Inputs(final Map<String,String> a, final boolean v193) throws Exception{
+		if(a==null){throw new IllegalArgumentException("Schema6 inputs require explicit pinned artifacts");}
+		final String schemaName=v193 ? "Schema7" : "Schema6";
+		final byte[] release=MagQCTextResource.bytes(req(a,"subnetmanifest"));
+		requireSha80(release,req(a,"subnetmanifestsha80"),"schema6 release manifest");
+		final byte[] ordinary=MagQCTextResource.bytes(req(a,"ordinarymanifest"));
+		requireSha80(ordinary,req(a,"ordinarymanifestsha80"),"schema6 ordinary manifest");
+		final byte[] membership=MagQCTextResource.bytes(req(a,"membership"));
+		requireSha80(membership,req(a,"membershipsha80"),"schema6 membership layout");
+		final byte[] familyLayout=MagQCTextResource.bytes(req(a,"familyinputlayout"));
+		requireSha80(familyLayout,req(a,"familyinputlayoutsha80"),"schema6 family-input layout");
+		final byte[] context=MagQCTextResource.bytes(req(a,"context"));
+		requireSha80(context,req(a,"contextsha80"),"schema6 context contract");
+		final Path subsetRoot=requiredPath(a,"subsetroot");
+		final LinkedHashMap<String,String> contextValues=parseV19Context(context);
+		final MagQCFamilyProjectionTables projection=new MagQCFamilyProjectionTables(requiredPath(a,"projectionreceipt"),
+			req(a,"projectionreceiptsha80"));
+		requireV19Projection(projection);
+		final ArrayList<V19Member> members=parseV19Membership(membership);
+		final ArrayList<V19OrdinaryPopulation> ordinaryPopulation=parseV19OrdinaryPopulation(ordinary);
+		final byte[] familyBytes=Files.readAllBytes(requiredPath(a,"familylist"));
+		if(!Arrays.equals(familyBytes,Files.readAllBytes(projection.familyList()))){
+			throw new IOException(schemaName+" family list differs from the authenticated projection");
+		}
+		final String familyValues=readFamilyRepIds(familyBytes);
+		final int[] familyIds=v19FamilyIds(projection);
+		final int[] enabledRanks=projection.enabledRanks();
+		parseV19FamilyInputLayout(familyLayout,familyValues.split(",",-1),familyIds,enabledRanks);
+		final HashSet<Integer> enabledSet=new HashSet<Integer>();
+		for(int rank:enabledRanks){enabledSet.add(rank);}
+		final List<ReleaseRow> releases=parseReleaseBytes(release), ordinaryRows=v19OrdinaryReleasePrefix(members,ordinaryPopulation);
+		if(members.size()!=133 || releases.size()!=133 || ordinaryRows.size()!=132){
+			throw new IOException(schemaName+" requires 133 full members and 132 ordinary members");
+		}
+		final int[][] ranksByMember=new int[132][];
+		final int[] rankOwner=new int[familyIds.length];
+		final TreeSet<Integer> familyUniverse=new TreeSet<Integer>();
+		final HashSet<String> seenIds=new HashSet<String>();
+		for(int i=0; i<members.size(); i++){
+			final V19Member member=members.get(i); final ReleaseRow rr=releases.get(i);
+			if(!seenIds.add(member.id) || member.order!=i || !member.id.equals(rr.id) || !member.type.equals(rr.type) ||
+					!member.subset.equals(rr.subsetPath) || member.outputs!=rr.expectedOutputs){
+				throw new IOException(schemaName+" release/membership order differs at "+i);
+			}
+			final boolean size=i==132;
+			if(size){
+				if(!member.id.equals("size") || !member.type.equals("size") || !member.subset.equals("-") ||
+						!member.subsetSha80.equals("-") || !member.populationType.equals("global") || !member.populationName.equals("all") ||
+						member.outputs!=10 || member.numObs!=100 || member.expectedInputs!=214){
+					throw new IOException(schemaName+" terminal size member differs");
+				}
+			}else{
+				if(member.outputs!=6 || ordinaryRows.get(i).expectedOutputs!=6 || !member.id.equals(ordinaryRows.get(i).id) ||
+						!member.type.equals(ordinaryRows.get(i).type) || !member.subset.equals(ordinaryRows.get(i).subsetPath)){
+					throw new IOException(schemaName+" ordinary manifest differs at "+i);
+				}
+				if(member.numObs<1 || member.expectedInputs!=member.numObs+103 ||
+						!("global".equals(member.populationType) && "all".equals(member.populationName) ||
+						"phylum".equals(member.populationType) && !"-".equals(member.populationName) && !member.populationName.isEmpty())){
+					throw new IOException(schemaName+" ordinary input width or population differs: "+member.id);
+				}
+				final Path subset="-".equals(member.subset) ? null : resolve(subsetRoot,member.subset);
+				final byte[] subsetBytes=subset==null ? null : Files.readAllBytes(subset);
+				final int[] ranks=subsetBytes==null ? null : readRanks(subsetBytes,member.id);
+				final int special=MagQCObservationLayout.specialCount(member.type);
+				requireV193Member(member,v193);
+				if("famset".equals(member.type) ? ranks==null :
+						special<0 || ranks!=null || member.numObs!=special || !"-".equals(member.subsetSha80)){
+					throw new IOException(schemaName+" observation type/subset differs: "+member.id);
+				}
+				if(subset!=null && (!member.subsetSha80.equals(digest(subsetBytes,CURRENT_HASH_ALGORITHM)) ||
+						ranks.length!=member.numObs)){
+					throw new IOException(schemaName+" subset bytes or width differ: "+member.id);
+				}
+				if(ranks!=null){for(int rank:ranks){
+					if(rank<0 || rank>=familyIds.length || !enabledSet.contains(rank)){
+						throw new IOException(schemaName+" subset rank outside enabled full-family projection: "+member.id);
+					}
+					if(rankOwner[rank]==i+1){throw new IOException(schemaName+" duplicate subset rank: "+member.id+" rank="+rank);}
+					rankOwner[rank]=i+1;
+					familyUniverse.add(rank);
+				}}
+				ranksByMember[i]=ranks;
+			}
+		}
+		final LinkedHashMap<String,String> md=new LinkedHashMap<String,String>(contextValues);
+		md.put("schema_version",v193 ? "7" : "6");md.put("hash_algorithm",CURRENT_HASH_ALGORITHM);md.put("subnet_count","133");
+		md.put("v19_projection_receipt_sha80",req(a,"projectionreceiptsha80"));
+		md.put("output_semantics",v193 ? SCHEMA7_OUTPUT_SEMANTICS : SCHEMA6_OUTPUT_SEMANTICS);
+		md.put("release_manifest_values_b64",b64(release));md.put("release_manifest_sha256",digest(release,CURRENT_HASH_ALGORITHM));
+		md.put("ordinary_population_manifest_values_b64",b64(ordinary));
+		md.put("ordinary_population_manifest_sha80",digest(ordinary,CURRENT_HASH_ALGORITHM));
+		final byte[] ordinaryRelease=releaseRowsBytes(ordinaryRows);
+		md.put("ordinary_release_manifest_values_b64",b64(ordinaryRelease));
+		md.put("ordinary_release_manifest_sha80",digest(ordinaryRelease,CURRENT_HASH_ALGORITHM));
+		md.put("membership_layout_values_b64",b64(membership));md.put("membership_layout_sha80",digest(membership,CURRENT_HASH_ALGORITHM));
+		md.put("family_input_layout_values_b64",b64(familyLayout));md.put("family_input_layout_sha80",digest(familyLayout,CURRENT_HASH_ALGORITHM));
+		md.put("context_contract_values_b64",b64(context));md.put("context_contract_sha80",digest(context,CURRENT_HASH_ALGORITHM));
+		md.put("family_list_definition","familylist_v4b.tsv ordered rep_id values; rank is the zero-based row index");
+		md.put("family_list_values",familyValues);md.put("family_list_sha256",digest(familyBytes,CURRENT_HASH_ALGORITHM));
+		md.put("v19_family_ids",join(familyIds,","));
+		md.put("v19_family_eligibility",eligibilityString(projection.enabled()));
+		md.put("v19_legacy_membership",eligibilityString(v19LegacyMembership(projection.receiptPath,familyIds)));
+		projection.verify();
+		md.put("family_list_rank_universe",join(familyUniverse.stream().mapToInt(Integer::intValue).toArray(),","));
+		md.put("v19_enabled_family_ranks",join(enabledRanks,","));
+		md.put("v19_family_input_columns",Integer.toString(Math.multiplyExact(enabledRanks.length,2)));
+		md.put("v19_size_input_width","214");
+		final byte[] scaleEvidence=pinnedBytes(a,"contextscalesfile","contextscalessha80");
+		if(!req(md,"context_scale_source_sha80").equals(req(a,"contextscalessha80"))){
+			throw new IOException(schemaName+" context scale evidence differs from the pinned context");
+		}
+		md.put("context_scale_source_b64",b64(scaleEvidence));
+		for(Map.Entry<String,String> entry:contextValues.entrySet()){
+			if(!entry.getValue().equals(md.get(entry.getKey()))){throw new IOException(schemaName+" context value differs: "+entry.getKey());}
+		}
+		final MagQCV14Contract contract=new MagQCV14Contract(md);
+		final FrozenInputs frozen=frozenInputs(md);
+		if(frozen.phyla().size()!=75 || contract.ordinaryExtra!=10 ||
+				!MagQCV17Features.DEFINITION.equals(req(md,"v17_tracked_ratio")) ||
+				!"ordinary_suffix,size_suffix,composite_suffix".equals(req(md,"v17_ratio_position")) ||
+				!"cds_rrna_trna".equals(req(md,"v17_completeness_labels"))){
+			throw new IOException(schemaName+" ratio definition, placement, taxonomy or completeness policy differs");
+		}
+		parseV19Roles(req(md,"v19_family_eligibility"),req(md,"v19_legacy_membership"),enabledRanks);
+		assert(ranksByMember.length==ordinaryRows.size()) : "Training observations and expected-copy mappings share the ordinary release prefix";
+		return new V19Inputs(md,members,ranksByMember,familyIds,projection.enabled(),frozen,req(a,"projectionreceiptsha80"));
+	}
+
+	private static void requireV193Member(final V19Member member, final boolean v193) throws IOException{
+		assert(member!=null) : "V19.3 membership validation requires the parsed member row";
+		requireV193Member(member.id,member.type,v193);
+	}
+
+	private static void requireV193Member(final String id, final String type, final boolean v193) throws IOException{
+		final boolean widened="rna_v193".equals(type);
+		if(widened != (v193 && "rrna".equals(id))){
+			throw new IOException((v193 ? "Schema7" : "Schema6")+" rrna observation type differs: "+id+" type="+type);
+		}
+	}
+
+	/** Packs trained models against exactly the input contract used before training. */
+	public static void packV19(Map<String,String> a) throws Exception{
+		packV19(a,false);
+	}
+
+	/** Packs V19.3 trained models against the widened RNA input contract used before training. */
+	public static void packV193(Map<String,String> a) throws Exception{
+		packV19(a,true);
+	}
+
+	private static void packV19(Map<String,String> a, final boolean v193) throws Exception{
+		final String schemaName=v193 ? "Schema7" : "Schema6";
+		final Path out=requiredPath(a,"out"), netRoot=requiredPath(a,"netroot");
+		if(Files.exists(out)){throw new IOException("Refusing to replace existing "+schemaName+" bundle: "+out);}
+		final Map<String,String> inputArgs=new LinkedHashMap<String,String>(a);
+		if(!inputArgs.containsKey("subsetroot")){inputArgs.put("subsetroot",netRoot.toString());}
+		final V19Inputs inputs=v193 ? openV193Inputs(inputArgs) : openV19Inputs(inputArgs);
+		final Map<String,AggRow> nets=readAgg(requiredPath(a,"aggmanifest"));
+		if(nets.size()!=132){throw new IOException(schemaName+" requires exactly132 trained ordinary networks");}
+		final ArrayList<Subnet> records=new ArrayList<Subnet>(133);
+		for(int i=0; i<133; i++){
+			final V19Member member=inputs.members.get(i);
+			final boolean size=i==132;
+			final Path path;
+			final byte[] bytes;
+			if(size){path=requiredPath(a,"sizenet"); bytes=pinnedLooseNet(a,"sizenet","sizenetsha80");}
+			else{
+				final AggRow row=nets.get(member.id);
+				if(row==null || !row.type.equals(member.type) || row.numObs!=member.numObs ||
+						row.expectedInputs!=member.expectedInputs || !row.subsetPath.equals(member.subset)){
+					throw new IOException(schemaName+" aggregate row differs from membership: "+member.id);
+				}
+				path=resolve(netRoot,row.netPath); bytes=readLooseNet(path);
+			}
+			final CellNet net=parseNet(bytes,member.id); final int[] dims=parseDims(bytes,member.id);
+			if(net.numInputs()!=member.expectedInputs || net.numOutputs()!=member.outputs){
+				throw new IOException(schemaName+" model dimensions differ: "+member.id);
+			}
+			final float[] density=parseDensities(bytes,member.id);
+			records.add(new Subnet(member.id,member.type,member.id,i,member.numObs,member.expectedInputs,member.outputs,
+				parseSeed(bytes,member.id),size ? null : inputs.familyRanks(i),dims,bytes,digest(bytes,CURRENT_HASH_ALGORITHM),
+				member.subsetSha80,path.getFileName().toString(),member.subset,net,size ? MagQCV14Contract.NAMES : SIX_OUTPUT_NAMES,
+				size ? MagQCV14Contract.UNITS : SIX_OUTPUT_UNITS,parseDenseFlag(bytes,member.id),density[0],density[1],parseBlockSize(bytes,member.id)));
+		}
+		final LinkedHashMap<String,String> md=new LinkedHashMap<String,String>(inputs.metadata);
+		requireV19Layout(md,records,new MagQCV14Contract(md));
+		md.put("canonical_payload_sha256",canonicalHash(md,records));
+		writeAtomic(out,md,records);
+		System.out.println((v193 ? "MAGQC_V193_BUNDLE_PACK_PASS" : "MAGQC_V19_BUNDLE_PACK_PASS")+
+			" members=133 ordinary=132 enabled_families=8422");
+	}
+
 	/** Equal widths do not prove equal observation order; retain the base subset bytes and ranks. */
 	private static void requireReplacementSubset(Map<String, String> args, Subnet base, AggRow row, String declared) throws Exception{
 		assert(base!=null && row!=null) : "Replacement identity checks require the authenticated base member and its selected manifest row";
@@ -989,6 +1367,82 @@ public final class MagQCNetBundle {
 		if(v16 && !v17){
 			DigestSuffix.requireSuffix(req(md,"v16_base_bundle_sha80"),"schema4 base");
 			if(!size.netSha256.equals(req(md,"v16_size_net_sha80"))){throw new IOException("Schema4 changed the retained size network bytes");}
+		}
+	}
+
+	/** Schema6/7 binds a changed ordinary roster while leaving schema3/4/5 validation untouched. */
+	private static void requireV19Layout(Map<String,String> md,List<Subnet> records,MagQCV14Contract contract) throws Exception{
+		assert(md!=null && records!=null && contract!=null) :
+			"Schema6 validation joins bundle records to the authenticated V19 metadata artifacts";
+		final boolean v193="7".equals(md.get("schema_version"));
+		if(!(v193 ? SCHEMA7_OUTPUT_SEMANTICS : SCHEMA6_OUTPUT_SEMANTICS).equals(req(md,"output_semantics")) || records.size()!=133 ||
+				contract.ordinaryExtra!=10 || !"214".equals(req(md,"v19_size_input_width"))){
+			throw new IOException("Schema6 core layout differs");
+		}
+		DigestSuffix.requireSuffix(req(md,"v19_projection_receipt_sha80"),"schema6 projection receipt");
+		final FrozenInputs inputs=frozenInputs(md);
+		if(inputs.phyla().size()!=75){throw new IOException("Schema6 requires the frozen75-column vocabulary");}
+		final byte[] ordinaryBytes=decode(req(md,"ordinary_release_manifest_values_b64"),"schema6 ordinary manifest");
+		if(!digest(ordinaryBytes,CURRENT_HASH_ALGORITHM).equals(req(md,"ordinary_release_manifest_sha80"))){throw new IOException("Schema6 ordinary manifest pin mismatch");}
+		final byte[] populationBytes=decode(req(md,"ordinary_population_manifest_values_b64"),"schema6 ordinary population manifest");
+		if(!digest(populationBytes,CURRENT_HASH_ALGORITHM).equals(req(md,"ordinary_population_manifest_sha80"))){throw new IOException("Schema6 ordinary population manifest pin mismatch");}
+		final byte[] membershipBytes=decode(req(md,"membership_layout_values_b64"),"schema6 membership layout");
+		if(!digest(membershipBytes,CURRENT_HASH_ALGORITHM).equals(req(md,"membership_layout_sha80"))){throw new IOException("Schema6 membership pin mismatch");}
+		final byte[] familyLayoutBytes=decode(req(md,"family_input_layout_values_b64"),"schema6 family input layout");
+		if(!digest(familyLayoutBytes,CURRENT_HASH_ALGORITHM).equals(req(md,"family_input_layout_sha80"))){throw new IOException("Schema6 family layout pin mismatch");}
+		final List<ReleaseRow> ordinary=parseReleaseBytes(ordinaryBytes);
+		final List<ReleaseRow> all=parseReleaseBytes(decode(req(md,"release_manifest_values_b64"),"schema6 release manifest"));
+		final byte[] contextBytes=decode(req(md,"context_contract_values_b64"),"schema6 context contract");
+		if(!digest(contextBytes,CURRENT_HASH_ALGORITHM).equals(req(md,"context_contract_sha80"))){throw new IOException("Schema6 context pin mismatch");}
+		final LinkedHashMap<String,String> contextValues=parseV19Context(contextBytes);
+		for(Map.Entry<String,String> e:contextValues.entrySet()){
+			if(!e.getValue().equals(md.get(e.getKey()))){throw new IOException("Schema6 context value differs: "+e.getKey());}
+		}
+		final ArrayList<V19Member> members=parseV19Membership(membershipBytes);
+		final ArrayList<V19OrdinaryPopulation> populations=parseV19OrdinaryPopulation(populationBytes);
+		final int[] recordedEnabled=parseInts(req(md,"v19_enabled_family_ranks"),",","schema6 enabled full-reference ranks");
+		final int[] recordedIds=parseInts(req(md,"v19_family_ids"),",","schema6 family ids");
+		parseV19Roles(req(md,"v19_family_eligibility"),req(md,"v19_legacy_membership"),recordedEnabled);
+		final int[] enabled=parseV19FamilyInputLayout(familyLayoutBytes,req(md,"family_list_values").split(",",-1),recordedIds,recordedEnabled);
+		final HashSet<Integer> enabledSet=new HashSet<Integer>();
+		for(int rank:enabled){enabledSet.add(rank);}
+		if(contract.ordinaryExtra!=10 || !MagQCV17Features.DEFINITION.equals(req(md,"v17_tracked_ratio")) ||
+				!"ordinary_suffix,size_suffix,composite_suffix".equals(req(md,"v17_ratio_position")) ||
+				!"cds_rrna_trna".equals(req(md,"v17_completeness_labels"))){
+			throw new IOException("Schema6 ratio definition, placement or completeness policy differs");
+		}
+		if(ordinary.size()!=132 || populations.size()!=132 || all.size()!=133 || members.size()!=133 ||
+				enabled.length!=8422 || !Arrays.equals(enabled,recordedEnabled) ||
+				!"16844".equals(req(md,"v19_family_input_columns"))){
+			throw new IOException("Schema6 manifest counts differ");
+		}
+		final List<ReleaseRow> derived=v19OrdinaryReleasePrefix(members,populations);
+		for(int i=0; i<132; i++){
+			final ReleaseRow ord=ordinary.get(i), der=derived.get(i), row=all.get(i);
+			final V19Member member=members.get(i); final Subnet subnet=records.get(i);
+			requireV193Member(member,v193);
+			if(!ord.id.equals(row.id) || !ord.id.equals(member.id) || !ord.id.equals(subnet.id) ||
+					!ord.type.equals(row.type) || !ord.type.equals(member.type) || !ord.type.equals(subnet.type) ||
+					!ord.subsetPath.equals(row.subsetPath) || !ord.subsetPath.equals(member.subset) ||
+					!ord.id.equals(der.id) || !ord.type.equals(der.type) || !ord.subsetPath.equals(der.subsetPath) ||
+					ord.expectedOutputs!=6 || row.expectedOutputs!=6 || member.outputs!=6 || subnet.expectedOutputs!=6 ||
+					member.expectedInputs!=subnet.expectedInputs || member.numObs!=subnet.numObs ||
+					subnet.expectedInputs!=subnet.numObs+inputs.phyla().size()+MagQCVectorMaker.SHARED_CONTEXT_WIDTH+contract.ordinaryExtra+1){
+				throw new IOException("Schema6 ordinary identity or input layout differs at "+i);
+			}
+			if(member.subset.equals("-") ? subnet.familyRanks!=null : !member.subsetSha80.equals(subnet.subsetSha256)){
+				throw new IOException("Schema6 ordinary subset binding differs at "+i);
+			}
+			if(subnet.familyRanks!=null){for(int rank:subnet.familyRanks){if(!enabledSet.contains(rank)){
+				throw new IOException("Schema6 subnet rank outside the enabled projection at "+i);
+			}}}
+		}
+		final ReleaseRow last=all.get(132); final V19Member member=members.get(132); final Subnet size=records.get(132);
+		if(!last.id.equals("size") || !member.id.equals("size") || !size.id.equals("size") ||
+				!last.type.equals("size") || !member.type.equals("size") || !member.subset.equals("-") ||
+				last.expectedOutputs!=10 || member.outputs!=10 || size.expectedOutputs!=10 ||
+				member.numObs!=100 || size.numObs!=100 || member.expectedInputs!=214 || size.expectedInputs!=214){
+			throw new IOException("Schema6 final member must be the declared size subnet");
 		}
 	}
 
@@ -1164,7 +1618,9 @@ public final class MagQCNetBundle {
         boolean published=false;
         try {
             writeBundle(tmp,md,records);
-			if("5".equals(md.get("schema_version"))){loadV17(tmp);}
+			if("7".equals(md.get("schema_version"))){loadV193(tmp);}
+			else if("6".equals(md.get("schema_version"))){loadV19(tmp);}
+			else if("5".equals(md.get("schema_version"))){loadV17(tmp);}
 			else if("4".equals(md.get("schema_version"))){loadV16(tmp);}
 			else if("3".equals(md.get("schema_version"))){loadV14(tmp);}else{loadMultiOutput(tmp);}
             try { Files.move(tmp,out,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING); }
@@ -1174,36 +1630,45 @@ public final class MagQCNetBundle {
     }
 
     private static void writeBundle(Path out, Map<String,String> md, List<Subnet> records) throws Exception {
-        final OutputStream fos=new BufferedOutputStream(Files.newOutputStream(out));
-        final GZIPOutputStream gz=new GZIPOutputStream(fos);
-        final BufferedWriter w=new BufferedWriter(new OutputStreamWriter(gz,UTF8));
-        w.write(MAGIC); w.write('\n');
-        for(Map.Entry<String,String> e:md.entrySet()) {
-			if("release_manifest_values_b64".equals(e.getKey()) || "ordinary_release_manifest_values_b64".equals(e.getKey())) writeWrapped(w, e.getKey(), e.getValue());
-            else { w.write(e.getKey()); w.write('='); w.write(e.getValue()); w.write('\n'); }
-        }
-        for(Subnet s:records) {
-            w.write("##subnet\n");
-            field(w,"id",s.id); field(w,"name",s.name); field(w,"type",s.type); field(w,"order",s.order);
-            field(w,"num_obs",s.numObs); field(w,"expected_inputs",s.expectedInputs); field(w,"expected_outputs",s.expectedOutputs);
-            field(w,"seed",s.seed); field(w,"dims",join(s.dims,","));
-            field(w,"family_ranks",ranksToken(s.familyRanks));
-			field(w, "ncrna_obs_definition", observationDefinition(s.type,"5".equals(md.get("schema_version"))));
-			if(s.expectedOutputs==4 || s.expectedOutputs==6 || s.expectedOutputs==10) {
-                field(w,"output_names",b64Lines(s.outputNames()));
-                field(w,"output_units",b64Lines(s.outputUnits()));
-                field(w,"output_clamp_ratio",outputInterpretation(s.expectedOutputs,s.caps!=null));
-				if(s.expectedOutputs==10){field(w, "output_activations", md.get("size_output_activations"));}
-            } else {
-                field(w,"output_units","completeness_or_contamination_regression");
-                field(w,"output_clamp_ratio","[0,2] ratio clamp; one scalar output");
-            }
-            field(w,"loose_net_name",s.looseNetName); field(w,"loose_subset_name",s.looseSubsetName);
-            field(w,"subset_sha256",s.subsetSha256); field(w,"net_sha256",s.netSha256); field(w,"net_bytes",s.netBytes.length);
-            writeWrapped(w,"net_b64",b64(s.netBytes));
-            w.write("##endsubnet\n");
-        }
-        w.flush(); w.close();
+		writeBundle(new BufferedOutputStream(Files.newOutputStream(out)),md,records);
+    }
+
+    private static void writeBundle(final OutputStream raw, Map<String,String> md, List<Subnet> records) throws Exception {
+		try(final OutputStream owned=raw;
+				final BgzfOutputStream bgzf=new BgzfOutputStream(owned)){
+			final BufferedWriter w=new BufferedWriter(new OutputStreamWriter(bgzf,UTF8));
+			w.write(MAGIC); w.write('\n');
+			final boolean schema6="6".equals(md.get("schema_version")) || "7".equals(md.get("schema_version"));
+			for(Map.Entry<String,String> e:md.entrySet()) {
+				if(wrappedHeaderKey(e.getKey(),schema6)) writeWrapped(w, e.getKey(), e.getValue());
+				else { w.write(e.getKey()); w.write('='); w.write(e.getValue()); w.write('\n'); }
+			}
+			for(Subnet s:records) {
+				w.write("##subnet\n");
+				field(w,"id",s.id); field(w,"name",s.name); field(w,"type",s.type); field(w,"order",s.order);
+				field(w,"num_obs",s.numObs); field(w,"expected_inputs",s.expectedInputs); field(w,"expected_outputs",s.expectedOutputs);
+				field(w,"seed",s.seed); field(w,"dims",join(s.dims,","));
+				field(w,"family_ranks",ranksToken(s.familyRanks));
+				field(w, "ncrna_obs_definition", observationDefinition(s.type,"5".equals(md.get("schema_version")) ||
+					"6".equals(md.get("schema_version")) || "7".equals(md.get("schema_version"))));
+				if(s.expectedOutputs==4 || s.expectedOutputs==6 || s.expectedOutputs==10) {
+					field(w,"output_names",b64Lines(s.outputNames()));
+					field(w,"output_units",b64Lines(s.outputUnits()));
+					field(w,"output_clamp_ratio",outputInterpretation(s.expectedOutputs,s.caps!=null));
+					if(s.expectedOutputs==10){field(w, "output_activations", md.get("size_output_activations"));}
+				} else {
+					field(w,"output_units","completeness_or_contamination_regression");
+					field(w,"output_clamp_ratio","[0,2] ratio clamp; one scalar output");
+				}
+				field(w,"loose_net_name",s.looseNetName); field(w,"loose_subset_name",s.looseSubsetName);
+				field(w,"subset_sha256",s.subsetSha256); field(w,"net_sha256",s.netSha256); field(w,"net_bytes",s.netBytes.length);
+				writeWrapped(w,"net_b64",b64(s.netBytes));
+				w.write("##endsubnet\n");
+			}
+			w.flush();
+			bgzf.flush();
+			bgzf.writeEOF();
+		}
     }
 
     private static void field(BufferedWriter w,String k,Object v) throws IOException { w.write(k); w.write('='); w.write(String.valueOf(v)); w.write('\n'); }
@@ -1246,18 +1711,44 @@ public final class MagQCNetBundle {
 		return bundle;
 	}
 
+	/** Schema6 admits the 133-member full-reference roster only through this entry point. */
+	public static MagQCNetBundle loadV19(Path in) throws Exception{
+		final MagQCNetBundle bundle=loadInternal(in,true,true,true,false);
+		if(!bundle.v19Layout()){throw new IOException("Expected schema6 V19 subnet bundle");}
+		return bundle;
+	}
+
+	/** Schema7 admits the V19.3 full-reference roster only through this entry point. */
+	public static MagQCNetBundle loadV193(Path in) throws Exception{
+		final MagQCNetBundle bundle=loadInternal(in,true,true,false,true);
+		if(!bundle.v193Layout()){throw new IOException("Expected schema7 V19.3 subnet bundle");}
+		return bundle;
+	}
+
     private static MagQCNetBundle loadInternal(Path in, boolean allowMultiOutput) throws Exception {
 		return loadInternal(in, allowMultiOutput, false);
 	}
 	private static MagQCNetBundle loadInternal(Path in, boolean allowMultiOutput, boolean allowV14) throws Exception {
-        final ArrayList<String> lines=new ArrayList<String>();
-        final InputStream raw=new BufferedInputStream(Files.newInputStream(in));
-        final GZIPInputStream gz;
-        try { gz=new GZIPInputStream(raw); }
-        catch(IOException e) { try { raw.close(); } catch(IOException ignored) {} throw new IOException("not a gzip .bbnets: "+in,e); }
-        final BufferedReader r=new BufferedReader(new InputStreamReader(gz,UTF8));
-        for(String line=r.readLine(); line!=null; line=r.readLine()) lines.add(line);
-        r.close();
+		return loadInternal(in, allowMultiOutput, allowV14, false);
+	}
+	private static MagQCNetBundle loadInternal(Path in, boolean allowMultiOutput, boolean allowV14, boolean allowV19) throws Exception {
+		return loadInternal(in, allowMultiOutput, allowV14, allowV19, false);
+	}
+	private static MagQCNetBundle loadInternal(Path in, boolean allowMultiOutput, boolean allowV14, boolean allowV19, boolean allowV193) throws Exception {
+		assert(in!=null) : "Bundle loading needs its resource name before resolving and decoding the complete container";
+		final ArrayList<String> lines=new ArrayList<String>();
+		final String resource=Resources.findOrThrow(in.toString());
+		// Legacy .bbnets files are gzip even without a .gz suffix; retain that format through shared I/O.
+		try(final BufferedReader r=new BufferedReader(new InputStreamReader(
+				ReadWrite.getGZipInputStream(resource, false, true), UTF8))){
+			for(String line=r.readLine(); line!=null; line=r.readLine()){lines.add(line);}
+		}catch(RuntimeException failure){
+			// ReadWrite wraps acquisition I/O; callers retain the bundle's malformed-container IOException contract.
+			if(failure.getCause() instanceof IOException){
+				throw new IOException("Could not read gzip subnet bundle: "+resource, failure);
+			}
+			throw failure;
+		}
         int magicLine=0;
         while(magicLine<lines.size() && (lines.get(magicLine).length()==0 || lines.get(magicLine).startsWith("#"))) magicLine++;
         if(magicLine>=lines.size() || !MAGIC.equals(lines.get(magicLine))) throw new IOException("bad bundle magic");
@@ -1271,7 +1762,7 @@ public final class MagQCNetBundle {
             if(eq<=0 || line.startsWith("+")) throw new IOException("malformed header line: "+line);
             final String key=line.substring(0,eq), value=line.substring(eq+1);
             if(md.containsKey(key)) throw new IOException("duplicate header key: "+key);
-			if("release_manifest_values_b64".equals(key) || "ordinary_release_manifest_values_b64".equals(key)) {
+			if(wrappedHeaderKey(key,true)) {
                 StringBuilder b=new StringBuilder(value); while(p<lines.size() && lines.get(p).startsWith("+")) b.append(lines.get(p++).substring(1));
                 md.put(key,b.toString());
             } else md.put(key,value);
@@ -1300,23 +1791,28 @@ public final class MagQCNetBundle {
             if(netB64==null) throw new IOException("empty subnet net payload");
             blocks.add(new SubnetText(f,netB64));
         }
-		return validate(md, blocks, allowMultiOutput, allowV14);
+		return validate(md, blocks, allowMultiOutput, allowV14, allowV19, allowV193);
     }
 
-	private static MagQCNetBundle validate(Map<String, String> md, List<SubnetText> blocks, boolean allowMultiOutput, boolean allowV14) throws Exception {
+	private static MagQCNetBundle validate(Map<String, String> md, List<SubnetText> blocks, boolean allowMultiOutput,
+			boolean allowV14, boolean allowV19, boolean allowV193) throws Exception {
         require(md,"schema_version"); require(md,"hash_algorithm"); require(md,"subnet_count");
         require(md,"release_manifest_sha256"); require(md,"release_manifest_values_b64");
         require(md,"family_list_sha256"); require(md,"family_list_values"); require(md,"canonical_payload_sha256");
         final String schemaVersion=md.get("schema_version");
         final boolean capped=capProfile(md);
         final String algorithm=md.get("hash_algorithm");
+		final boolean v193="7".equals(schemaVersion);
+		final boolean v19="6".equals(schemaVersion) || v193;
 		final boolean v17="5".equals(schemaVersion),v16="4".equals(schemaVersion) || v17,v14="3".equals(schemaVersion) || v16;
-		if((!"1".equals(schemaVersion) && !"2".equals(schemaVersion) && !v14) ||
+		if((!"1".equals(schemaVersion) && !"2".equals(schemaVersion) && !v14 && !v19) ||
                 (!HASH_ALGORITHM.equals(algorithm) && !CURRENT_HASH_ALGORITHM.equals(algorithm))) {
             throw new IOException("unsupported schema/hash");
         }
 		if(v14 && !allowV14){throw new IOException("schema3 requires the explicit loadV14 entry point");}
-		final MagQCV14Contract v14Contract=v14 ? new MagQCV14Contract(md) : null;
+		if(v193 && !allowV193){throw new IOException("schema7 requires the explicit loadV193 entry point");}
+		if(v19 && !v193 && !allowV19){throw new IOException("schema6 requires the explicit loadV19 entry point");}
+		final MagQCV14Contract v14Contract=(v14 || v19) ? new MagQCV14Contract(md) : null;
         if("2".equals(schemaVersion) && !allowMultiOutput) {
             throw new IOException("schema_version=2 bundle requires loadMultiOutput(), not load()");
         }
@@ -1330,11 +1826,13 @@ public final class MagQCNetBundle {
         final int count=parseInt(md,"subnet_count");
         if(count!=blocks.size()) throw new IOException("header count="+count+" block count="+blocks.size());
 		if(v14 && (count!=132 || !CURRENT_HASH_ALGORITHM.equals(algorithm))){throw new IOException("Schema3 requires132 members and sha80");}
+		if(v19 && (count!=133 || !CURRENT_HASH_ALGORITHM.equals(algorithm))){throw new IOException("Schema6/7 requires133 members and sha80");}
         final byte[] release=decode(md.get("release_manifest_values_b64"),"release manifest");
         if(!digest(release,algorithm).equals(md.get("release_manifest_sha256"))) throw new IOException("release manifest hash mismatch");
         final List<ReleaseRow> expected=parseReleaseBytes(release);
         if(expected.size()!=count) throw new IOException("embedded release manifest count mismatch");
-        final ArrayList<Subnet> result=new ArrayList<Subnet>(count); final Set<String> seen=new HashSet<String>();
+		final ValidatedSubnetText[] validated=new ValidatedSubnetText[count];
+        final Set<String> seen=new HashSet<String>();
         for(int i=0;i<blocks.size();i++) {
             final SubnetText st=blocks.get(i); final Map<String,String> f=st.fields;
             final String id=req(f,"id");
@@ -1342,8 +1840,9 @@ public final class MagQCNetBundle {
             final ReleaseRow rr=expected.get(i);
             if(!id.equals(rr.id) || !req(f,"type").equals(rr.type) || parseInt(f,"order")!=i) throw new IOException("release order/id/type mismatch at "+i);
             final int numObs=parseInt(f,"num_obs"), expIn=parseInt(f,"expected_inputs"), expOut=parseInt(f,"expected_outputs");
-			final boolean size=v14 && i==131;
-			if(v14 ? (size ? expOut!=10 || !id.equals("size") || !rr.type.equals("size") : expOut!=(v16 ? 6 : 4) || rr.type.equals("size")) :
+			final boolean size=(v14 && i==131) || (v19 && i==132);
+			if(v19 ? (size ? expOut!=10 || !id.equals("size") || !rr.type.equals("size") : expOut!=6 || rr.type.equals("size")) :
+					v14 ? (size ? expOut!=10 || !id.equals("size") || !rr.type.equals("size") : expOut!=(v16 ? 6 : 4) || rr.type.equals("size")) :
 					expOut!=1 && expOut!=4 || rr.type.equals("size")){
 				throw new IOException(id+": unsupported member position/type/output contract");
 			}
@@ -1353,8 +1852,8 @@ public final class MagQCNetBundle {
 			if(expOut==4 || expOut==6 || size) {
                 final String[] names=decodeLines(req(f,"output_names"),id+" output_names");
                 final String[] units=decodeLines(req(f,"output_units"),id+" output_units");
-				if(!Arrays.equals(names, size ? MagQCV14Contract.NAMES : v16 ? SIX_OUTPUT_NAMES : FOUR_OUTPUT_NAMES)) throw new IOException(id+": output_names does not match the frozen contract");
-				if(!Arrays.equals(units, size ? MagQCV14Contract.UNITS : v16 ? SIX_OUTPUT_UNITS : FOUR_OUTPUT_UNITS)) throw new IOException(id+": output_units does not match the frozen contract");
+				if(!Arrays.equals(names, size ? MagQCV14Contract.NAMES : (v16 || v19) ? SIX_OUTPUT_NAMES : FOUR_OUTPUT_NAMES)) throw new IOException(id+": output_names does not match the frozen contract");
+				if(!Arrays.equals(units, size ? MagQCV14Contract.UNITS : (v16 || v19) ? SIX_OUTPUT_UNITS : FOUR_OUTPUT_UNITS)) throw new IOException(id+": output_units does not match the frozen contract");
 				if(size && !req(f, "output_activations").equals(req(md, "size_output_activations"))){throw new IOException("Size activation bindings disagree");}
                 if(!outputInterpretation(expOut,capped).equals(req(f,"output_clamp_ratio"))) throw new IOException(id+": output interpretation does not match the frozen contract");
                 outNames=names; outUnits=units;
@@ -1370,7 +1869,7 @@ public final class MagQCNetBundle {
 				throw new IOException(id+": special/famset payload mismatch");
 			}
 			if(specialCount>=0 && (numObs!=specialCount ||
-					!observationDefinition(rr.type,v17).equals(req(f, "ncrna_obs_definition")))){
+					!observationDefinition(rr.type,v17 || v19).equals(req(f, "ncrna_obs_definition")))){
 				throw new IOException(id+": bad "+rr.type+" observation definition");
 			}
             if(ranks==null && (!"-".equals(rr.subsetPath) || !"-".equals(req(f,"subset_sha256")) ||
@@ -1378,22 +1877,38 @@ public final class MagQCNetBundle {
 				throw new IOException(id+": special observations must not carry a family subset");
 			}
             if(ranks!=null && ranks.length!=numObs) throw new IOException(id+": rank count mismatch");
-            final byte[] net=decode(st.netB64,id+" net");
-            final String hash=digest(net,algorithm);
-            if(!hash.equals(req(f,"net_sha256"))) throw new IOException(id+": net hash mismatch");
-            if(parseInt(f,"net_bytes")!=net.length) throw new IOException(id+": net byte count mismatch");
-            final CellNet cell=parseNet(net,id);
-            if(cell.numInputs()!=expIn || cell.numOutputs()!=expOut || !Arrays.equals(dims,parseDims(net,id))) throw new IOException(id+": incompatible CellNet dimensions");
-			if(size){v14Contract.requireActivations(net, dims);}
-            final int actualSeed=parseSeed(net,id); if(actualSeed!=seed) throw new IOException(id+": seed mismatch");
-            final boolean dense=parseDenseFlag(net,id);
-            final float[] densities=parseDensities(net,id);
-            final int blockSize=parseBlockSize(net,id);
-            result.add(new Subnet(id,req(f,"type"),req(f,"name"),i,numObs,expIn,expOut,seed,ranks,dims,net,hash,
-                    req(f,"subset_sha256"),req(f,"loose_net_name"),req(f,"loose_subset_name"),cell,outNames,outUnits,dense,
-                    densities[0],densities[1],blockSize,capped));
+			validated[i]=new ValidatedSubnetText(f,st.netB64,id,numObs,expIn,expOut,seed,ranks,dims,outNames,outUnits,size);
         }
         if(seen.size()!=expected.size()) throw new IOException("missing or extra release subnet");
+		final DecodedSubnetText[] decoded=new DecodedSubnetText[count];
+		final Throwable[] failures=new Throwable[count];
+		decodeSubnets(validated,algorithm,decoded,failures);
+		throwFirstError(failures);
+        final ArrayList<Subnet> result=new ArrayList<Subnet>(count);
+        for(int i=0;i<validated.length;i++) {
+			final ValidatedSubnetText vst=validated[i];
+			final Map<String,String> f=vst.fields;
+			final String id=vst.id;
+			if(failures[i]!=null){
+				throwOriginal(failures[i]);
+			}
+			final DecodedSubnetText dst=decoded[i];
+			if(dst==null){throw new IOException(id+": subnet decoder did not publish a result");}
+			final byte[] net=dst.net;
+            final String hash=dst.hash;
+            if(!hash.equals(req(f,"net_sha256"))) throw new IOException(id+": net hash mismatch");
+            if(parseInt(f,"net_bytes")!=net.length) throw new IOException(id+": net byte count mismatch");
+            final CellNet cell=dst.cell;
+            if(cell.numInputs()!=vst.expIn || cell.numOutputs()!=vst.expOut || !Arrays.equals(vst.dims,dst.dims)) throw new IOException(id+": incompatible CellNet dimensions");
+			if(vst.size){v14Contract.requireActivations(net, vst.dims);}
+            final int actualSeed=dst.seed; if(actualSeed!=vst.seed) throw new IOException(id+": seed mismatch");
+            final boolean dense=dst.dense;
+            final float[] densities=dst.densities;
+            final int blockSize=dst.blockSize;
+            result.add(new Subnet(id,req(f,"type"),req(f,"name"),i,vst.numObs,vst.expIn,vst.expOut,vst.seed,vst.ranks,vst.dims,net,hash,
+                    req(f,"subset_sha256"),req(f,"loose_net_name"),req(f,"loose_subset_name"),cell,vst.outNames,vst.outUnits,dense,
+                    densities[0],densities[1],blockSize,capped));
+        }
         // schema_version must agree with what the entries actually contain, not just be a label.
         boolean anyFourOutput=false;
         for(Subnet s:result) { if(s.expectedOutputs==4) { anyFourOutput=true; break; } }
@@ -1401,16 +1916,121 @@ public final class MagQCNetBundle {
         if("2".equals(schemaVersion) && !anyFourOutput) throw new IOException("schema_version=2 bundle contains no four-output subnet");
         final String canonical=canonicalHash(md,result);
         if(!canonical.equals(md.get("canonical_payload_sha256"))) throw new IOException("semantic payload hash mismatch");
-		if(v14){requireV14Layout(md, result, v14Contract);}
+		if(v19){requireV19Layout(md, result, v14Contract);}
+		else if(v14){requireV14Layout(md, result, v14Contract);}
 		else if(md.containsKey("input_definition")){requireFrozenWidths(frozenInputs(md), result);}
         return new MagQCNetBundle(result,md);
     }
+
+	private static void decodeSubnets(final ValidatedSubnetText[] subnets, final String algorithm,
+			final DecodedSubnetText[] decoded, final Throwable[] failures) throws Exception{
+		assert(subnets!=null && algorithm!=null && decoded!=null && failures!=null) :
+			"Bundle validation parses only immutable text blocks and the already-authenticated hash algorithm";
+		assert(subnets.length==decoded.length && subnets.length==failures.length) :
+			"Parallel subnet decoder result arrays must be slot-aligned";
+		final int count=subnets.length;
+		if(count<1){return;}
+		final AtomicInteger stop=new AtomicInteger(0);
+		if(count<2){decodeSubnet(subnets,algorithm,decoded,failures,stop,0); return;}
+		final AtomicInteger next=new AtomicInteger(0);
+		final int workers=decodeWorkerCount(count);
+		final Thread[] threads=new Thread[workers];
+		int started=0;
+		Throwable startFailure=null;
+		boolean interrupted=false;
+		try{
+			for(int i=0;i<workers && stop.get()==0;i++){
+				try{
+					final Thread thread=new Thread(new Runnable(){
+						@Override
+						public void run(){
+							while(stop.get()==0){
+								final int slot=next.getAndIncrement();
+								if(slot>=count || stop.get()!=0){break;}
+								if(!decodeSubnet(subnets,algorithm,decoded,failures,stop,slot)){break;}
+							}
+						}
+					},"magqc-bundle-decode-"+i);
+					threads[i]=thread;
+					thread.start();
+					started++;
+				}catch(Throwable e){
+					stop.set(1);
+					startFailure=e;
+					break;
+				}
+			}
+		}finally{
+			for(int i=0;i<started;i++){
+				boolean joined=false;
+				while(!joined){
+					try{threads[i].join(); joined=true;}
+					catch(InterruptedException e){interrupted=true;}
+				}
+			}
+		}
+		if(interrupted){Thread.currentThread().interrupt();}
+		if(startFailure!=null){throwOriginal(startFailure);}
+		throwFirstError(failures);
+		if(interrupted){throw new InterruptedException("Interrupted while decoding subnet payloads");}
+	}
+
+	private static int decodeWorkerCount(final int count){
+		assert(count>=0) : "A validated subnet array has a nonnegative number of decoder slots";
+		final String option=System.getProperty("bbtools.magqc.subnetdecodethreads","auto");
+		final int limit;
+		try{limit=option.equals("auto") ? MAX_DECODE_WORKERS : Integer.parseInt(option);}
+		catch(NumberFormatException failure){
+			throw new IllegalArgumentException("bbtools.magqc.subnetdecodethreads requires auto or 1 through "+MAX_DECODE_WORKERS,failure);
+		}
+		if(limit<1 || limit>MAX_DECODE_WORKERS){
+			throw new IllegalArgumentException("bbtools.magqc.subnetdecodethreads requires auto or 1 through "+MAX_DECODE_WORKERS);
+		}
+		return Math.max(1,Math.min(Math.min(Math.min(count,limit),
+			Runtime.getRuntime().availableProcessors()),Shared.threads()));
+	}
+
+	private static void throwOriginal(final Throwable failure) throws Exception{
+		if(failure instanceof Exception){throw (Exception)failure;}
+		if(failure instanceof Error){throw (Error)failure;}
+		throw new RuntimeException(failure);
+	}
+
+	private static void throwFirstError(final Throwable[] failures){
+		for(final Throwable failure:failures){
+			if(failure instanceof Error){throw (Error)failure;}
+		}
+	}
+
+	private static boolean decodeSubnet(final ValidatedSubnetText[] subnets, final String algorithm,
+			final DecodedSubnetText[] decoded, final Throwable[] failures, final AtomicInteger stop, final int slot){
+		try{
+			final ValidatedSubnetText st=subnets[slot];
+			final String id=st.id;
+			final byte[] net=decode(st.netB64,id+" net");
+			final String hash=digest(net,algorithm);
+			if(!hash.equals(req(st.fields,"net_sha256"))){throw new IOException(id+": net hash mismatch");}
+			if(parseInt(st.fields,"net_bytes")!=net.length){throw new IOException(id+": net byte count mismatch");}
+			final CellNet cell=parseNet(net,id);
+			final int[] dims=parseDims(net,id);
+			final int seed=parseSeed(net,id);
+			final boolean dense=parseDenseFlag(net,id);
+			final float[] densities=parseDensities(net,id);
+			final int blockSize=parseBlockSize(net,id);
+			decoded[slot]=new DecodedSubnetText(net,hash,cell,dims,seed,dense,densities,blockSize);
+			return true;
+		}catch(Throwable e){
+			failures[slot]=e;
+			if(e instanceof Error){stop.set(1);}
+			return false;
+		}
+	}
 
     public static void verify(Map<String,String> a) throws Exception {
         final Path in=requiredPath(a,"in");
         final boolean multi=parseMultioutputFlag(a.get("multioutput"));
         final boolean v14=parseMultioutputFlag(a.get("v14")),parity=parseMultioutputFlag(a.get("parity"));
-        final MagQCNetBundle b=parseMultioutputFlag(a.get("v17")) ? loadV17(in) : parseMultioutputFlag(a.get("v16")) ? loadV16(in) : v14 ? loadV14(in) : multi ? loadMultiOutput(in) : load(in);
+        final MagQCNetBundle b=parseMultioutputFlag(a.get("v193")) ? loadV193(in) : parseMultioutputFlag(a.get("v19")) ? loadV19(in) : parseMultioutputFlag(a.get("v17")) ? loadV17(in) : parseMultioutputFlag(a.get("v16")) ? loadV16(in) : v14 ? loadV14(in) : multi ? loadMultiOutput(in) : load(in);
         final String releasePath=a.get("subnetmanifest");
         final String releasePin=a.get("subnetmanifestsha80");
         if(releasePin!=null && releasePath==null){throw new IOException("subnetmanifestsha80 requires subnetmanifest");}
@@ -1429,7 +2049,7 @@ public final class MagQCNetBundle {
         long compared=0;
         if(root!=null) for(Subnet s:b.subnets) {
             final Path loose=resolve(Paths.get(root),s.looseNetName);
-            final byte[] bytes=Files.readAllBytes(loose);
+            final byte[] bytes=readLooseNet(loose);
             if(!digest(bytes,b.metadata("hash_algorithm")).equals(s.netSha256) || !Arrays.equals(bytes,s.netBytes)) throw new IOException(s.id+": loose net mismatch");
             if(parity){compared+=requireLooseParity(s,bytes);}
         }
@@ -1439,7 +2059,7 @@ public final class MagQCNetBundle {
 
     public static void list(Map<String,String> a) throws Exception {
         final boolean multi=parseMultioutputFlag(a.get("multioutput"));
-        final MagQCNetBundle b=parseMultioutputFlag(a.get("v17")) ? loadV17(requiredPath(a,"in")) : parseMultioutputFlag(a.get("v16")) ? loadV16(requiredPath(a,"in")) : parseMultioutputFlag(a.get("v14")) ? loadV14(requiredPath(a,"in")) :
+		final MagQCNetBundle b=parseMultioutputFlag(a.get("v193")) ? loadV193(requiredPath(a,"in")) : parseMultioutputFlag(a.get("v19")) ? loadV19(requiredPath(a,"in")) : parseMultioutputFlag(a.get("v17")) ? loadV17(requiredPath(a,"in")) : parseMultioutputFlag(a.get("v16")) ? loadV16(requiredPath(a,"in")) : parseMultioutputFlag(a.get("v14")) ? loadV14(requiredPath(a,"in")) :
             multi ? loadMultiOutput(requiredPath(a,"in")) : load(requiredPath(a,"in"));
         System.out.println("count="+b.size()+" semantic_sha80="+displaySha80(b.metadata("canonical_payload_sha256")));
         for(Subnet s:b.subnets) System.out.println(s.order+"\t"+s.id+"\t"+s.type+"\t"+s.expectedInputs+"\t"+displaySha80(s.netSha256));
@@ -1467,13 +2087,15 @@ public final class MagQCNetBundle {
     }
 
     private static String canonicalHash(Map<String,String> md,List<Subnet> records) {
-		final boolean v2="2".equals(md.get("schema_version")), v3="3".equals(md.get("schema_version")),v4="4".equals(md.get("schema_version")),v5="5".equals(md.get("schema_version"));
+		final boolean v2="2".equals(md.get("schema_version")), v3="3".equals(md.get("schema_version")),
+			v4="4".equals(md.get("schema_version")),v5="5".equals(md.get("schema_version")),
+			v6="6".equals(md.get("schema_version")),v7="7".equals(md.get("schema_version"));
         final StringBuilder b=new StringBuilder();
         // Pure-legacy bundles (schema_version=1) use the exact V1 domain literal and line
         // format, byte for byte -- this is the whole backward-compatibility guarantee, verified
         // by construction: a bundle with zero four-output entries never enters the v2 branches
         // below, so its canonical hash is computed identically to before this change.
-		b.append(v5 ? "MAGQC_BBNETS_CANONICAL_V5\n" : v4 ? "MAGQC_BBNETS_CANONICAL_V4\n" : v3 ? "MAGQC_BBNETS_CANONICAL_V3\n" : v2 ? "MAGQC_BBNETS_CANONICAL_V2\n" : "MAGQC_BBNETS_CANONICAL_V1\n");
+		b.append(v7 ? "MAGQC_BBNETS_CANONICAL_V7\n" : v6 ? "MAGQC_BBNETS_CANONICAL_V6\n" : v5 ? "MAGQC_BBNETS_CANONICAL_V5\n" : v4 ? "MAGQC_BBNETS_CANONICAL_V4\n" : v3 ? "MAGQC_BBNETS_CANONICAL_V3\n" : v2 ? "MAGQC_BBNETS_CANONICAL_V2\n" : "MAGQC_BBNETS_CANONICAL_V1\n");
         for(Map.Entry<String,String> e:md.entrySet()) {
             // These are provenance-only locations, not semantic bundle content.
             // Packing the same bytes from another staging directory must produce
@@ -1544,6 +2166,224 @@ public final class MagQCNetBundle {
 		return v17 && "size".equals(type) ? "v17 size214 observed features; v14 size213 prefix plus tracked_to_called" : observationDefinition(type);
 	}
 
+	/** The roster context is a two-column key/value file whose V14 keys feed MagQCV14Contract directly. */
+	private static LinkedHashMap<String,String> parseV19Context(final byte[] bytes) throws IOException{
+		assert(bytes!=null) : "Schema6 context must be read from the pinned accepted composition bytes";
+		final LinkedHashMap<String,String> out=new LinkedHashMap<String,String>();
+		final String[] lines=new String(bytes,UTF8).split("\\r?\\n",-1);
+		for(String line:lines){
+			if(line.length()==0 || line.startsWith("#") || line.equals("key\tvalue")){continue;}
+			final String[] fields=line.split("\t",-1);
+			if(fields.length!=2 || fields[0].length()==0 || out.put(fields[0],fields[1])!=null){
+				throw new IOException("Bad schema6 context row: "+line);
+			}
+		}
+		new MagQCV14Contract(out);
+		return out;
+	}
+
+	/** Reads the accepted 133-row membership layout without compacting full-reference ranks. */
+	private static ArrayList<V19Member> parseV19Membership(final byte[] bytes) throws IOException{
+		assert(bytes!=null) : "Schema6 membership parsing requires the pinned accepted layout bytes";
+		final ArrayList<V19Member> out=new ArrayList<V19Member>();
+		final String[] lines=new String(bytes,UTF8).split("\\r?\\n",-1);
+		for(String line:lines){
+			if(line.length()==0 || line.startsWith("#") || line.startsWith("order\t")){continue;}
+			final String[] f=line.split("\t",-1);
+			if(f.length!=11){throw new IOException("Bad schema6 membership row: "+line);}
+			final int order=Integer.parseInt(f[0]), numObs=Integer.parseInt(f[8]);
+			final int expectedInputs=Integer.parseInt(f[9]), outputs=Integer.parseInt(f[10]);
+			if(order!=out.size() || !safeKey(f[1]) || (!f[6].equals("-") && !safeKey(f[6])) ||
+					(outputs!=6 && outputs!=10) || (outputs==10)!=("size".equals(f[2])) ||
+					(!f[7].equals("-") && !f[7].matches("[0-9a-f]{20}"))){
+				throw new IOException("Invalid schema6 membership row: "+line);
+			}
+			requireObservationType(f[2]);
+			out.add(new V19Member(order,f[1],f[2],f[4],f[5],f[6],f[7],numObs,expectedInputs,outputs));
+		}
+		return out;
+	}
+
+	/** Reads the accepted ordinary population manifest without pretending its columns name observation types. */
+	private static ArrayList<V19OrdinaryPopulation> parseV19OrdinaryPopulation(final byte[] bytes) throws IOException{
+		assert(bytes!=null) : "Schema6 ordinary population parsing requires the accepted manifest bytes";
+		final ArrayList<V19OrdinaryPopulation> out=new ArrayList<V19OrdinaryPopulation>();
+		final HashSet<String> seen=new HashSet<String>();
+		final String[] lines=new String(bytes,UTF8).split("\\r?\\n",-1);
+		for(String line:lines){
+			if(line.length()==0 || line.startsWith("#") || line.startsWith("id\t")){continue;}
+			final String[] f=line.split("\t",-1);
+			if(f.length!=5 || !safeKey(f[0]) || !seen.add(f[0]) || f[1].length()==0 || f[2].length()==0 ||
+					(!f[3].equals("-") && !safeKey(f[3])) || f[4].length()==0){
+				throw new IOException("Bad schema6 ordinary population row: "+line);
+			}
+			out.add(new V19OrdinaryPopulation(f[0],f[1],f[2],f[3],f[4]));
+		}
+		return out;
+	}
+
+	/** Derives the old compact ordinary release prefix while binding it to the accepted population manifest. */
+	private static List<ReleaseRow> v19OrdinaryReleasePrefix(final ArrayList<V19Member> members,
+			final ArrayList<V19OrdinaryPopulation> populations) throws IOException{
+		assert(members!=null && populations!=null) :
+			"Schema6 old-binding prefix must be derived from membership and the accepted ordinary population manifest";
+		if(members.size()<132 || populations.size()!=132){throw new IOException("Schema6 ordinary population count differs");}
+		final ArrayList<ReleaseRow> out=new ArrayList<ReleaseRow>(132);
+		for(int i=0; i<132; i++){
+			final V19Member member=members.get(i);
+			final V19OrdinaryPopulation pop=populations.get(i);
+			if(!pop.id.equals(member.id) || !pop.populationType.equals(member.populationType) ||
+					!pop.populationName.equals(member.populationName) || !pop.subset.equals(member.subset)){
+				throw new IOException("Schema6 ordinary population order differs at "+i);
+			}
+			out.add(new ReleaseRow(member.id,member.type,member.subset,member.outputs));
+		}
+		return out;
+	}
+
+	/** Serializes derived compact release rows for schema6's internal ExpectedCopyBinding prefix. */
+	private static byte[] releaseRowsBytes(final List<ReleaseRow> rows){
+		assert(rows!=null) : "Derived schema6 release rows must exist before they are pinned";
+		final StringBuilder sb=new StringBuilder("#subnet_id\ttype\tsubset\toutputs\n");
+		for(ReleaseRow row:rows){
+			sb.append(row.id).append('\t').append(row.type).append('\t').append(row.subsetPath)
+				.append("\toutputs=").append(row.expectedOutputs).append('\n');
+		}
+		return sb.toString().getBytes(UTF8);
+	}
+
+	/** Validates that the raw-family block is the exact enabled full-reference projection. */
+	private static int[] parseV19FamilyInputLayout(final byte[] bytes, final String[] representatives,
+			final int[] familyIds, final int[] expectedRanks) throws IOException{
+		assert(bytes!=null && representatives!=null && familyIds!=null && expectedRanks!=null) :
+			"Schema6 raw-family layout must be checked against the accepted family projection";
+		if(representatives.length!=8537 || familyIds.length!=8537 || expectedRanks.length!=8422){
+			throw new IOException("Schema6 family projection counts differ");
+		}
+		final HashSet<Integer> seenIds=new HashSet<Integer>();
+		for(int id:familyIds){
+			if(id<0 || !seenIds.add(id)){throw new IOException("Schema6 family IDs must be unique and nonnegative");}
+		}
+		for(int i=0, previous=-1; i<expectedRanks.length; i++){
+			final int rank=expectedRanks[i];
+			if(rank<=previous || rank<0 || rank>=familyIds.length){
+				throw new IOException("Schema6 enabled ranks must be ordered, unique and in range");
+			}
+			previous=rank;
+		}
+		final int[] ranks=new int[8422];
+		final String[] lines=new String(bytes,UTF8).split("\r?\n",-1);
+		int column=0, enabledIndex=0;
+		for(String line:lines){
+			if(line.length()==0 || line.startsWith("#") || line.startsWith("column	")){continue;}
+			final String[] f=line.split("	",-1);
+			if(f.length!=6 || enabledIndex>=expectedRanks.length || Integer.parseInt(f[0])!=column){
+				throw new IOException("Bad schema6 family-input row: "+line);
+			}
+			final int rank=expectedRanks[enabledIndex];
+			if(Integer.parseInt(f[1])!=rank || Integer.parseInt(f[2])!=familyIds[rank] ||
+					!representatives[rank].equals(f[3])){
+				throw new IOException("Schema6 family-input identity/order differs: "+line);
+			}
+			if((column&1)==0){
+				if(!"presence".equals(f[4]) || !"N>0 ? 1 : 0".equals(f[5])){
+					throw new IOException("Bad schema6 presence channel: "+line);
+				}
+			}else{
+				if(!"excess_copy".equals(f[4]) || !"min(max(N-1,0),16)/16".equals(f[5])){
+					throw new IOException("Bad schema6 excess-copy channel: "+line);
+				}
+				ranks[enabledIndex++]=rank;
+			}
+			column++;
+		}
+		if(column!=16844){throw new IOException("Schema6 family-input layout requires 16844 columns");}
+		if(enabledIndex!=8422){throw new IOException("Schema6 enabled family count differs");}
+		return ranks;
+	}
+
+	/** Encodes the authenticated full-reference feature mask compactly for load-time role checks. */
+	private static String eligibilityString(final boolean[] enabled){
+		assert(enabled!=null) : "Schema6 feature eligibility must come from the authenticated projection";
+		final StringBuilder sb=new StringBuilder(enabled.length);
+		for(boolean value:enabled){sb.append(value ? '1' : '0');}
+		return sb.toString();
+	}
+
+	/** Reads the authenticated exact legacy/extra role split for schema6 load-time binding. */
+	private static boolean[] v19LegacyMembership(final Path receipt, final int[] familyIds) throws IOException{
+		assert(receipt!=null && familyIds!=null) : "Schema6 legacy membership must be bound to the accepted projection receipt";
+		final boolean[] legacy=new boolean[familyIds.length];
+		final String[] lines=new String(Files.readAllBytes(receipt.getParent().resolve("selected_roles.tsv")),UTF8).split("\r?\n",-1);
+		int row=0;
+		for(String line:lines){
+			if(line.length()==0 || line.startsWith("selected_rank\t")){continue;}
+			final String[] f=line.split("\t",-1);
+			if(f.length!=8 || row>=familyIds.length || Integer.parseInt(f[0])!=row ||
+					Integer.parseInt(f[1])!=familyIds[row] || Integer.parseInt(f[2])!=row){
+				throw new IOException("Schema6 projection role row differs: "+line);
+			}
+			final int old=Integer.parseInt(f[3]);
+			if((old>=0)!="legacy_role_manifest".equals(f[7])){throw new IOException("Schema6 role source differs: "+line);}
+			legacy[row++]=old>=0;
+		}
+		if(row!=familyIds.length){throw new IOException("Schema6 legacy role count differs");}
+		return legacy;
+	}
+
+	/** Validates the embedded schema6 role summary against exact legacy/extra membership. */
+	private static boolean[] parseV19Roles(final String enabledText, final String legacyText,
+			final int[] expectedRanks) throws IOException{
+		if(enabledText.length()!=8537 || legacyText.length()!=8537 || expectedRanks.length!=8422){
+			throw new IOException("Schema6 role vector count differs");
+		}
+		final boolean[] enabled=new boolean[enabledText.length()];
+		int legacyCount=0, extraCount=0, maskedLegacy=0, enabledCount=0, rankIndex=0;
+		for(int i=0; i<enabledText.length(); i++){
+			final char ec=enabledText.charAt(i), lc=legacyText.charAt(i);
+			if(lc!='0' && lc!='1'){throw new IOException("Bad schema6 legacy membership mask");}
+			final boolean legacy=lc=='1';
+			if(legacy){legacyCount++;}else{extraCount++;}
+			if(ec=='1'){
+				enabled[i]=true; enabledCount++;
+				if(rankIndex>=expectedRanks.length || expectedRanks[rankIndex++]!=i){
+					throw new IOException("Schema6 enabled ranks differ from eligibility mask");
+				}
+			}else if(ec=='0'){
+				if(legacy){maskedLegacy++;}
+				else{throw new IOException("Schema6 extras must all be feature-enabled");}
+			}else{throw new IOException("Bad schema6 family eligibility mask");}
+		}
+		if(rankIndex!=expectedRanks.length || enabledCount!=8422 || legacyCount!=4537 || extraCount!=4000 ||
+				maskedLegacy!=115){
+			throw new IOException("Schema6 role counts differ");
+		}
+		return enabled;
+	}
+
+	/** Records only the V19 projection shape this bundle layout can authenticate. */
+	private static void requireV19Projection(final MagQCFamilyProjectionTables projection) throws IOException{
+		if(projection.familyCount!=8537 || projection.enabledCount!=8422 || projection.maskedCount!=115 ||
+				projection.newCount!=4000){
+			throw new IOException("Schema6 family projection counts differ");
+		}
+	}
+
+	/** Preserves permanent numeric family identities for raw-pair layout authentication. */
+	private static int[] v19FamilyIds(final MagQCFamilyProjectionTables projection){
+		final int[] ids=new int[projection.familyCount];
+		for(int i=0; i<ids.length; i++){ids[i]=projection.familyId(i);}
+		return ids;
+	}
+
+	/** Checks sha80 pins for non-release V19 artifacts without exposing long digests. */
+	private static void requireSha80(final byte[] bytes, final String expectedSha80, final String label) throws IOException{
+		if(expectedSha80==null || !expectedSha80.matches("[0-9a-f]{20}") ||
+				!digest(bytes,CURRENT_HASH_ALGORITHM).equals(expectedSha80)){
+			throw new IOException(label+" sha80 mismatch");
+		}
+	}
+
 	/**
 	 * Reads six legacy columns, optionally followed by an explicit observation type.
 	 * New special rows use that seventh column; only the legacy ncrna ID convention
@@ -1566,7 +2406,11 @@ public final class MagQCNetBundle {
 		return out;
 	}
     private static int[] readRanks(Path p,String id) throws Exception {
-        final ArrayList<Integer> x=new ArrayList<Integer>(); final String[] ls=new String(Files.readAllBytes(p),UTF8).split("\\r?\\n",-1);
+        return readRanks(Files.readAllBytes(p),id);
+    }
+    /** Hash and parse the same subset bytes so a changing input cannot cross the binding. */
+    private static int[] readRanks(byte[] bytes,String id) throws IOException {
+        final ArrayList<Integer> x=new ArrayList<Integer>(); final String[] ls=new String(bytes,UTF8).split("\\r?\\n",-1);
         for(String line:ls) { String s=line.trim(); if(s.length()==0 || s.startsWith("#")) continue; try{x.add(Integer.valueOf(s));}catch(NumberFormatException e){throw new IOException(id+": malformed rank "+s);}}
         int[] r=new int[x.size()]; for(int i=0;i<r.length;i++) r[i]=x.get(i); return r;
     }
@@ -1712,6 +2556,12 @@ public final class MagQCNetBundle {
     private static int parseInt(Map<String,String> m,String k) throws IOException { try{return Integer.parseInt(req(m,k));}catch(NumberFormatException e){throw new IOException("bad integer "+k,e);} }
     private static int[] parseInts(String s,String delim,String what) throws IOException { if(s.length()==0) throw new IOException("empty "+what); String[] x=s.split(delim,-1); int[] r=new int[x.length]; try{for(int i=0;i<r.length;i++)r[i]=Integer.parseInt(x[i].trim());}catch(NumberFormatException e){throw new IOException("bad "+what,e);} return r; }
     private static boolean safeKey(String s) { return s!=null && s.matches("[A-Za-z0-9_.-]+") && s.length()<=200; }
+	private static boolean wrappedHeaderKey(String key, boolean schema6){
+		return "release_manifest_values_b64".equals(key) || "ordinary_release_manifest_values_b64".equals(key) ||
+			(schema6 && ("ordinary_population_manifest_values_b64".equals(key) ||
+			"membership_layout_values_b64".equals(key) || "family_input_layout_values_b64".equals(key) ||
+			"context_contract_values_b64".equals(key) || "context_scale_source_b64".equals(key)));
+	}
     private static byte[] decode(String s,String what) throws IOException { try{return Base64.getDecoder().decode(s);}catch(IllegalArgumentException e){throw new IOException("bad base64 "+what,e);} }
     /** Single-line, unwrapped base64(UTF-8) of the given strings joined by LF with no trailing
      * LF -- the exact encoding root specified for output_names/output_units, deliberately NOT
@@ -1751,5 +2601,49 @@ public final class MagQCNetBundle {
 
     private static final class ReleaseRow { final String id,type,subsetPath; final int expectedOutputs; ReleaseRow(String i,String t,String s,int o){id=i;type=t;subsetPath=s;expectedOutputs=o;} }
     private static final class AggRow { final String id,type,subsetPath,netPath; final int numObs,expectedInputs; AggRow(String i,String t,int o,int in,String s,String n){id=i;type=t;numObs=o;expectedInputs=in;subsetPath=s;netPath=n;} }
+	private static final class V19OrdinaryPopulation {
+		final String id,populationType,populationName,subset,status;
+		V19OrdinaryPopulation(String id_,String populationType_,String populationName_,String subset_,String status_){
+			id=id_;populationType=populationType_;populationName=populationName_;subset=subset_;status=status_;
+		}
+	}
+	private static final class V19Member {
+		final int order,numObs,expectedInputs,outputs; final String id,type,populationType,populationName,subset,subsetSha80;
+		V19Member(int order_,String id_,String type_,String populationType_,String populationName_,String subset_,String subsetSha80_,
+				int numObs_,int expectedInputs_,int outputs_){
+			order=order_;id=id_;type=type_;populationType=populationType_;populationName=populationName_;
+			subset=subset_;subsetSha80=subsetSha80_;
+			numObs=numObs_;expectedInputs=expectedInputs_;outputs=outputs_;
+		}
+	}
     private static final class SubnetText { final Map<String,String> fields; final String netB64; SubnetText(Map<String,String> f,String n){fields=f;netB64=n;} }
+
+	private static final class ValidatedSubnetText {
+		final Map<String,String> fields;
+		final String netB64,id;
+		final String[] outNames,outUnits;
+		final int numObs,expIn,expOut,seed;
+		final int[] ranks,dims;
+		final boolean size;
+		ValidatedSubnetText(Map<String,String> fields_,String netB64_,String id_,int numObs_,int expIn_,
+				int expOut_,int seed_,int[] ranks_,int[] dims_,String[] outNames_,String[] outUnits_,
+				boolean size_){
+			fields=fields_;netB64=netB64_;id=id_;numObs=numObs_;expIn=expIn_;expOut=expOut_;seed=seed_;
+			ranks=ranks_;dims=dims_;outNames=outNames_;outUnits=outUnits_;size=size_;
+		}
+	}
+	private static final class DecodedSubnetText {
+		final byte[] net;
+		final String hash;
+		final CellNet cell;
+		final int[] dims;
+		final int seed,blockSize;
+		final boolean dense;
+		final float[] densities;
+		DecodedSubnetText(byte[] net_,String hash_,CellNet cell_,int[] dims_,int seed_,boolean dense_,
+				float[] densities_,int blockSize_){
+			net=net_;hash=hash_;cell=cell_;dims=dims_;seed=seed_;dense=dense_;densities=densities_;
+			blockSize=blockSize_;
+		}
+	}
 }

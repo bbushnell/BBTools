@@ -99,6 +99,7 @@ public class MagQCVectorMaker implements Cloneable {
 			x.benchNative=new ArrayList<Contig>(); x.benchForeign=new ArrayList<Contig>();
 			x.lastNcServe=lastNcServe.clone(); x.lastAntiObs=lastAntiObs.clone(); x.lastAntiServe=lastAntiServe.clone();
 			x.lastNcObs=lastNcObs.clone();
+			x.lastGenericServe=lastGenericServe.clone(); x.lastGenericObs=lastGenericObs.clone();
 			x.lastFamObs=lastFamObs==null ? null : lastFamObs.clone();
 			x.cleanFamBuf=cleanFamBuf==null ? null : cleanFamBuf.clone();
 			x.rowCtx=rowCtx==null ? null : rowCtx.clone();
@@ -108,7 +109,7 @@ public class MagQCVectorMaker implements Cloneable {
 			x.v14Scratch=v14Scratch==null ? null : v14Scratch.clone();
 			x.sizeTargetScratch=sizeTargetScratch==null ? null : sizeTargetScratch.clone();
 			if(v14Contract!=null){
-				x.v14SizeNet=loadedBundle.subnet(131).newReplayWorker();
+				x.v14SizeNet=loadedBundle.subnet(loadedBundle.ordinarySize()).newReplayWorker();
 				x.v14SizeInputs=new float[v14SizeInputs.length]; x.v14SizeBytes=new ByteBuilder(); x.v14SizeParser=new LineParser1('\t');
 			}
 			x.observedByItem=observedByItem==null ? null : observedByItem.clone();
@@ -498,6 +499,7 @@ public class MagQCVectorMaker implements Cloneable {
 		int[] famRank, famCount;
 		int[] dimer;//16 dinucleotide counts (KmerTracker k=2 native index), cache field 18; null on pre-rebuild caches
 		int[] antiRank, antiCount;//sparse tRNA anticodon code(0-63)->count, cache field 17; EMPTY if absent
+		int[] genericRna;//13 stable generic-family counts; null means the source did not capture this extension
 		String name;//contig_id (cache field 0); populated only in benchmark mode, for the FASTA manifest
 		int tableIdx=-1;//refcdstable= only: this shred's row index in ReferenceCdsShredSurvivalTableReader
 	}
@@ -1072,7 +1074,7 @@ public class MagQCVectorMaker implements Cloneable {
 		if(familyFile==null){throw new IllegalArgumentException("bundle= requires familylist=");}
 		try{
 			final java.nio.file.Path path=java.nio.file.Paths.get(aggBundleFile);
-			final MagQCNetBundle candidate=v17Inputs ? MagQCNetBundle.loadV17(path) : subnetFeatures==SUBNETFEATURES_EIGHT ? MagQCNetBundle.loadV16(path) : v14Composite ? MagQCNetBundle.loadV14(path) : subnetFeatures==SUBNETFEATURES_SIX ?
+			final MagQCNetBundle candidate=v19Inputs ? MagQCNetBundle.loadV19(path) : v17Inputs ? MagQCNetBundle.loadV17(path) : subnetFeatures==SUBNETFEATURES_EIGHT ? MagQCNetBundle.loadV16(path) : v14Composite ? MagQCNetBundle.loadV14(path) : subnetFeatures==SUBNETFEATURES_SIX ?
 					MagQCNetBundle.loadMultiOutput(path) : MagQCNetBundle.load(path);
 			candidate.requireConsumerRelease(releaseManifestFile==null ? null : java.nio.file.Paths.get(releaseManifestFile),
 					releaseManifestSha80);
@@ -1094,6 +1096,7 @@ public class MagQCVectorMaker implements Cloneable {
 	/** Records whether an aggregator source needs structural anticodon snapshots. */
 	private void noteAggObservationType(String type){
 		if("trna_anticodon".equals(type)){aggNeedsAnticodons=true;}
+		if("rna_v193".equals(type) && !v193Inputs){throw new IllegalArgumentException("Expanded RNA member requires the explicit V193 input layout");}
 	}
 
 	private void loadAggBundleLegacy(String file) throws Exception {
@@ -1166,8 +1169,9 @@ public class MagQCVectorMaker implements Cloneable {
 		if(aggSubnets.size()!=bundle.ordinarySize()){throw new RuntimeException("bundle subnet count changed during load");}
 		final String[][] contract=subnetFeatures==SUBNETFEATURES_EIGHT ? requireEightFeatureContract(bundle) : requireFourOutputContract(bundle);
 		sixNames=contract[0]; sixUnits=contract[1];
-		expectedCopy=MagQCExpectedCopyBinding.bind(expectedCopyTableFile,expectedCopyTableSha256,bundle,
-			subnetPopulationsFile,subnetPopulationsSha256,numFam);
+		expectedCopy=v19Inputs ? MagQCExpectedCopyBinding.bindV19(expectedCopyTableFile,expectedCopyTableSha256,bundle) :
+			MagQCExpectedCopyBinding.bind(expectedCopyTableFile,expectedCopyTableSha256,bundle,
+				subnetPopulationsFile,subnetPopulationsSha256,numFam);
 		observedByItem=new int[expectedCopy.itemWidth()];
 		if(observedByItem.length!=numFam+NCRNA_OBS && observedByItem.length!=numFam+NCRNA_OBS+TRNA_ANTICODON_OBS){
 			throw new RuntimeException("Unsupported expected-copy item width "+observedByItem.length
@@ -1219,7 +1223,9 @@ public class MagQCVectorMaker implements Cloneable {
 
 	/** Schema4 preserves the four interpreted slots and two ratios, then appends raw magnifiers. */
 	static String[][] requireEightFeatureContract(final MagQCNetBundle bundle){
-		if(!bundle.eightFeatures() || bundle.ordinarySize()!=131){throw new IllegalArgumentException("Eight features require the schema4 ordinary roster");}
+		if(bundle.v19Layout() || bundle.v193Layout() ? bundle.ordinarySize()!=132 : !bundle.eightFeatures() || bundle.ordinarySize()!=131){
+			throw new IllegalArgumentException("Eight features require the explicit schema4/5 or schema6/7 ordinary roster");
+		}
 		final String[] rawNames=bundle.subnet(0).outputNames(),rawUnits=bundle.subnet(0).outputUnits();
 		if(rawNames==null || rawUnits==null || rawNames.length!=6 || rawUnits.length!=6){throw new IllegalArgumentException("Malformed schema4 output names/units");}
 		for(int i=0;i<bundle.ordinarySize();i++){
@@ -1247,6 +1253,7 @@ public class MagQCVectorMaker implements Cloneable {
 	 * subnet summaries.
 	 */
 	private int[] computeDenseHead(IntList usable, int k){
+		if(v19Inputs){return loadedBundle.v19EnabledFamilyRanks();}
 		if(frozenInputs!=null){
 			if(k<numFam){throw new IllegalArgumentException("Frozen composite inputs require densehead>=family count "+numFam);}
 			final int[] ranks=new int[numFam];
@@ -1739,6 +1746,72 @@ public class MagQCVectorMaker implements Cloneable {
 		return vm;
 	}
 
+	/** Trained schema6 attaches networks to the exact metadata-only V19 encoder used for their inputs. */
+	public static MagQCVectorMaker initializePreparedV19(final String bundle,final String family,
+			final String release,final String releasePin,final String table,final String tablePin,
+			final String requiredness,final String requirednessPin,final String markers,final String markersPin,
+			final boolean allowFixture){
+		return initializePreparedV19(bundle,family,release,releasePin,table,tablePin,requiredness,requirednessPin,
+			markers,markersPin,allowFixture,false);
+	}
+
+	/** Explicitly admits the widened RNA member and direct composite inputs. */
+	public static MagQCVectorMaker initializePreparedV193(final String bundle,final String family,
+			final String release,final String releasePin,final String table,final String tablePin,
+			final String requiredness,final String requirednessPin,final String markers,final String markersPin,
+			final boolean allowFixture){
+		return initializePreparedV19(bundle,family,release,releasePin,table,tablePin,requiredness,requirednessPin,
+			markers,markersPin,allowFixture,true);
+	}
+
+	private static MagQCVectorMaker initializePreparedV19(final String bundle,final String family,
+			final String release,final String releasePin,final String table,final String tablePin,
+			final String requiredness,final String requirednessPin,final String markers,final String markersPin,
+			final boolean allowFixture,final boolean genericRna){
+		try{
+			final MagQCNetBundle trained;
+			try(MagQCAssemblyBatch.DetailPhase ignored=
+					MagQCAssemblyBatch.startDetailTiming(MagQCAssemblyBatch.DETAIL_SUBNET_BUNDLE_LOAD)){
+				trained=genericRna ? MagQCNetBundle.loadV193(java.nio.file.Paths.get(bundle)) : MagQCNetBundle.loadV19(java.nio.file.Paths.get(bundle));
+			}
+			trained.requireConsumerRelease(java.nio.file.Paths.get(release),releasePin);
+			trained.requireFamilyList(java.nio.file.Paths.get(family));
+			final MagQCNetBundle.V19Inputs inputs=trained.v19Inputs();
+			if(inputs.v193Layout()!=genericRna){throw new IllegalArgumentException("The bundle RNA layout differs from the explicit prepared factory");}
+			final MagQCVectorMaker vm=initializeTrainingV19(inputs,table,tablePin,requiredness,requirednessPin,
+				markers,markersPin,allowFixture);
+			vm.trainingInputs=null; vm.loadedBundle=trained; vm.aggBundleFile=bundle; vm.familyFile=family;
+			// Training-only initialization has no bundle and therefore omits excessArr.
+			// The composite text formatter requires that two-channel lookup before any worker is copied.
+			vm.precomputeNStrings();
+			vm.releaseManifestFile=release; vm.releaseManifestSha80=releasePin;
+			vm.v19Inputs=true; vm.v14Composite=true; vm.v14Contract=inputs.contract;
+			vm.subnetFeatures=SUBNETFEATURES_EIGHT; vm.aggObsServe=true;
+			vm.expectedCopyTableFile=table; vm.expectedCopyTableSha256=tablePin;
+			final String[][] contract=requireEightFeatureContract(trained); vm.sixNames=contract[0]; vm.sixUnits=contract[1];
+			vm.subnetBlockWidth=8; vm.pooledCols=0;
+			for(int i=0; i<inputs.ordinarySize(); i++){
+				final AggSubnet subnet=vm.aggSubnets.get(i); final MagQCNetBundle.Subnet net=trained.subnet(i);
+				if(!subnet.name.equals(net.id) || !subnet.type.equals(net.type) || net.expectedInputs!=inputs.inputWidth(i) ||
+						net.expectedOutputs!=6){throw new IllegalArgumentException("Trained V19 subnet differs from its input contract at "+i);}
+				subnet.bundleSubnet=net; subnet.buf=new float[net.expectedInputs];
+			}
+			vm.denseHead=vm.numFam; vm.denseRanks=vm.computeDenseHead(new IntList(),vm.numFam);
+			if(Math.multiplyExact(vm.denseRanks.length,2)!=Integer.parseInt(inputs.metadata("v19_family_input_columns"))){
+				throw new IllegalArgumentException("Trained V19 raw family columns differ from the authenticated layout");
+			}
+			vm.numAggInputs=vm.aggInputWidth();
+			vm.v14SizeNet=trained.subnet(trained.ordinarySize()).newReplayWorker();
+			vm.v14SizeInputs=new float[vm.preparedSizeInputWidth()];
+			vm.v14SizeBytes=new ByteBuilder(); vm.v14SizeParser=new LineParser1('\t');
+			if(vm.v14SizeInputs.length!=trained.subnet(trained.ordinarySize()).expectedInputs){
+				throw new IllegalArgumentException("Trained V19 size input contract differs");
+			}
+			return vm;
+		}catch(RuntimeException e){throw e;}
+		catch(Exception e){throw new IllegalArgumentException("Invalid trained V19 prepared encoder: "+e.getMessage(),e);}
+	}
+
 	/** Version flags are explicit factory choices, never inferred from model dimensions. */
 	private static MagQCVectorMaker initializePreparedInternal(String bundle,String family,String release,String releasePin,
 			String table,String tablePin,String populations,String populationsPin,boolean verbose,boolean v14,boolean v16,boolean v17){
@@ -1772,18 +1845,79 @@ public class MagQCVectorMaker implements Cloneable {
 	}
 
 	/** Number of family ranks accepted by the prepared-bin parser. */
-	int preparedFamilyCount(){return numFam;}
+	public int preparedFamilyCount(){return numFam;}
+	/** Permanent IDs from the validated training layout, never inferred from observed ranks. */
+	int[] preparedTrainingFamilyIds(){
+		if(trainingInputs==null){throw new IllegalStateException("Source-map import requires explicit training input metadata");}
+		final int[] ids=new int[numFam];for(int i=0;i<ids.length;i++){ids[i]=trainingInputs.familyId(i);}return ids;
+	}
+
+	/** Initializes expanded subnet/size training inputs from metadata and native resources only.
+	 * The immutable input view is shared with packV19; no base bundle or model hash is invented.
+	 * Composite encoding remains unavailable until real trained subnet models are supplied. */
+	public static MagQCVectorMaker initializeTrainingV19(final MagQCNetBundle.V19Inputs inputs,
+			final String table, final String tablePin, final String requiredness, final String requirednessPin,
+			final String markers, final String markersPin, final boolean allowFixture){
+		if(inputs==null || inputs.contract.fixture && !allowFixture){
+			throw new IllegalArgumentException("Expanded training requires validated production input metadata");
+		}
+		if(!inputs.contract.requirednessPin.equals(requirednessPin) || !inputs.contract.markersPin.equals(markersPin)){
+			throw new IllegalArgumentException("Expanded training resources differ from the pinned context; explicitly rebind its resource pins first");
+		}
+		final MagQCVectorMaker vm=new MagQCVectorMaker();
+		vm.trainingInputs=inputs; vm.enabledFamilies=inputs.enabledFamilies(); vm.numFam=inputs.familyCount();
+		vm.v193Inputs=inputs.v193Layout();
+		vm.enc=ENC_RAW;
+		vm.frozenInputs=inputs.frozenInputs(); vm.phylumList=new ArrayList<String>(vm.frozenInputs.phyla());
+		vm.numPhyla=vm.phylumList.size();
+		for(int i=0; i<vm.numPhyla; i++){vm.phylumIndex.put(vm.phylumList.get(i), i);}
+		vm.computeNormScales(new IntList()); vm.precomputeNStrings();
+		try(MagQCAssemblyBatch.DetailPhase ignored=
+				MagQCAssemblyBatch.startDetailTiming(MagQCAssemblyBatch.DETAIL_EXPECTED_COPY_TABLE_LOAD)){
+			vm.expectedCopy=vm.v193Inputs ? MagQCExpectedCopyBinding.bindV193(table, tablePin, inputs) :
+				MagQCExpectedCopyBinding.bindV19(table, tablePin, inputs);
+		}
+		vm.aggSubnets=new ArrayList<AggSubnet>(inputs.ordinarySize());
+		for(int i=0; i<inputs.ordinarySize(); i++){
+			final AggSubnet subnet=new AggSubnet();
+			subnet.name=inputs.id(i); subnet.type=inputs.type(i); subnet.numObs=inputs.observations(i);
+			subnet.ranks=inputs.familyRanks(i);
+			// Existing training formatters append the ten derived inputs and ratio separately.
+			subnet.buf=new float[subnet.numObs+vm.numPhyla+SHARED_CONTEXT_WIDTH];
+			vm.noteAggObservationType(subnet.type); vm.aggSubnets.add(subnet);
+		}
+		vm.preparedDenseInference=true; vm.rowCtx=new double[CTX_N]; vm.preparedGlob=new double[NUM_GLOBALS];
+		vm.observedByItem=new int[vm.expectedCopy.itemWidth()];
+		vm.enableV14TrainingInputs(requiredness, requirednessPin); vm.enableV17TrainingInputs();
+		vm.enableV14SizeInputs(markers, markersPin);
+		for(int i=0; i<inputs.ordinarySize(); i++){
+			if(vm.preparedSubnetInputWidth(i)!=inputs.inputWidth(i)){
+				throw new IllegalArgumentException("Expanded training input width differs for "+inputs.id(i));
+			}
+		}
+		if(vm.preparedSizeInputWidth()!=214){throw new IllegalArgumentException("Expanded size training requires214 inputs");}
+		assert(vm.loadedBundle==null && vm.v14SizeNet==null && !vm.v14Composite) :
+			"Subnet training initialization must never manufacture weights or enable composite inference";
+		return vm;
+	}
 	/** Read-only population declarations already verified against the frozen prepared bundle. */
-	MagQCExpectedCopyBinding preparedPopulations(){
+	public MagQCExpectedCopyBinding preparedPopulations(){
 		if(!preparedDenseInference || expectedCopy==null){throw new IllegalStateException("Prepared resources must be initialized before sampling populations");}
 		return expectedCopy;
+	}
+	/** Describe the actual initialized trained composite, reusing its already-bound population arithmetic. */
+	public ByteBuilder preparedV19Descriptor(final String bundlePin) throws java.io.IOException{
+		if(!preparedDenseInference || loadedBundle==null || (!loadedBundle.v19Layout() && !loadedBundle.v193Layout()) || preparedInputWidth()!=(v193Inputs ? 18051 : 18025)){
+			throw new IllegalStateException("Composite descriptor requires the matching initialized trained V19 RNA layout");
+		}
+		return MagQCCompositeSemanticDescriptor.newDescriptor(loadedBundle,bundlePin,preparedPopulations());
 	}
 	/**
 	 * Shares validated resources while giving one batch worker its own formatter and subnet state.
 	 * The replay copy already detaches every scratch buffer used by formatAggRowCore and expands
 	 * each subnet through the same dense inference factory used by prepared serving.
 	 */
-	MagQCVectorMaker newPreparedWorker(){return newPreparedWorker(false);}
+	public MagQCVectorMaker newPreparedWorker(){return newPreparedWorker(false);}
 
 	/** Selects existing private copies or one locked dense instance per subnet. */
 	MagQCVectorMaker newPreparedWorker(boolean lockedSubnets){
@@ -1791,8 +1925,9 @@ public class MagQCVectorMaker implements Cloneable {
 		if(!preparedDenseInference || preparedGlob==null || frozenInputs==null){
 			throw new IllegalStateException("Prepared workers require initializePrepared resources");
 		}
+		if(trainingInputs!=null && lockedSubnets){throw new IllegalArgumentException("Training-only workers have no subnet networks to lock");}
 		for(AggSubnet subnet:aggSubnets){
-			if(subnet.bundleSubnet==null){
+			if(trainingInputs==null && subnet.bundleSubnet==null){
 				throw new IllegalStateException("Create prepared workers from the initialized resource master, not another worker");
 			}
 		}
@@ -1802,23 +1937,30 @@ public class MagQCVectorMaker implements Cloneable {
 		return worker;
 	}
 	/** Input-only output width, derived from the bound release rather than a caller-supplied number. */
-	int preparedInputWidth(){return numAggInputs;}
+	public int preparedInputWidth(){
+		if(trainingInputs!=null){throw new IllegalStateException("Training-only input metadata cannot size an executable composite encoder");}
+		return numAggInputs;
+	}
 	/** Meaning is versioned explicitly; equal input widths never substitute for this declaration. */
-	String preparedLayout(){return v17Inputs ? JOINT_V17_COMPOSITE_LAYOUT : subnetFeatures==SUBNETFEATURES_EIGHT ? JOINT_EIGHT_COMPOSITE_LAYOUT : JOINT_COMPOSITE_LAYOUT;}
+	String preparedLayout(){return trainingInputs!=null ? v193Inputs ? "magqc_v193_subnet_training_inputs_v1" : "magqc_v19_subnet_training_inputs_v1" : v193Inputs ? JOINT_V193_COMPOSITE_LAYOUT : v19Inputs ? JOINT_V19_COMPOSITE_LAYOUT : v17Inputs ? JOINT_V17_COMPOSITE_LAYOUT : subnetFeatures==SUBNETFEATURES_EIGHT ? JOINT_EIGHT_COMPOSITE_LAYOUT : JOINT_COMPOSITE_LAYOUT;}
 	/** Population declarations bind the ordinary prefix, separately from the132-member release. */
-	String preparedOrdinaryManifestPin(){return loadedBundle.metadata(v14Composite ? "ordinary_release_manifest_sha80" : "release_manifest_sha256");}
+	String preparedOrdinaryManifestPin(){return trainingInputs!=null ? trainingInputs.metadata("ordinary_release_manifest_sha80") : loadedBundle.metadata(v14Composite ? "ordinary_release_manifest_sha80" : "release_manifest_sha256");}
 	/** Schema4 names the exact schema3 bundle whose size member and input definitions it retained. */
-	String preparedBaseBundlePin(){return loadedBundle.metadata(v17Inputs ? "v17_base_bundle_sha80" : "v16_base_bundle_sha80");}
+	String preparedBaseBundlePin(){
+		if(trainingInputs!=null){throw new IllegalStateException("Training-only input metadata has no base network bundle");}
+		if(v19Inputs){throw new IllegalStateException("Schema6 has no legacy base bundle; bind the trained bundle identity directly");}
+		return loadedBundle.metadata(v17Inputs ? "v17_base_bundle_sha80" : "v16_base_bundle_sha80");
+	}
 
 	/** Resolves an explicit frozen subnet ID once before producing its training rows. */
-	int preparedSubnetIndex(final String name){
+	public int preparedSubnetIndex(final String name){
 		if(!preparedDenseInference || aggSubnets==null){throw new IllegalStateException("Prepared resources are required for subnet training");}
 		for(int i=0; i<aggSubnets.size(); i++){if(aggSubnets.get(i).name.equals(name)){return i;}}
 		throw new IllegalArgumentException("Unknown frozen subnet ID: "+name);
 	}
 
 	/** Uses the loaded subnet input contract, never a caller-supplied dimension. */
-	int preparedSubnetInputWidth(final int index){
+	public int preparedSubnetInputWidth(final int index){
 		return preparedSubnet(index).buf.length+(v14Features==null || v14Composite ? 0 : MagQCV14Features.WIDTH)
 			+(v17Inputs && !v14Composite ? 1 : 0);
 	}
@@ -1852,7 +1994,7 @@ public class MagQCVectorMaker implements Cloneable {
 				throw new IllegalArgumentException("Predicted-phylum ratio requires one marker family set per declared phylum");
 			}
 		}
-		v14Features=new MagQCV14Features(table, markers, 0.5, 0.5);
+		v14Features=new MagQCV14Features(table, markers, 0.5, 0.5, enabledFamilies);
 		v14Scratch=new double[MagQCV14Features.WIDTH];
 		v14RequirednessPin=pin;
 	}
@@ -1874,19 +2016,21 @@ public class MagQCVectorMaker implements Cloneable {
 			throw new IllegalStateException("Size inputs require v1.4 features and one marker binding on the resource master");
 		}
 		final String digest=expectedCopy.familyListSha256();
-		sizeFeatures=MagQCSizeFeatures.load(markerPath, markerPin, v14RequirednessPin, digest.substring(digest.length()-20), numFam);
+		sizeFeatures=v193Inputs ? MagQCSizeFeatures.loadV193(markerPath, markerPin, v14RequirednessPin, digest.substring(digest.length()-20), numFam) :
+			MagQCSizeFeatures.load(markerPath, markerPin, v14RequirednessPin, digest.substring(digest.length()-20), numFam);
+		if(enabledFamilies!=null){sizeFeatures.requireEnabled(enabledFamilies);}
 		sizeTargetScratch=new double[MagQCSizeFeatures.VALUES];
 	}
 
 	/** Derives the size width from the bound taxonomy; the current75-phylum release has213 inputs. */
-	int preparedSizeInputWidth(){
+	public int preparedSizeInputWidth(){
 		if(sizeFeatures==null){throw new IllegalStateException("Size markers have not been bound");}
 		return MagQCV14Features.WIDTH+MagQCSizeFeatures.MARKERS+1+CTX_N+DOMAINS+numPhyla+2*NCRNA_OBS
 			+(v17Inputs ? 1 : 0);
 	}
 
 	/** Emits observed size inputs only, for evaluation without any available truth labels. */
-	void formatPreparedSizeInputBin(final ByteBuilder out, final MagQCPreparedBin bin){
+	public void formatPreparedSizeInputBin(final ByteBuilder out, final MagQCPreparedBin bin){
 		appendPreparedSizeInputs(out, bin);
 		assert(out.length()>0 && out.array[out.length()-1]=='\t') : "Size input blocks end in one field separator before their record terminator";
 		out.setLength(out.length()-1).nl();
@@ -1915,7 +2059,7 @@ public class MagQCVectorMaker implements Cloneable {
 			final int present=sizeFeatures.fillPresence(numericPreparedRow,numericPreparedPosition,bin.families);
 			numericPreparedPosition+=100; appendFmt(null,present/100.0);
 		}else{appendFmt(out, sizeFeatures.appendPresence(out, bin.families)); out.tab();}
-		fillFeatureGlobals(bin.length, bin.agg, preparedGlob); computeContext(rowCtx, preparedGlob, bin.agg);
+		fillPreparedGlobals(bin); computeContext(rowCtx, preparedGlob, bin.agg);
 		appendContextDomain(out, rowCtx, domainColumn(bin.status.equals("unknown") ? null : bin.domain));
 		final int phylum=phylumColumn(bin.status.equals("classified") ? bin.phylum : null);
 		for(int i=0; i<numPhyla; i++){
@@ -1923,14 +2067,14 @@ public class MagQCVectorMaker implements Cloneable {
 		}
 		snapshotServeSpecial(bin.agg);
 		for(int count:lastNcServe){appendCountTwo(out, count);}
-		if(v17Inputs){appendFmt(out, MagQCV17Features.trackedToCalled(bin)); featureTab(out);}
+		if(v17Inputs){appendFmt(out, MagQCV17Features.trackedToCalled(bin, enabledFamilies)); featureTab(out);}
 	}
 
 	/** Emits one subnet's serve-faithful observations/context and two independent gene labels.
 	 * The counts, context arithmetic and decimal formatter are the existing gene-training
 	 * path (formatFamsetGeneRow/formatSpecialGeneRow); taxonomy is the actual QC call.
 	 * No subnet or composite network is evaluated to create a subnet input row. */
-	void formatPreparedSubnetTrainingBin(final ByteBuilder out, final MagQCPreparedBin bin,
+	public void formatPreparedSubnetTrainingBin(final ByteBuilder out, final MagQCPreparedBin bin,
 			final int index, final double[] targets){
 		if(targets==null || targets.length!=2 ||
 			!Double.isFinite(targets[0]) || !Double.isFinite(targets[1]) || targets[0]<0 || targets[0]>1 || targets[1]<0 || targets[1]>1){
@@ -1941,21 +2085,26 @@ public class MagQCVectorMaker implements Cloneable {
 	}
 
 	/** Emits exactly the training input prefix, without invented evaluation labels. */
-	void formatPreparedSubnetInputBin(final ByteBuilder out, final MagQCPreparedBin bin, final int index){
+	public void formatPreparedSubnetInputBin(final ByteBuilder out, final MagQCPreparedBin bin, final int index){
 		appendPreparedSubnetInputs(out, bin, index);
 		assert(out.length()>0 && out.array[out.length()-1]=='\t') : "Subnet input blocks end with one field separator";
 		out.setLength(out.length()-1).nl();
 	}
 
 	/** Writes the exact native subnet input bits, including its established context rounding. */
-	void formatPreparedSubnetA48(final ByteBuilder out, final MagQCPreparedBin bin, final int index){
+	public void formatPreparedSubnetA48(final ByteBuilder out, final MagQCPreparedBin bin, final int index){
 		final AggSubnet subnet=preparedSubnet(index);
 		if(preparedGlob==null || bin.families.length!=numFam){throw new IllegalArgumentException("Prepared family width differs");}
-		bin.validate(); fillFeatureGlobals(bin.length, bin.agg, preparedGlob); snapshotServeSpecial(bin.agg);
+		bin.validate(); fillPreparedGlobals(bin); snapshotServeSpecial(bin.agg);
 		computeContext(rowCtx, preparedGlob, bin.agg);
 		int fields=0;
 		if("famset".equals(subnet.type)){
 			for(int rank:subnet.ranks){out.appendFloatA48((float)bin.families[rank]).tab(); fields++;}
+		}else if("rna_v193".equals(subnet.type)){
+			bin.requireGenericRna();
+			for(int i=0; i<MagQCObservationLayout.RNA_V193_COUNT; i++){
+				out.appendFloatA48((float)(i<RRNA_OBS ? lastNcServe[i] : lastGenericServe[i-RRNA_OBS])).tab(); fields++;
+			}
 		}else{
 			final boolean anti="trna_anticodon".equals(subnet.type);
 			final int[] observations=anti ? lastAntiServe : lastNcServe;
@@ -1978,7 +2127,7 @@ public class MagQCVectorMaker implements Cloneable {
 			v14Features.compute(bin, v14Scratch);
 			for(double value:v14Scratch){out.appendFloatA48(Float.parseFloat(fmt(value))).tab();}
 		}
-		if(v17Inputs){out.appendFloatA48(Float.parseFloat(fmt(MagQCV17Features.trackedToCalled(bin)))).tab();}
+		if(v17Inputs){out.appendFloatA48(Float.parseFloat(fmt(MagQCV17Features.trackedToCalled(bin, enabledFamilies)))).tab();}
 		out.setLength(out.length()-1).nl();
 	}
 
@@ -1988,13 +2137,16 @@ public class MagQCVectorMaker implements Cloneable {
 		if(preparedGlob==null || bin.families.length!=numFam){
 			throw new IllegalArgumentException("Prepared subnet requires matching observed family width");
 		}
-		bin.validate(); fillFeatureGlobals(bin.length, bin.agg, preparedGlob); snapshotServeSpecial(bin.agg);
+		bin.validate(); fillPreparedGlobals(bin); snapshotServeSpecial(bin.agg);
 		int observations=0;
 		if("famset".equals(subnet.type)){
 			for(final int rank:subnet.ranks){out.append(bin.families[rank]).tab(); observations++;}
 		}else if("rrna".equals(subnet.type) || "ncrna".equals(subnet.type)){
 			observations="rrna".equals(subnet.type) ? RRNA_OBS : NCRNA_OBS;
 			for(int i=0; i<observations; i++){out.append(lastNcServe[i]).tab();}
+		}else if("rna_v193".equals(subnet.type)){
+			bin.requireGenericRna(); observations=MagQCObservationLayout.RNA_V193_COUNT;
+			for(int i=0; i<observations; i++){out.append(i<RRNA_OBS ? lastNcServe[i] : lastGenericServe[i-RRNA_OBS]).tab();}
 		}else if("trna_anticodon".equals(subnet.type)){
 			observations=TRNA_ANTICODON_OBS;
 			for(int i=0; i<observations; i++){out.append(lastAntiServe[i]).tab();}
@@ -2008,7 +2160,7 @@ public class MagQCVectorMaker implements Cloneable {
 			v14Features.compute(bin, v14Scratch);
 			for(double value:v14Scratch){appendFmt(out, value); out.tab();}
 		}
-		if(v17Inputs){appendFmt(out, MagQCV17Features.trackedToCalled(bin)); out.tab();}
+		if(v17Inputs){appendFmt(out, MagQCV17Features.trackedToCalled(bin, enabledFamilies)); out.tab();}
 	}
 
 	/** Bounds the frozen subnet lookup before touching formatter state. */
@@ -2020,7 +2172,7 @@ public class MagQCVectorMaker implements Cloneable {
 	}
 
 	/** Appends exactly the replay formatter's input fields for one validated whole-bin observation. */
-	void formatPreparedBin(ByteBuilder out, MagQCPreparedBin bin){
+	public void formatPreparedBin(ByteBuilder out, MagQCPreparedBin bin){
 		formatPreparedRow(out,bin,null);
 	}
 
@@ -2044,7 +2196,7 @@ public class MagQCVectorMaker implements Cloneable {
 	 * training contract; no complete row is formatted or parsed. Each worker owns
 	 * its maker, destination and temporary capture state.
 	 */
-	void preparedTrainingValues(final float[] values, final MagQCPreparedBin bin, final double[] targets){
+	public void preparedTrainingValues(final float[] values, final MagQCPreparedBin bin, final double[] targets){
 		if(values==null || values.length!=preparedInputWidth()+2 || numericPreparedRow!=null){
 			throw new IllegalArgumentException("Numeric prepared output needs the exact input/target width and exclusive worker ownership");
 		}
@@ -2072,6 +2224,41 @@ public class MagQCVectorMaker implements Cloneable {
 			values[i]=preparedQuantize(value);
 		}
 		values[10]=preparedQuantize(v14Contract.logRatio(bin.length,v14SizeNet.getOutput(1)));
+	}
+
+	/** Recomputes only the six learned RNA outputs from the original unrounded observations.
+	 * Uses the composite's exact input preparation and six-decimal output quantization;
+	 * the two arithmetic subnet columns and every other member are not evaluated. */
+	public void preparedRnaFeatureValues(final float[] values, final MagQCPreparedBin bin){
+		if(values==null || values.length!=6 || numericPreparedRow!=null || !v193Inputs || !v14Composite){
+			throw new IllegalArgumentException("RNA replacement requires an exclusive V193 prepared worker and six output slots");
+		}
+		final AggSubnet subnet=preparedSubnet(preparedSubnetIndex("rrna"));
+		if(!"rna_v193".equals(subnet.type) || subnet.buf.length!=120){
+			throw new IllegalStateException("RNA replacement must use the 17-observation, 120-input member");
+		}
+		bin.validate(); bin.requireGenericRna(); fillPreparedGlobals(bin); snapshotServeSpecial(bin.agg);
+		v14Features.compute(bin,v14Scratch);
+		v17Ratio=MagQCV17Features.trackedToCalled(bin,enabledFamilies);
+		computeContext(rowCtx,preparedGlob,bin.agg);
+		if(quantizedRowCtx==null){quantizedRowCtx=new float[CTX_N];}
+		for(int i=0;i<CTX_N;i++){quantizedRowCtx[i]=preparedQuantize(rowCtx[i]);}
+		// prepareSubnetInputs uses this flag to select the same allocation-free
+		// rounding as preparedTrainingValues; it does not emit a composite row.
+		numericPreparedRow=values;
+		try{prepareSubnetInputs(bin.families,lastNcServe,lastAntiServe,
+			phylumColumn(bin.status.equals("classified") ? bin.phylum : null),
+			domainColumn(bin.status.equals("unknown") ? null : bin.domain));}
+		finally{numericPreparedRow=null;}
+		for(int i=0;i<MagQCObservationLayout.RNA_V193_COUNT;i++){
+			subnet.buf[i]=subnetObservedInputs[numFam+MagQCObservationLayout.rnaV193Index(i)];
+		}
+		System.arraycopy(subnetSharedInputs,0,subnet.buf,MagQCObservationLayout.RNA_V193_COUNT,subnetSharedInputs.length);
+		assert(MagQCObservationLayout.RNA_V193_COUNT+subnetSharedInputs.length==subnet.buf.length) :
+			"formatAggRowCore uses exactly the RNA observations followed by the shared suffix";
+		final ml.CellNet net=subnet.netForPreparedThread();
+		net.applyInput(subnet.buf);net.feedForward();
+		for(int i=0;i<values.length;i++){values[i]=preparedQuantize(net.getOutput(i));}
 	}
 
 	/** Appends one already-quantized value without allocating a field or row buffer. */
@@ -2106,14 +2293,15 @@ public class MagQCVectorMaker implements Cloneable {
 		if(v14Features!=null && !v14Composite){throw new IllegalStateException("v1.4 training inputs cannot be evaluated with the legacy subnet bundle");}
 		if(preparedGlob==null || bin.families.length!=numFam){throw new IllegalStateException("Prepared inference state/family width mismatch");}
 		bin.validate();
-		fillFeatureGlobals(bin.length, bin.agg, preparedGlob);
+		if(v193Inputs){bin.requireGenericRna();}
+		if(v19Inputs){fillPreparedGlobals(bin);}else{fillFeatureGlobals(bin.length, bin.agg, preparedGlob);}
 		snapshotServeSpecial(bin.agg);
 		final boolean unknown=bin.status.equals("unknown"), classified=bin.status.equals("classified");
 		final int phylum=phylumColumn(classified ? bin.phylum : null);
 		final int domain=domainColumn(unknown ? null : bin.domain);
 		if(v14Composite){
 			v14Features.compute(bin, v14Scratch);
-			if(v17Inputs){v17Ratio=MagQCV17Features.trackedToCalled(bin);}
+			if(v17Inputs){v17Ratio=MagQCV17Features.trackedToCalled(bin, enabledFamilies);}
 			formatAggRowCore(out, bin.families, preparedGlob, phylum, null, bin.agg, false, domain, bin.id);
 			if(out!=null){out.setLength(out.length()-1);}
 			for(double value:v14Scratch){featureTab(out);appendFmt(out, value);}
@@ -2148,7 +2336,11 @@ public class MagQCVectorMaker implements Cloneable {
 			}
 			for(int i=0;i<v14SizeInputs.length;i++){v14SizeInputs[i]=v14SizeParser.parseFloat(i);}
 		}
-		v14SizeNet.applyInput(v14SizeInputs);v14SizeNet.feedForward();
+		v14SizeNet.applyInput(v14SizeInputs);
+		try(MagQCAssemblyBatch.DetailPhase ignored=
+				MagQCAssemblyBatch.startDetailTiming(MagQCAssemblyBatch.DETAIL_SUBNET_INFERENCE)){
+			v14SizeNet.feedForward();
+		}
 	}
 
 	/** Aggregator row width: subnetBlockWidth*subnets + pooledCols + dense head(2x) + phylum +
@@ -2158,7 +2350,8 @@ public class MagQCVectorMaker implements Cloneable {
 	private int aggInputWidth(){
 		if(subnetFeatures!=SUBNETFEATURES_LEGACY){
 			return sixCompositeInputWidth(aggSubnets.size(), denseRanks.length, numPhyla)+(v14Composite ? 21+(v17Inputs ? 1 : 0) : 0)
-				+(subnetFeatures==SUBNETFEATURES_EIGHT ? Math.multiplyExact(2,aggSubnets.size()) : 0);
+				+(subnetFeatures==SUBNETFEATURES_EIGHT ? Math.multiplyExact(2,aggSubnets.size()) : 0)
+				+(v193Inputs ? 2*MagQCObservationLayout.GENERIC_COUNT : 0);
 		}
 		return aggSubnets.size()*subnetBlockWidth+pooledCols+2*denseRanks.length+numPhyla
 			+SHARED_CONTEXT_WIDTH+2*NCRNA_OBS+1;
@@ -2183,6 +2376,9 @@ public class MagQCVectorMaker implements Cloneable {
 	static final String JOINT_COMPOSITE_LAYOUT="magqc_six_full_families_ratio_v1";
 	static final String JOINT_EIGHT_COMPOSITE_LAYOUT="magqc_eight_full_families_ratio_v1";
 	static final String JOINT_V17_COMPOSITE_LAYOUT="magqc_eight_full_families_tracked_to_called_v1";
+	/** Schema6 keeps full observation ranks but emits only its authenticated enabled family pairs. */
+	static final String JOINT_V19_COMPOSITE_LAYOUT="magqc_v19_enabled_family_pairs_eight_subnets_tracked_to_called_v1";
+	static final String JOINT_V193_COMPOSITE_LAYOUT="magqc_v193_enabled_family_pairs_eight_subnets_generic_rna_v1";
 
 	/** Package-visible for MagQCTool's phase-0 configuration validation (design revision2 §4.3 step
 	 *  2): derives numFam/numPhyla through the SAME read-only vocabulary loading MVM itself uses,
@@ -4218,6 +4414,8 @@ public class MagQCVectorMaker implements Cloneable {
 	static final class Agg {
 		int[] fam;
 		final int[] anti=new int[STRUCTURAL_ANTICODON_OBS];
+		final int[] genericRna=new int[MagQCObservationLayout.GENERIC_COUNT];
+		int genericRnaContigs;
 		long gc, acgt, coding, glenSum, glenSq;
 		int contigs, cds, mapped, r16, r23, r5, rother, trna;
 		// Completeness relabel (Brian's direction via UMP45, 2026-08-27,
@@ -4235,6 +4433,7 @@ public class MagQCVectorMaker implements Cloneable {
 			gc=acgt=coding=glenSum=glenSq=0;
 			contigs=cds=mapped=r16=r23=r5=rother=trna=0;
 			Arrays.fill(anti, 0);
+			Arrays.fill(genericRna, 0); genericRnaContigs=0;
 			bpGE500=0; contigsGE500=0;
 			nlens=0;
 			Arrays.fill(dimer, 0);
@@ -4246,6 +4445,14 @@ public class MagQCVectorMaker implements Cloneable {
 		void add(Contig c){
 			contigs++; gc+=c.gc; acgt+=c.acgt; coding+=c.coding; cds+=c.cds; mapped+=c.mapped;
 			glenSum+=c.glenSum; glenSq+=c.glenSq; r16+=c.r16; r23+=c.r23; r5+=c.r5; rother+=c.rother; trna+=c.trna;
+			if(c.genericRna!=null){
+				if(c.genericRna.length!=genericRna.length){throw new IllegalArgumentException("Generic RNA row has an incompatible observation width");}
+				for(int i=0; i<genericRna.length; i++){
+					if(c.genericRna[i]<0){throw new IllegalArgumentException("Negative generic RNA count at observation "+i);}
+					genericRna[i]=Math.addExact(genericRna[i],c.genericRna[i]);
+				}
+				genericRnaContigs++;
+			}
 			for(int i=0; i<c.antiRank.length; i++){
 				final int rank=c.antiRank[i], count=c.antiCount[i];
 				if(rank<0 || rank>=STRUCTURAL_ANTICODON_OBS || count<0){
@@ -4555,6 +4762,18 @@ public class MagQCVectorMaker implements Cloneable {
 		glob[8]=log2(agg.richness());
 	}
 
+	/** Assignment competitors remain in the observed dictionary but not in modeled richness. */
+	private void fillPreparedGlobals(final MagQCPreparedBin bin){
+		assert(bin!=null && bin.families.length==numFam && preparedGlob!=null) :
+			"Prepared formatters validate the full observation dictionary before computing shared context";
+		fillFeatureGlobals(bin.length, bin.agg, preparedGlob);
+		if(enabledFamilies!=null){
+			int richness=0;
+			for(int i=0; i<enabledFamilies.length; i++){if(enabledFamilies[i] && bin.families[i]>0){richness++;}}
+			preparedGlob[8]=log2(richness);
+		}
+	}
+
 	/** Two-channel encoding for an aggregator-direct raw count (ncRNA types): presence(0/1)
 	 *  then encodeCount(count) under the active enc mode - distinct from the family two-channel
 	 *  {@link #appendTwo} (presence+excess-copies), since these aren't duplication-flag counts. */
@@ -4568,6 +4787,7 @@ public class MagQCVectorMaker implements Cloneable {
 		lastNcObs[0]=agg.r16; lastNcObs[1]=agg.r23; lastNcObs[2]=agg.r5;
 		lastNcObs[3]=agg.rother; lastNcObs[4]=agg.trna;
 		copyAnticodonSnapshot(lastAntiObs, agg);
+		if(v193Inputs){snapshotGenericRna(lastGenericObs,agg);}
 	}
 
 	/** Snapshots whole-bin special observations after contaminants are added. */
@@ -4575,6 +4795,17 @@ public class MagQCVectorMaker implements Cloneable {
 		lastNcServe[0]=agg.r16; lastNcServe[1]=agg.r23; lastNcServe[2]=agg.r5;
 		lastNcServe[3]=agg.rother; lastNcServe[4]=agg.trna;
 		copyAnticodonSnapshot(lastAntiServe, agg);
+		if(v193Inputs){snapshotGenericRna(lastGenericServe,agg);}
+	}
+
+	/** Missing source observations cannot become zero-valued predictors in the expanded layout. */
+	private static void snapshotGenericRna(final int[] destination,final Agg agg){
+		if(agg.contigs<=0 || agg.genericRnaContigs!=agg.contigs){
+			throw new IllegalArgumentException("Expanded RNA inputs require complete generic counts for every observed contig");
+		}
+		assert(destination.length==MagQCObservationLayout.GENERIC_COUNT && agg.genericRna.length==destination.length)
+			: "The expanded RNA snapshot must preserve all thirteen fixed family slots";
+		System.arraycopy(agg.genericRna,0,destination,0,destination.length);
 	}
 
 	/**
@@ -4839,11 +5070,12 @@ public class MagQCVectorMaker implements Cloneable {
 			Arrays.fill(observedByItem, 0);
 			for(int r=0; r<numFam; r++){observedByItem[r]=fam[r];}
 			for(int i=0; i<NCRNA_OBS; i++){observedByItem[numFam+i]=lastNcServe[i];}
-			if(observedByItem.length==numFam+NCRNA_OBS+TRNA_ANTICODON_OBS){
+			if(observedByItem.length>=numFam+NCRNA_OBS+TRNA_ANTICODON_OBS){
 				for(int i=0; i<TRNA_ANTICODON_OBS; i++){
 					observedByItem[numFam+NCRNA_OBS+i]=lastAntiServe[i];
 				}
 			}
+			if(v193Inputs){System.arraycopy(lastGenericServe,0,observedByItem,numFam+MagQCObservationLayout.EXTENDED_COUNT,lastGenericServe.length);}
 		}
 		long sumObs=0;
 		double sumPred=0;
@@ -4861,6 +5093,11 @@ public class MagQCVectorMaker implements Cloneable {
 			}else if("rrna".equals(s.type)){
 				System.arraycopy(subnetObservedInputs,numFam,s.buf,0,RRNA_OBS); p=RRNA_OBS;
 				if(!six){for(int i=0; i<RRNA_OBS; i++){obsTotal+=ncArr[i];}}
+			}else if("rna_v193".equals(s.type)){
+				if(!v193Inputs || !six){throw new IllegalStateException("Expanded RNA inference requires its versioned eight-feature bundle");}
+				for(int i=0; i<MagQCObservationLayout.RNA_V193_COUNT; i++){
+					s.buf[p++]=subnetObservedInputs[numFam+MagQCObservationLayout.rnaV193Index(i)];
+				}
 			}else if("trna_anticodon".equals(s.type)){
 				System.arraycopy(subnetObservedInputs,numFam+NCRNA_OBS,s.buf,0,TRNA_ANTICODON_OBS); p=TRNA_ANTICODON_OBS;
 				if(!six){for(int i=0; i<TRNA_ANTICODON_OBS; i++){obsTotal+=antiArr[i];}}
@@ -4877,7 +5114,10 @@ public class MagQCVectorMaker implements Cloneable {
 			if(sharedPreparedSubnets){
 				net=null;
 				final long inferenceStart=(diag==null ? 0 : System.nanoTime());
-				s.bundleSubnet.scorePreparedSynced(s.buf, s.preparedOutput);
+				try(MagQCAssemblyBatch.DetailPhase ignored=
+						MagQCAssemblyBatch.startDetailTiming(MagQCAssemblyBatch.DETAIL_SUBNET_INFERENCE)){
+					s.bundleSubnet.scorePreparedSynced(s.buf, s.preparedOutput);
+				}
 				if(diag!=null){diag.feedForwardCalls++; diag.subnetInferenceNanos+=System.nanoTime()-inferenceStart;}
 			}else{
 				net=(preparedDenseInference ? s.netForPreparedThread() : s.netForCurrentThread());
@@ -4889,7 +5129,10 @@ public class MagQCVectorMaker implements Cloneable {
 					diag.subnetInputNanos+=applied-inputStart;
 				}
 				final long inferenceStart=(diag==null ? 0 : System.nanoTime());
-				net.feedForward();
+				try(MagQCAssemblyBatch.DetailPhase ignored=
+						MagQCAssemblyBatch.startDetailTiming(MagQCAssemblyBatch.DETAIL_SUBNET_INFERENCE)){
+					net.feedForward();
+				}
 				if(diag!=null){diag.feedForwardCalls++;}
 				if(diag!=null){diag.subnetInferenceNanos+=System.nanoTime()-inferenceStart;}
 			}
@@ -4940,6 +5183,7 @@ public class MagQCVectorMaker implements Cloneable {
 		// [presence, encodeCount]) then mapped-fraction. Whole-bin/target-only follows the same
 		// aggobs= switch as the subnet inputs above (ncArr), for serve-faithfulness consistency.
 		for(int i=0; i<NCRNA_OBS; i++){appendCountTwo(bb, ncArr[i]);}
+		if(v193Inputs){for(int count:aggObsServe ? lastGenericServe : lastGenericObs){appendCountTwo(bb,count);}}
 		appendFmt(bb, glob[7]);
 		if(includeTargets){
 			featureTab(bb); appendFmt(bb, labels[0]); featureTab(bb); appendFmt(bb, labels[1]);
@@ -4957,13 +5201,17 @@ public class MagQCVectorMaker implements Cloneable {
 			final int phylumIdx,final int domainIdx){
 		assert(fam.length>=numFam && nc.length>=NCRNA_OBS && anti.length>=TRNA_ANTICODON_OBS)
 			: "Subnet input layout requires all family, ncRNA and anticodon observations";
-		final int observedWidth=numFam+NCRNA_OBS+TRNA_ANTICODON_OBS;
+		final int observedWidth=numFam+(v193Inputs ? MagQCObservationLayout.V193_COUNT : MagQCObservationLayout.EXTENDED_COUNT);
 		final int sharedWidth=numPhyla+CTX_N+DOMAINS+(v14Contract==null ? 0 : v14Contract.ordinaryExtra)+(v17Inputs ? 1 : 0);
 		if(subnetObservedInputs==null || subnetObservedInputs.length!=observedWidth){subnetObservedInputs=new float[observedWidth];}
 		if(subnetSharedInputs==null || subnetSharedInputs.length!=sharedWidth){subnetSharedInputs=new float[sharedWidth];}
 		for(int i=0; i<numFam; i++){subnetObservedInputs[i]=fam[i];}
 		for(int i=0; i<NCRNA_OBS; i++){subnetObservedInputs[numFam+i]=nc[i];}
 		for(int i=0; i<TRNA_ANTICODON_OBS; i++){subnetObservedInputs[numFam+NCRNA_OBS+i]=anti[i];}
+		if(v193Inputs){
+			final int[] generic=aggObsServe ? lastGenericServe : lastGenericObs;
+			for(int i=0; i<generic.length; i++){subnetObservedInputs[numFam+MagQCObservationLayout.EXTENDED_COUNT+i]=generic[i];}
+		}
 		Arrays.fill(subnetSharedInputs,0);
 		if(phylumIdx>=0 && phylumIdx<numPhyla){subnetSharedInputs[phylumIdx]=1;}
 		System.arraycopy(quantizedRowCtx,0,subnetSharedInputs,numPhyla,CTX_N);
@@ -5129,6 +5377,12 @@ public class MagQCVectorMaker implements Cloneable {
 	private boolean aggIds=false;
 	private String releaseManifestFile,releaseManifestSha80;
 	private MagQCNetBundle loadedBundle;
+	/** No weights live in this view; its presence makes composite inference a hard error. */
+	private MagQCNetBundle.V19Inputs trainingInputs;
+	private boolean v19Inputs=false;
+	private boolean v193Inputs=false;
+	/** Immutable after initialization, shared by workers; null preserves all legacy arithmetic. */
+	private boolean[] enabledFamilies;
 	private MagQCNetBundle.FrozenInputs frozenInputs;
 	// A4 explicit-panel emission (2026-09-02): see writePanel(). Both null unless paneltids= is given.
 	private String panelTidsFile=null, panelOutFile=null;
@@ -5172,6 +5426,8 @@ public class MagQCVectorMaker implements Cloneable {
 	private boolean verbose=true;
 	private int numAggInputs;
 	private int[] lastNcServe=new int[5];
+	private int[] lastGenericServe=new int[MagQCObservationLayout.GENERIC_COUNT];
+	private int[] lastGenericObs=new int[MagQCObservationLayout.GENERIC_COUNT];
 	private int[] lastAntiObs=new int[TRNA_ANTICODON_OBS];
 	private int[] lastAntiServe=new int[TRNA_ANTICODON_OBS];
 	private long anticodonRows, anticodonMissingRows;

@@ -20,36 +20,54 @@ public final class ProteinFamilyAssigner {
 	 * No files are created or changed. Model files must remain immutable while loading.
 	 */
 	public static ProteinFamilyAssigner load(final Path directory) throws IOException{
-		if(directory==null || !Files.isDirectory(directory)){
+		return load(directory, true);
+	}
+
+	/** Loads the authenticated family reference for callers that supply their own shortlist. */
+	static ProteinFamilyAssigner loadCascadeReference(final Path directory) throws IOException{
+		return load(directory, false);
+	}
+
+	private static ProteinFamilyAssigner load(final Path requested, final boolean legacyShortlist) throws IOException{
+		if(requested==null){throw new IllegalArgumentException("A family-package directory is required");}
+		final Path directory=java.nio.file.Paths.get(shared.Resources.findOrThrow(requested.toString()));
+		if(!Files.isDirectory(directory)){
 			throw new IllegalArgumentException("A family-package directory is required: "+directory);
 		}
-		final HashMap<String,Artifact> artifacts=readArtifacts(directory.resolve("artifacts.tsv"));
 		final HashMap<String,String> options=new HashMap<String,String>();
-		String modelPin=null;
-		for(int i=0; i<KEYS.length; i++){
-			final Artifact artifact=artifacts.get(NAMES[i]);
-			final Path compressed=directory.resolve(NAMES[i]+".gz");
-			final boolean gzip=Files.isRegularFile(compressed);
-			final Path file=gzip ? compressed : directory.resolve(NAMES[i]);
-			if(!Files.isRegularFile(file)){throw new IllegalArgumentException("Missing family-package member: "+NAMES[i]);}
-			final long size=Files.size(file), expected=gzip ? artifact.compressedBytes : artifact.rawBytes;
-			if(size!=expected){throw new IllegalArgumentException("Package size mismatch for "+file+": expected "+expected+", observed "+size);}
-			final String observed=DigestSuffix.file(file.toString());
-			final String pin=gzip ? artifact.compressedPin : artifact.rawPin;
-			if(!observed.equals(pin)){throw new IllegalArgumentException("Package stored-byte pin differs for "+file);}
-			options.put(KEYS[i], file.toString());
-			//Library compares these to decoded scientific pins, not gzip transport bytes.
-			options.put(KEYS[i]+"sha80", artifact.rawPin);
-			if(KEYS[i].equals("hbm")){modelPin=observed;}
-		}
-		//The experimental CLI verified decoded metadata before constructing Library.
-		//Keep that prerequisite for the three logical pins Library uses directly.
-		for(String key : LOGICAL_PINS){
-			if(!MagQCTextResource.sha80(options.get(key)).equals(options.get(key+"sha80"))){
-				throw new IllegalArgumentException("Package decoded-byte pin differs for "+key);
+		final String modelPin;
+		try(MagQCAssemblyBatch.DetailPhase ignored=
+				MagQCAssemblyBatch.startDetailTiming(MagQCAssemblyBatch.DETAIL_EXPANDED_PACKAGE_PIN_VALIDATION)){
+			final HashMap<String,Artifact> artifacts=readArtifacts(java.nio.file.Paths.get(
+				shared.Resources.findOrThrow(directory.resolve("artifacts.tsv").toString())));
+			String modelPin_=null;
+			for(int i=0; i<KEYS.length; i++){
+				final Artifact artifact=artifacts.get(NAMES[i]);
+				final Path compressed=directory.resolve(NAMES[i]+".gz");
+				final boolean gzip=Files.isRegularFile(compressed);
+				final Path file=java.nio.file.Paths.get(shared.Resources.findOrThrow(
+					(gzip ? compressed : directory.resolve(NAMES[i])).toString()));
+				if(!Files.isRegularFile(file)){throw new IllegalArgumentException("Missing family-package member: "+NAMES[i]);}
+				final long size=Files.size(file), expected=gzip ? artifact.compressedBytes : artifact.rawBytes;
+				if(size!=expected){throw new IllegalArgumentException("Package size mismatch for "+file+": expected "+expected+", observed "+size);}
+				final String observed=DigestSuffix.file(file.toString());
+				final String pin=gzip ? artifact.compressedPin : artifact.rawPin;
+				if(!observed.equals(pin)){throw new IllegalArgumentException("Package stored-byte pin differs for "+file);}
+				options.put(KEYS[i], file.toString());
+				//Library compares these to decoded scientific pins, not gzip transport bytes.
+				options.put(KEYS[i]+"sha80", artifact.rawPin);
+				if(KEYS[i].equals("hbm")){modelPin_=observed;}
 			}
+			//The experimental CLI verified decoded metadata before constructing Library.
+			//Keep that prerequisite for the three logical pins Library uses directly.
+			for(String key : LOGICAL_PINS){
+				if(!MagQCTextResource.sha80(options.get(key)).equals(options.get(key+"sha80"))){
+					throw new IllegalArgumentException("Package decoded-byte pin differs for "+key);
+				}
+			}
+			modelPin=modelPin_;
 		}
-		final HbmCompetitiveAssign.Library library=new HbmCompetitiveAssign.Library(options);
+		final HbmCompetitiveAssign.Library library=new HbmCompetitiveAssign.Library(options, legacyShortlist);
 		validateRoster(options.get("roster"), library.ids, library.memberCounts);
 		return new ProteinFamilyAssigner(library, modelPin, options.get("identitysha80"), options.get("consensussha80"), options.get("backgroundsha80"));
 	}
@@ -91,6 +109,9 @@ public final class ProteinFamilyAssigner {
 	/** A Worker is not shareable across threads. The surrounding library is read-only. */
 	public final class Worker {
 		private Worker(){
+			if(library.sidecar==null){
+				throw new IllegalStateException("The legacy top50 worker requires a reference with its shortlist loaded");
+			}
 			shortlist=new ProteinSearcher.ShortlistScratch(library.sidecar.dims, familyCount(), SHORTLIST);
 			selection=new HbmCompetitiveGate.Scratch(familyCount(), SHORTLIST);
 		}
@@ -105,13 +126,28 @@ public final class ProteinFamilyAssigner {
 
 		/** Reuses a caller's already validated encoded translation without decoding and encoding it again. */
 		public Hit assign(final ProteinSequence query){
+			return assign(query, null);
+		}
+
+		/** Captures the actual top50 without rerunning alignment or changing selection.
+		 * The caller owns and consumes the reusable primitive evidence before reuse. */
+		public Hit assign(final ProteinSequence query, final HbmCompetitiveGate.Candidates capture){
 			if(query==null){throw new IllegalArgumentException("A validated protein query is required");}
 			ProteinSearcher.scoreFamiliesF4(query, library.sidecar, shortlist);
 			HbmCompetitiveAssign.top(shortlist.f4, shortlist.topIdx);
-			final int rank=library.gate.select(query.enc, shortlist.topIdx, SHORTLIST, selection);
+			final int rank=library.gate.select(query.enc, shortlist.topIdx, SHORTLIST, selection, capture);
 			assert(selection.scored+selection.lengthRejected==SHORTLIST) : "The competitive gate must account for every shortlisted family";
 			return new Hit(rank, rank<0 ? -1 : library.familyIds[rank], rank<0 ? null : library.ids[rank],
 				query.length(), selection);
+		}
+
+		/** Resolves the last winner against the retained F4 shortlist only for diagnostics. */
+		public int lastShortlistPosition(final int rank){
+			if(rank<0){return 0;}
+			for(int i=0; i<SHORTLIST; i++){
+				if(shortlist.topIdx[i]==rank){return i+1;}
+			}
+			throw new IllegalStateException("Assigned winner is absent from the F4 shortlist: "+rank);
 		}
 
 		private final ProteinSearcher.ShortlistScratch shortlist;

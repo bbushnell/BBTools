@@ -304,20 +304,35 @@ public final class DDLKeyTieBreak{
 	public static final class KeySet{
 		/** Creates an empty set for a bounded power-of-two sketch width. */
 		public KeySet(int width_){
+			this(width_,DDLKeyLayout.LEGACY16);
+		}
+		public KeySet(int width_,final DDLKeyLayout layout_){
 			if(width_<1 || width_>DDLFamilyProfiles.MAX_BUCKETS || Integer.bitCount(width_)!=1){
 				throw new IllegalArgumentException("All-key membership requires a valid profile width");
 			}
 			width=width_;
+			if(layout_==null){throw new IllegalArgumentException("All-key membership requires a register layout");}
+			layout=layout_;maximumScores=new int[width];
 			keys=new IntHashMap(width*2);
 		}
 		/** Removes all pairs while retaining map capacity. */
 		public void clear(){keys.clear();}
 		/** Adds a validated pair idempotently; no occurrence count is retained. */
 		public void add(int bucket,int key){
+			if(layout!=DDLKeyLayout.LEGACY16){throw new IllegalArgumentException("Compact membership needs the full unprojected score");}
+			add(bucket,key,key);
+		}
+		/** Equality uses the stored key; maximum selection retains its greatest full exponent/mantissa score. */
+		public void add(int bucket,int key,int fullScore){
 			checkKey(key);
 			checkBucket(bucket);
-			keys.put((bucket<<16)|key,1);
+			if(fullScore<=0 || fullScore>layout.maxFullScore || layout.encode(fullScore)!=(char)key){
+				throw new IllegalArgumentException("All-key score and stored encoding disagree");
+			}
+			final int packed=(bucket<<16)|key;
+			keys.put(packed,Math.max(fullScore,keys.get(packed)));
 		}
+		public DDLKeyLayout keyLayout(){return layout;}
 		/** Tests one pair after validating both coordinates. */
 		public boolean contains(int bucket,int key){
 			checkKey(key);
@@ -344,12 +359,14 @@ public final class DDLKeyTieBreak{
 				throw new IllegalArgumentException("Raw-key exclusion needs a distinct matching-width consensus row");
 			}
 			Arrays.fill(output,(char)0);
+			Arrays.fill(maximumScores,0);
 			for(int packed:keys.keys()){
 				if(packed==keys.invalid()){continue;}
 				final int bucket=packed>>>16,key=packed&65535;
 				assert(key>0) : "KeySet.add forbids zero because family profile rows reserve it for an empty bin";
 				if(excluded!=null && key==excluded[bucket]){continue;}
-				if(key>output[bucket]){output[bucket]=(char)key;}
+				final int fullScore=keys.get(packed);
+				if(fullScore>maximumScores[bucket]){maximumScores[bucket]=fullScore;output[bucket]=(char)key;}
 			}
 		}
 		/** Requires an index inside this set's declared bucket domain. */
@@ -357,6 +374,8 @@ public final class DDLKeyTieBreak{
 			if(bucket<0 || bucket>=width){throw new IllegalArgumentException("All-key bucket outside width");}
 		}
 		private final int width;
+		private final DDLKeyLayout layout;
+		private final int[] maximumScores;
 		private final IntHashMap keys;
 	}
 

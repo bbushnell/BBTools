@@ -14,6 +14,16 @@ final class MagQCSizeFeatures {
 	/** Loads the ordered marker list only after checking its resource and family-order bindings. */
 	static MagQCSizeFeatures load(final String path, final String pin, final String requirednessPin,
 			final String familyPin, final int familyCount){
+		return load(path, pin, requirednessPin, familyPin, familyCount, false);
+	}
+
+	static MagQCSizeFeatures loadV193(final String path, final String pin, final String requirednessPin,
+			final String familyPin, final int familyCount){
+		return load(path, pin, requirednessPin, familyPin, familyCount, true);
+	}
+
+	private static MagQCSizeFeatures load(final String path, final String pin, final String requirednessPin,
+			final String familyPin, final int familyCount, final boolean retained){
 		require(familyCount>=MARKERS, "Size inputs require a vocabulary with at least 100 families");
 		require(DigestSuffix.file(path).equals(DigestSuffix.requireSuffix(pin, "size markers")), "Size marker bytes differ from their pin");
 		DigestSuffix.requireSuffix(requirednessPin, "requiredness"); DigestSuffix.requireSuffix(familyPin, "families");
@@ -21,10 +31,14 @@ final class MagQCSizeFeatures {
 		final LineParser1 parser=new LineParser1('\t');
 		final int[] ranks=new int[MARKERS]; final boolean[] seen=new boolean[familyCount];
 		try{
-			header(input, parser, "#schema_version", "magqc_size_markers_v1");
+			header(input, parser, "#schema_version", retained ? "magqc_size_markers_v2" : "magqc_size_markers_v1");
 			header(input, parser, "#requiredness_sha80", requirednessPin);
 			header(input, parser, "#family_sha80", familyPin);
-			header(input, parser, "#selection", "single_copy_prevalence_descending_then_family_rank_ascending");
+			header(input, parser, "#selection", retained ? "adopted_marker_identities_refreshed_counts" :
+				"single_copy_prevalence_descending_then_family_rank_ascending");
+			if(retained){
+				headerKey(input, parser, "#adopted_sha80");
+			}
 			final byte[] columns=input.nextLine();
 			require(columns!=null && java.util.Arrays.equals(columns, COLUMNS), "Size marker columns differ");
 			long previous=Long.MAX_VALUE, genomes=-1; int previousRank=-1;
@@ -34,7 +48,10 @@ final class MagQCSizeFeatures {
 				final long rank=number(parser, 1), singletons=number(parser, 2), denominator=number(parser, 3);
 				require(rank<familyCount && !seen[(int)rank] && denominator>0 && singletons<=denominator,
 					"Invalid or repeated size marker rank/count");
-				require(singletons<previous || singletons==previous && rank>previousRank, "Size markers are not in deterministic prevalence order");
+				if(!retained){
+					require(singletons<previous || singletons==previous && rank>previousRank,
+						"Size markers are not in deterministic prevalence order");
+				}
 				if(order==0){genomes=denominator;}
 				require(denominator==genomes, "Size markers must use one complete-corpus denominator");
 				ranks[order]=(int)rank; seen[(int)rank]=true; previous=singletons; previousRank=(int)rank;
@@ -46,6 +63,18 @@ final class MagQCSizeFeatures {
 
 	/** Keeps marker ordering private so all workers can safely share one frozen resource. */
 	private MagQCSizeFeatures(final int[] ranks_, final int families_){ranks=ranks_.clone(); families=families_;}
+
+	/** Descriptor writers receive a copy; the inference resource's order stays immutable. */
+	int[] markerRanks(){
+		assert(ranks.length==MARKERS) : "load validated exactly100 ordered marker-presence columns";
+		return ranks.clone();
+	}
+
+	/** The expanded projection may mask assignment winners, but never a selected size input. */
+	void requireEnabled(final boolean[] enabled){
+		require(enabled!=null && enabled.length==families, "Size eligibility must use the full family ordering");
+		for(int rank:ranks){require(enabled[rank], "Size marker is disabled by the bound family projection: "+rank);}
+	}
 
 	/** Appends 100 observed presence bits and returns their mean for the shared numeric formatter. */
 	double appendPresence(final ByteBuilder out, final int[] observed){
@@ -99,6 +128,15 @@ final class MagQCSizeFeatures {
 	private static void header(final ByteFile input, final LineParser1 parser, final String key, final String value){
 		final byte[] row=input.nextLine(); require(row!=null, "Missing size marker metadata: "+key);
 		parser.set(row); require(parser.terms()==2 && parser.termEquals(key, 0) && parser.termEquals(value, 1), "Size marker binding differs: "+key);
+	}
+
+
+	/** Reads an exact metadata key and validates the sha80 value in retained-marker resources. */
+	private static void headerKey(final ByteFile input, final LineParser1 parser, final String key){
+		final byte[] row=input.nextLine(); require(row!=null, "Missing size marker metadata: "+key);
+		parser.set(row); require(parser.terms()==2 && parser.termEquals(key, 0), "Size marker binding differs: "+key);
+		DigestSuffix.requireSuffix(new String(row, key.length()+1, row.length-key.length()-1,
+			java.nio.charset.StandardCharsets.US_ASCII), key);
 	}
 
 	/** Unsigned decimal parsing rejects overflow and alternate numeric spellings. */

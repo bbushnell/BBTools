@@ -1,62 +1,37 @@
 package prot;
 
-import java.io.FileInputStream;
-import java.io.InputStream;
-import java.security.DigestInputStream;
 import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.HashMap;
+
+import fileIO.Sha80;
 
 /** Canonical 80-bit textual suffix of a SHA-256 digest. Full digest text is never constructed. */
 public final class DigestSuffix {
 
 	static final int HEX_LENGTH=20;
 	static final int BYTE_LENGTH=10;
-	private static final char[] HEX="0123456789abcdef".toCharArray();
 
 	private DigestSuffix(){}
 
 	/** Hashes the file's stored bytes, including compression bytes, and returns its lowercase sha80. */
 	public static String file(final String path){
-		try{
-			return file(path, MessageDigest.getInstance("SHA-256"), new byte[1<<20]);
-		}catch(NoSuchAlgorithmException e){throw new RuntimeException("SHA-256 is unavailable", e);}
+		return Sha80.file(path);
 	}
 
 	/** Hashes stored bytes using caller-owned scratch. Each worker must own its
 	 * digest and nonempty buffer; both may be reused for subsequent files. */
 	public static String file(final String path, final MessageDigest digest, final byte[] buffer){
-		if(digest==null || !"SHA-256".equalsIgnoreCase(digest.getAlgorithm())){
-			throw new IllegalArgumentException("Canonical sha80 requires a SHA-256 digest");
-		}
-		if(buffer==null || buffer.length==0){throw new IllegalArgumentException("Hash input buffer must be nonempty");}
-		digest.reset();
-		try{
-			try(InputStream in=new DigestInputStream(new FileInputStream(path), digest)){
-				while(in.read(buffer)>=0){}
-			}
-			final byte[] value=digest.digest();
-			assert(value.length==32) : "SHA-256 must supply 32 bytes before taking the canonical sha80 suffix";
-			return fromDigest(value);
-		}catch(Exception e){digest.reset();throw new RuntimeException("Failed to hash "+path, e);}
+		return Sha80.file(path,digest,buffer);
 	}
 
 	/** Returns the lowercase sha80 of the supplied byte sequence. */
 	public static String bytes(final byte[] bytes){
-		try{return fromDigest(MessageDigest.getInstance("SHA-256").digest(bytes));}
-		catch(Exception e){throw new RuntimeException("Failed to hash byte content", e);}
+		return Sha80.bytes(bytes);
 	}
 
 	/** Encodes the last ten digest bytes; rejects null or shorter input. */
 	static String fromDigest(final byte[] digest){
-		if(digest==null || digest.length<BYTE_LENGTH){throw new IllegalArgumentException("Digest is too short");}
-		final char[] out=new char[HEX_LENGTH];
-		final int start=digest.length-BYTE_LENGTH;
-		for(int i=0; i<BYTE_LENGTH; i++){
-			final int x=digest[start+i]&0xff;
-			out[2*i]=HEX[x>>>4]; out[2*i+1]=HEX[x&15];
-		}
-		return new String(out);
+		return Sha80.suffix(digest);
 	}
 
 	/** Validates a lowercase sha80 or legacy full digest, returning only its final twenty characters. */

@@ -4,7 +4,7 @@ import java.nio.file.Paths;
 import java.util.HashMap;
 import java.util.Map;
 
-import dna.Data;
+import shared.Resources;
 
 /**
  * Resource-bound composite inference for the synchronized ProkCC API.
@@ -16,14 +16,14 @@ public final class MagQCCompositeInference {
 
 	/** Loads once for an owning monitor; a failed load publishes no cached state. */
 	public MagQCCompositeInference(Binding binding){
-		this.binding=binding;
 		scorer=load(binding.options, binding.width);
+		this.binding=binding.withOutputMetadata(scorer.outputMetadata());
 	}
 
 	/** Loads a known-needed model before its independent subnet resources finish loading. */
 	private MagQCCompositeInference(HashMap<String,String> options){
 		scorer=load(options, 0);
-		binding=new Binding(options, scorer.input.length);
+		binding=new Binding(options, scorer.input.length).withOutputMetadata(scorer.outputMetadata());
 	}
 
 	/** Takes an owned option snapshot and validates before publishing an inference instance. */
@@ -38,7 +38,9 @@ public final class MagQCCompositeInference {
 	/** Width zero is internal loading without a vector; other callers supply a validated width. */
 	private static MagQCNetworkHarness.Scorer load(HashMap<String,String> options, int width){
 		try{
-			for(String key:RESOURCES){MagQCNetworkHarness.pinned(options, key, key+"sha80");}
+			for(String key:resources(options)){
+				if(!key.equals("net")){MagQCNetworkHarness.pinned(options, key, key+"sha80");}
+			}// Scorer authenticates the final network while reading its one stored snapshot.
 			final MagQCNetworkHarness.Scorer loaded=width==0 ?
 				MagQCNetworkHarness.Scorer.loadConfigured(options, false) :
 				new MagQCNetworkHarness.Scorer(options, width, false);
@@ -59,8 +61,20 @@ public final class MagQCCompositeInference {
 
 	/** Resolves the release next to this installation, without loading a network. */
 	public static Binding shippedDefault(int width){
-		final String config=Paths.get(Data.RESOURCES(), "prokcc", "release.config").toString();
+		assert(width>0) : "ProkCC.calcCCSynced supplies a nonempty vector before binding its shipped model";
+		final String config=Resources.findOrThrow("?prokcc/release.config");
 		return new Binding(MagQCAssemblyBatch.parseOptions(new String[]{"config="+config}), width);
+	}
+
+	/** Admission and cache identity use the same explicit version and complete resource set. */
+	private static String[] resources(final HashMap<String,String> options){
+		final boolean v19=MagQCNetworkHarness.v19Inputs(options);
+		MagQCNetworkHarness.expectedLayout(options);// Also validates the legacy v17/eight selection.
+		final boolean extended=MagQCAssemblyBatch.v14Configured(options);
+		if(MagQCNetworkHarness.eightFeatures(options) && !extended){
+			throw new IllegalArgumentException("subnetfeatures=eight requires requiredness and size-marker resources");
+		}
+		return v19 ? V19_RESOURCES : extended ? EXTENDED_RESOURCES : RESOURCES;
 	}
 
 	/** Immutable configured model/resource identity; no caller-owned map is retained. */
@@ -68,16 +82,29 @@ public final class MagQCCompositeInference {
 		/** Takes the native release options and the composite input width. */
 		public Binding(Map<String,String> source, int width_){
 			if(source==null || width_<1){throw new IllegalArgumentException("Composite binding requires options and positive width");}
+			final HashMap<String,String> snapshot=new HashMap<String,String>(source);
+			final String[] required=resources(snapshot);
 			width=width_; options=new HashMap<String,String>();
-			options.put("subnetfeatures", MagQCNetworkHarness.eightFeatures(source) ? "eight" : "six");
-			for(String key:RESOURCES){
-				final String path=source.get(key), pin=source.get(key+"sha80");
+			options.put("subnetfeatures", MagQCNetworkHarness.eightFeatures(snapshot) ? "eight" : "six");
+			options.put("v17inputs", MagQCNetworkHarness.v17Inputs(snapshot) ? "t" : "f");
+			options.put("v19inputs", MagQCNetworkHarness.v19Inputs(snapshot) ? "t" : "f");
+			options.put("v193inputs", MagQCNetworkHarness.v193Inputs(snapshot) ? "t" : "f");
+			for(String key:required){
+				final String path=snapshot.get(key), pin=snapshot.get(key+"sha80");
 				if(path==null || path.isEmpty() || pin==null || !pin.matches("[0-9a-f]{20}")){
 					throw new IllegalArgumentException("Composite binding requires path and sha80 for "+key);
 				}
 				options.put(key, Paths.get(path).toAbsolutePath().normalize().toString());
 				options.put(key+"sha80", pin);
 			}
+			outputMetadata=null;
+		}
+
+		private Binding(HashMap<String,String> options_, int width_,
+				MagQCNetworkHarness.Scorer.OutputMetadata outputMetadata_){
+			options=new HashMap<String,String>(options_);
+			width=width_;
+			outputMetadata=outputMetadata_;
 		}
 
 		/** The expected caller vector width, checked again against the parsed model. */
@@ -85,6 +112,14 @@ public final class MagQCCompositeInference {
 
 		/** Private immutable option snapshot for same-package synchronized scorers. */
 		HashMap<String,String> options(){return options;}
+
+		/** Adds already-validated output metadata without changing model/resource identity. */
+		Binding withOutputMetadata(MagQCNetworkHarness.Scorer.OutputMetadata outputMetadata_){
+			return new Binding(options, width, outputMetadata_);
+		}
+
+		/** Already-validated reporting metadata, if this binding came from a loaded composite. */
+		MagQCNetworkHarness.Scorer.OutputMetadata outputMetadata(){return outputMetadata;}
 
 		/** Model plus all frozen resource paths/pins must agree before cache reuse. */
 		@Override public boolean equals(Object other){
@@ -96,6 +131,7 @@ public final class MagQCCompositeInference {
 		@Override public int hashCode(){return 31*width+options.hashCode();}
 
 		private final HashMap<String,String> options;
+		private final MagQCNetworkHarness.Scorer.OutputMetadata outputMetadata;
 		private final int width;
 	}
 
@@ -103,4 +139,8 @@ public final class MagQCCompositeInference {
 	private final Binding binding;
 	private static final String[] RESOURCES={"net", "bundle", "familylist", "subnetmanifest",
 		"expectedcopytable", "subnetpopulations"};
+	private static final String[] EXTENDED_RESOURCES={"net", "bundle", "familylist", "subnetmanifest",
+		"expectedcopytable", "subnetpopulations", "requiredness", "sizemarkers"};
+	private static final String[] V19_RESOURCES={"net", "bundle", "familylist", "subnetmanifest",
+		"expectedcopytable", "requiredness", "sizemarkers"};
 }

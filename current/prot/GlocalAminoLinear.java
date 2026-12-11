@@ -94,7 +94,7 @@ public final class GlocalAminoLinear {
 				final int up=H[prev+j];
 				int v=diag+row[t[j-1]];
 				final int u=up-GAP; if(u>v){v=u;}
-				final int l=left-GAP; if(l>v){v=l;}
+				v=Math.max(v, left-GAP);
 				H[cur+j]=v;
 				left=v; diag=up;
 			}

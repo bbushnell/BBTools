@@ -1611,6 +1611,20 @@ public final class ByteBuilder implements Serializable, CharSequence{
 		return appendI32LE(Float.floatToRawIntBits(value));
 	}
 
+	/** Appends IEEE BF16 bits little-endian, rounding finite FP32 ties to even; caller reserves two bytes. */
+	public ByteBuilder appendBFloat16LE(final float value){return appendU16LE(bfloat16Bits(value));}
+
+	/**
+	 * Converts FP32 to BF16 with round-to-nearest-even. Signed zeros and infinities
+	 * are retained; NaNs remain quiet NaNs even if all original payload bits were
+	 * in the discarded low half. The result is an unsigned16-bit integer.
+	 */
+	public static int bfloat16Bits(final float value){
+		final int bits=Float.floatToRawIntBits(value);
+		if((bits&0x7fffffff)>0x7f800000){return (bits>>>16)|0x40;}
+		return (bits+0x7fff+((bits>>>16)&1))>>>16;
+	}
+
 	/** Appends raw double bits in little-endian order; caller reserves eight bytes. */
 	public ByteBuilder appendDoubleLE(double value){
 		return appendI64LE(Double.doubleToRawLongBits(value));

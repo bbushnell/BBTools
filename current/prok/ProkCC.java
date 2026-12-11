@@ -72,7 +72,7 @@ public final class ProkCC {
 		}
 		if(composite==null){
 			final MagQCCompositeInference loaded=new MagQCCompositeInference(binding);
-			composite=loaded; compositeBinding=binding;
+			composite=loaded; compositeBinding=loaded.binding();
 		}
 		return composite.score(input);
 	}

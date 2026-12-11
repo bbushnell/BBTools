@@ -713,6 +713,8 @@ public final class FamilyTailCascade{
 		require(binding!=null && loaded!=null && metadata!=null && policy!=null && loaded.structuralOnly &&
 			FamilyReferenceCodec.structuralSchema(loaded.header.schema),
 			"Saved member resources require their explicit schema and fixed policy");
+		require(binding.sketchGeometry.keyLayout()==metadata.keyLayout,
+			"Saved member keys and query keys must use the same explicit exponent, mantissa and occupancy layout");
 		require(binding.sketchGeometry.borderDivisorAa()==0 && "off".equals(binding.options.get("consensuslookup")) &&
 			"hitfourth_h020_c150".equals(rankingPolicy),
 			"Saved N2C9 resource currently uses fixed borders, unsuppressed single rows and the existing ranking rule");
@@ -742,6 +744,13 @@ public final class FamilyTailCascade{
 		public int familyRankAt(int ordinal){return delegate.familyRankAt(ordinal);}
 		public String familyIdAt(int ordinal){return delegate.familyIdAt(ordinal);}
 		public ProteinSequence familyConsensusAt(int ordinal){return delegate.familyConsensusAt(ordinal);}
+		public long familyMembersAt(int ordinal){return delegate.familyMembersAt(ordinal);}
+		/** Borrowed immutable combined25 row from this classifier, never rebuilt from another population. */
+		public double[] familyCombined25At(int ordinal){
+			require(ordinal>=0 && ordinal<familyCount() && delegate.config.combinedSpectra!=null,
+				"Composition normalization requires this live classifier's actual combined25 vectors");
+			return delegate.config.combinedSpectra[ordinal];
+		}
 		/** Calibration availability remains distinct from the separately configured ordinary policy. */
 		public boolean familyCalibrationAvailableAt(int ordinal){return delegate.familyAlignmentEnabledAt(ordinal);}
 		public DDLFamilySearch.Index.PostingStatistics postingStatistics(){return delegate.postingStatistics();}
@@ -758,6 +767,7 @@ public final class FamilyTailCascade{
 				"Fixed structural assignment requires firstPassingWinner so diagnostics cannot replace the chosen family");
 			delegate.assignShared(id,raw,result,refinement);
 		}
+		public int memberHits(final byte[] raw,final int ordinal){return delegate.searcher.memberHits(raw,ordinal);}
 		private final Worker delegate;
 	}
 
@@ -1007,6 +1017,13 @@ public final class FamilyTailCascade{
 			"Native PODSUM packages must retain their explicit identity acceptance floor");
 		if(compact){validateCompactReferenceUse(cosineMode,features,null);}
 		final Path ddlProfiles=replacement && resident==null ? input(options,"ddlprofiles",structuralInputs) : null;
+		require(System.getProperty("bbgap.assignment.compact14")==null &&
+			System.getProperty("bbgap.assignment.chunkedIndex")==null,
+			"Experimental index switches were retired; select a matching14-bit or16-bit resource explicitly");
+		final boolean compactKeys=geometry.keyLayout().compact;
+		require(!compactKeys || resident!=null && resident.structuralOnly && fixedPolicy!=null &&
+			!indexPruned(options) && !retainMemberRows && consensusLookup==ConsensusLookup.OFF && !consensusRowScan,
+			"Compact key layouts require explicit structural resources and their complete single-row floor-crossing index");
 		final DDLFamilySearch.Index index;
 		final char[][] memberRows;
 		if(resident!=null){
@@ -1024,7 +1041,9 @@ public final class FamilyTailCascade{
 				require(residentRows.length==loaded.live.length,
 					"Fixed resident replacement rows must match the live roster");
 			}
-			index=replacementIndex(loaded.live, rows, threads, positionMode, partitions, options);
+			if(compactKeys){
+				index=DDLFamilySearch.Index.parallelForFloorCrossings(replacementNames(loaded.live),rows,threads,geometry.keyLayout());
+			}else{index=replacementIndex(loaded.live,rows,threads,positionMode,partitions,options);}
 			memberRows=retainMemberRows ? rows : null;
 		}else{
 			if(replacement && (structuralInputs!=null || retainMemberRows)){
@@ -1467,7 +1486,8 @@ public final class FamilyTailCascade{
 			throw new IllegalArgumentException("Use either aabits or aapartition, not both");
 		}
 		return ProteinKmerGeometry.forSketch(k, options.containsKey("aabits") ?
-			options.get("aabits") : options.get("aapartition"),borderMinAa,borderDivisorAa);
+			options.get("aabits") : options.get("aapartition"),borderMinAa,borderDivisorAa)
+			.withKeyBits(options.containsKey("keybits") ? integer(options,"keybits") : 16);
 	}
 
 	/** Preserve legacy defaults while rejecting an explicit boolean that contradicts the stored mode. */
@@ -4360,6 +4380,8 @@ public final class FamilyTailCascade{
 				config.assignmentMemberWeight==1 && config.consensusIndex==null && config.overlayIndex==null &&
 				config.sumAdmission==null && config.familyAdmission==null && config.hitFloors==null &&
 				!config.lengthScaledShortAdmission && config.inverseRarityRanking==null && index.supportsFloorCrossings();
+			require(index.keyBits()==16 || crossingList,
+				"Compact floor-crossing indexes require the single member-stream crossing-list assignment path");
 			// Freeze roster slots for this worker. Final consensus/enc references make nonempty validation durable;
 			// no deep-copy or immutability claim is made for residue, spectrum or other payload contents.
 			families=config.families;
@@ -5044,6 +5066,15 @@ public final class FamilyTailCascade{
 			}
 			work.size=0;work.postings=0;work.comparedRegisters=0;work.fractional=false;
 		}
+		int memberHits(final byte[] raw,final int family){
+			require(raw!=null && family>=0 && family<families.length && assignmentMemberWork!=null,
+				"Single-family member-hit diagnostics require shared-assignment member storage");
+			clear(assignmentMemberWork);
+			try{
+				scoreMemberIndex(raw,assignmentMemberWork);
+				return assignmentMemberWork.scores[family];
+			}finally{clear(assignmentMemberWork);}
+		}
 		private void scoreMemberIndex(final byte[] raw,final DDLFamilySearch.Workspace target){
 			if(indexPruned){
 				if(indexOrder==3){
@@ -5291,7 +5322,7 @@ public final class FamilyTailCascade{
 				require(heuristicRanking!=null && combinedSpectra!=null && combinedNorms!=null,
 					"Runtime shared assignment needs the released combined25 heuristic binding");
 			}
-			/** Fixed-floor rejection keeps token/consensus validation without clearing or filling a view. */
+			/** Without occupancy-derived replacement, global misses retain token/consensus validation. */
 			@Override
 			public boolean validateGlobalFloorRejection(final int familyId,final FamilyAssignment.ModelVersion token){
 				if(sumAdmission!=null){return false;}
@@ -5301,7 +5332,7 @@ public final class FamilyTailCascade{
 				return true;
 			}
 
-			/** Admission needs only the captured consensus and optional occupancy-derived floor. */
+			/** Admission needs only the captured consensus and the same bound floor returned by load. */
 			@Override
 			public boolean loadAdmission(final int familyId,final FamilyAssignment.ModelVersion token,
 					final FamilyAssignment.FamilyView out){
@@ -7732,7 +7763,7 @@ public final class FamilyTailCascade{
 		"maxreferenceaa","ddlreject","ddlaccept","referenceindex","referenceindexsha80","upperindex","upperindexsha80",
 		"gateindex","gateindexsha80","consensus","consensussha80","familyreferences","familyreferencessha80",
 		"maxfamilies","cosine","rankingfeatures","rankout","auditout","truth","truthsha80","t","threads",
-		"aabits","aapartition","scalarbounds","scalarboundssha80","scalarscale",
+		"aabits","aapartition","keybits","scalarbounds","scalarboundssha80","scalarscale",
 		"scalargates","scalarz","mode","supplementalout","stagecpu","identityacceptfloor",
 		"blosumacceptfloor","flooraudit","candidateonly","positional","positionmode",
 		"ddlprofiles","ddlprofilessha80","partitions","overlap","blacklist","blacklistsha80",
@@ -7745,7 +7776,7 @@ public final class FamilyTailCascade{
 		"diagonalgraduated",
 		"querycoverage","querycoverageroutes","sharedassignment","sumadmission");
 	private static final String[] CALLABLE_OPTIONS={"familyreferences","familyreferencessha80","top","k","seed","width",
-		"ddlreject","ddlaccept","cosine","rankingfeatures","aabits","aapartition",
+			"ddlreject","ddlaccept","cosine","rankingfeatures","aabits","aapartition","keybits",
 		"scalarbounds","scalarboundssha80","scalarscale","scalargates","scalarz",
 		"identityacceptfloor","blosumacceptfloor","positional","positionmode","ddlprofiles",
 		"ddlprofilessha80","partitions","overlap","blacklist","blacklistsha80","blacklistk",

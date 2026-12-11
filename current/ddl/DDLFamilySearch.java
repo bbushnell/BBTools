@@ -1,8 +1,8 @@
 package ddl;
 
-import java.io.InputStream;
 import java.io.BufferedInputStream;
 import java.io.EOFException;
+import java.io.InputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -29,11 +29,11 @@ import fileIO.ReadWrite;
 import parse.Parse;
 import parse.LineParser1;
 import shared.Shared;
+import stream.bam.BgzfInputStream;
 import simd.SIMDFamilyProfiles;
 import stream.Read;
 import stream.Streamer;
 import stream.StreamerFactory;
-import stream.bam.BgzfInputStream;
 import structures.ByteBuilder;
 import structures.ListNum;
 import structures.IntList;
@@ -51,7 +51,7 @@ public final class DDLFamilySearch{
 		for(String arg : args){
 			final String[] parts=Parse.splitOnFirst(arg,'=');
 			if(parts.length!=2 || options.put(parts[0].toLowerCase(Locale.ROOT),parts[1])!=null){throw new IllegalArgumentException("Expected unique flag=value");}
-		}
+			}
 		final String[] allowed={"profileslist","listsha80","in","insha80","out","buckets","mode","k","aabits","aapartition","seed","top","expected","indexed","counts","maxqueries","export","writehits","passes","formats","normalize","registerbits","exponent","sketch","positional","positionmode","partitions","overlap","blacklist","blacklistsha80","blacklistk","blacklistmode","blacklistprovenance","blacklistwords"};
 		for(String key : options.keySet()){
 			if(!Arrays.asList(allowed).contains(key)){throw new IllegalArgumentException("Unknown flag: "+key);}
@@ -129,7 +129,8 @@ public final class DDLFamilySearch{
 				options.get("blacklistprovenance")) : null;
 		final long begin=System.nanoTime();
 		final Index index=registerBits==32 ? loadForSearch32(list,width,mode,k,seed,exponent,indexed,counted,normalized) :
-			load(list,width,mode,geometry,seed,sketchMode,indexed,counted,normalized,export ? output.resolve("library.bin.gz") : null,formats ? output : null,false,partitions,overlap,blacklist);
+			load(list,width,mode,geometry,seed,sketchMode,indexed,counted,normalized,export ? output.resolve("library.bin.gz") : null,
+				formats ? output : null,false,partitions,overlap,blacklist);
 		final String expected=options.containsKey("expected") ? options.get("expected") : ".";
 		int expectedIndex=-1;
 		if(!expected.equals(".")){
@@ -204,7 +205,7 @@ public final class DDLFamilySearch{
 		pin(input,required(options,"insha80")); pin(list,required(options,"listsha80"));
 		if(blacklist!=null){pin(Paths.get(options.get("blacklist")),blacklist.sha80());}
 		final boolean legacyK5=geometry.isExact(5);
-		final String summary="families\tbuckets\tmode\tk\tseed\tqueries\tresidues\tindex_postings\tvisited_postings\tcandidates\tno_hits\tload_seconds\tsearch_seconds\tempty_profiles\texpected_family\texpected_top1\texpected_topk\ttopk\tindexed\tcounts\tsimd\tscore_scale\tcompared_registers\tpacked_bytes\tgzip_bytes\twrite_hits\tnormalization\tsketch"+
+		final String summary="families\tbuckets\tmode\tk\tseed\tqueries\tresidues\tindex_postings\tvisited_postings\tcandidates\tno_hits\tload_seconds\tsearch_seconds\tempty_profiles\texpected_family\texpected_top1\texpected_topk\ttopk\tindexed\tcounts\tsimd\tscore_scale\tcompared_registers\twrite_hits\tnormalization\tsketch"+
 			(legacyK5 ? "" : "\tgeometry")+
 			(registerBits==32 ? "\tversion\tregisterbits\texponent\tencoding\tscan_backend" : "")+
 			DDLFamilyProfiles.positionMetadataColumns(positionMode)+
@@ -212,7 +213,7 @@ public final class DDLFamilySearch{
 			index.families()+"\t"+width+"\t"+mode+"\t"+k+"\t"+seed+"\t"+queries+"\t"+residues+"\t"+
 			(index.postings==null ? 0 : index.postings.length)+"\t"+postings+"\t"+candidates+"\t"+noHits+"\t"+loadSeconds+"\t"+searchSeconds+"\t"+
 			index.emptyProfiles+"\t"+expected+"\t"+expectedTop1+"\t"+expectedTopK+"\t"+top+"\t"+indexed+"\t"+counted+"\t"+Shared.SIMD+"\t"+scale+"\t"+
-			comparedRegisters+"\t"+index.packedBytes+"\t"+index.gzipBytes+"\t"+writeHits+"\t"+(normalized ? "exact_modal_support" : "none")+"\t"+sketchMode+
+			comparedRegisters+"\t"+writeHits+"\t"+(normalized ? "exact_modal_support" : "none")+"\t"+sketchMode+
 			(legacyK5 ? "" : "\t"+geometry.name())+
 			(registerBits==32 ? "\t2\t32\t"+exponent+"\t"+DDLFamilyProfiles.ENCODING32+"\t"+
 				(indexed ? "none" : counted ? "scalar_weighted" : Shared.SIMD ? "simd32" : "scalar32") : "")+
@@ -387,14 +388,13 @@ public final class DDLFamilySearch{
 	public static void decodeRegisters(byte[] input,int length,String encoding,char[] row) throws IOException{
 		DDLRegisterCodec.decode(input, length, encoding, row);
 	}
-
 	public static Index loadForSearch(Path list,int width,String mode,int k,long seed,boolean indexed,boolean counted,boolean normalized) throws Exception{
-		return load(list,width,mode,k,seed,DDLFamilyProfiles.SKETCH_PLAIN,indexed,counted,normalized,null,null);
+		return load(list,width,mode,k,seed,DDLFamilyProfiles.SKETCH_PLAIN,indexed,counted,normalized);
 	}
 
 	public static Index loadForSearch(Path list,int width,String mode,ProteinKmerGeometry geometry,long seed,
 			boolean indexed,boolean counted,boolean normalized) throws Exception{
-		return load(list,width,mode,geometry,seed,DDLFamilyProfiles.SKETCH_PLAIN,indexed,counted,normalized,null,null,false);
+		return load(list,width,mode,geometry,seed,DDLFamilyProfiles.SKETCH_PLAIN,indexed,counted,normalized,false);
 	}
 
 	public static Index loadForSearch(Path list,int width,String mode,int k,long seed,String sketchMode,
@@ -404,12 +404,12 @@ public final class DDLFamilySearch{
 			(!DDLFamilyProfiles.validProfileWidth(width) || k!=DDLFamilyProfiles.POSITIONAL_K || seed!=0)){
 			throw new IllegalArgumentException("Legacy positional search requires power-of-two buckets128.."+DDLFamilyProfiles.MAX_BUCKETS+", k=5 seed=0");
 		}
-		return load(list,width,mode,k,seed,sketchMode,indexed,counted,normalized,null,null);
+		return load(list,width,mode,k,seed,sketchMode,indexed,counted,normalized);
 	}
 
 	/** Diagnostic-only row retention; identical scoring, roster order and tie rules. */
 	public static Index loadForAttribution(Path list,int width,int k,long seed) throws Exception{
-		return load(list,width,"nonempty",ProteinKmerGeometry.exact(k),seed,DDLFamilyProfiles.SKETCH_PLAIN,true,false,false,null,null,true);
+		return load(list,width,"nonempty",ProteinKmerGeometry.exact(k),seed,DDLFamilyProfiles.SKETCH_PLAIN,true,false,false,true);
 	}
 
 	/** Diagnostic-only row retention; identical scoring, roster order and tie rules. */
@@ -431,7 +431,7 @@ public final class DDLFamilySearch{
 	public static Index loadForAttribution(Path list,int width,ProteinKmerGeometry geometry,long seed,String sketchMode,
 			int partitions,int overlap,DDLPentamerBlacklist blacklist) throws Exception{
 		ProteinPositionMode.fromSketch(sketchMode);
-		return load(list,width,"nonempty",geometry,seed,sketchMode,false,false,false,null,null,true,partitions,overlap,blacklist);
+		return load(list,width,"nonempty",geometry,seed,sketchMode,false,false,false,true,partitions,overlap,blacklist);
 	}
 
 	/** Explicit structural path: track file stability for inherited or unmeasured payload identities. */
@@ -445,7 +445,7 @@ public final class DDLFamilySearch{
 			int partitions,int overlap,DDLPentamerBlacklist blacklist,StructuralInputs inputs)throws Exception{
 		if(inputs==null){throw new IllegalArgumentException("Structural loading requires an input tracker");}
 		ProteinPositionMode.fromSketch(sketchMode);
-		return load(list,width,"nonempty",geometry,seed,sketchMode,false,false,false,null,null,true,partitions,overlap,blacklist,inputs);
+		return load(list,width,"nonempty",geometry,seed,sketchMode,false,false,false,true,partitions,overlap,blacklist,inputs);
 	}
 
 	/** Wide schema is mandatory even for an all-zero library; no width inference from values. */
@@ -463,7 +463,6 @@ public final class DDLFamilySearch{
 		final LineParser1 parser=new LineParser1('\t');
 		final int[] support=new int[width],occupancy=new int[width];
 		final String kText=Integer.toString(k),seedText=Long.toString(seed),exponentText=Integer.toString(exponent);
-		long bytes=0;
 		for(String entry : Files.readAllLines(list,StandardCharsets.UTF_8)){
 			final String[] fields=entry.split("\t",-1);
 			if(fields.length!=3){throw new IllegalArgumentException("Require profile_path, profile_sha80, summary_sha80");}
@@ -521,13 +520,11 @@ public final class DDLFamilySearch{
 					if(weights!=null){weights.add(weight);}
 				}
 			}finally{if(file.close()){throw new IllegalStateException("Wide profile read failed: "+path);}}
-			pin(path,fields[1]); pin(summary,fields[2]); bytes+=Files.size(path);
+			pin(path,fields[1]); pin(summary,fields[2]);
 		}
 		if(rows.isEmpty()){throw new IllegalArgumentException("No matching wide profiles");}
 		final Index result=new Index(names.toArray(new String[names.size()]),rows.toArray(new int[rows.size()][]),
 			weights==null ? null : weights.toArray(new char[weights.size()][]),raw==null ? null : raw.toArray(new int[raw.size()][]),indexed);
-		// No binary export is emitted: zero packedBytes means unmeasured, not a hypothetical format size.
-		result.gzipBytes=bytes;
 		return result;
 	}
 
@@ -550,6 +547,15 @@ public final class DDLFamilySearch{
 		if(slot!=out.length){throw new IllegalArgumentException("Wide array width mismatch");}
 	}
 
+	private static Index load(Path list,int width,String mode,int k,long seed,boolean indexed,boolean counted,boolean normalized) throws Exception{
+		return load(list,width,mode,ProteinKmerGeometry.exact(k),seed,DDLFamilyProfiles.SKETCH_PLAIN,indexed,counted,normalized,null,null,false);
+	}
+
+	private static Index load(Path list,int width,String mode,int k,long seed,String sketchMode,
+		boolean indexed,boolean counted,boolean normalized) throws Exception{
+		return load(list,width,mode,ProteinKmerGeometry.exact(k),seed,sketchMode,indexed,counted,normalized,null,null,false);
+	}
+
 	private static Index load(Path list,int width,String mode,int k,long seed,boolean indexed,boolean counted,boolean normalized,Path export,Path formats) throws Exception{
 		return load(list,width,mode,ProteinKmerGeometry.exact(k),seed,DDLFamilyProfiles.SKETCH_PLAIN,indexed,counted,normalized,export,formats,false);
 	}
@@ -560,8 +566,18 @@ public final class DDLFamilySearch{
 	}
 
 	private static Index load(Path list,int width,String mode,ProteinKmerGeometry geometry,long seed,String sketchMode,
+		boolean indexed,boolean counted,boolean normalized,boolean retainRows) throws Exception{
+		return load(list,width,mode,geometry,seed,sketchMode,indexed,counted,normalized,null,null,retainRows,4,8);
+	}
+
+	private static Index load(Path list,int width,String mode,ProteinKmerGeometry geometry,long seed,String sketchMode,
 		boolean indexed,boolean counted,boolean normalized,Path export,Path formats,boolean retainRows) throws Exception{
 		return load(list,width,mode,geometry,seed,sketchMode,indexed,counted,normalized,export,formats,retainRows,4,8);
+	}
+
+	private static Index load(Path list,int width,String mode,ProteinKmerGeometry geometry,long seed,String sketchMode,
+		boolean indexed,boolean counted,boolean normalized,boolean retainRows,int partitions,int overlap) throws Exception{
+		return load(list,width,mode,geometry,seed,sketchMode,indexed,counted,normalized,null,null,retainRows,partitions,overlap,null);
 	}
 
 	private static Index load(Path list,int width,String mode,ProteinKmerGeometry geometry,long seed,String sketchMode,
@@ -571,24 +587,39 @@ public final class DDLFamilySearch{
 
 	/** Shared loader checks exclusion identity before accepting any profile row. */
 	private static Index load(Path list,int width,String mode,ProteinKmerGeometry geometry,long seed,String sketchMode,
+		boolean indexed,boolean counted,boolean normalized,boolean retainRows,int partitions,int overlap,DDLPentamerBlacklist blacklist) throws Exception{
+		return load(list,width,mode,geometry,seed,sketchMode,indexed,counted,normalized,null,null,retainRows,partitions,overlap,blacklist,null);
+	}
+
+	private static Index load(Path list,int width,String mode,ProteinKmerGeometry geometry,long seed,String sketchMode,
 		boolean indexed,boolean counted,boolean normalized,Path export,Path formats,boolean retainRows,int partitions,int overlap,DDLPentamerBlacklist blacklist) throws Exception{
 		return load(list,width,mode,geometry,seed,sketchMode,indexed,counted,normalized,export,formats,retainRows,partitions,overlap,blacklist,null);
 	}
 
 	/** Shared loader checks exclusion identity before accepting any profile row. */
 	private static Index load(Path list,int width,String mode,ProteinKmerGeometry geometry,long seed,String sketchMode,
+		boolean indexed,boolean counted,boolean normalized,boolean retainRows,int partitions,int overlap,
+		DDLPentamerBlacklist blacklist,StructuralInputs structural) throws Exception{
+		return load(list,width,mode,geometry,seed,sketchMode,indexed,counted,normalized,null,null,retainRows,partitions,overlap,blacklist,structural);
+	}
+
+	/** Shared loader checks exclusion identity before accepting any profile row. */
+	private static Index load(Path list,int width,String mode,ProteinKmerGeometry geometry,long seed,String sketchMode,
 		boolean indexed,boolean counted,boolean normalized,Path export,Path formats,boolean retainRows,int partitions,int overlap,
 		DDLPentamerBlacklist blacklist,StructuralInputs structural) throws Exception{
-		final int k=geometry.k();
-		blacklist=ProteinBlacklistPolicy.resolve(geometry,blacklist);
+		if(geometry.keyLayout().compact){
+			throw new IllegalArgumentException("Compact key layouts require the structural resource loader with explicit key metadata");
+		}
 		if(structural!=null && (export!=null || formats!=null)){
 			throw new IllegalArgumentException("Structural attribution loading requires metadata-preserving profiles and does not support profile exports");
 		}
+		final int k=geometry.k();
+		blacklist=ProteinBlacklistPolicy.resolve(geometry,blacklist);
 		if(blacklist!=null && (geometry.span()<5 || export!=null || formats!=null)){
-			throw new IllegalArgumentException("Raw pentamer exclusion requires a five-residue span and metadata-preserving profile storage");
+			throw new IllegalArgumentException("Raw pentamer exclusion requires a five-residue span");
 		}
 		if(!geometry.isExact() && (export!=null || formats!=null)){
-			throw new IllegalArgumentException("Irregular amino-acid profiles require TSV metadata");
+			throw new IllegalArgumentException("Irregular amino-acid profiles currently require metadata-preserving 16-bit TSV input/output");
 		}
 		final boolean positional=ProteinPositionMode.fromSketch(sketchMode).positional();
 		if(positional){
@@ -757,7 +788,7 @@ public final class DDLFamilySearch{
 		final Index result=normalized ? new Index(nameArray,rowArray,rawSupport.toArray(new int[rawSupport.size()][]),indexed,true) :
 			new Index(nameArray,rowArray,counted ? weights.toArray(new char[weights.size()][]) : null,
 				positions.isEmpty() ? null : positions.toArray(new char[positions.size()][]),indexed);
-			result.packedBytes=sizes[0]; result.gzipBytes=sizes[1];
+		result.packedBytes=sizes[0]; result.gzipBytes=sizes[1];
 		if(retainRows){result.attributionRows=rowArray;}
 		if(retainRows){
 			final int[] boundCounts=new int[rowArray.length];
@@ -910,7 +941,6 @@ public final class DDLFamilySearch{
 	public static void encodeRegisters(char[] row,String encoding,ByteBuilder buffer){
 		DDLRegisterCodec.encode(row, encoding, buffer);
 	}
-
 	/** Raw uint16 on disk; scale is derivable from the preserved true divisor. */
 	public static char encodeCount(int votes,int members){
 		if(members<1 || votes<0 || votes>members){throw new IllegalArgumentException("Invalid support/member count");}
@@ -1048,28 +1078,23 @@ public final class DDLFamilySearch{
 		}
 
 		public static Index parallel(String[] names,char[][] profiles,char[][] weights,char[][] positions,int threads){
+			return parallel(names,profiles,weights,positions,threads,16,DDLKeyLayout.LEGACY16);
+		}
+
+		/** Compact rows already carry their occupied marker; maxima were selected before projection. */
+		public static Index parallelForFloorCrossings(String[] names,char[][] profiles,int threads,DDLKeyLayout layout){
+			if(layout==null){throw new IllegalArgumentException("The index needs its producer's explicit key layout");}
+			return parallel(names,profiles,null,null,threads,layout.keyBits,layout);
+		}
+
+		private static Index parallel(String[] names,char[][] profiles,char[][] weights,char[][] positions,int threads,int keyBits,DDLKeyLayout layout){
 			final long start=System.nanoTime();
-			if(names==null || profiles==null || names.length==0 || names.length!=profiles.length ||
-					profiles[0]==null || threads<1 || (weights!=null && weights.length!=profiles.length) ||
-					(positions!=null && positions.length!=profiles.length)){
-				throw new IllegalArgumentException("Parallel CSR requires named uint16 rows and positive thread count");
-		}
-			final int width=profiles[0].length;
-			if(width<1 || width>DDLFamilyProfiles.MAX_BUCKETS || Integer.bitCount(width)!=1){
-				throw new IllegalArgumentException("Invalid parallel CSR width: "+width);
-		}
-			for(int f=0; f<profiles.length; f++){
-				if(profiles[f]==null || profiles[f].length!=width ||
-						(weights!=null && (weights[f]==null || weights[f].length!=width)) ||
-						(positions!=null && (positions[f]==null || positions[f].length!=width))){
-					throw new IllegalArgumentException("Mixed parallel CSR widths at family "+f);
-				}
-		}
+			final int width=checkedParallelWidth(names,profiles,weights,positions,threads);
 			final int workers=Math.min(threads,width);
-			final int[] offsets=new int[(width<<16)+1];
+			final int[] offsets=new int[(width<<keyBits)+1];
 			final BuildShard[] shards=new BuildShard[workers];
 			for(int i=0; i<workers; i++){
-				shards[i]=new BuildShard(profiles,weights,positions,offsets,
+				shards[i]=new BuildShard(profiles,weights,positions,offsets,keyBits,layout,0,
 					(int)((long)width*i/workers),(int)((long)width*(i+1)/workers));
 		}
 			final long allocated=System.nanoTime();
@@ -1102,8 +1127,32 @@ public final class DDLFamilySearch{
 				}
 				final BuildTiming timing=new BuildTiming(workers,allocated-start,counted-allocated,
 					prepared-counted,filled-prepared,countWork,prefixWork,cursorWork,fillWork);
-				return new Index(names,width,empty,offsets,postings,postingWeights,postingPositions,nonemptyKeys,timing);
+				if(keyBits!=16){
+					System.err.println(keyBits+"-bit floor-crossing index ("+layout.name+"): "+offsets.length+" offsets ("+(4L*offsets.length)+" bytes), "+postings.length+" postings");
+				}
+				return new Index(names,width,empty,offsets,postings,postingWeights,postingPositions,nonemptyKeys,timing,keyBits,layout);
 			}finally{if(pool!=null){pool.shutdown();}}
+		}
+
+		private static int checkedParallelWidth(final String[] names,final char[][] profiles,final char[][] weights,
+				final char[][] positions,final int threads){
+			if(names==null || profiles==null || names.length==0 || names.length!=profiles.length ||
+					profiles[0]==null || threads<1 || (weights!=null && weights.length!=profiles.length) ||
+					(positions!=null && positions.length!=profiles.length)){
+				throw new IllegalArgumentException("Parallel CSR requires named uint16 rows and positive thread count");
+		}
+			final int width=profiles[0].length;
+			if(width<1 || width>DDLFamilyProfiles.MAX_BUCKETS || Integer.bitCount(width)!=1){
+				throw new IllegalArgumentException("Invalid parallel CSR width: "+width);
+		}
+			for(int f=0; f<profiles.length; f++){
+				if(profiles[f]==null || profiles[f].length!=width ||
+						(weights!=null && (weights[f]==null || weights[f].length!=width)) ||
+						(positions!=null && (positions[f]==null || positions[f].length!=width))){
+					throw new IllegalArgumentException("Mixed parallel CSR widths at family "+f);
+				}
+		}
+			return width;
 		}
 
 		/** Optional direct-completion rows; the ordinary builder retains none.
@@ -1178,12 +1227,23 @@ public final class DDLFamilySearch{
 		 * posting depth alongside raw hits in the same complete CSR traversal.
 		 * An empty index has this capability but has mean depth zero; bindings that
 		 * require a measured positive normalization must reject that separately. */
-		public boolean supportsInversePostingRarity(){
+		public boolean supportsInversePostingRarity(){return indexKeyBits==16 && supportsFloorCrossings();}
+		/** Complete unit-hit CSR traversal can record constant-floor crossings. */
+		public boolean supportsFloorCrossings(){
 			return !pruned && !directCompletion && wideRows==null && offsets!=null && postings!=null &&
 				postingWeights==null && totalSupport==null;
 		}
-		/** Complete unit-hit CSR traversal can record constant-floor crossings without losing hits. */
-		public boolean supportsFloorCrossings(){return supportsInversePostingRarity();}
+		public boolean uses14BitFloorKeys(){return indexKeyBits==14;}
+		public int keyBits(){return indexKeyBits;}
+		public DDLKeyLayout keyLayout(){return storedLayout;}
+		private void requireSixteenBitKeys(){
+			if(indexKeyBits!=16){
+				throw new IllegalStateException("Compact indexes require scoreFloorCrossings");
+			}
+		}
+		// Set only during construction, before the index is published to query workers.
+		private int indexKeyBits=16;
+		private DDLKeyLayout storedLayout=DDLKeyLayout.LEGACY16;
 		public int scanOrder(){return scanOrder;}
 
 		/** Every submitted task is joined even after a peer fails or the caller is interrupted. */
@@ -1194,14 +1254,19 @@ public final class DDLFamilySearch{
 				assert(shards.length==1) : "Only the one-worker path executes on the caller thread";
 				if(fill){shards[0].fill(cursor,postings,weights,positions);}else{shards[0].count();}
 				return;
-		}
+			}
 			final ArrayList<Future<?>> jobs=new ArrayList<>(shards.length);
-			Throwable failure=null; boolean interrupted=false;
+			Throwable failure=null;
 			try{
 				for(final BuildShard shard:shards){
 					jobs.add(pool.submit(()->{if(fill){shard.fill(cursor,postings,weights,positions);}else{shard.count();}}));
 				}
 			}catch(Throwable problem){failure=problem;}
+			awaitBuildShards(jobs,failure);
+		}
+
+		private static void awaitBuildShards(final ArrayList<Future<?>> jobs,Throwable failure){
+			boolean interrupted=false;
 			for(Future<?> job:jobs){
 				boolean done=false;
 				while(!done){
@@ -1217,14 +1282,14 @@ public final class DDLFamilySearch{
 		}
 
 		private Index(String[] names,int width,int empty,int[] offsets,int[] postings,char[] weights,char[] positions,
-				long nonemptyKeys,BuildTiming timing){
-			assert(offsets.length==(width<<16)+1 && offsets[offsets.length-1]==postings.length) : "Published CSR must retain its complete key and posting ranges";
+				long nonemptyKeys,BuildTiming timing,int keyBits,DDLKeyLayout layout){
+			assert((keyBits==14 || keyBits==16) && offsets.length==(width<<keyBits)+1 && offsets[offsets.length-1]==postings.length) : "Published CSR must retain its complete key and posting ranges";
+			indexKeyBits=keyBits; storedLayout=layout;
 			this.names=names.clone(); this.width=width; emptyProfiles=empty;
 			this.offsets=offsets; this.postings=postings; postingWeights=weights;
 			postingPositions=positions; references=null; referenceWeights=null; referencePositions=null; buildTiming=timing;
 			meanPostingDepth=DDLFamilySearch.meanPostingDepth(postings.length, nonemptyKeys);
 		}
-
 		/** Wall phases are sequential; worker sums overlap and must not be added to wall time. */
 		public static final class BuildTiming{
 			private BuildTiming(int threads,long setup,long countPrefix,long allocate,long fill,
@@ -1240,10 +1305,13 @@ public final class DDLFamilySearch{
 
 		/** Only this shard writes counts at (firstKey,lastKey] and cursors at [firstKey,lastKey). */
 		private static final class BuildShard{
-			BuildShard(char[][] rows,char[][] weights,char[][] positions,int[] offsets,int firstBucket,int lastBucket){
+			BuildShard(char[][] rows,char[][] weights,char[][] positions,int[] offsets,int keyBits,DDLKeyLayout layout_,int bucketBase,int firstBucket,int lastBucket){
 				assert(firstBucket>=0 && lastBucket>firstBucket && lastBucket<=rows[0].length) : "Bucket partitions must be nonempty and disjoint";
+				assert(bucketBase>=0 && bucketBase<=firstBucket && ((long)(lastBucket-bucketBase)<<keyBits)<offsets.length) :
+					"The builder must own the entire offset range through bucket "+lastBucket+" at local origin "+bucketBase;
 				this.rows=rows; this.weights=weights; this.positions=positions; this.offsets=offsets;
-				first=firstBucket; last=lastBucket; nonempty=new boolean[rows.length];
+				layout=layout_;
+				first=firstBucket; last=lastBucket; firstIndexBucket=bucketBase; bits=keyBits; keyMask=(1<<bits)-1; nonempty=new boolean[rows.length];
 		}
 			void count(){
 				final long begin=System.nanoTime();
@@ -1251,8 +1319,10 @@ public final class DDLFamilySearch{
 					final char[] row=rows[f],weight=weights==null ? null : weights[f];
 					boolean present=false;
 					for(int b=first; b<last; b++){
-						if(row[b]>0 && (weight==null || weight[b]>0)){
-							offsets[((b<<16)|row[b])+1]++; count++; present=true;
+						final int value=row[b];
+						if(!layout.validStored(row[b])){throw new IllegalArgumentException("Profile key violates "+layout.name+" storage at family "+f+", bucket "+b);}
+						if(value>0 && (weight==null || weight[b]>0)){
+							offsets[(((b-firstIndexBucket)<<bits)|(value&keyMask))+1]++; count++; present=true;
 					}
 					}
 					nonempty[f]=present;
@@ -1260,7 +1330,7 @@ public final class DDLFamilySearch{
 				final long counted=System.nanoTime();
 				if(count>Integer.MAX_VALUE-8){throw new IllegalArgumentException("CSR shard exceeds posting capacity");}
 				int sum=0;
-				for(int i=(first<<16)+1,end=last<<16; i<=end; i++){
+				for(int i=((first-firstIndexBucket)<<bits)+1,end=(last-firstIndexBucket)<<bits; i<=end; i++){
 					final int n=offsets[i]; nonemptyKeys+=(n>0 ? 1 : 0); sum+=n; offsets[i]=sum;
 				}
 				assert(sum==count) : "Local prefix sum must conserve this shard's register count";
@@ -1268,7 +1338,7 @@ public final class DDLFamilySearch{
 		}
 			void fill(int[] cursor,int[] postings,char[] postingWeights,char[] postingPositions){
 				final long begin=System.nanoTime();
-				final int firstKey=first<<16,lastKey=last<<16;
+				final int firstKey=(first-firstIndexBucket)<<bits,lastKey=(last-firstIndexBucket)<<bits;
 				cursor[firstKey]=base;
 				for(int i=firstKey+1; i<lastKey; i++){cursor[i]=base+offsets[i];}
 				for(int i=firstKey+1; i<=lastKey; i++){offsets[i]+=base;}
@@ -1278,8 +1348,9 @@ public final class DDLFamilySearch{
 					final char[] row=rows[f],weight=weights==null ? null : weights[f];
 					final char[] position=positions==null ? null : positions[f];
 					for(int b=first; b<last; b++){
-						if(row[b]>0 && (weight==null || weight[b]>0)){
-							final int p=cursor[(b<<16)|row[b]]++;
+						final int value=row[b];
+						if(value>0 && (weight==null || weight[b]>0)){
+							final int p=cursor[((b-firstIndexBucket)<<bits)|(value&keyMask)]++;
 							assert(p>=firstPosting && p<lastPosting) : "A bucket owner must fill only its own posting slice";
 							postings[p]=f;
 							if(weight!=null){postingWeights[p]=weight[b];}
@@ -1291,7 +1362,8 @@ public final class DDLFamilySearch{
 		}
 			final char[][] rows,weights,positions;
 			final int[] offsets;
-			final int first,last;
+			final int first,last,firstIndexBucket,bits,keyMask;
+			final DDLKeyLayout layout;
 			final boolean[] nonempty;
 			long nonemptyKeys;
 			int base;
@@ -1502,6 +1574,7 @@ public final class DDLFamilySearch{
 		}
 
 		public void score(char[] query,Workspace work){
+			requireSixteenBitKeys();
 			if(wideRows!=null || query.length!=width || work.scores.length!=names.length){throw new IllegalArgumentException("Query/workspace dimensions or registerbits mismatch");}
 			final double[] rarityScores=work.rarityScores;
 			if(rarityScores!=null && (rarityScores.length!=names.length || offsets==null || postingWeights!=null || totalSupport!=null)){
@@ -1576,9 +1649,123 @@ public final class DDLFamilySearch{
 			if(work.firstTouch==null){work.firstTouch=new int[names.length];}
 			// Each family contributes at most one unit per bin. Floors above width admit nothing.
 			final int threshold=floor>width ? width+1 : Math.max(1,(int)Math.ceil(floor));
+			if(batchOffsetLookups){
+				scoreBatchedFloorCrossings(query, work, threshold);
+			}else if(indexKeyBits!=16){
+				scoreMaskedFloorCrossings(query,work,threshold);
+			}else{
+				for(int b=0; b<width; b++){
+					if(query[b]==0){continue;}
+					final int key=(b<<16)|query[b],start=offsets[key],end=offsets[key+1];
+					work.postings+=end-start;
+					for(int p=start; p<end; p++){
+						final int family=postings[p];
+						if(work.scores[family]==0){
+							work.firstTouch[family]=work.size;
+							work.touched[work.size++]=family;
+						}
+						if(++work.scores[family]==threshold){work.addCrossing(family);}
+					}
+				}
+			}
+			if(work.crossingSize>1){Arrays.sort(work.crossings,0,work.crossingSize);}
+			assert(work.crossingSize<=work.size && work.size<=names.length) :
+				"Crossings must be a unique subset of touched families so rejected-row subtraction and next-query clearing stay exact";
+		}
+
+		/** Fetch independent offset pairs first; visit their postings in the original bucket order.
+		 * No posting lists are copied, and every hit, first touch and threshold crossing is retained. */
+		private void scoreBatchedFloorCrossings(final char[] query, final Workspace work, final int threshold){
+			final boolean touch=offsetLookupMode>=2;
+			work.ensureOffsetRanges(width, touch);
+			final int[] starts=work.rangeStarts, ends=work.rangeEnds;
+			int ranges=0;
+			final int bits=indexKeyBits, mask=(1<<bits)-1;
 			for(int b=0; b<width; b++){
-				if(query[b]==0){continue;}
-				final int key=(b<<16)|query[b],start=offsets[key],end=offsets[key+1];
+				final int value=query[b];
+				if(value==0){continue;}
+				assert(storedLayout.validStored(query[b])) : "Query and member keys must share the index's explicit layout";
+				final int key=(b<<bits)|(value&mask);
+				starts[ranges]=offsets[key]; ends[ranges]=offsets[key+1]; ranges++;
+			}
+			assert(ranges<=width) : "Offset batches retain at most one range per occupied query bucket";
+			if(touch){
+				for(int i=0; i<ranges; i++){
+					if(starts[i]==ends[i]){continue;}
+					work.rangeFirstPostings[i]=postings[starts[i]];
+				}
+			}
+			if(offsetLookupMode==3){scoreBranchlessFloorPostings(work, ranges, threshold);return;}
+			for(int i=0; i<ranges; i++){
+				int start=starts[i];
+				final int end=ends[i];
+				work.postings+=end-start;
+				if(touch && start<end){
+					// Consume the prefetched value once; an unused read could be optimized away.
+					final int family=work.rangeFirstPostings[i];
+					if(work.scores[family]==0){
+						work.firstTouch[family]=work.size;
+						work.touched[work.size++]=family;
+					}
+					if(++work.scores[family]==threshold){work.addCrossing(family);}
+					start++;
+				}
+				for(int p=start; p<end; p++){
+					final int family=postings[p];
+					if(work.scores[family]==0){
+						work.firstTouch[family]=work.size;
+						work.touched[work.size++]=family;
+					}
+					if(++work.scores[family]==threshold){work.addCrossing(family);}
+				}
+			}
+		}
+
+		/** Keep append order with masked ordinal updates and an unused slot after each valid prefix.
+		 * Both Java append decisions use integer masks; list advancement remains conditional. */
+		private void scoreBranchlessFloorPostings(final Workspace work, final int ranges, final int threshold){
+			assert(offsetLookupMode==3 && ranges>=0 && ranges<=width && threshold>0 && threshold<=width+1) :
+				"The branchless unit-hit walk requires touch-prefetched ranges and the normalized floor from scoreFloorCrossings";
+			work.ensureBranchlessCrossings();
+			final int[] scores=work.scores, touched=work.touched, firstTouch=work.firstTouch;
+			final long[] crossings=work.crossings;
+			assert(touched.length>scores.length && crossings.length>scores.length) :
+				"Unconditional append stores need a spare slot even after every family has been touched or crossed";
+			int size=work.size, crossingSize=work.crossingSize;
+			for(int i=0; i<ranges; i++){
+				final int start=work.rangeStarts[i], end=work.rangeEnds[i];
+				work.postings+=end-start;
+				if(start==end){continue;}
+				int p=start, family=work.rangeFirstPostings[i];
+				while(true){
+					final int before=scores[family], after=before+1;
+					// Unit-hit scores lie in [0,width], so this is -1 only on the first hit.
+					final int firstMask=(before-1)>>31;
+					final int ordinal=(firstTouch[family]&~firstMask)|(size&firstMask);
+					firstTouch[family]=ordinal;
+					touched[size]=family; size-=firstMask;
+					scores[family]=after;
+					final int difference=after^threshold;
+					// A nonzero difference has a sign bit in difference|-difference; equality does not.
+					final int crossed=1^((difference|-difference)>>>31);
+					crossings[crossingSize]=((long)ordinal<<32)|(family&0xffffffffL);
+					crossingSize+=crossed;
+					if(++p==end){break;}
+					family=postings[p];
+				}
+			}
+			work.size=size; work.crossingSize=crossingSize;
+		}
+
+		/** Mask only occupied uint16 registers. The wrapped key zero is a valid posting interval. */
+		private void scoreMaskedFloorCrossings(final char[] query,final Workspace work,final int threshold){
+			final int bits=indexKeyBits,mask=(1<<bits)-1;
+			for(int b=0; b<width; b++){
+				final int value=query[b];
+				if(value==0){continue;}
+				assert(storedLayout.validStored(query[b])) : "Query and member keys must share the index's explicit layout";
+				// Only a zero in the unreduced register denotes absence. A projected key may be zero.
+				final int key=(b<<bits)|(value&mask),start=offsets[key],end=offsets[key+1];
 				work.postings+=end-start;
 				for(int p=start; p<end; p++){
 					final int family=postings[p];
@@ -1589,16 +1776,13 @@ public final class DDLFamilySearch{
 					if(++work.scores[family]==threshold){work.addCrossing(family);}
 				}
 			}
-			if(work.crossingSize>1){Arrays.sort(work.crossings,0,work.crossingSize);}
-			assert(work.crossingSize<=work.size && work.size<=names.length) :
-				"Crossings must be a unique subset of touched families so rejected-row subtraction and next-query clearing stay exact";
 		}
-
 		/** Add a second unweighted CSR lookup to an existing score vector.
 		 * The caller owns the first index's clearing; this preserves the union of
 		 * families touched by both indexes before admission floors are applied.
 		 */
 		public void scoreAdditive(char[] query,Workspace work){
+			requireSixteenBitKeys();
 			if(wideRows!=null || offsets==null || postingWeights!=null || totalSupport!=null ||
 					query==null || query.length!=width || work==null || work.scores.length!=names.length){
 				throw new IllegalArgumentException("Additive scoring requires an unweighted uint16 CSR and a matching query");
@@ -1628,6 +1812,7 @@ public final class DDLFamilySearch{
 		 */
 		public void scoreAdditiveDiagonal(char[] query,char[] queryPositions,Workspace work,int tolerance,
 				DiagonalObserver observer){
+			requireSixteenBitKeys();
 			if(wideRows!=null || offsets==null || postingWeights!=null || postingPositions==null ||
 					totalSupport!=null || query==null || query.length!=width || queryPositions==null ||
 					queryPositions.length!=width || work==null || work.scores.length!=names.length ||
@@ -1684,6 +1869,7 @@ public final class DDLFamilySearch{
 		 */
 		public void scoreAdditiveGradedDiagonal(char[] query,char[] queryPositions,Workspace work,
 				DiagonalObserver observer){
+			requireSixteenBitKeys();
 			if(wideRows!=null || offsets==null || postingWeights!=null || postingPositions==null ||
 					totalSupport!=null || query==null || query.length!=width || queryPositions==null ||
 					queryPositions.length!=width || work==null || work.scores.length!=names.length){
@@ -1862,6 +2048,7 @@ public final class DDLFamilySearch{
 
 		/** Optional explicit boundaries measure whole-quadrant groups, including empty groups. */
 		public void scoreCheckpoints(char[] query,Workspace work,DDLIndexScanProgress progress,int truthFamily,int[] order,int[] boundaries){
+			requireSixteenBitKeys();
 			if(query==null || work==null || progress==null || query.length!=width || work.scores.length!=names.length ||
 					work.rarityScores!=null || work.lastRarityScores!=null || offsets==null || wideRows!=null ||
 					totalSupport!=null || postingWeights!=null || truthFamily< -1 || truthFamily>=names.length){
@@ -1903,6 +2090,7 @@ public final class DDLFamilySearch{
 		 * @return true only when early mode rejected the entire query
 		 */
 		public boolean scorePruned(char[] query,Workspace work,int[] order,int keys,int boundary,boolean direct){
+			requireSixteenBitKeys();
 			if(query==null || query.length!=width || work==null || work.scores.length!=names.length ||
 					keys<0 || keys>width || (order==null ? keys!=width : order.length<keys) || boundary<0 || boundary>keys ||
 					work.rarityScores!=null || work.lastRarityScores!=null || offsets==null || postingWeights!=null ||
@@ -2144,6 +2332,18 @@ public final class DDLFamilySearch{
 		public final int emptyProfiles;
 		public long packedBytes,gzipBytes;
 		private final int width;
+		/** Branchless lookup is the private default; touch, true and false retain the earlier paths.
+		 * The mode is captured once; no property access enters the hot loop. */
+		private final int offsetLookupMode=readOffsetLookupMode();
+		private final boolean batchOffsetLookups=offsetLookupMode!=0;
+		private static int readOffsetLookupMode(){
+			final String value=System.getProperty("bbtools.ddl.batchOffsetLookups", "branchless");
+			if("false".equalsIgnoreCase(value)){return 0;}
+			if("true".equalsIgnoreCase(value)){return 1;}
+			if("touch".equalsIgnoreCase(value)){return 2;}
+			if("branchless".equalsIgnoreCase(value)){return 3;}
+			throw new IllegalArgumentException("bbtools.ddl.batchOffsetLookups must be false, true, touch or branchless");
+		}
 		private final double meanPostingDepth;
 		private final int[] offsets,postings;
 		private final char[] postingWeights,postingPositions;
@@ -2193,7 +2393,7 @@ public final class DDLFamilySearch{
 
 	/** Reused query state: clearing is O(touched families), not O(all families). */
 	public static final class Workspace{
-		public Workspace(int families){scores=new int[families]; touched=new int[families]; diagonalHits=new long[16];}
+		public Workspace(int families){scores=new int[families]; touched=new int[Math.addExact(families, 1)]; diagonalHits=new long[16];}
 		/** Number of qualifying rows from the most recent scoreFloorCrossings invocation. */
 		public int crossingCount(){return crossingSize;}
 		/** Return a qualifying family in original first-touch order, after complete accumulation. */
@@ -2208,6 +2408,12 @@ public final class DDLFamilySearch{
 			if(crossings==null){crossings=new long[Math.min(16,scores.length)];}
 			else if(crossingSize==crossings.length){crossings=Arrays.copyOf(crossings,Math.min(scores.length,crossings.length*2));}
 			crossings[crossingSize++]=((long)firstTouch[family]<<32)|(family&0xffffffffL);
+		}
+		/** Reserve one unused append slot beyond the maximum admitted population. */
+		private void ensureBranchlessCrossings(){
+			assert(firstTouch!=null && scores.length<touched.length) :
+				"scoreFloorCrossings must initialize first-touch ordinals and the workspace must include its spare touched slot";
+			if(crossings==null || crossings.length<=scores.length){crossings=new long[Math.addExact(scores.length, 1)];}
 		}
 		private void clearStaleRarity(){
 			if(lastRarityScores!=null && lastRarityScores!=rarityScores){
@@ -2225,6 +2431,15 @@ public final class DDLFamilySearch{
 		private int[] firstTouch;
 		private long[] crossings;
 		private int crossingSize;
+		/** Allocated by the batched path and reused across queries, including empty ones. */
+		private void ensureOffsetRanges(final int width, final boolean touch){
+			assert(width>0) : "Offset range scratch must cover the bound index width";
+			if(rangeStarts==null || rangeStarts.length<width){
+				rangeStarts=new int[width]; rangeEnds=new int[width];
+			}
+			if(touch && (rangeFirstPostings==null || rangeFirstPostings.length<width)){rangeFirstPostings=new int[width];}
+		}
+		private int[] rangeStarts, rangeEnds, rangeFirstPostings;
 		public boolean fractional;
 		public int size;
 		public long postings,comparedRegisters;

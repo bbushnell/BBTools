@@ -38,9 +38,24 @@ public final class MagQCExpectedCopyTableTyped {
 	public static final class Population {public final String type,name;public final int denominator;private final double[] means;Population(String t,String n,int d,double[] m){type=t;name=n;denominator=d;means=m;}public double mean(int ordinal){if(ordinal<0||ordinal>=means.length){fail("item ordinal out of range");}return means[ordinal];}public double[] means(){return means.clone();}}
 	public static final class Table {
 		public final String counts,roster,layout,labels,exclusions,familyList;
-		public final String countsHash,rosterHash,layoutHash,labelsHash,exclusionsHash,familyListHash;public final int eligibleAssemblyCount;
+		public final String countsHash,rosterHash,layoutHash,labelsHash,exclusionsHash,familyListHash;
+		public final String nativeCopyMatrix,nativeFamilyProjection,nativeExclusions,nativeStatistics,nativeCopyMatrixParts;
+		public final String nativeCopyMatrixHash,nativeFamilyProjectionHash,nativeExclusionsHash,nativeStatisticsHash,nativeCopyMatrixPartsHash;
+		public final String nativeCaptureIndex,nativeRecallRoster;
+		public final String nativeCaptureIndexHash,nativeRecallRosterHash;
+		public final boolean nativeTable;
+		public final int eligibleAssemblyCount;
 		public final Item[] items;private final TreeMap<String,Population> populations;
-		Table(String c,String r,String l,String q,String x,String f,String ch,String rh,String lh,String qh,String xh,String fh,int n,Item[] i,TreeMap<String,Population> p){counts=c;roster=r;layout=l;labels=q;exclusions=x;familyList=f;countsHash=ch;rosterHash=rh;layoutHash=lh;labelsHash=qh;exclusionsHash=xh;familyListHash=fh;eligibleAssemblyCount=n;items=i;populations=p;}
+		Table(String c,String r,String l,String q,String x,String f,String ch,String rh,String lh,String qh,String xh,String fh,
+				String cm,String fp,String nx,String ns,String cp,String cmh,String fph,String nxh,String nsh,String cph,
+				String ci,String rr,String cih,String rrh,boolean nt,int n,Item[] i,TreeMap<String,Population> p){
+			counts=c;roster=r;layout=l;labels=q;exclusions=x;familyList=f;countsHash=ch;rosterHash=rh;layoutHash=lh;
+			labelsHash=qh;exclusionsHash=xh;familyListHash=fh;nativeCopyMatrix=cm;nativeFamilyProjection=fp;
+			nativeExclusions=nx;nativeStatistics=ns;nativeCopyMatrixParts=cp;nativeCopyMatrixHash=cmh;
+			nativeFamilyProjectionHash=fph;nativeExclusionsHash=nxh;nativeStatisticsHash=nsh;
+			nativeCopyMatrixPartsHash=cph;nativeCaptureIndex=ci;nativeRecallRoster=rr;
+			nativeCaptureIndexHash=cih;nativeRecallRosterHash=rrh;nativeTable=nt;eligibleAssemblyCount=n;items=i;populations=p;
+		}
 		public Population population(String type,String name){Population p=populations.get(ctx(type,name));if(p==null){fail("missing population "+type+"/"+name);}return p;}
 		public double expectation(String type,String name,String itemType,String itemKey){Population p=population(type,name);for(Item i:items){if(i.type.equals(itemType)&&i.key.equals(itemKey)){return p.mean(i.ordinal);}}fail("missing item "+itemType+"/"+itemKey);return 0;}
 	}
@@ -50,7 +65,11 @@ public final class MagQCExpectedCopyTableTyped {
 	private static final class Sources {String counts,roster,layout,labels,exclusions,ch,rh,lh,qh,xh;Layout itemLayout;TreeMap<String,Assembly> assemblies;TreeMap<String,Label> labelRows;TreeMap<String,long[]> countRows;TreeMap<String,Population> pops;Sources(String c,String r,String l,String q,String x,String a,String b,String d,String e,String f,Layout z,TreeMap<String,Assembly> as,TreeMap<String,Label> ls,TreeMap<String,long[]> cs,TreeMap<String,Population> ps){counts=c;roster=r;layout=l;labels=q;exclusions=x;ch=a;rh=b;lh=d;qh=e;xh=f;itemLayout=z;assemblies=as;labelRows=ls;countRows=cs;pops=ps;}}
 
 	public static Table build(String counts,String roster,String layout,String labels,String exclusions,String out){Sources s=sources(counts,roster,layout,labels,exclusions);write(out,s);return load(out,counts,roster,layout,labels,exclusions);}
-	public static Table load(String table,String counts,String roster,String layout,String labels,String exclusions){Sources s=sources(counts,roster,layout,labels,exclusions);Table t=parseTable(table);if(!t.counts.equals(counts)||!t.roster.equals(roster)||!t.layout.equals(layout)||!t.labels.equals(labels)||!t.exclusions.equals(exclusions)||!t.familyList.equals(s.itemLayout.familyPath)){fail("provenance path mismatch");}if(!t.countsHash.equals(s.ch)||!t.rosterHash.equals(s.rh)||!t.layoutHash.equals(s.lh)||!t.labelsHash.equals(s.qh)||!t.exclusionsHash.equals(s.xh)||!t.familyListHash.equals(s.itemLayout.familyHash)){fail("provenance hash mismatch");}if(t.eligibleAssemblyCount!=s.assemblies.size()){fail("eligible assembly count mismatch");}compareItems(t.items,s.itemLayout.items);comparePops(t.populations,s.pops);return t;}
+	public static Table load(String table,String counts,String roster,String layout,String labels,String exclusions){
+		Table t=parseTable(table);
+		if(t.nativeTable){fail("v2 native tables cannot be validated through the legacy typed-count loader");}
+		Sources s=sources(counts,roster,layout,labels,exclusions);
+		if(!t.counts.equals(counts)||!t.roster.equals(roster)||!t.layout.equals(layout)||!t.labels.equals(labels)||!t.exclusions.equals(exclusions)||!t.familyList.equals(s.itemLayout.familyPath)){fail("provenance path mismatch");}if(!t.countsHash.equals(s.ch)||!t.rosterHash.equals(s.rh)||!t.layoutHash.equals(s.lh)||!t.labelsHash.equals(s.qh)||!t.exclusionsHash.equals(s.xh)||!t.familyListHash.equals(s.itemLayout.familyHash)){fail("provenance hash mismatch");}if(t.eligibleAssemblyCount!=s.assemblies.size()){fail("eligible assembly count mismatch");}compareItems(t.items,s.itemLayout.items);comparePops(t.populations,s.pops);return t;}
 	/** Opens an ALREADY-BUILT table for a consumer. Verifies the caller's expected SHA-256 against the file bytes (streaming), then runs the same private self-consistency parser that load uses (schema, metadata lines, columns, identical item order across populations, denominator/header agreement). Does NOT revalidate the five source artifacts named in the header: those are bound at build/load time only; a consumer binds OUTWARD to its bundle by hash (family_list_sha256), never inward to sources. */
 	public static Table open(String table,String expectedTableSha256){
 		if(!validDigest(expectedTableSha256)){fail("invalid expected table hash");}
@@ -138,37 +157,148 @@ public final class MagQCExpectedCopyTableTyped {
 	private static TreeMap<String,Label> readLabels(String file,TreeMap<String,Assembly> roster,HashSet<Integer> excluded){TreeMap<String,Label> out=new TreeMap<String,Label>();HashSet<Integer> labelTids=new HashSet<Integer>();try(BufferedReader br=reader(file)){boolean cols=false;for(String line;(line=br.readLine())!=null;){if(line.length()==0){continue;}if(line.charAt(0)=='#'){if(("#columns\t"+LABEL_COLUMNS).equals(line)){cols=true;}continue;}String[] p=fields(line,14,file);int tid=labelTid(p[2]);if(!labelTids.add(tid)){fail("duplicate label tid "+tid);}Assembly a=roster.get(p[0]);if(a==null&&!excluded.contains(tid)){fail("label unit is neither clean roster nor excluded: "+p[0]);}if(a!=null&&(!a.genome.equals(p[1])||!a.rel.equals(p[2])||!a.path.equals(p[3])||!a.hash.equals(p[4])||a.tid!=tid||(("classified".equals(p[8])||"partial".equals(p[8]))&&!a.domain.equals(p[10])))){fail("label/roster mismatch: "+p[0]);}if(!"server".equals(p[6])||p[7].length()==0||"unknown".equals(p[7])){fail("label source/reference invalid");}if(!"classified".equals(p[8])&&!"partial".equals(p[8])&&!"unknown".equals(p[8])){fail("invalid label status");}if("unknown".equals(p[8])&&!"unknown".equals(p[10])){fail("unknown label domain must be unknown");}if("classified".equals(p[8])&&("unknown".equals(p[11])||p[11].length()==0)){fail("classified label phylum invalid");}if(("partial".equals(p[8])||"unknown".equals(p[8]))&&!"unknown".equals(p[11])){fail("partial/unknown phylum invalid");}if(!p[4].matches("[0-9a-f]{64}")||!p[13].matches("[0-9a-f]{64}")){fail("invalid label hash");}if(out.put(p[0],new Label(p[1],p[2],p[3],p[4],p[8],p[11],p[6],p[7]))!=null){fail("duplicate label unit");}}if(!cols||out.isEmpty()){fail("invalid/empty labels");}}catch(IOException e){throw new RuntimeException(e);}for(String u:roster.keySet()){if(!out.containsKey(u)){fail("missing clean label "+u);}}return out;}
 	private static TreeMap<String,long[]> readCounts(String file,TreeMap<String,Assembly> roster,Item[] items){HashMap<String,Integer> ord=new HashMap<String,Integer>();for(Item i:items){ord.put(i.id(),i.ordinal);}TreeMap<String,long[]> out=new TreeMap<String,long[]>();HashSet<String> seen=new HashSet<String>();try(BufferedReader br=reader(file)){boolean schema=false,cols=false;for(String line;(line=br.readLine())!=null;){if(line.length()==0){continue;}if(line.charAt(0)=='#'){if(("#schema_version\t"+COUNT_SCHEMA).equals(line)){schema=true;}if(("#columns\t"+COUNT_COLUMNS).equals(line)){cols=true;}continue;}String[] p=fields(line,6,file);Assembly a=roster.get(p[0]);if(a==null||!a.genome.equals(p[1])||a.tid!=nonneg(p[2],"count tid",file)){fail("count/roster mismatch");}String id=p[3]+"\t"+p[4];Integer o=ord.get(id);if(o==null){fail("count item absent from layout: "+id);}if(!seen.add(p[0]+"\t"+id)){fail("duplicate count row");}long value=nonnegLong(p[5],"copy count",file);long[] row=out.get(p[0]);if(row==null){row=new long[items.length];out.put(p[0],row);}row[o.intValue()]=value;}if(!schema||!cols){fail("invalid count headers");}}catch(IOException e){throw new RuntimeException(e);}for(String u:roster.keySet()){if(!out.containsKey(u)){fail("missing count assembly "+u);}for(Item i:items){if("N".equals(i.type)&&!seen.contains(u+"\t"+i.id())){fail("missing ncRNA item "+u+"/"+i.id());}}}return out;}
 	private static Table parseTable(String file){
-		String schema=null,counts=null,roster=null,layout=null,labels=null,exclusions=null,family=null,ch=null,rh=null,lh=null,qh=null,xh=null,fh=null,columns=null;int eligible=-1,itemCount=-1;
-		TreeMap<String,Integer> denominators=new TreeMap<String,Integer>();ArrayList<String[]> rows=new ArrayList<String[]>();
+		String schema=null,counts=null,roster=null,layout=null,labels=null,exclusions=null,family=null;
+		String captureIndex=null,recallRoster=null;
+		String ch=null,rh=null,lh=null,qh=null,xh=null,fh=null,columns=null;
+		String cih=null,rrh=null;
+		String copyMatrix=null,familyProjection=null,nativeExclusions=null,nativeStatistics=null,copyParts=null,cmh=null,fph=null,nxh=null,nsh=null,cph=null;
+		int eligible=-1,itemCount=-1,proteinCount=-1;
+		TreeMap<String,Integer> denominators=new TreeMap<String,Integer>();
+		ArrayList<String[]> rows=new ArrayList<String[]>();
+		ArrayList<Item> nativeItems=new ArrayList<Item>();
 		final ByteFile input=ByteFile.makeByteFile(file, false);
 		try{for(byte[] raw=input.nextLine(); raw!=null; raw=input.nextLine()){
 			if(raw.length==0){continue;}
 			final String line=new String(raw, StandardCharsets.UTF_8);
 			if(line.charAt(0)=='#'){
-			String[] p=line.split("\\t",-1);
-			if(line.startsWith("#schema_version\t")){if(p.length!=2||schema!=null||!SCHEMA.equals(p[1])){fail("invalid table schema");}schema=p[1];}
-			else if(line.startsWith("#typed_count_artifact\t")){if(counts!=null){fail("duplicate count metadata");}String[] z=meta(p,"typed_count_artifact");counts=z[0];ch=z[1];}
-			else if(line.startsWith("#clean_assembly_roster\t")){if(roster!=null){fail("duplicate roster metadata");}String[] z=meta(p,"clean_assembly_roster");roster=z[0];rh=z[1];}
-			else if(line.startsWith("#typed_item_layout\t")){if(layout!=null){fail("duplicate layout metadata");}String[] z=meta(p,"typed_item_layout");layout=z[0];lh=z[1];}
-			else if(line.startsWith("#quickclade_labels\t")){if(labels!=null){fail("duplicate label metadata");}String[] z=meta(p,"quickclade_labels");labels=z[0];qh=z[1];}
-			else if(line.startsWith("#exclusion_ledger\t")){if(exclusions!=null){fail("duplicate exclusion metadata");}String[] z=meta(p,"exclusion_ledger");exclusions=z[0];xh=z[1];}
-			else if(line.startsWith("#family_list\t")){if(family!=null){fail("duplicate family metadata");}String[] z=meta(p,"family_list");family=z[0];fh=z[1];}
-			else if(line.startsWith("#population\t")){if(p.length!=4||!("global".equals(p[1])||"phylum".equals(p[1]))){fail("invalid population metadata");}safe(p[2],"population name",file);if(denominators.put(ctx(p[1],p[2]),positive(p[3],"denominator",file))!=null){fail("duplicate population metadata");}}
-			else if(line.startsWith("#columns\t")){String c=line.substring(9);if(columns!=null||!TABLE_COLUMNS.equals(c)){fail("invalid table columns");}columns=c;}
-			else if(line.startsWith("#eligible_assembly_count\t")){if(eligible>=0||p.length!=2){fail("invalid eligible assembly metadata");}eligible=nonneg(p[1],"eligible assembly count",file);}
-			else if(line.startsWith("#item_count\t")){if(itemCount>=0||p.length!=2){fail("invalid item count metadata");}itemCount=positive(p[1],"item count",file);}
-			else{fail("unknown table metadata: "+line);}
-		}else{if(schema==null||columns==null){fail("table data precedes headers");}rows.add(fields(line,5,file));}}}
+				String[] p=line.split("\\t",-1);
+				if(line.startsWith("#schema_version\t")){if(p.length!=2||schema!=null||(!SCHEMA.equals(p[1])&&!"expected_copy_table_v2".equals(p[1]))){fail("invalid table schema");}schema=p[1];}
+				else if(line.startsWith("#typed_count_artifact\t")){if(counts!=null){fail("duplicate count metadata");}String[] z=meta(p,"typed_count_artifact");counts=z[0];ch=z[1];}
+				else if(line.startsWith("#clean_assembly_roster\t")){if(roster!=null){fail("duplicate roster metadata");}String[] z="expected_copy_table_v2".equals(schema) ? meta80(p,"clean_assembly_roster") : meta(p,"clean_assembly_roster");roster=z[0];rh=z[1];}
+				else if(line.startsWith("#typed_item_layout\t")){if(layout!=null){fail("duplicate layout metadata");}String[] z=meta(p,"typed_item_layout");layout=z[0];lh=z[1];}
+				else if(line.startsWith("#quickclade_labels\t")){if(labels!=null){fail("duplicate label metadata");}String[] z="expected_copy_table_v2".equals(schema) ? meta80(p,"quickclade_labels") : meta(p,"quickclade_labels");labels=z[0];qh=z[1];}
+				else if(line.startsWith("#exclusion_ledger\t")){if(exclusions!=null||nativeExclusions!=null){fail("duplicate exclusion metadata");}String[] z="expected_copy_table_v2".equals(schema) ? meta80(p,"exclusion_ledger") : meta(p,"exclusion_ledger");if("expected_copy_table_v2".equals(schema)){nativeExclusions=z[0];nxh=z[1];}else{exclusions=z[0];xh=z[1];}}
+				else if(line.startsWith("#catalog_statistics\t")){if(nativeStatistics!=null){fail("duplicate statistics metadata");}String[] z=meta80(p,"catalog_statistics");nativeStatistics=z[0];nsh=z[1];}
+				else if(line.startsWith("#family_list\t")){if(family!=null){fail("duplicate family metadata");}String[] z="expected_copy_table_v2".equals(schema) ? meta80(p,"family_list") : meta(p,"family_list");family=z[0];fh=z[1];}
+				else if(line.startsWith("#copy_matrix\t")){if(copyMatrix!=null){fail("duplicate copy matrix metadata");}String[] z=meta80(p,"copy_matrix");copyMatrix=z[0];cmh=z[1];}
+				else if(line.startsWith("#family_projection\t")){if(familyProjection!=null){fail("duplicate family projection metadata");}String[] z=meta80(p,"family_projection");familyProjection=z[0];fph=z[1];}
+				else if(line.startsWith("#copy_matrix_parts\t")){if(copyParts!=null){fail("duplicate copy matrix parts metadata");}String[] z=meta80(p,"copy_matrix_parts");copyParts=z[0];cph=z[1];}
+				else if(line.startsWith("#capture_source_index\t")){if(captureIndex!=null){fail("duplicate capture source index metadata");}String[] z=meta80(p,"capture_source_index");captureIndex=z[0];cih=z[1];}
+				else if(line.startsWith("#recall_source_roster\t")){if(recallRoster!=null){fail("duplicate recall source roster metadata");}String[] z=meta80(p,"recall_source_roster");recallRoster=z[0];rrh=z[1];}
+				else if(line.startsWith("#population\t")){if(p.length!=4||!("global".equals(p[1])||"phylum".equals(p[1]))){fail("invalid population metadata");}safe(p[2],"population name",file);if(denominators.put(ctx(p[1],p[2]),positive(p[3],"denominator",file))!=null){fail("duplicate population metadata");}}
+				else if(line.startsWith("#columns\t")){String c=line.substring(9);if(columns!=null||!TABLE_COLUMNS.equals(c)){fail("invalid table columns");}columns=c;}
+				else if(line.startsWith("#eligible_assembly_count\t")){if(eligible>=0||p.length!=2){fail("invalid eligible assembly metadata");}eligible=nonneg(p[1],"eligible assembly count",file);}
+				else if(line.startsWith("#item_count\t")){if(itemCount>=0||p.length!=2){fail("invalid item count metadata");}itemCount=positive(p[1],"item count",file);}
+				else if(line.startsWith("#protein_count\t")){if(proteinCount>=0||p.length!=2){fail("invalid protein count metadata");}proteinCount=positive(p[1],"protein count",file);}
+				else if(line.startsWith("#item\t")){if(p.length!=5){fail("invalid native item metadata");}int ordinal=nonneg(p[1],"native item ordinal",file);if(ordinal!=nativeItems.size()){fail("native item order mismatch");}safe(p[2],"native item type",file);safe(p[3],"native item key",file);safe(p[4],"native item family",file);nativeItems.add(new Item(p[2],p[3],p[4],ordinal));}
+				else{fail("unknown table metadata: "+line);}
+			}else{if(schema==null||columns==null){fail("table data precedes headers");}rows.add(fields(line,5,file));}
+		}}
 		finally{if(input.close()){fail("I/O error reading expected-copy table: "+file);}}
-		if(!SCHEMA.equals(schema)||counts==null||roster==null||layout==null||labels==null||exclusions==null||family==null||columns==null||eligible<0||itemCount<0){fail("incomplete table headers");}
+		final boolean nativeSchema="expected_copy_table_v2".equals(schema);
+		if(nativeSchema){
+			final boolean anyOldSources=roster!=null || labels!=null || nativeExclusions!=null;
+			final boolean oldSources=roster!=null && labels!=null && nativeExclusions!=null;
+			final boolean anyCatalogSources=captureIndex!=null || recallRoster!=null;
+			final boolean catalogSources=captureIndex!=null && recallRoster!=null;
+			if(anyOldSources!=oldSources || anyCatalogSources!=catalogSources){
+				fail("incomplete native source metadata");
+			}
+			if(oldSources==catalogSources){fail("native tables must bind exactly one source metadata family");}
+			if(copyMatrix==null||familyProjection==null||nativeStatistics==null||copyParts==null||family==null||columns==null||eligible<0||itemCount<0||proteinCount<0){fail("incomplete native table headers");}
+			if(counts!=null||layout!=null||exclusions!=null){fail("legacy metadata is not valid in v2 tables");}
+			if((cih==null)!=(captureIndex==null) || (rrh==null)!=(recallRoster==null)){fail("incomplete capture catalog metadata");}
+		}else if(!SCHEMA.equals(schema)||counts==null||roster==null||layout==null||labels==null||exclusions==null||family==null||columns==null||eligible<0||itemCount<0){fail("incomplete table headers");}
+		if(!nativeSchema && !nativeItems.isEmpty()){fail("native item metadata is not valid in v1 tables");}
+		if(!nativeSchema && (copyMatrix!=null||familyProjection!=null||nativeStatistics!=null||copyParts!=null||
+				captureIndex!=null||recallRoster!=null)){
+			fail("native metadata is not valid in v1 tables");
+		}
 		TreeMap<String,ArrayList<String[]>> byPop=new TreeMap<String,ArrayList<String[]>>();HashSet<String> seen=new HashSet<String>();for(String[] p:rows){if(!("global".equals(p[0])||"phylum".equals(p[0]))){fail("invalid table context");}safe(p[1],"context name",file);if("global".equals(p[0])&&!"-".equals(p[1])){fail("global context name must be '-'");}if(!("P".equals(p[2])||"N".equals(p[2]))){fail("invalid table item type");}safe(p[3],"item key",file);finite(p[4],"mean",file);String c=ctx(p[0],p[1]);String k=c+"\t"+p[2]+"\t"+p[3];if(!seen.add(k)){fail("duplicate table row "+k);}ArrayList<String[]> a=byPop.get(c);if(a==null){a=new ArrayList<String[]>();byPop.put(c,a);}a.add(p);}
-		if(!byPop.keySet().equals(denominators.keySet())||denominators.isEmpty()){fail("population data/header mismatch");}ArrayList<Item> itemList=new ArrayList<Item>();HashSet<String> itemIds=new HashSet<String>();TreeMap<String,Population> pops=new TreeMap<String,Population>();
-		for(Map.Entry<String,Integer> e:denominators.entrySet()){ArrayList<String[]> a=byPop.get(e.getKey());if(a==null||a.isEmpty()){fail("missing population data "+e.getKey());}if(itemList.isEmpty()){for(int i=0;i<a.size();i++){String id=a.get(i)[2]+"\t"+a.get(i)[3];if(!itemIds.add(id)){fail("duplicate table item "+id);}itemList.add(new Item(a.get(i)[2],a.get(i)[3],"-",i));}}else if(a.size()!=itemList.size()){fail("population item count mismatch");}double[] means=new double[itemList.size()];for(int i=0;i<a.size();i++){String[] p=a.get(i);Item item=itemList.get(i);if(!item.type.equals(p[2])||!item.key.equals(p[3])){fail("population item order mismatch");}means[i]=finite(p[4],"mean",file);}int tab=e.getKey().indexOf('\t');pops.put(e.getKey(),new Population(e.getKey().substring(0,tab),e.getKey().substring(tab+1),e.getValue(),means));}
-		if(itemList.size()!=itemCount){fail("item count metadata mismatch");}return new Table(counts,roster,layout,labels,exclusions,family,ch,rh,lh,qh,xh,fh,eligible,itemList.toArray(new Item[itemList.size()]),pops);
+		if(!byPop.keySet().equals(denominators.keySet())||denominators.isEmpty()){fail("population data/header mismatch");}
+		ArrayList<Item> itemList=new ArrayList<Item>();HashSet<String> itemIds=new HashSet<String>();TreeMap<String,Population> pops=new TreeMap<String,Population>();
+		for(Map.Entry<String,Integer> e:denominators.entrySet()){ArrayList<String[]> a=byPop.get(e.getKey());if(a==null||a.isEmpty()){fail("missing population data "+e.getKey());}if(itemList.isEmpty()){for(int i=0;i<a.size();i++){String id=a.get(i)[2]+"\t"+a.get(i)[3];if(!itemIds.add(id)){fail("duplicate table item "+id);}itemList.add(new Item(a.get(i)[2],a.get(i)[3],"-",i));}}else if(a.size()!=itemList.size()){fail("population item count mismatch");}double[] means=new double[itemList.size()];for(int i=0;i<a.size();i++){String[] r=a.get(i);Item item=itemList.get(i);if(!item.type.equals(r[2])||!item.key.equals(r[3])){fail("population item order mismatch");}means[i]=finite(r[4],"mean",file);}int tab=e.getKey().indexOf('\t');pops.put(e.getKey(),new Population(e.getKey().substring(0,tab),e.getKey().substring(tab+1),e.getValue(),means));}
+		if(itemList.size()!=itemCount){fail("item count metadata mismatch");}
+		if(denominators.get(ctx("global","-"))==null||denominators.get(ctx("global","-")).intValue()!=eligible){fail("global denominator must equal eligible assemblies");}
+		if(nativeSchema){
+			final int nonprotein=nativeItems.size()-proteinCount;
+			if(nativeItems.size()!=itemCount || (nonprotein!=MagQCObservationLayout.EXTENDED_COUNT &&
+					nonprotein!=MagQCObservationLayout.V193_COUNT)){fail("native item count metadata mismatch");}
+			compareItems(itemList.toArray(new Item[itemList.size()]), nativeItems.toArray(new Item[nativeItems.size()]));
+			HashSet<Integer> familyIds=new HashSet<Integer>();
+			for(int i=0;i<nativeItems.size();i++){Item item=nativeItems.get(i);if(item.ordinal!=i){fail("native item ordinal mismatch");}if(i<proteinCount){if(!"P".equals(item.type)||!item.key.equals(Integer.toString(i))||!familyIds.add(Integer.valueOf(nonneg(item.familyId,"native protein family id",file)))){fail("invalid native protein item order");}}else if(!"N".equals(item.type)||!"-".equals(item.familyId)||!item.key.equals(MagQCObservationLayout.nonproteinKey(i-proteinCount))){fail("invalid native nonprotein item order");}}
+			itemList=nativeItems;
+		}
+		return new Table(counts,roster,layout,labels,exclusions,family,ch,rh,lh,qh,xh,fh,
+			copyMatrix,familyProjection,nativeExclusions,nativeStatistics,copyParts,cmh,fph,nxh,nsh,cph,
+			captureIndex,recallRoster,cih,rrh,nativeSchema,eligible,itemList.toArray(new Item[itemList.size()]),pops);
 	}
 	private static void write(String file,Sources s){try(BufferedWriter bw=writer(file)){bw.write("#schema_version\t"+SCHEMA+"\n");metaLine(bw,"typed_count_artifact",s.counts,s.ch);metaLine(bw,"clean_assembly_roster",s.roster,s.rh);metaLine(bw,"typed_item_layout",s.layout,s.lh);metaLine(bw,"quickclade_labels",s.labels,s.qh);metaLine(bw,"exclusion_ledger",s.exclusions,s.xh);metaLine(bw,"family_list",s.itemLayout.familyPath,s.itemLayout.familyHash);bw.write("#eligible_assembly_count\t"+s.assemblies.size()+"\n#item_count\t"+s.itemLayout.items.length+"\n");for(Population p:s.pops.values()){bw.write("#population\t"+p.type+"\t"+p.name+"\t"+p.denominator+"\n");}bw.write("#columns\t"+TABLE_COLUMNS+"\n");for(Population p:s.pops.values()){for(Item i:s.itemLayout.items){bw.write(p.type+"\t"+p.name+"\t"+i.type+"\t"+i.key+"\t"+Double.toString(p.mean(i.ordinal))+"\n");}}}catch(IOException e){throw new RuntimeException(e);}}
+
+
+	/** Writes a self-contained native table whose protein identities and N-item order are embedded in the output. */
+	static void writeNativeV2(String file, String matrixPath, String matrixHash, String projectionPath,
+			String projectionHash, String labelsPath, String labelsHash, String rosterPath, String rosterHash,
+			String exclusionsPath, String exclusionsHash, String statisticsPath, String statisticsHash,
+			String partsPath, String partsHash, String familyPath, String familyHash, Item[] items,
+			TreeMap<String,Population> populations, int eligibleAssemblies, int proteinCount){
+		if(items==null || populations==null || items.length==0 || populations.isEmpty()){
+			fail("native expected-copy table needs item and population rows");
+		}
+		if(proteinCount<=0 || proteinCount>items.length){fail("native protein count is outside the item order");}
+		try(BufferedWriter bw=writer(file)){
+			bw.write("#schema_version\texpected_copy_table_v2\n");
+			metaLine80(bw,"copy_matrix",matrixPath,matrixHash);
+			metaLine80(bw,"family_projection",projectionPath,projectionHash);
+			metaLine80(bw,"quickclade_labels",labelsPath,labelsHash);
+			metaLine80(bw,"clean_assembly_roster",rosterPath,rosterHash);
+			metaLine80(bw,"exclusion_ledger",exclusionsPath,exclusionsHash);
+			metaLine80(bw,"catalog_statistics",statisticsPath,statisticsHash);
+			metaLine80(bw,"copy_matrix_parts",partsPath,partsHash);
+			metaLine80(bw,"family_list",familyPath,familyHash);
+			bw.write("#eligible_assembly_count\t"+eligibleAssemblies+"\n#protein_count\t"+proteinCount+"\n#item_count\t"+items.length+"\n");
+			for(Item item:items){bw.write("#item\t"+item.ordinal+'\t'+item.type+'\t'+item.key+'\t'+item.familyId+"\n");}
+			for(Population pop:populations.values()){bw.write("#population\t"+pop.type+'\t'+pop.name+'\t'+pop.denominator+"\n");}
+			bw.write("#columns\t"+TABLE_COLUMNS+"\n");
+			for(Population pop:populations.values()){
+				for(Item item:items){bw.write(pop.type+'\t'+pop.name+'\t'+item.type+'\t'+item.key+'\t'+Double.toString(pop.mean(item.ordinal))+"\n");}
+			}
+		}catch(IOException e){throw new RuntimeException(e);}
+	}
+
+	/** Writes a native V19.3 table bound to the stable source catalog instead of legacy labels and bridge rows. */
+	static void writeNativeV193(String file, String matrixPath, String matrixHash, String projectionPath,
+			String projectionHash, String captureIndexPath, String captureIndexHash, String recallRosterPath,
+			String recallRosterHash, String statisticsPath, String statisticsHash, String partsPath, String partsHash,
+			String familyPath, String familyHash, Item[] items,
+			TreeMap<String,Population> populations, int eligibleAssemblies, int proteinCount){
+		if(items==null || populations==null || items.length==0 || populations.isEmpty()){
+			fail("native expected-copy table needs item and population rows");
+		}
+		if(proteinCount<=0 || proteinCount>items.length){fail("native protein count is outside the item order");}
+		try(BufferedWriter bw=writer(file)){
+			bw.write("#schema_version\texpected_copy_table_v2\n");
+			metaLine80(bw,"copy_matrix",matrixPath,matrixHash);
+			metaLine80(bw,"family_projection",projectionPath,projectionHash);
+			metaLine80(bw,"capture_source_index",captureIndexPath,captureIndexHash);
+			metaLine80(bw,"recall_source_roster",recallRosterPath,recallRosterHash);
+			metaLine80(bw,"catalog_statistics",statisticsPath,statisticsHash);
+			metaLine80(bw,"copy_matrix_parts",partsPath,partsHash);
+			metaLine80(bw,"family_list",familyPath,familyHash);
+			bw.write("#eligible_assembly_count\t"+eligibleAssemblies+"\n#protein_count\t"+proteinCount+"\n#item_count\t"+items.length+"\n");
+			for(Item item:items){bw.write("#item\t"+item.ordinal+'\t'+item.type+'\t'+item.key+'\t'+item.familyId+"\n");}
+			for(Population pop:populations.values()){bw.write("#population\t"+pop.type+'\t'+pop.name+'\t'+pop.denominator+"\n");}
+			bw.write("#columns\t"+TABLE_COLUMNS+"\n");
+			for(Population pop:populations.values()){
+				for(Item item:items){bw.write(pop.type+'\t'+pop.name+'\t'+item.type+'\t'+item.key+'\t'+Double.toString(pop.mean(item.ordinal))+"\n");}
+			}
+		}catch(IOException e){throw new RuntimeException(e);}
+	}
+
 	private static void metaLine(BufferedWriter bw,String name,String path,String hash)throws IOException{bw.write("#"+name+"\t"+path+"\t#\tsha256\t"+hash+"\n");}
+	private static void metaLine80(BufferedWriter bw,String name,String path,String hash)throws IOException{bw.write("#"+name+"\t"+path+"\tsha80\t"+hash+"\n");}
 	private static String[] meta(String[] p,String name){if(p.length!=5||!"#".equals(p[2])||!"sha256".equals(p[3])||!p[4].matches("[0-9a-f]{64}")){fail("invalid "+name+" metadata");}safe(p[1],name+" path",name);return new String[]{p[1],p[4]};}
+	private static String[] meta80(String[] p,String name){if(p.length!=4||!"sha80".equals(p[2])||!p[3].matches("[0-9a-f]{20}")){fail("invalid "+name+" metadata");}safe(p[1],name+" path",name);return new String[]{p[1],p[3]};}
 	private static void compareItems(Item[] actual,Item[] expected){if(actual.length!=expected.length){fail("item count mismatch");}for(int i=0;i<expected.length;i++){if(!actual[i].id().equals(expected[i].id())){fail("item order mismatch at "+i);}}}
 	private static void comparePops(TreeMap<String,Population> actual,TreeMap<String,Population> expected){if(!actual.keySet().equals(expected.keySet())){fail("population context mismatch");}for(String k:expected.keySet()){Population a=actual.get(k),e=expected.get(k);if(a.denominator!=e.denominator||a.means.length!=e.means.length){fail("population shape mismatch "+k);}for(int i=0;i<e.means.length;i++){if(Double.doubleToLongBits(a.means[i])!=Double.doubleToLongBits(e.means[i])){fail("population mean mismatch "+k+" item "+i);}}}}
 	private static BufferedReader reader(String f)throws IOException{return new BufferedReader(new InputStreamReader(new FileInputStream(f),StandardCharsets.UTF_8));}

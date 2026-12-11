@@ -1620,6 +1620,15 @@ public class ReadWrite{
 		return getRawInputStream(fname, buffer, null);
 	}
 
+	/** Opens exactly the named file's stored bytes with no stdin/JAR aliases, root
+	 * fallback, filename rewriting, decompression or process-global RAWMODE change.
+	 * The caller owns the stream; missing files throw so reusable hash callers can
+	 * reset worker-owned digests and propagate failure instead of terminating the VM. */
+	public static InputStream getRawFileInputStream(final String fname,final boolean buffer) throws FileNotFoundException{
+		final InputStream raw=new FileInputStream(fname);
+		return buffer ? new BufferedInputStream(raw,INBUF) : raw;
+	}
+
 	/** Marks actual raw acquisition and optionally shields the borrowed standard input. */
 	private static InputStream getRawInputStream(String fname, boolean buffer, final HelperInput helper){
 		if(verbose){System.err.println("getRawInputStream("+fname+", "+buffer+")");}
@@ -3316,9 +3325,12 @@ public class ReadWrite{
 	/** Legacy debugging set; current load-tracking calls in this class are commented out. */
 	public static final HashSet<String> loadedFiles=new HashSet<String>();
 
-	/** BGZF aliases need the same gzip-compatible stream dispatch as the suffix inventory below. */
-	private static boolean gzipSuffix(String name){
-		return name.endsWith(".gz") || name.endsWith(".gzip") || name.endsWith(".bgz") || name.endsWith(".bgzip");
+	/** Match the gzip aliases already recognized case-insensitively by FileFormat;
+	 * case changes must not send compressed bytes to FASTQ or other raw readers. */
+	private static boolean gzipSuffix(final String name){
+		final int n=name.length();
+		return name.regionMatches(true,n-3,".gz",0,3) || name.regionMatches(true,n-5,".gzip",0,5)
+			|| name.regionMatches(true,n-4,".bgz",0,4) || name.regionMatches(true,n-6,".bgzip",0,6);
 	}
 	private static final String[] compressedExtensions=new String[]{".gz", ".gzip", ".bgz", ".bgzip", ".zip", ".bz2", ".xz", ".dsrc", ".fqz", ".ac", ".7z", ".zst"};
 	private static final String[] compressedExtensionMap=new String[]{"gz", "gz", "gz", "gz", "zip", "bz2", "xz", "dsrc", "fqz", "ac", "7z", "zst"};

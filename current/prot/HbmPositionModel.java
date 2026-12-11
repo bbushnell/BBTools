@@ -132,6 +132,8 @@ public final class HbmPositionModel {
 	}
 	public int scoreAt(byte aa,int position){return scores[aa][position];}
 	public int length(){return length;}
+	/** Fixed-point penalty in the same units as scoreAt and alignment scores. */
+	public int gapPenalty(){return gap;}
 	private static int[][] consensusTable(byte[] consensus,ProteinSubstitutionMatrix matrix){
 		if(consensus==null || consensus.length<1){throw new IllegalArgumentException("Consensus profile needs at least one residue");}
 		final int[][] table=new int[22][consensus.length];
@@ -152,11 +154,13 @@ public final class HbmPositionModel {
 	private static final class Scratch{
 		int[] matrix=new int[0];
 		int[] scoreRow=new int[0];
+		int[] bandStarts=new int[0],bandEnds=new int[0],bandRowBases=new int[0];
 		void ensure(int n){if(matrix.length<n){matrix=new int[n];}}
 		void ensureScoreRow(int n){if(scoreRow.length<n){scoreRow=new int[n];}}
+		void ensureBandRows(int n){if(bandStarts.length<n){bandStarts=new int[n];bandEnds=new int[n];bandRowBases=new int[n];}}
 	}
 	private static final ThreadLocal<Scratch> SCRATCH=ThreadLocal.withInitial(Scratch::new);
-	/** Same optimum as align(query,false), without retaining traceback cells.
+	/** Same optimum as the default dense align(query,false), without retaining traceback cells.
 	 * The instance gap is required: fromConsensus may bind a custom matrix's gap.
 	 * Input limits remain identical to align so every ranked query can be recorded.
 	 */
@@ -189,12 +193,23 @@ public final class HbmPositionModel {
 	}
 	/** Same glocal recurrence, end scan and tie order as GlocalAminoLinear; only emissions differ. */
 	public Result align(byte[] query,boolean record){
-		return align(query,record,scores,length,gap);
+		return align(query,record,0);
 	}
-	private static Result align(byte[] query,boolean record,int[][] scores,int length,int gap){
+	/** Fixed length-ratio band, as a fraction of the model width; zero/one select dense alignment.
+	 * The caller owns this policy; ordinary consensus construction keeps the dense overload. */
+	public Result align(byte[] query,boolean record,double bandFraction){
+		return align(query,record,scores,length,gap,bandFraction);
+	}
+	private static Result align(byte[] query,boolean record,int[][] scores,int length,int gap,double bandFraction){
+		if(!Double.isFinite(bandFraction) || bandFraction<0 || bandFraction>1){
+			throw new IllegalArgumentException("HBM band fraction must be finite and in [0,1]");
+		}
 		final int m=query.length,n=length,stride=n+1;
 		if(m<1 || (long)(m+1)*stride>Integer.MAX_VALUE-8 || ((long)m+n)*6400>Integer.MAX_VALUE/2){
 			throw new IllegalArgumentException("Empty/oversized profile alignment: "+m+" x "+n);
+		}
+		if(bandFraction>0 && bandFraction<1){
+			return alignCompactBand(query,record,scores,n,gap,bandFraction);
 		}
 		final Scratch scratch=SCRATCH.get(); scratch.ensure((m+1)*stride);
 		final int[] h=scratch.matrix;
@@ -204,7 +219,8 @@ public final class HbmPositionModel {
 			if(a<0 || a>21 || a==20){throw new IllegalArgumentException("Invalid encoded query residue: "+a);}
 			final int[] row=scores[a];
 			final int cur=i*stride,prev=cur-stride;
-			int diag=h[prev],left=h[cur]=-i*gap;
+			h[cur]=-i*gap;
+			int diag=h[prev],left=h[cur];
 			for(int j=1; j<=n; j++){
 				final int up=h[prev+j];
 				int value=diag+row[j-1];
@@ -215,6 +231,8 @@ public final class HbmPositionModel {
 		}
 		int bestJ=1,best=h[m*stride+1];
 		for(int j=2; j<=n; j++){if(h[m*stride+j]>best){best=h[m*stride+j];bestJ=j;}}
+		//TODO: Probable bug - an all-insertion optimum consumes no reference but start/end
+		//still describe one column; sufficiently low custom gap penalties can permit this.
 		int i=m,j=bestJ,start=bestJ-1;
 		final byte[] ops=record ? new byte[m+n] : null; int at=record ? ops.length : 0;
 		while(i>0){
@@ -228,6 +246,71 @@ public final class HbmPositionModel {
 			}
 		}
 		return new Result(best,start,bestJ-1,record ? Arrays.copyOfRange(ops,at,ops.length) : null);
+	}
+	/** Stores each active band row, its left boundary and the right padding needed
+	 * by the next row. Column coordinates remain model-relative. The padding is
+	 * unreachable, so the fill loop needs no membership test per cell. */
+	private static Result alignCompactBand(byte[] query,boolean record,int[][] scores,int n,int gap,double fraction){
+		final int m=query.length;
+		if(((long)m+n)*6400>=Integer.MAX_VALUE/4){throw new IllegalArgumentException("Banded alignment score range is too large");}
+		final Scratch scratch=SCRATCH.get();scratch.ensureBandRows(m+1);
+		final int[] starts=scratch.bandStarts,ends=scratch.bandEnds,bases=scratch.bandRowBases;
+		starts[0]=1;ends[0]=n;
+		final int width=Math.max(1,(int)Math.ceil(n*fraction)),leftWidth=(width-1)/2;
+		for(int i=1;i<=m;i++){
+			final int center=Math.max(1,(int)(((long)i*n+m/2)/m));
+			starts[i]=Math.max(1,center-leftWidth);ends[i]=Math.min(n,center+width-leftWidth-1);
+			if(starts[i]>ends[i-1]+1){throw new IllegalArgumentException("HBM band is too narrow to connect adjacent rows");}
+			assert(starts[i]>=starts[i-1]) : "Fixed length-ratio bands move monotonically; compact predecessor padding relies on that geometry";
+		}
+		long cells=0;
+		for(int i=0;i<=m;i++){
+			final int low=i==0?starts[1]-1:starts[i]-1;
+			final int high=i==0?ends[1]:Math.max(ends[i],i<m?ends[i+1]:ends[i]);
+			bases[i]=(int)cells-low;
+			cells+=high-low+1L;
+			if(cells>Integer.MAX_VALUE-8){throw new IllegalArgumentException("Compact HBM traceback exceeds array capacity");}
+		}
+		assert(cells<=(m+1L)*(n+1L)) : "Every stored row is a subset of the original DP grid, including boundaries";
+		scratch.ensure((int)cells);
+		final int[] h=scratch.matrix;
+		Arrays.fill(h,0,ends[1]-starts[1]+2,0);
+		final int impossible=Integer.MIN_VALUE/2;
+		for(int i=1;i<=m;i++){
+			final byte a=query[i-1];
+			if(a<0 || a>21 || a==20){throw new IllegalArgumentException("Invalid encoded query residue: "+a);}
+			final int[] row=scores[a];
+			final int cur=bases[i],prev=bases[i-1],lo=starts[i],hi=ends[i];
+			h[cur+lo-1]=lo==1?-i*gap:impossible;
+			int diag=h[prev+lo-1],left=h[cur+lo-1];
+			for(int j=lo;j<=hi;j++){
+				final int up=h[prev+j];
+				int value=diag+row[j-1];
+				final int u=up-gap;if(u>value){value=u;}
+				final int l=left-gap;if(l>value){value=l;}
+				h[cur+j]=value;left=value;diag=up;
+			}
+			if(i<m && ends[i+1]>hi){Arrays.fill(h,cur+hi+1,cur+ends[i+1]+1,impossible);}
+		}
+		int bestJ=starts[m],best=h[bases[m]+bestJ];
+		for(int j=bestJ+1;j<=ends[m];j++){if(h[bases[m]+j]>best){best=h[bases[m]+j];bestJ=j;}}
+		int i=m,j=bestJ,start=bestJ-1;
+		final byte[] ops=record?new byte[m+n]:null;int at=record?ops.length:0;
+		while(i>0){
+			assert(j>=starts[i] && j<=ends[i] || j==0 && starts[i]==1) :
+				"Traceback must stay in computed cells or the ordinary left gap boundary";
+			final int cur=bases[i],prev=bases[i-1];
+			if(j>0 && h[cur+j]==h[prev+j-1]+scores[query[i-1]][j-1]){
+				start=j-1;if(record){ops[--at]='m';}i--;j--;
+			}else if(h[cur+j]==h[prev+j]-gap){
+				if(record){ops[--at]='I';}i--;
+			}else{
+				if(j<1 || h[cur+j]!=h[cur+j-1]-gap){throw new AssertionError("Compact HBM traceback has no valid predecessor");}
+				start=j-1;if(record){ops[--at]='D';}j--;
+			}
+		}
+		// Preserve the existing all-insertion coordinate convention noted in the reference.
+		return new Result(best,start,bestJ-1,record?Arrays.copyOfRange(ops,at,ops.length):null);
 	}
 	/**
 	 * Aligns bounded C-terminal windows, with free left clipping on both sequences.
@@ -704,7 +787,7 @@ public final class HbmPositionModel {
 
 		public Result align(byte[] query,boolean record){
 			requireReady();
-			return HbmPositionModel.align(query,record,scores,length,gap);
+			return HbmPositionModel.align(query,record,scores,length,gap,0);
 		}
 
 		public TailResult alignTail(byte[] query,int maxLength,boolean record,boolean trimLeft){

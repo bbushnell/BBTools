@@ -127,6 +127,17 @@ public class CacheBuilder {
 		/** Packed-anticodon-code (0-63, 2 bits/base, A=0/C=1/G=2/T=3) -&gt; tRNA count with that
 		 *  anticodon. At most 64 distinct keys, so the default capacity is never grown. */
 		IntHashMap anticodon=new IntHashMap(4);
+		/** Allocated only when a selected generic RNA occurs; old cache output remains unchanged. */
+		int[] genericRna;
+
+		/** Counts one explicit generic family without changing CDS/rRNA/tRNA truth operands. */
+		void addGenericRna(final int index){
+			if(index<0 || index>=MagQCObservationLayout.GENERIC_COUNT){
+				throw new IllegalArgumentException("Generic RNA observation index out of range: "+index);
+			}
+			if(genericRna==null){genericRna=new int[MagQCObservationLayout.GENERIC_COUNT];}
+			genericRna[index]=Math.addExact(genericRna[index],1);
+		}
 
 		/** Adds one CDS feature using the same inclusive coordinates as GFF. */
 		void addCds(final long start, final long stop){
@@ -160,6 +171,10 @@ public class CacheBuilder {
 			else if(orf.type==ProkObject.r23S){addRrna("23S");}
 			else if(orf.type==ProkObject.r5S){addRrna("5S");}
 			else if(orf.type==ProkObject.r18S){addRrna("18S");}
+			else if(orf.type==ProkObject.RNA){
+				final int index=MagQCObservationLayout.genericIndex(orf.ncrnaFamily);
+				if(index>=0){addGenericRna(index);}
+			}
 		}
 
 		/** Converts a tRNA anticodon string to the same packed code used by loadGff, or -1. */

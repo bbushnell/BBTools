@@ -20,12 +20,32 @@ public final class ProteinKmerGeometry{
 		return borderDivisorAa==0 ? maximum : Math.max(borderMinAa,Math.min(maximum,lengthAa/borderDivisorAa));
 	}
 	public int borderDivisorAa(){return borderDivisorAa;}
-	public String profileGeometryName(){return borderDivisorAa==0 ? name : name+";borderminaa="+borderMinAa+";borderdivisoraa="+borderDivisorAa;}
+	public String profileGeometryName(){
+		final String base=borderDivisorAa==0 ? name : name+";borderminaa="+borderMinAa+";borderdivisoraa="+borderDivisorAa;
+		return ddlKeyLayout.compact ? base+";ddlkeybits="+ddlKeyLayout.keyBits : base;
+	}
+	/** Register encoding is instance-bound and does not change words or blacklist coordinates. */
+	public ProteinKmerGeometry withKeyBits(final int bits){
+		final DDLKeyLayout layout=DDLKeyLayout.forBits(bits);
+		return layout==ddlKeyLayout ? this : new ProteinKmerGeometry(this,layout);
+	}
+	public DDLKeyLayout keyLayout(){return ddlKeyLayout;}
 	public boolean sameSketchGeometry(ProteinKmerGeometry other){
-		return equals(other) && borderMinAa==other.borderMinAa && borderDivisorAa==other.borderDivisorAa;
+		return equals(other) && borderMinAa==other.borderMinAa && borderDivisorAa==other.borderDivisorAa && ddlKeyLayout==other.ddlKeyLayout;
 	}
 	private final int borderMinAa,borderDivisorAa;
+	private final DDLKeyLayout ddlKeyLayout;
 
+	private ProteinKmerGeometry(final ProteinKmerGeometry source,final DDLKeyLayout layout){
+		assert(source!=null && layout!=null) : "A register-layout variant retains an existing immutable word geometry";
+		borderMinAa=source.borderMinAa;borderDivisorAa=source.borderDivisorAa;ddlKeyLayout=layout;
+		k=source.k;exact=source.exact;span=source.span;keyBits=source.keyBits;
+		suffixBits=source.suffixBits;suffixRawBits=source.suffixRawBits;suffixRawMask=source.suffixRawMask;
+		symbolBits=source.symbolBits;dimerSymbols=source.dimerSymbols;
+		exactMask=source.exactMask;rollingMask=source.rollingMask;
+		maps=source.maps;widths=source.widths;suffixTable=source.suffixTable;
+		fullMap=source.fullMap;fullPairs=source.fullPairs;dimerPairs=source.dimerPairs;dimerShifts=source.dimerShifts;name=source.name;
+	}
 	public static ProteinKmerGeometry make(final int k, final String bits){
 		return forSketch(k,bits,0,0);
 	}
@@ -93,6 +113,7 @@ public final class ProteinKmerGeometry{
 	}
 
 	private ProteinKmerGeometry(final int exact_, final int[][] maps_, final int[] widths_, final String name_,final int minimumAa,final int divisorAa){
+		ddlKeyLayout=DDLKeyLayout.LEGACY16;
 		borderMinAa=minimumAa;borderDivisorAa=divisorAa;
 		if(exact_<1 || exact_>12 || maps_==null || widths_==null || maps_.length!=widths_.length ||
 			exact_+maps_.length>12 || maps_.length>4){
@@ -113,6 +134,7 @@ public final class ProteinKmerGeometry{
 	}
 
 	private ProteinKmerGeometry(final int k_, final int[] map_, final int bits_, final String name_,final int minimumAa,final int divisorAa){
+		ddlKeyLayout=DDLKeyLayout.LEGACY16;
 		borderMinAa=minimumAa;borderDivisorAa=divisorAa;
 		if(k_<1 || k_>12 || map_==null || map_.length!=32 || bits_<1 || bits_>5 || k_*bits_>62){
 			throw new IllegalArgumentException("Reduced protein geometry must fit the raw and projected word widths");
@@ -175,6 +197,7 @@ public final class ProteinKmerGeometry{
 
 	private ProteinKmerGeometry(final int k_, final int[] pairs_, final int[] shifts_, final int bits_,
 			final int symbols_, final String name_,final int minimumAa,final int divisorAa){
+		ddlKeyLayout=DDLKeyLayout.LEGACY16;
 		borderMinAa=minimumAa;borderDivisorAa=divisorAa;
 		k=k_; exact=0; span=k_; name=name_; symbolBits=bits_; keyBits=bits_*shifts_.length;
 		if(keyBits>60){throw new IllegalArgumentException("Dimer projection must leave space for positional tags");}

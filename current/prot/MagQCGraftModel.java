@@ -66,8 +66,8 @@ final class MagQCGraftModel {
 
 	/** Existing native parsing checks every weight; the descriptor also binds the complete file bytes. */
 	private static MagQCNetBundle.InferenceModel load(final String path, final String pin, final String label) throws Exception{
-		verify(path, pin);
-		final MagQCNetBundle.InferenceModel model=MagQCNetBundle.parseInferenceModel(MagQCNetworkHarness.readNetworkBytes(path), label);
+		final MagQCNetBundle.InferenceModel model=MagQCNetBundle.parseInferenceModel(
+			MagQCNetworkHarness.readPinnedNetworkBytes(path, pin), label);
 		requireNative18(model.newWorker());
 		return model;
 	}

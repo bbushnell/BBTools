@@ -68,14 +68,26 @@ public final class MagQCRequirednessTable {
 
 	/** Selects by singleton count since every family has the same complete-corpus denominator. */
 	int[] topSingletonRanks(final int count){
-		require(count>0 && count<=families, "Marker count must be positive and no larger than the family vocabulary");
-		final int[] ranks=new int[count]; final boolean[] chosen=new boolean[families];
+		return selectSingletonRanks(global.singletons, null, count);
+	}
+
+	/** The same deterministic selection over an explicit feature-eligible universe.
+	 * A null mask preserves the original all-family selection exactly. */
+	public static int[] selectSingletonRanks(final long[] singletons, final boolean[] enabled, final int count){
+		require(singletons!=null && (enabled==null || enabled.length==singletons.length), "Singleton counts and eligibility must share a family order");
+		int eligible=0;
+		for(int rank=0; rank<singletons.length; rank++){
+			require(singletons[rank]>=0, "Singleton genome counts must be nonnegative");
+			if(enabled==null || enabled[rank]){eligible++;}
+		}
+		require(count>0 && count<=eligible, "Marker count must fit the eligible family universe");
+		final int[] ranks=new int[count]; final boolean[] chosen=new boolean[singletons.length];
 		for(int order=0; order<count; order++){
 			int best=-1;
-			for(int rank=0; rank<families; rank++){
-				if(!chosen[rank] && (best<0 || global.singletons[rank]>global.singletons[best])){best=rank;}
+			for(int rank=0; rank<singletons.length; rank++){
+				if(!chosen[rank] && (enabled==null || enabled[rank]) && (best<0 || singletons[rank]>singletons[best])){best=rank;}
 			}
-			assert(best>=0) : "Bounded top-K selection must find an unselected family at every output order";
+			assert(best>=0) : "The requested count fits the eligible universe, so each selection order has an unchosen eligible family";
 			ranks[order]=best; chosen[best]=true;
 		}
 		return ranks;
@@ -188,7 +200,7 @@ public final class MagQCRequirednessTable {
 	}
 
 	/** Loads one frozen resource; population lookup never consults truth labels. */
-	static MagQCRequirednessTable load(String path, String pin, int families, String familyPin){
+	public static MagQCRequirednessTable load(String path, String pin, int families, String familyPin){
 		require(families>0, "Requiredness family width must be positive");
 		DigestSuffix.requireSuffix(familyPin, "families");
 		require(DigestSuffix.file(path).equals(DigestSuffix.requireSuffix(pin, "requiredness")), "Requiredness resource pin mismatch");
@@ -226,18 +238,11 @@ public final class MagQCRequirednessTable {
 		require(families_>0 && groups_!=null, "Requiredness table needs positive width and populations");
 		families=families_; groups=new TreeMap<String,Population>(groups_);
 		global=requiredPopulation("global", "-"); bacteria=requiredPopulation("domain", "Bacteria"); archaea=requiredPopulation("domain", "Archaea");
-		require(global.genomes>=bacteria.genomes && global.genomes-bacteria.genomes==archaea.genomes,
-			"Domain denominators must partition the complete corpus");
 		for(Population population:groups.values()){
 			require(population.carriers.length==families, "Requiredness population width differs");
 			for(int rank=0; rank<families; rank++){population.validate(rank);}
 		}
-		for(int rank=0; rank<families; rank++){
-			require(partition(global.carriers[rank], bacteria.carriers[rank], archaea.carriers[rank])
-				&& partition(global.singletons[rank], bacteria.singletons[rank], archaea.singletons[rank])
-				&& partition(global.copies[rank], bacteria.copies[rank], archaea.copies[rank]),
-				"Domain counts do not partition the corpus at rank "+rank);
-		}
+		requireDomainConservation();
 	}
 
 	/** Unknown/unrepresented predicted phyla use the universal statistic, never a reference TID. */
@@ -253,8 +258,29 @@ public final class MagQCRequirednessTable {
 		final Population p=groups.get(kind+"\t"+name);
 		require(p!=null, "Missing requiredness population "+kind+"/"+name); return p;
 	}
-	/** Checks additive conservation without overflowing while validating untrusted resource counts. */
-	private static boolean partition(long total, long first, long second){return total>=first && total-first==second;}
+	/** Sums every explicit domain bucket; Bacteria and Archaea remain mandatory feature vectors. */
+	private void requireDomainConservation(){
+		long domainGenomes=0;
+		final long[] carriers=new long[families], singletons=new long[families], copies=new long[families];
+		for(Population population:groups.values()){
+			if(!population.kind.equals("domain")){continue;}
+			domainGenomes=sum(domainGenomes, population.genomes, "Domain genome counts overflow");
+			for(int rank=0; rank<families; rank++){
+				carriers[rank]=sum(carriers[rank], population.carriers[rank], "Domain carrier counts overflow");
+				singletons[rank]=sum(singletons[rank], population.singletons[rank], "Domain singleton counts overflow");
+				copies[rank]=sum(copies[rank], population.copies[rank], "Domain copy counts overflow");
+			}
+		}
+		require(domainGenomes==global.genomes, "Domain denominators must partition the complete corpus");
+		for(int rank=0; rank<families; rank++){
+			require(carriers[rank]==global.carriers[rank] && singletons[rank]==global.singletons[rank] &&
+				copies[rank]==global.copies[rank], "Domain counts do not partition the corpus at rank "+rank);
+		}
+	}
+	/** Adds already validated nonnegative counts without wrapping while checking untrusted resources. */
+	private static long sum(final long a, final long b, final String message){
+		require(a<=Long.MAX_VALUE-b, message); return a+b;
+	}
 
 	/** Counts for one frozen population; absent families remain explicit zero rows. */
 	static final class Population {
@@ -274,6 +300,7 @@ public final class MagQCRequirednessTable {
 		void validate(int rank){
 			assert(rank>=0 && rank<carriers.length) : "Population ranks must use the resource's complete family ordering";
 			final long c=carriers[rank], s=singletons[rank], n=copies[rank];
+			//TODO: Probable bug - c==s>0 implies n==c, but this lower bound accepts singleton carriers with extra copies.
 			require(genomes>0 && s>=0 && s<=c && c<=genomes && n>=c && n-c>=c-s && (c>0 || n==0),
 				"Inconsistent requiredness counts at rank "+rank+" in "+kind+"/"+name);
 		}

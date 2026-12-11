@@ -10,7 +10,7 @@ import structures.ByteBuilder;
  * Counts are raw integers, never recomputed normalization or truth labels.
  * @author Nilou
  */
-final class MagQCPreparedBin {
+public final class MagQCPreparedBin {
 
 	static final String SCHEMA="magqc_prepared_bin_v1";
 	static final String COLUMNS="bin_id\tqc_status\tqc_domain\tqc_phylum\tlength_bp\tgc_bases\tacgt_bases"
@@ -18,21 +18,25 @@ final class MagQCPreparedBin {
 		+"\ttrna_total\tfamily_counts\tanticodon_counts\tdimers";
 	static final String SCHEMA_V2="magqc_prepared_bin_v2";
 	static final String COLUMNS_V2=COLUMNS+"\tcontig_count\tn50_bp";
+	static final String SCHEMA_V3="magqc_prepared_bin_v3";
+	static final String COLUMNS_V3=COLUMNS_V2+"\tgeneric_rna_counts";
 
 	/** Allocates scratch once at the resource-bound family width. */
-	MagQCPreparedBin(int familyCount){
+	public MagQCPreparedBin(int familyCount){
 		if(familyCount<1){throw new IllegalArgumentException("Prepared bins require a positive bound family width");}
 		families=new int[familyCount]; agg.setFam(families);
 	}
 
 	/** Parses strict integer fields and typed count lists without transient field arrays. */
-	void parse(byte[] line){
+	public void parse(byte[] line){
 		parser.set(line);
-		if(parser.terms()!=20 && parser.terms()!=22){throw new IllegalArgumentException("Prepared bin requires 20 legacy or 22 v2 columns");}
+		if(parser.terms()!=20 && parser.terms()!=22 && parser.terms()!=23){
+			throw new IllegalArgumentException("Prepared bin requires 20 legacy, 22 v2 or 23 v3 columns");
+		}
 		agg.reset(); Arrays.fill(families, 0);
 		storedN50=0;
-		id=parser.parseString(0); status=parser.parseString(1);
-		domain=parser.parseString(2); phylum=parser.parseString(3);
+		id=MagQCReplayText.term(parser, 0); status=MagQCReplayText.term(parser, 1);
+		domain=MagQCReplayText.term(parser, 2); phylum=MagQCReplayText.term(parser, 3);
 		length=number(4, Long.MAX_VALUE); agg.gc=number(5, Long.MAX_VALUE);
 		agg.acgt=number(6, Long.MAX_VALUE); agg.coding=number(7, Long.MAX_VALUE);
 		agg.cds=(int)number(8, Integer.MAX_VALUE); agg.mapped=(int)number(9, Integer.MAX_VALUE);
@@ -41,10 +45,13 @@ final class MagQCPreparedBin {
 		agg.r5=(int)number(14, Integer.MAX_VALUE); agg.rother=(int)number(15, Integer.MAX_VALUE);
 		agg.trna=(int)number(16, Integer.MAX_VALUE);
 		sparse(17, families); sparse(18, agg.anti); denseDimers(19);
-		if(parser.terms()==22){
+		if(parser.terms()>=22){
 			agg.contigs=(int)number(20, Integer.MAX_VALUE);
 			storedN50=number(21, Long.MAX_VALUE);
 			validateFragmentation();
+		}
+		if(parser.terms()==23){
+			sparse(22,agg.genericRna); agg.genericRnaContigs=agg.contigs;
 		}
 		validate();
 	}
@@ -110,6 +117,11 @@ final class MagQCPreparedBin {
 			agg.r5==Integer.MAX_VALUE || agg.rother==Integer.MAX_VALUE || agg.trna==Integer.MAX_VALUE){
 			throw new IllegalArgumentException("Prepared CDS/RNA counts must leave room for the existing count+1 encoding: "+id);
 		}
+		for(int i=0; i<agg.genericRna.length; i++){
+			if(agg.genericRna[i]<0 || agg.genericRna[i]==Integer.MAX_VALUE){
+				throw new IllegalArgumentException("Generic RNA counts require nonnegative count+1 encodable values: "+id+" item="+i);
+			}
+		}
 		// Coding is summed CDS length (CacheBuilder.Acc.addCds), so overlap may exceed assembly length.
 		// No family-sum=mapped or mapped<=CDS assertion is implied by the serving contract.
 	}
@@ -117,18 +129,56 @@ final class MagQCPreparedBin {
 	/** Preserves whole-bin sufficient statistics for later reencoding with retrained subnets. */
 	void appendTo(final ByteBuilder out){appendTo(out, false);}
 
+	/** New typed audit boundary retains the integer/list checks formerly supplied by parse. */
+	void validateTypedV2(){
+		if(length<0 || agg.gc<0 || agg.acgt<0 || agg.coding<0 || agg.glenSum<0 || agg.glenSq<0
+			|| agg.contigs<0 || agg.cds<0 || agg.mapped<0 || agg.r16<0 || agg.r23<0 || agg.r5<0 || agg.rother<0 || agg.trna<0){
+			throw new IllegalArgumentException("Typed audit counts must satisfy the prepared parser's nonnegative integer contract");
+		}
+		// Primitive types retain parse's upper bounds; array indices retain sparse rank order/uniqueness/range.
+		for(int i=0; i<families.length; i++){
+			if(families[i]<0){throw new IllegalArgumentException("Negative typed audit family count at rank "+i);}
+		}
+		for(int i=0; i<agg.anti.length; i++){
+			if(agg.anti[i]<0){throw new IllegalArgumentException("Negative typed audit anticodon count at rank "+i);}
+		}
+		for(int i=0; i<agg.dimer.length; i++){
+			if(agg.dimer[i]<0){throw new IllegalArgumentException("Negative typed audit dimer count at index "+i);}
+		}
+		validate(); validateFragmentation();
+	}
+
 	/** The v2 transport appends observed contig count and N50 without changing the legacy prefix. */
 	void appendTo(final ByteBuilder out, final boolean fragmentation){
+		appendTo(out,fragmentation,false);
+	}
+
+	/** The v3 transport appends measured generic RNA counts without reinterpreting legacy fields. */
+	void appendTo(final ByteBuilder out, final boolean fragmentation, final boolean genericRna){
 		validate();
 		if(fragmentation){validateFragmentation();}
-		out.append(id).tab().append(status).tab().append(domain).tab().append(phylum).tab()
+		if(genericRna){
+			if(!fragmentation){throw new IllegalArgumentException("The expanded RNA transport requires the observed v2 fragmentation prefix");}
+			requireGenericRna();
+		}
+		MagQCReplayText.appendTerm(out, id).tab(); MagQCReplayText.appendTerm(out, status).tab();
+		MagQCReplayText.appendTerm(out, domain).tab(); MagQCReplayText.appendTerm(out, phylum).tab()
 			.append(length).tab().append(agg.gc).tab().append(agg.acgt).tab().append(agg.coding).tab()
 			.append(agg.cds).tab().append(agg.mapped).tab().append(agg.glenSum).tab().append(agg.glenSq).tab()
 			.append(agg.r16).tab().append(agg.r23).tab().append(agg.r5).tab().append(agg.rother).tab().append(agg.trna).tab();
 		appendSparse(out,families); out.tab(); appendSparse(out,agg.anti); out.tab();
 		for(int i=0; i<16; i++){if(i>0){out.append(',');} out.append(agg.dimer[i]);}
 		if(fragmentation){out.tab().append(contigCount()).tab().append(n50());}
+		if(genericRna){out.tab(); appendSparse(out,agg.genericRna);}
 		out.nl();
+	}
+
+	/** Legacy absent observations must never become biological zeros for a wider network. */
+	void requireGenericRna(){
+		if(agg.contigs<=0 || agg.genericRnaContigs!=agg.contigs){
+			throw new IllegalArgumentException("Expanded RNA inputs require counts captured for every contig: "+id
+				+" captured="+agg.genericRnaContigs+" contigs="+agg.contigs);
+		}
 	}
 
 	/** Uses the parser's ordered sparse convention, including an explicit empty marker. */

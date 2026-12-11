@@ -1,6 +1,10 @@
 package stream;
 
 import java.io.PrintStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CharsetDecoder;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 
@@ -17,12 +21,14 @@ import structures.ListNum;
  * alternatives are not selected. Configure before start, start once on a fresh
  * instance, consume to terminal, then close. Restart is not implemented.
  *
- * Headers are decoded as ASCII and nonheader lines are concatenated into Reads
+ * Headers default to ASCII; supplied-reader callers may explicitly request strict UTF8.
+ * Nonheader lines are concatenated into Reads
  * with null qualities and configured Read validation. Limits count fragments:
  * unpaired reads or complete interleaved pairs. Counters count constructed individual
  * reads/bases, including data not returned when a parsing call throws. Rejected
- * headers do not count. Parsing exceptions and assertions propagate synchronously;
- * they are not automatically latched into errorState. Close after such a failure.
+ * headers do not count. Parsing exceptions and assertions propagate synchronously.
+ * Filename-backed readers require explicit close after failure; supplied-reader
+ * mode also latches errorState and closes its owned input before rethrowing.
  *
  * @author Brian Bushnell
  * @contributor Isla
@@ -51,6 +57,12 @@ public class FastaStreamerZT implements Streamer{
 	 * @param maxReads_ Unpaired-read or interleaved-pair limit; negative for unlimited
 	 */
 	public FastaStreamerZT(FileFormat ffin_, int pairnum_, long maxReads_){
+		this(ffin_,pairnum_,maxReads_,false);
+	}
+
+	/** Captures the header decoder per instance; no shared parser setting changes. */
+	private FastaStreamerZT(final FileFormat ffin_,final int pairnum_,final long maxReads_,final boolean utf8Headers){
+		headerDecoder=utf8Headers?StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT):null;
 		ffin=ffin_;
 		fname=ffin_.name();
 		pairnum=pairnum_;
@@ -63,24 +75,48 @@ public class FastaStreamerZT implements Streamer{
 		if(verbose){outstream.println("Made FastaStreamerZT");}
 	}
 
+	/**
+	 * Uses an already open native byte reader instead of reopening the descriptor's
+	 * filename. Ownership transfers on successful construction only: the caller
+	 * closes input if construction throws. This streamer closes it at EOF, on parse
+	 * failure, or on explicit close (including before start). Supplied mode starts
+	 * once; neither restart nor fallback to the diagnostic filename is permitted.
+	 */
+	public FastaStreamerZT(final FileFormat ffin_, final int pairnum_, final long maxReads_, final ByteFile input){
+		this(ffin_,pairnum_,maxReads_,input,false);
+	}
+
+	/** Explicit UTF8 mode preserves semantic identifiers for native metadata joins.
+	 * Invalid UTF8 fails loudly instead of replacing bytes with another identifier. */
+	public FastaStreamerZT(final FileFormat ffin_,final int pairnum_,final long maxReads_,final ByteFile input,final boolean utf8Headers){
+		this(ffin_,pairnum_,maxReads_,utf8Headers);
+		if(input==null || !input.isOpen()){throw new IllegalArgumentException("Supplied FASTA input must be open");}
+		suppliedMode=true; supplied=input;
+	}
+
 	/*--------------------------------------------------------------*/
 	/*----------------         Outer Methods        ----------------*/
 	/*--------------------------------------------------------------*/
 
 	/** Resets counters and opens the ByteFile; call once before reading a fresh instance.
-	 * Does not reset finished, header, list number or error state. Repeated start also
-	 * replaces the reader reference without closing any previously open reader.
+	 * Does not reset finished, header, list number or error state. In filename mode,
+	 * repeated start replaces the reader reference without closing the previous one.
+	 * Supplied-reader mode rejects repeated start and never opens the filename.
 	 */
 	@Override
 	public synchronized void start(){
 		if(verbose){outstream.println("FastaStreamerZT.start() called.");}
+		if(suppliedMode && (suppliedStarted || supplied==null)){
+			throw new IllegalStateException("A supplied FASTA reader cannot restart or reopen its diagnostic filename");
+		}
 
 		//Reset counters
 		readsProcessed=0;
 		basesProcessed=0;
 
 		//Open the file
-		bf=ByteFile.makeByteFile(ffin);
+		if(suppliedMode){bf=supplied; supplied=null; suppliedStarted=true;}
+		else{bf=ByteFile.makeByteFile(ffin);}
 
 		if(verbose){outstream.println("FastaStreamerZT started.");}
 	}
@@ -91,6 +127,12 @@ public class FastaStreamerZT implements Streamer{
 	 */
 	@Override
 	public synchronized void close(){
+		if(suppliedMode){
+			final ByteFile owned=bf==null ? supplied : bf;
+			bf=null; supplied=null;
+			if(owned!=null){errorState|=owned.close();}
+			return;
+		}
 		if(bf!=null){
 			errorState|=bf.close();//Fold the reader's error state (truncated/corrupt input) so it isn't silently dropped at the streamer boundary
 			bf=null;
@@ -145,23 +187,29 @@ public class FastaStreamerZT implements Streamer{
 	 * Repeated terminal calls return null. Calling before start also reaches terminal.
 	 * Data batches advance listNum; fragment origins and constructed counters may differ
 	 * from returned data after a thrown parsing failure. Exceptions/assertions escape
-	 * without automatically setting errorState or marking finished; close after failure.
+	 * without automatically setting errorState or marking finished in filename mode;
+	 * supplied-reader mode closes and marks failure before rethrowing.
 	 * @return Next nonempty batch, or null after terminal consumption
 	 */
 	@Override
 	public synchronized ListNum<Read> nextList(){
 		if(finished){return null;}
-
-		ListNum<Read> list=interleaved ? nextListInterleaved() : nextListSingle();
-
-		if(list==null || list.size()==0){
-			finished=true;
-			close();
-			return null;
+		try{
+			ListNum<Read> list=interleaved ? nextListInterleaved() : nextListSingle();
+			if(list==null || list.size()==0){
+				finished=true;
+				close();
+				return null;
+			}
+			listNum++;
+			return list;
+		}catch(RuntimeException | Error failure){
+			if(suppliedMode){
+				errorState=true; finished=true;
+				try{close();}catch(RuntimeException | Error closing){if(closing!=failure){failure.addSuppressed(closing);}}
+			}
+			throw failure;
 		}
-
-		listNum++;
-		return list;
 	}
 
 	/** Rejects the unsupported SAM-line view.
@@ -176,6 +224,14 @@ public class FastaStreamerZT implements Streamer{
 	/*--------------------------------------------------------------*/
 	/*----------------         Inner Methods        ----------------*/
 	/*--------------------------------------------------------------*/
+
+	/** Native joins require exact UTF8 identities; legacy callers retain their ASCII decode. */
+	private String decodeHeader(final byte[] value){
+		final int length=ReadHeader.end(value,1,Shared.TRIM_READ_DESCRIPTION)-1;
+		if(headerDecoder==null){return new String(value,1,length,StandardCharsets.US_ASCII);}
+		try{return headerDecoder.decode(ByteBuffer.wrap(value,1,length)).toString();}
+		catch(CharacterCodingException failure){throw new IllegalArgumentException("Invalid UTF8 FASTA identifier: "+fname,failure);}
+	}
 
 	/** Constructs selected unpaired reads using a persistent header and a per-call builder.
 	 * Batch boundaries retain the next header; sequence accumulation resumes next call.
@@ -199,8 +255,7 @@ public class FastaStreamerZT implements Streamer{
 
 			if(line.length>0 && line[0]=='>'){
 				if(header!=null){
-					Read r=new Read(bb.toBytes(), null, new String(header, 1, ReadHeader.end(header, 1, Shared.TRIM_READ_DESCRIPTION)-1, 
-						StandardCharsets.US_ASCII), readsProcessed, flag);
+					Read r=new Read(bb.toBytes(), null, decodeHeader(header), readsProcessed, flag);
 					r.setPairnum(pairnum);
 					readList.add(r);
 					readsProcessed++;
@@ -219,8 +274,7 @@ public class FastaStreamerZT implements Streamer{
 		}
 		//[STR-052] A carried lookahead header must not flush after the read limit, even on a later nextList call.
 		if(line==null && header!=null && readsProcessed<maxReads) {//EOF
-			Read r=new Read(bb.toBytes(), null, new String(header, 1, ReadHeader.end(header, 1, Shared.TRIM_READ_DESCRIPTION)-1, 
-				StandardCharsets.US_ASCII), readsProcessed, flag);
+			Read r=new Read(bb.toBytes(), null, decodeHeader(header), readsProcessed, flag);
 			r.setPairnum(pairnum);
 			readList.add(r);
 			readsProcessed++;
@@ -262,8 +316,7 @@ public class FastaStreamerZT implements Streamer{
 			if(line.length>0 && line[0]=='>'){
 				if(header!=null){
 					// Finish current read
-					Read r=new Read(bb.toBytes(), null, new String(header, 1, ReadHeader.end(header, 1, Shared.TRIM_READ_DESCRIPTION)-1, 
-						StandardCharsets.US_ASCII), 0, flag);
+					Read r=new Read(bb.toBytes(), null, decodeHeader(header), 0, flag);
 					readsProcessed++;
 					basesProcessed+=r.length();
 					bb.clear();
@@ -307,8 +360,7 @@ public class FastaStreamerZT implements Streamer{
 		
 		if(line==null && header!=null && readID<maxReads) {//EOF; do not flush a lookahead header beyond the pair limit
 			// Finish current read
-			Read r=new Read(bb.toBytes(), null, new String(header, 1, ReadHeader.end(header, 1, Shared.TRIM_READ_DESCRIPTION)-1,
-				StandardCharsets.US_ASCII), 0, flag);
+			Read r=new Read(bb.toBytes(), null, decodeHeader(header), 0, flag);
 			readsProcessed++;
 			basesProcessed+=r.length();
 			bb.clear();
@@ -355,6 +407,9 @@ public class FastaStreamerZT implements Streamer{
 
 	/** Reader opened by start and cleared by close. */
 	private ByteFile bf;
+	/** Pending owned reader before start; never used to reopen or reset a stream. */
+	private ByteFile supplied;
+	private boolean suppliedMode=false, suppliedStarted=false;
 
 	/** Input-side pair marker; interleaving requires zero under assertions. */
 	final int pairnum;
@@ -374,11 +429,14 @@ public class FastaStreamerZT implements Streamer{
 	/** ID of the next nonempty returned batch; not reset by start. */
 	private long listNum=0;
 
-	/** Set only when nextList obtains a null/empty result; not set by close or a parse failure. */
+	/** Set at terminal consumption, and on parse failure in supplied-reader mode.
+	 * Explicit close and filename-mode parse failures do not set it. */
 	private boolean finished=false;
 	
 	/** Header line carried ACROSS nextList() calls: when a list fills mid-file, the next record's '>' header is already consumed into this field, so the following call resumes accumulating that record's sequence. bb is fresh per call; this header field is what persists the cross-call parse state (the whole reason a host-driven streamer can chunk output without losing a record boundary). */
 	private byte[] header=null;
+	/** Null retains legacy ASCII decoding; a decoder belongs to this synchronous reader only. */
+	private final CharsetDecoder headerDecoder;
 
 	/*--------------------------------------------------------------*/
 	/*----------------        Static Fields         ----------------*/

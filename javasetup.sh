@@ -233,6 +233,8 @@ parseJavaArgs() {
 			memMode="$(echo "$arg" | cut -d= -f2)"
 			
 		# Fix broken Xmx flags - POSIX version using case
+		# TODO: Probable bug - substring matching also treats out=/x/xmx_run.tsv as a heap flag.
+		# Callers passing mixed tool/JVM args need anchored flag recognition; the seed-assay launcher filters first.
 		elif case "$arg" in -*[xX][mM][xX]*|*[xX][mM][xX]*) true;; *) false;; esac; then
 			# Extract the memory value part
 			local value="$arg"

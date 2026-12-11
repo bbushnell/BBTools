@@ -11,6 +11,9 @@ import fileIO.ByteFile;
  * expectations. The binding precompiles one {@link MagQCExpectedCopyFeatures.Mapping} per
  * bundle subnet, IN BUNDLE ORDER, once at {@link #bind} time; every later {@link #compute}
  * call only replays that frozen mapping.
+ * Schema6/7 use {@link #bindV19(String,String,MagQCNetBundle)} and
+ * {@link #bindV193(String,String,MagQCNetBundle)} instead: their
+ * authenticated membership metadata supplies the native-v2 population order.
  *
  * <p>The binding never consults a bin's own phylum and never derives anything from a
  * subnet's name: the population a subnet draws from comes exclusively from the declaration
@@ -56,6 +59,7 @@ public final class MagQCExpectedCopyBinding {
 	public static MagQCExpectedCopyBinding bind(String tablePath,String expectedTableSha256,MagQCNetBundle bundle,
 			String declarationPath,String expectedDeclarationSha256,int numFam){
 		if(bundle==null){fail("bundle is required");}
+		rejectV193LegacyBind(bundle.metadata("schema_version"));
 		if(numFam<=0){fail("numFam must be positive");}
 		final MagQCExpectedCopyTableTyped.Table table=MagQCExpectedCopyTableTyped.open(tablePath,expectedTableSha256);
 
@@ -89,7 +93,7 @@ public final class MagQCExpectedCopyBinding {
 		}
 		final Declaration declaration=parseDeclaration(declarationPath);
 
-		final String rm=bundle.metadata("3".equals(bundle.metadata("schema_version")) || bundle.eightFeatures() ?
+		final String rm=bundle.metadata("3".equals(bundle.metadata("schema_version")) || bundle.eightFeatures() || bundle.v19Layout() || bundle.v193Layout() ?
 			"ordinary_release_manifest_sha80" : "release_manifest_sha256");
 		if(!matchesBundleDigest(bundle,rm,declaration.releaseManifestSha256)){
 			fail("release manifest hash mismatch between bundle and declaration");
@@ -145,6 +149,103 @@ public final class MagQCExpectedCopyBinding {
 				subnetIds,populationTypes,populationNames,mappings);
 	}
 
+	private static void rejectV193LegacyBind(final String schemaVersion){
+		if("7".equals(schemaVersion)){fail("V19.3 bundles require bindV193");}
+	}
+
+	/** Trained schema6 reuses the same native-v2 mapping and embedded population order as training. */
+	public static MagQCExpectedCopyBinding bindV19(final String tablePath,final String tablePin,
+			final MagQCNetBundle bundle){
+		if(bundle==null){throw new IllegalArgumentException("Native expected-copy binding requires a V19 bundle");}
+		try{return bindV19(tablePath,tablePin,bundle.v19Inputs());}
+		catch(java.io.IOException e){throw new IllegalArgumentException("Invalid trained V19 input metadata",e);}
+	}
+
+	/** Trained schema7 binds a V19.3 table with the thirteen appended generic RNA items. */
+	public static MagQCExpectedCopyBinding bindV193(final String tablePath,final String tablePin,
+			final MagQCNetBundle bundle){
+		if(bundle==null){throw new IllegalArgumentException("Native expected-copy binding requires a V19.3 bundle");}
+		try{return bindV193(tablePath,tablePin,bundle.v19Inputs());}
+		catch(java.io.IOException e){throw new IllegalArgumentException("Invalid trained V19.3 input metadata",e);}
+	}
+
+	/** Binds native means to the already authenticated ordinary population manifest.
+	 * No trained bundle or fabricated legacy declaration/source identity is needed. */
+	public static MagQCExpectedCopyBinding bindV19(final String tablePath, final String tablePin,
+			final MagQCNetBundle.V19Inputs inputs){
+		return bindV19(tablePath,tablePin,inputs,false);
+	}
+
+	/** Binds V19.3 native means to the widened RNA input manifest. */
+	public static MagQCExpectedCopyBinding bindV193(final String tablePath, final String tablePin,
+			final MagQCNetBundle.V19Inputs inputs){
+		return bindV19(tablePath,tablePin,inputs,true);
+	}
+
+	private static MagQCExpectedCopyBinding bindV19(final String tablePath, final String tablePin,
+			final MagQCNetBundle.V19Inputs inputs, final boolean v193){
+		if(inputs==null || tablePin==null || !tablePin.matches("[0-9a-f]{20}")){
+			throw new IllegalArgumentException("Expanded training needs validated inputs and a sha80 expected-copy pin");
+		}
+		final MagQCExpectedCopyTableTyped.Table table=MagQCExpectedCopyTableTyped.open(tablePath, tablePin);
+		if(inputs.v193Layout()!=v193){fail(v193 ? "V19.3 expected-copy binding requires schema7 inputs" :
+			"V19 expected-copy binding requires schema6 inputs");}
+		final int families=inputs.familyCount(), width=families+(v193 ? MagQCObservationLayout.V193_COUNT :
+			MagQCObservationLayout.EXTENDED_COUNT);
+		final String familyPin=inputs.metadata("family_list_sha256");
+		if(!table.nativeTable || !familyPin.equals(table.familyListHash) || table.items.length!=width ||
+				!inputs.projectionPin().equals(table.nativeFamilyProjectionHash)){
+			fail("Expanded training requires the native full-family expected-copy resource and all "+(v193 ? "eighty-three" : "seventy")+" RNA items");
+		}
+		if(v193){
+			if(!matches(table.nativeCaptureIndex, inputs.metadata("v193_captureindex_path")) ||
+					!matches(table.nativeCaptureIndexHash, inputs.metadata("v193_captureindex_sha80")) ||
+					!matches(table.nativeRecallRoster, inputs.metadata("v193_recallroster_path")) ||
+					!matches(table.nativeRecallRosterHash, inputs.metadata("v193_recallroster_sha80"))){
+				fail("V19.3 expected-copy table must bind the authenticated capture index and recall roster");
+			}
+		}else if(!inputs.metadata("taxonomy_source_sha80").equals(table.labelsHash)){
+			fail("Expanded training requires the native full-family expected-copy resource and all seventy RNA items");
+		}
+		for(int i=0; i<width; i++){
+			final MagQCExpectedCopyTableTyped.Item item=table.items[i];
+			if(item.ordinal!=i || (i<families ? !"P".equals(item.type) || !Integer.toString(i).equals(item.key) ||
+					!Integer.toString(inputs.familyId(i)).equals(item.familyId) :
+					!"N".equals(item.type) || !MagQCObservationLayout.nonproteinKey(i-families).equals(item.key) || !"-".equals(item.familyId))){
+				fail("Expanded expected-copy item identity/order differs at "+i);
+			}
+		}
+		final int ordinary=inputs.ordinarySize();
+		final String[] ids=new String[ordinary], types=new String[ordinary], names=new String[ordinary];
+		final MagQCExpectedCopyFeatures.Mapping[] mappings=new MagQCExpectedCopyFeatures.Mapping[ordinary];
+		for(int i=0; i<ordinary; i++){
+			ids[i]=inputs.id(i); types[i]=inputs.populationType(i); names[i]=inputs.populationName(i);
+			final MagQCExpectedCopyTableTyped.Population population=table.population(types[i], names[i]);
+			final int[] indexes;
+			if("famset".equals(inputs.type(i))){indexes=inputs.familyRanks(i);}
+			else{
+				indexes=new int[inputs.observations(i)];
+				final String type=inputs.type(i);
+				for(int j=0; j<indexes.length; j++){
+					indexes[j]=specialExpectedCopyIndex(type,j,families);
+				}
+			}
+			mappings[i]=MagQCExpectedCopyFeatures.compileMapping(width, indexes, population.means());
+		}
+		return new MagQCExpectedCopyBinding(tablePin, inputs.metadata("ordinary_population_manifest_sha80"), familyPin,
+			inputs.metadata("ordinary_release_manifest_sha80"), families, width, ids, types, names, mappings);
+	}
+
+	static int specialExpectedCopyIndex(final String type, final int item, final int families){
+		if(families<0){fail("family count must be nonnegative");}
+		final int count=MagQCObservationLayout.specialCount(type);
+		if(count<0 || item<0 || item>=count){fail("special expected-copy item is outside "+type+": "+item);}
+		return families+("rna_v193".equals(type) ? MagQCObservationLayout.rnaV193Index(item) :
+			("trna_anticodon".equals(type) ? MagQCObservationLayout.LEGACY_COUNT : 0)+item);
+	}
+
+	private static boolean matches(final String a, final String b){return a!=null && b!=null && !a.isEmpty() && !b.isEmpty() && a.equals(b);}
+
 	/**
 	 * Compares a verified legacy artifact's full digest using the bundle's declared algorithm.
 	 * The table/declaration byte checks retain all their original digest bits. Only this
@@ -177,6 +278,13 @@ public final class MagQCExpectedCopyBinding {
 	public String declarationSha256(){return declarationSha256;}
 	public String familyListSha256(){return familyListSha256;}
 	public String releaseManifestSha256(){return releaseManifestSha256;}
+
+	/** Pins the actual compiled item/expectation operands, avoiding whole-table false matches. */
+	public String semanticSha80(final int order, final int[] familyIds){
+		checkOrder(order);
+		if(familyIds==null || familyIds.length!=numFam){fail("Expected-copy identity requires the bound full protein dictionary");}
+		return mappings[order].semanticSha80(familyIds);
+	}
 
 	/** Computes this subnet's frozen features from whole-bin observations. */
 	public MagQCExpectedCopyFeatures.Result compute(int order,int[] observedByItem){

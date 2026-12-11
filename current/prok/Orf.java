@@ -805,24 +805,29 @@ public class Orf extends PFeature {
 	/** Prodigal left/right bits in the same forward-genomic coordinates emitted by appendGff. */
 	public int partialMask(){
 		assert(ncrnaPartial>=0 && ncrnaPartial<=3) : "Scavenger model-end provenance uses only sense 5-prime/3-prime bits";
+		if(type!=CDS){return rnaPartialMask(start,stop,strand,scaflen,ncrnaPartial);}
 		int sense=0;
-		if(type==CDS){
-			final int first=(strand==Shared.PLUS ? start : scaflen-1-stop);
-			final int last=(strand==Shared.PLUS ? stop : scaflen-1-start);
-			// GeneCaller.makeOrfsForFrame starts a synthetic edge ORF at exactly
-			// startFrame. Its terminal branch ends at the last complete codon;
-			// the preserved legacy branch removes one extra base. These exact
-			// generator endpoints plus truncation provenance exclude internal gaps.
-			final int terminal=scaflen-1-(scaflen-frame)%3;
-			if(startTruncated && first==frame){sense|=1;}
-			if(stopTruncated && (last==terminal || last==terminal-1)){sense|=2;}
-		}else{
-			sense=ncrnaPartial;
-		}
+		final int first=(strand==Shared.PLUS ? start : scaflen-1-stop);
+		final int last=(strand==Shared.PLUS ? stop : scaflen-1-start);
+		// GeneCaller.makeOrfsForFrame starts a synthetic edge ORF at exactly
+		// startFrame. Its terminal branch ends at the last complete codon;
+		// the preserved legacy branch removes one extra base. These exact
+		// generator endpoints plus truncation provenance exclude internal gaps.
+		final int terminal=scaflen-1-(scaflen-frame)%3;
+		if(startTruncated && first==frame){sense|=1;}
+		if(stopTruncated && (last==terminal || last==terminal-1)){sense|=2;}
 		final int genomic=(strand==Shared.MINUS ? ((sense&1)<<1)|((sense&2)>>>1) : sense);
-		// RNA model clipping can be internal; only an emitted physical-end call
-		// gets partial. CDS has the exact frame-bound terminal evidence above.
-		return type==CDS ? genomic : genomic&((start==0 ? 1 : 0)|(stop==scaflen-1 ? 2 : 0));
+		return genomic;
+	}
+
+	/** Shared RNA GFF semantics for captured calls; CDS truncation flags do not apply.
+	 * Model clipping can be internal, so only a clipped end at a physical contig end counts. */
+	public static int rnaPartialMask(final int start,final int stop,final int strand,final int scaflen,final int sense){
+		assert(start>=0 && stop>=start && stop<scaflen && (strand==Shared.PLUS || strand==Shared.MINUS)
+			&& sense>=0 && sense<=3) : "RNA partial evidence must use the emitted GFF coordinates, strand and two model-end bits: "+
+			"start="+start+" stop="+stop+" strand="+strand+" length="+scaflen+" partial="+sense;
+		final int genomic=(strand==Shared.MINUS ? ((sense&1)<<1)|((sense&2)>>>1) : sense);
+		return genomic&((start==0 ? 1 : 0)|(stop==scaflen-1 ? 2 : 0));
 	}
 	
 	public boolean isSSU(){return type==r16S || type==r18S;}

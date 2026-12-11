@@ -95,6 +95,20 @@ public final class MagQCExpectedCopyFeatures {
 
 		/** Number of tracked items in this mapping. */
 		public int size(){return itemIndexes.length;}
+
+		/** Describes the exact ordered arithmetic operands for semantic transfer, not network weights.
+		 * Permanent IDs replace physical protein ranks; RNA items retain their typed identities. */
+		public String semanticSha80(final int[] familyIds){
+			if(familyIds==null || familyIds.length>sourceLength){throw new IllegalArgumentException("Expected-copy semantic mapping needs its full protein dictionary");}
+			final structures.ByteBuilder bb=new structures.ByteBuilder("expected_copy_ordered_operands_v1\n");
+			for(int i=0; i<itemIndexes.length; i++){
+				final int item=itemIndexes[i];
+				if(item<familyIds.length){bb.append('P').tab().append(familyIds[item]);}
+				else{bb.append('N').tab().append(MagQCObservationLayout.nonproteinKey(item-familyIds.length));}
+				bb.tab().append(Double.toHexString(expected[i])).nl();
+			}
+			return DigestSuffix.bytes(bb.toBytes());
+		}
 	}
 
 	/**

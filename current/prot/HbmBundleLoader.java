@@ -44,7 +44,7 @@ import fileIO.ByteFile;
  * (3) the pre-directory-allocation {@code n_families} floor now also reserves one minimum {@code L=1}
  * family block per family plus the 36-byte trailer, not just minimum directory bytes.</p>
  *
- * @author UMP45
+ * @author UMP45, Yoimiya
  */
 public final class HbmBundleLoader {
 
@@ -99,6 +99,17 @@ public final class HbmBundleLoader {
 	private static final long MIN_BLOCK_BYTES=4+HbmBundleFormat.SHA256_LEN+4+HbmBundleFormat.COUNT_ARRAY_BYTES+4+4+4;
 
 	public interface ConsensusProvider{ byte[] consensusFor(String repId); }
+
+	/** Compact families retain validated byte blocks until first use; other formats retain eager graph loading. */
+	public static PositionModels loadPositionModelsOnDemand(final Path file, final List<String> roster,
+			final ConsensusProvider consensus, final byte[][] trusted, final String kind, final double beta,
+			final boolean clip, final double clipMin, final double[] background) throws IOException{
+		if(HbmCompactTextReader.matches(file)){
+			final HbmCompactTextReader.Indexed indexed=HbmCompactTextReader.loadIndexedVerified(file.toString(), roster, consensus, trusted, 1);
+			return new PositionModels(null, indexed, kind, beta, clip, clipMin, background);
+		}
+		return load(file, roster, consensus, trusted).positionModelsOnDemand(kind, beta, clip, clipMin, background);
+	}
 
 	/** The loaded, verified bundle. Graphs are PRIVATE and frozen; nothing here returns an alias to them. */
 	public static final class Loaded{
@@ -162,6 +173,10 @@ public final class HbmBundleLoader {
 			for(int i=0; i<graphs.length; i++){models[i]=HbmPositionModel.deriveOne(graphs[i],kind,beta,clip,background,clipMin);}
 			return models;
 		}
+		/** Retains verified graphs and derives each immutable score matrix only at first use. */
+		public PositionModels positionModelsOnDemand(String kind,double beta,boolean clip,double clipMin,double[] background){
+			return new PositionModels(graphs,null,kind,beta,clip,clipMin,background);
+		}
 		/** Scores a query against family {@code i}'s private graph, applying the AAGraphScorer "final
 		 *  conditional scorer" gate: returns {@code null} unless {@code passedAllOtherFilters} is true
 		 *  (the caller owns that decision — this class evaluates no filter itself, matching
@@ -178,6 +193,75 @@ public final class HbmBundleLoader {
 			if(!Arrays.equals(repIds, expected.repIds)){throw new AssertionError("bundle family order differs");}
 			for(int i=0; i<graphs.length; i++){structuralEqual(graphs[i], expected.graphs[i]);}
 		}
+	}
+
+	/** A thread-safe score cache over verified graphs or compact byte blocks; validation is never deferred. */
+	public static final class PositionModels{
+		private PositionModels(AAGraph[] graphs_,HbmCompactTextReader.Indexed indexed_,String kind_,double beta_,boolean clip_,double clipMin_,double[] background_){
+			// Same parameter constraints as HbmPositionModel.deriveColumns, before any lazy use.
+			if((graphs_==null)==(indexed_==null) || (graphs_==null ? indexed_.size() : graphs_.length)==0 || background_==null || background_.length!=20 ||
+				!(beta_>0 && beta_<1) || !("expected".equals(kind_) || "logodds".equals(kind_) || "consensus".equals(kind_)) ||
+				!Double.isFinite(clipMin_) || clipMin_<-100 || clipMin_>0){
+				throw new IllegalArgumentException("On-demand profiles require verified families and valid profile parameters");
+			}
+			graphs=graphs_==null ? null : graphs_.clone(); indexed=indexed_;
+			pivots=new byte[graphs==null ? indexed.size() : graphs.length][];
+			background=background_.clone();kind=kind_;beta=beta_;clip=clip_;clipMin=clipMin_;
+			double sum=0;
+			for(double p:background){
+				if(!(p>0 && p<=1) || !Double.isFinite(p)){throw new IllegalArgumentException("Invalid profile background probability: "+p);}
+				sum+=p;
+			}
+			if(Math.abs(sum-1)>1e-9){throw new IllegalArgumentException("Profile background probabilities must sum to one: "+sum);}
+			for(int i=0;i<pivots.length;i++){
+				if(graphs!=null && graphs[i]==null){throw new IllegalArgumentException("On-demand profiles require every verified family graph");}
+				// Private immutable consensus also supplies the stable per-family lock.
+				pivots[i]=graphs==null ? indexed.consensus(i) : graphs[i].pivot;
+			}
+			models=new java.util.concurrent.atomic.AtomicReferenceArray<HbmPositionModel>(pivots.length);
+		}
+		public int familyCount(){return pivots.length;}
+		/** True only when compact family graph construction is deferred along with scores. */
+		public boolean indexedGraphs(){return indexed!=null;}
+		/** Consensus binding is checked without constructing a score matrix. */
+		void requireConsensus(final int rank,final byte[] expected){
+			checkRank(rank);
+			if(expected==null || !Arrays.equals(pivots[rank],expected)){
+				throw new IllegalArgumentException("On-demand profile is not bound to the supplied consensus");
+			}
+		}
+		/** Each family has its own cold lock; initialized matrices need only one atomic read. */
+		public HbmPositionModel model(final int rank){
+			checkRank(rank);
+			HbmPositionModel found=models.get(rank);
+			if(found!=null){return found;}
+			synchronized(pivots[rank]){
+				found=models.get(rank);
+				if(found==null){
+					assert(graphs==null || graphs[rank]!=null) : "An unmaterialized profile retains its verified graph until its matrix is published";
+					final AAGraph graph=graphs==null ? indexed.materialize(rank) : graphs[rank];
+					found=HbmPositionModel.deriveOne(graph,kind,beta,clip,background,clipMin);
+					models.set(rank,found);
+					if(graphs==null){indexed.release(rank);}else{graphs[rank]=null;}
+					materialized.incrementAndGet();
+				}
+			}
+			return found;
+		}
+		/** Diagnostic count of completed first-use derivations, not refinement calls. */
+		public int materializedCount(){return materialized.get();}
+		private void checkRank(final int rank){
+			if(rank<0 || rank>=pivots.length){throw new IllegalArgumentException("On-demand family rank outside the verified roster: "+rank);}
+		}
+		private final AAGraph[] graphs;
+		private final HbmCompactTextReader.Indexed indexed;
+		private final byte[][] pivots;
+		private final double[] background;
+		private final String kind;
+		private final double beta,clipMin;
+		private final boolean clip;
+		private final java.util.concurrent.atomic.AtomicReferenceArray<HbmPositionModel> models;
+		private final java.util.concurrent.atomic.AtomicInteger materialized=new java.util.concurrent.atomic.AtomicInteger();
 	}
 
 	/**

@@ -13,6 +13,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.Map;
 
 import ddl.DDLPentamerBlacklist;
 import ddl.DDLFamilyProfiles;
@@ -226,6 +227,101 @@ public final class FamilyReferenceExport{
 		System.out.println(PASS+" families="+families+" live="+live+" empty="+empty);
 	}
 
+	/** Store measured whole-protein member profiles using the existing five-line payload codec. */
+	public static void writeStructural(Path directory,FamilyMemberPreparation.Structural[] profiles,
+			double[] lengthMean,double[] lengthSd,Map<String,String> recipe,int threads)throws Exception{
+		writeStructural(directory,profiles,lengthMean,lengthSd,recipe,threads,null);
+	}
+
+	/** Optional member measurements must belong to the exact members used to prepare the profiles. */
+	public static void writeStructural(Path directory,FamilyMemberPreparation.Structural[] profiles,
+			double[] lengthMean,double[] lengthSd,Map<String,String> recipe,int threads,FamilyMemberStatistics stats)throws Exception{
+		require(profiles!=null && profiles.length>0 && lengthMean!=null && lengthSd!=null &&
+			lengthMean.length==profiles.length && lengthSd.length==profiles.length && recipe!=null && threads>0,
+			"Saved profiles need a complete bound family roster");
+		if(stats!=null){
+			require(stats.families()==profiles.length,"Member statistics must cover the full physical profile roster");
+			for(int i=0;i<profiles.length;i++){
+				final FamilyMemberPreparation.Structural p=profiles[i];
+				require(p!=null && p.rank==i,"Statistics cannot attach to missing/reordered profiles");
+				stats.requireCensus(i,p.id,p.members,p.residues);
+				if(p.members>0){
+					require(stats.mean(FamilyMemberStatistics.LENGTH,i)==lengthMean[i] &&
+						Math.abs(stats.sampleSd(FamilyMemberStatistics.LENGTH,i)-lengthSd[i])<=1e-9*Math.max(1,lengthSd[i]),
+						"Member statistics and profile length moments differ: "+p.id);
+				}
+			}
+		}
+		final ProteinKmerGeometry geometry=ProteinKmerGeometry.make(Integer.parseInt(recipe.get("k")),recipe.get("aabits"))
+			.withKeyBits(Integer.parseInt(recipe.getOrDefault("keybits","16")));
+		final int width=Integer.parseInt(recipe.get("width"));
+		Files.createDirectory(directory);
+		final FamilyReference[] records=new FamilyReference[profiles.length];
+		int live=0;
+		final ByteBuilder metadata=new ByteBuilder();
+		if(geometry.keyLayout().compact){metadata.append(geometry.keyLayout().metadata()).nl();}
+		metadata.append(stats==null ? FamilyReferenceLoader.STRUCTURAL_METADATA_HEADER : FamilyReferenceLoader.STRUCTURAL_METADATA_HEADER_V2).nl();
+		for(int i=0;i<profiles.length;i++){
+			final FamilyMemberPreparation.Structural p=profiles[i];
+			require(p!=null && p.rank==i && !p.consensusSuppressed,"Saved physical ranks must be complete and unsuppressed");
+			require(p.width==width && p.geometry.equals(geometry.profileGeometryName()) &&
+				p.partitions==Integer.parseInt(recipe.get("partitions")) && p.overlap==Integer.parseInt(recipe.get("overlap")) &&
+				p.positionMode==ddl.ProteinPositionMode.parse(recipe.get("positionmode")),
+				"Saved recipe must describe the actual member sketch geometry: "+p.id);
+			if(p.members==0){records[i]=FamilyReference.empty(p.id,p.rank);}
+			else{
+				live++;
+				final FamilyReference f=new FamilyReference(p.id,p.rank,p.members,p.residues,p.validWords,
+					p.consensus,p.positional,frequencies(p.spectrum),0,0,0,0,0,0,p.consensusRaw,0,new double[10],
+					FamilyReference.AlignmentCalibration.UNAVAILABLE,FamilyReference.CosineCalibration.UNAVAILABLE);
+				records[i]=projectMonomers(f);
+				require(Double.isFinite(lengthMean[i]) && lengthMean[i]>0 && Double.isFinite(lengthSd[i]) && lengthSd[i]>=0,
+					"Saved family length statistics must be measured: "+p.id);
+			}
+			metadata.append(i).tab().append(p.id).tab().append(p.members).tab().append(p.residues).tab();
+			if(p.members==0){metadata.append("NA\tNA\tNA\tNA");}
+			else{metadata.append(Double.toString(p.memberLengthMedian())).tab().append(Double.toString(p.rankingHydrophobicity()))
+				.tab().append(Double.toString(lengthMean[i])).tab().append(Double.toString(lengthSd[i]));}
+			if(stats==null){metadata.append("\tNA\tNA\tNA\tNA\n");}
+			else{
+				stats.append(metadata.tab(),FamilyMemberStatistics.GC,i,false);
+				stats.append(metadata.tab(),FamilyMemberStatistics.GC,i,true);
+				stats.append(metadata.tab(),FamilyMemberStatistics.HH,i,false);
+				stats.append(metadata.tab(),FamilyMemberStatistics.CAGA,i,false);
+				stats.append(metadata.tab(),FamilyMemberStatistics.HH,i,true);
+				stats.append(metadata.tab(),FamilyMemberStatistics.CAGA,i,true);metadata.nl();
+			}
+		}
+		final FamilyReferenceCodec.Header header=new FamilyReferenceCodec.Header(
+			FamilyReferenceCodec.STRUCTURAL_MONOMER_SCHEMA,geometry.k(),width,0,profiles.length,live,profiles.length-live,
+			FamilyReferenceCodec.FORMULA_VERSION,FamilyReferenceCodec.SPECTRUM_ENCODING);
+		FamilyReferenceLoader.fromMemoryStructural(header,records);
+		final ZipState zip=new ZipState();
+		ByteStreamWriter writer=null;
+		try{
+			zip.forceBgzip(threads);
+			writer=new ByteStreamWriter(FileFormat.testOutput(directory.resolve("families.tsv.gz").toString(),
+				FileFormat.TXT,null,true,false,false,false));
+			writer.start();
+			final ByteBuilder block=FamilyReferenceCodec.appendHeader(header,new ByteBuilder());
+			writer.print(block);
+			for(FamilyReference f:records){writer.print(FamilyReferenceCodec.appendFiveLines(f,block.clear(),header));}
+		}finally{try{if(writer!=null){require(!writer.poisonAndWait(),"Saved family resource write failed");}}finally{zip.restore();}}
+		Files.write(directory.resolve("member_metadata.tsv"),metadata.toBytes(),StandardOpenOption.CREATE_NEW);
+		final ArrayList<String> settings=new ArrayList<>();
+		for(java.util.Map.Entry<String,String> e:new java.util.TreeMap<String,String>(recipe).entrySet()){
+			require(e.getKey().indexOf('\n')<0 && e.getValue().indexOf('\n')<0,"Resource settings require single-line values");
+			settings.add(e.getKey()+"="+e.getValue());
+		}
+		Files.write(directory.resolve("recipe.txt"),settings,StandardCharsets.UTF_8,StandardOpenOption.CREATE_NEW);
+		final String identities=MagQCNetworkHarness.sha80(directory.resolve("families.tsv.gz").toString())+"\tfamilies.tsv.gz\n"+
+			MagQCNetworkHarness.sha80(directory.resolve("member_metadata.tsv").toString())+"\tmember_metadata.tsv\n"+
+			MagQCNetworkHarness.sha80(directory.resolve("recipe.txt").toString())+"\trecipe.txt\n";
+		Files.write(directory.resolve("identity.tsv"),identities.getBytes(StandardCharsets.US_ASCII),StandardOpenOption.CREATE_NEW);
+		Files.write(directory.resolve("PASS"),"FAMILY_STRUCTURAL_RESOURCE_COMPLETE\n".getBytes(StandardCharsets.US_ASCII),
+			StandardOpenOption.CREATE_NEW);
+	}
+
 	/** Joins the accepted compact side tables and renders ten-line family payloads. */
 	private static void compact(HashMap<String,String> options) throws Exception{
 		compact(options,compactCensus(required(options,"view")));
@@ -251,6 +347,10 @@ public final class FamilyReferenceExport{
 			matrixResource=structuralInput(options,"matrixresource",inputs),
 			out=absolute(required(options,"out"));
 		final boolean explicitFamilies=options.containsKey("outfamilies");
+		final Path gcPolicyPath=options.containsKey("familygcpolicy") ?
+			structuralInput(options,"familygcpolicy",inputs) : null;
+		final FamilyGcPolicy gcPolicy=gcPolicyPath==null ? null : FamilyGcPolicyCodec.read(gcPolicyPath,inputs);
+		if(gcPolicy!=null){FamilyGcPolicyCodec.requireInterval(gcPolicy,census.minAa,census.maxAa);}
 		final Path familiesOut=explicitFamilies ? absolute(required(options,"outfamilies")) :
 			out.resolve("families.tsv");
 		final int zipThreads=options.containsKey("threads") ?
@@ -323,16 +423,32 @@ public final class FamilyReferenceExport{
 		fields.put("taillow",Integer.toString(census.minAa));
 		fields.put("tailhigh",Integer.toString(census.maxAa));
 		fields.put("marginscale",census.marginScale);
-		fields.put("familygclambda","24");
+		if("tails".equals(census.view)){
+			// Squared GC (lambda=240) slightly beat linear24 in mean accepted rank and alignments/search.
+			// Best accepted-rank mean among 60/120/240/480/960; the margin is tiny.
+			fields.put("familygclambda","240");
+			fields.put("familygcp","2");
+		}else{fields.put("familygclambda","24");}
 		fields.put("gcfilter","true");
 		fields.put("gc_z","8");
 		fields.put("gc_minimum_members","30");
+		if(gcPolicy!=null){
+			// Explicit corrected metadata replaces the whole historical tuple, never just its coefficient.
+			for(String key:new String[]{"familygclambda","familygcp","gcfilter","gc_z","gc_minimum_members"}){
+				fields.remove(key);
+			}
+			fields.putAll(FamilyGcPolicyCodec.fields(gcPolicy));
+		}
 		fields.put("familygcfamilies",Integer.toString(census.live));
 		fields.put("familygcmembers",Long.toString(census.members));
 		fields.put("packageprovenance","bbgap_release_20261116_v1");
 		addScalarBounds(fields,scalarBounds,census);
 		validateCompactProfileList(ddlProfiles,profileVectors);
 		final FamilyReferenceLoader.Loaded loaded=FamilyReferenceLoader.loadMetricBound(references.toString(),1,census.families);
+		require(!FamilyReferenceCodec.PODSUM_FORMULA_VERSION.equals(loaded.header.formulaVersion),
+			"Compact export does not support native PODSUM configured-floor packages");
+		// TODO: Probable bug - older metric-bound parents are not checked against the fixed POSSUM55
+		// output scoring binding here; census/profile checks alone do not establish score compatibility.
 		require(loaded.header.totalFamilies==census.families && loaded.header.liveFamilies==census.live &&
 			loaded.header.emptyFamilies==census.empty && loaded.members==census.members,
 			"Compact references disagree with the accepted view census");
@@ -356,7 +472,8 @@ public final class FamilyReferenceExport{
 		readCompactLengthMedians(lengthMedians,records,byId,lengthMedian);
 		readCompactHydrophobicities(familyHydro,records,kdMean);
 		readCompactGc(familyGc,familyGcMap,records,stable,gcMeasured,gcMean,gcSd,census);
-		final FamilyCompactCodec.Header header=new FamilyCompactCodec.Header(fields);
+		final FamilyCompactCodec.Header header=new FamilyCompactCodec.Header(fields,
+			hasUnavailableCosine(records) ? FamilyCompactCodec.VERSION : FamilyCompactCodec.VERSION_1);
 		final ByteBuilder buffer=FamilyCompactCodec.appendHeader(header,new ByteBuilder());
 		inputs.verify();
 		if(explicitFamilies){ZipState.requireExternalBgzip();}
@@ -369,12 +486,16 @@ public final class FamilyReferenceExport{
 			"\nfamilyhydro="+familyHydro+"\nfamilygc="+familyGc+"\nfamilygcmap="+familyGcMap+
 			"\nscalarbounds="+scalarBounds+"\nalphabet="+alphabet+"\nblacklist="+blacklist+
 			"\nneutralblacklist="+neutralBlacklist+
+			(gcPolicyPath==null ? "" : "\nfamilygcpolicy="+gcPolicyPath)+
 			"\nmatrixresource="+matrixResource+
 			"\noutput="+(explicitFamilies ? familiesOut.toString() : "families.tsv")+
 			"\npayload_rendering=complete\nbiological_rescoring=false\n");
-		write(out.resolve("inputs.tsv"),structuralInputRecords(new Path[]{references,ddlProfiles,profileVectors,
+		final Path[] ordinaryInputs=new Path[]{references,ddlProfiles,profileVectors,
 			profileSummary,lengthMedians,familyHydro,familyGc,familyGcMap,scalarBounds,alphabet,blacklist,
-			neutralBlacklist,matrixResource}));
+			neutralBlacklist,matrixResource};
+		final Path[] recordedInputs=gcPolicyPath==null ? ordinaryInputs : Arrays.copyOf(ordinaryInputs,ordinaryInputs.length+1);
+		if(gcPolicyPath!=null){recordedInputs[ordinaryInputs.length]=gcPolicyPath;}
+		write(out.resolve("inputs.tsv"),structuralInputRecords(recordedInputs));
 		inputs.verify();
 		write(out.resolve("PASS"),COMPACT_PASS+"\n");
 		System.out.println(COMPACT_PASS+" view="+census.view+" families="+census.families+" live="+census.live);
@@ -383,6 +504,7 @@ public final class FamilyReferenceExport{
 	private static void writeCompactFamilies(Path out,boolean bgzip,int zipThreads,ByteBuilder buffer,
 			FamilyReference[] records,int[] stable,double[] lengthMedian,double[] kdMean,
 			long[] gcMeasured,double[] gcMean,double[] gcSd,char[][] compactProfiles){
+		final boolean explicitCosine=hasUnavailableCosine(records);
 		final ZipState zip=bgzip ? new ZipState() : null;
 		ByteStreamWriter writer=null;
 		try{
@@ -393,16 +515,18 @@ public final class FamilyReferenceExport{
 			writer.print(buffer);
 			for(FamilyReference f:records){
 				final FamilyCompactCodec.Record record=f.members==0 ?
-					new FamilyCompactCodec.Record(f.id,f.rank,f.rank,0,0,0,0,0,0,0,0,0,0,
+					new FamilyCompactCodec.Record(f.id,f.rank,f.rank,0,0,0,0,0,0,0,
+						FamilyCompactCodec.CosineCalibration.UNAVAILABLE,0,0,0,
 						FamilyCompactCodec.AlignmentCalibration.UNAVAILABLE,new double[10],0,0,0,0,0,
 						new byte[0],new char[FamilyCompactCodec.DDL_WIDTH],
 						new float[FamilyCompactCodec.MONOMER_WIDTH]) :
 					new FamilyCompactCodec.Record(f.id,f.rank,stable[f.rank],f.members,f.residues,
 						f.validWords,f.cosineLower,f.identityLower,f.blosumLower,f.cosineAccept,
-						f.identityUpper,f.blosumFinal,f.scalarMask,compactAlignment(f.alignmentCalibration),
-						f.scalarBounds,lengthMedian[f.rank],kdMean[f.rank],gcMeasured[f.rank],
-						gcMean[f.rank],gcSd[f.rank],f.consensusRaw,compactProfiles[f.rank],f.spectrum);
-				writer.print(FamilyCompactCodec.appendRecord(record,buffer.clear()));
+						compactCosine(f.cosineCalibration),f.identityUpper,f.blosumFinal,f.scalarMask,
+						compactAlignment(f.alignmentCalibration),f.scalarBounds,lengthMedian[f.rank],
+						kdMean[f.rank],gcMeasured[f.rank],gcMean[f.rank],gcSd[f.rank],
+						f.consensusRaw,compactProfiles[f.rank],f.spectrum);
+				writer.print(FamilyCompactCodec.appendRecord(record,buffer.clear(),explicitCosine));
 			}
 		}finally{
 			try{
@@ -635,6 +759,17 @@ public final class FamilyReferenceExport{
 		if(value==FamilyReference.AlignmentCalibration.UNAVAILABLE){return FamilyCompactCodec.AlignmentCalibration.UNAVAILABLE;}
 		throw new IllegalArgumentException("Unknown reference alignment calibration");
 	}
+	private static FamilyCompactCodec.CosineCalibration compactCosine(FamilyReference.CosineCalibration value){
+		if(value==FamilyReference.CosineCalibration.ENABLED){return FamilyCompactCodec.CosineCalibration.ENABLED;}
+		if(value==FamilyReference.CosineCalibration.UNAVAILABLE){return FamilyCompactCodec.CosineCalibration.UNAVAILABLE;}
+		throw new IllegalArgumentException("Unknown reference cosine calibration");
+	}
+	private static boolean hasUnavailableCosine(FamilyReference[] records){
+		for(FamilyReference f:records){
+			if(f.members>0 && f.cosineCalibration==FamilyReference.CosineCalibration.UNAVAILABLE){return true;}
+		}
+		return false;
+	}
 
 	/** Family-level nearest-rank distributions distinguish raw calibrated bounds from encoded final acceptance gates. */
 	private static void writeGateQuantiles(Path out,Entry[] entries,FamilyReference[] records,int live) throws Exception{
@@ -718,10 +853,8 @@ public final class FamilyReferenceExport{
 		final FamilyReferenceLoader.Loaded loaded=FamilyReferenceLoader.load(parent.toString(),threads,limit);
 		final HashSet<String> keep=survivors(survivors);
 		final ArrayList<FamilyReference> survivorsOut=new ArrayList<FamilyReference>();
-		final ByteBuilder roster=new ByteBuilder("old_rank\tfamily_id\tnew_rank\tmembers\n");
 		for(FamilyReference f:loaded.all){
 			if(f.members==0 || !keep.remove(f.id)){continue;}
-			roster.append(f.rank).tab().append(f.id).tab().append(survivorsOut.size()).tab().append(f.members).nl();
 			survivorsOut.add(f);
 		}
 		require(survivorsOut.size()>0 && keep.isEmpty(),"Survivor list contains families that are absent or empty in the parent");
@@ -736,7 +869,7 @@ public final class FamilyReferenceExport{
 			"Subset reference failed dense live-only validation");
 		final FamilyReferenceCodec.Header h=loaded.header;
 		write(out.resolve("ddlprofiles.tsv"),profilesOut+"\t"+DigestSuffix.file(profilesOut.toString())+"\t"+DigestSuffix.file(summaryOut.toString())+"\n");
-		write(out.resolve("survivor_roster.tsv"),roster.toString());
+		writeSurvivorRoster(out.resolve("survivor_roster.tsv"),records);
 		write(out.resolve("summary.txt"),"parent_families="+h.totalFamilies+"\nparent_live="+h.liveFamilies+
 			"\nsurvivors="+records.length+"\nprofiles="+profiled+"\n");
 		write(out.resolve("recipe.txt"),"mode=subset\nparent="+parent+"\nsurvivors="+survivors+
@@ -818,16 +951,7 @@ public final class FamilyReferenceExport{
 			"header_formula=original_base_formula;explicit_final_overrides_recorded_in_pinned_table\n"+
 			"missing_row=retain_parent;unchanged_stage=exact_parent_float_as_double\n"+
 			"identityfloor="+identityFloor+"\nblosumfloor="+blosumFloor+"\nglobal_floors=max_with_parent_and_all_overrides;absent_is_inert_zero\nbiological_rescoring=false\n");
-		final StringBuilder merged=new StringBuilder(ACCEPT_OVERRIDE_HEADER).append('\n');
-		final StringBuilder sources=new StringBuilder("roster_rank\tfamily_id\tidentity_source\tblosum_source\n");
-		for(int i=0;i<records.length;i++){
-			if(records[i].identityUpper!=loaded.all[i].identityUpper || records[i].blosumFinal!=loaded.all[i].blosumFinal){
-				merged.append(i).append('\t').append(records[i].id).append('\t').append(updates.identity[i]).append('\t').append(updates.blosum[i]).append('\n');
-				sources.append(i).append('\t').append(records[i].id).append('\t').append(updates.identitySource[i]).append('\t').append(updates.blosumSource[i]).append('\n');
-			}
-		}
-		write(out.resolve("merged_overrides.tsv"),merged.toString());
-		write(out.resolve("override_sources.tsv"),sources.toString());
+		writeOverrideTables(out,loaded.all,records,updates);
 		final ByteBuilder inputs=new ByteBuilder("path\tsha80\n");
 		for(java.util.Map.Entry<Path,String> p:pins.values.entrySet()){inputs.append(p.getKey().toString()).tab().append(p.getValue()).nl();}
 		write(out.resolve("inputs.tsv"),inputs.toString());pins.verify();write(out.resolve("PASS"),RAISE_PASS+"\n");
@@ -863,6 +987,8 @@ public final class FamilyReferenceExport{
 			Files.isDirectory(out.getParent()) && out.getParent().toRealPath().equals(out.getParent()),
 			"Require fresh member-start output directory with real parent");
 		final FamilyReferenceLoader.Loaded loaded=FamilyReferenceLoader.loadMetricBound(parent.toString(),threads,limit);
+		require(!FamilyReferenceCodec.PODSUM_FORMULA_VERSION.equals(loaded.header.formulaVersion),
+			"Member-start export does not support native PODSUM configured-floor packages; use native preparation");
 		final FamilyReference[] records=loaded.all.clone();
 		final int[] counts=applyMemberStarts(records,identityFloor,blosumFloor);
 		final double[] maxima=new double[4];
@@ -922,8 +1048,11 @@ public final class FamilyReferenceExport{
 		if(f.explicitAlignmentCalibration){
 			return new FamilyReference(f.id,f.rank,f.members,f.residues,f.validWords,f.consensus,f.ddl,f.spectrum,
 				f.cosineLower,f.identityLower,f.blosumLower,f.cosineAccept,identityUpper,blosumFinal,
-				f.consensusRaw,f.scalarMask,f.scalarBounds,f.alignmentCalibration);
+				f.consensusRaw,f.scalarMask,f.scalarBounds,f.alignmentCalibration,f.cosineCalibration,
+				f.explicitCosineCalibration);
 		}
+		require(f.cosineCalibration==FamilyReference.CosineCalibration.ENABLED,
+			"Legacy gate copy cannot flatten unavailable cosine: "+f.id);
 		return new FamilyReference(f.id,f.rank,f.members,f.residues,f.validWords,f.consensus,f.ddl,f.spectrum,
 			f.cosineLower,f.identityLower,f.blosumLower,f.cosineAccept,identityUpper,blosumFinal,
 			f.consensusRaw,f.scalarMask,f.scalarBounds);
@@ -962,6 +1091,8 @@ public final class FamilyReferenceExport{
 			Files.isDirectory(out.getParent()) && out.getParent().toRealPath().equals(out.getParent()),
 			"Require fresh identity-padding output directory with real parent");
 		final FamilyReferenceLoader.Loaded loaded=FamilyReferenceLoader.loadMetricBound(parent.toString(),threads,limit);
+		require(!FamilyReferenceCodec.PODSUM_FORMULA_VERSION.equals(loaded.header.formulaVersion),
+			"Identity padding replay does not support native PODSUM configured-floor packages; use native preparation");
 		final FamilyReference[] records=loaded.all.clone();
 		final int[] counts=applyRawIdentityPadding(raw,loaded.header,records,identityUpperMultiplier,identityUpperAdditive);
 		Files.createDirectory(out);
@@ -1001,9 +1132,7 @@ public final class FamilyReferenceExport{
 			final float id=(float)Math.max(current.identityUpper,floor.identityUpper);
 			final float bl=(float)Math.max(current.blosumFinal,floor.blosumFinal);
 			if(id>current.identityUpper || bl>current.blosumFinal){
-				records[i]=new FamilyReference(current.id,current.rank,current.members,current.residues,current.validWords,
-					current.consensus,current.ddl,current.spectrum,current.cosineLower,current.identityLower,current.blosumLower,
-					current.cosineAccept,id,bl,current.consensusRaw,current.scalarMask,current.scalarBounds);
+				records[i]=copyAcceptGates(current,id,bl);
 				counts[0]++; if(id>current.identityUpper){counts[1]++;} if(bl>current.blosumFinal){counts[2]++;}
 			}
 		}
@@ -1064,9 +1193,7 @@ public final class FamilyReferenceExport{
 				final float id=FamilyGateCodec.roundUpper(identity[rank]),bl=FamilyGateCodec.roundUpper(blosum[rank]);
 				final boolean ic=id!=f.identityUpper,bc=bl!=f.blosumFinal;
 				if(ic){counts[1]++;}if(bc){counts[2]++;}if(!ic && !bc){continue;}counts[3]++;
-				records[rank]=new FamilyReference(f.id,f.rank,f.members,f.residues,f.validWords,
-					f.consensus,f.ddl,f.spectrum,f.cosineLower,f.identityLower,f.blosumLower,f.cosineAccept,
-					id,bl,f.consensusRaw,f.scalarMask,f.scalarBounds);
+				records[rank]=copyAcceptGates(f,id,bl);
 			}
 			assert(counts[3]<=counts[0] && counts[1]<=counts[3] && counts[2]<=counts[3]) : "Every changed gate belongs to one considered family";
 			return counts;
@@ -1171,6 +1298,22 @@ public final class FamilyReferenceExport{
 	public static FamilyReference fromPrepared(FamilyMemberPreparation.Prepared f, double cosineUpper,
 			FamilyNegativeUpperCalibration.MetricResult[] evidence, double blosumFloor, double scalarZ,
 			double identityUpperMultiplier, double identityUpperAdditive){
+		return fromPrepared(f,cosineUpper,evidence,blosumFloor,scalarZ,identityUpperMultiplier,identityUpperAdditive,30);
+	}
+
+	/** Fresh PODSUM gates use their explicit native floor; measured lowers and maxima are never rescaled. */
+	public static FamilyReference fromPrepared(FamilyMemberPreparation.Prepared f, double cosineUpper,
+			FamilyNegativeUpperCalibration.MetricResult[] evidence, double blosumFloor, double scalarZ,
+			double identityUpperMultiplier, double identityUpperAdditive, double identityFloor){
+		return fromPrepared(f,cosineUpper,evidence,blosumFloor,scalarZ,
+			identityUpperMultiplier,identityUpperAdditive,identityFloor,true);
+	}
+
+	/** Fresh PODSUM gates may skip only the raw cosine upper while retaining alignment evidence. */
+	public static FamilyReference fromPrepared(FamilyMemberPreparation.Prepared f, double cosineUpper,
+			FamilyNegativeUpperCalibration.MetricResult[] evidence, double blosumFloor, double scalarZ,
+			double identityUpperMultiplier, double identityUpperAdditive, double identityFloor,
+			boolean cosineMeasured){
 		requireIdentityPadding(identityUpperMultiplier,identityUpperAdditive);
 		require(f!=null && f.members>0 && !f.alignmentMetric.same(FamilyAlignmentMetric.LEGACY) &&
 			f.measuredLower!=null && f.measuredLower.length==3,"Metric export requires measured-state member preparation");
@@ -1187,6 +1330,50 @@ public final class FamilyReferenceExport{
 			if(!upperMeasured || result.blosumUpper()>blosumUpper){blosumUpper=result.blosumUpper();}
 			upperMeasured=true;
 		}
+		return fromPrepared(f,cosineUpper,cosineMeasured,upperMeasured,identityUpper,blosumUpper,blosumFloor,
+			scalarZ,identityUpperMultiplier,identityUpperAdditive,identityFloor);
+	}
+
+	/** Builds one metric-bound reference from saved pooled raw maxima rather than panel-local
+	 * MetricResult objects. This preserves recovered preparation outputs without inventing
+	 * per-panel evidence that raw_calibration.tsv.gz intentionally did not serialize.
+	 */
+	public static FamilyReference fromPrepared(FamilyMemberPreparation.Prepared f, double cosineUpper,
+			boolean upperMeasured, double identityUpper, double blosumUpper, double blosumFloor, double scalarZ,
+			double identityUpperMultiplier, double identityUpperAdditive){
+		return fromPrepared(f,cosineUpper,upperMeasured,identityUpper,blosumUpper,blosumFloor,scalarZ,
+			identityUpperMultiplier,identityUpperAdditive,30);
+	}
+
+	/** Recovered raw measurements follow the same native floor and unchanged padding as fresh preparation. */
+	public static FamilyReference fromPrepared(FamilyMemberPreparation.Prepared f, double cosineUpper,
+			boolean upperMeasured, double identityUpper, double blosumUpper, double blosumFloor, double scalarZ,
+			double identityUpperMultiplier, double identityUpperAdditive, double identityFloor){
+		return fromPrepared(f,cosineUpper,true,upperMeasured,identityUpper,blosumUpper,blosumFloor,
+			scalarZ,identityUpperMultiplier,identityUpperAdditive,identityFloor);
+	}
+
+	/** Recovered raw measurements may explicitly record an omitted raw cosine upper. */
+	public static FamilyReference fromPrepared(FamilyMemberPreparation.Prepared f, double cosineUpper,
+			boolean cosineMeasured, boolean upperMeasured, double identityUpper, double blosumUpper,
+			double blosumFloor, double scalarZ, double identityUpperMultiplier, double identityUpperAdditive,
+			double identityFloor){
+		requireIdentityPadding(identityUpperMultiplier,identityUpperAdditive);
+		require(f!=null && f.members>0 && !f.alignmentMetric.same(FamilyAlignmentMetric.LEGACY) &&
+			f.measuredLower!=null && f.measuredLower.length==3,"Recovered metric export requires measured-state member preparation");
+		require(Double.isFinite(identityFloor) && identityFloor>=0 && identityFloor<=100 &&
+			(identityFloor==30 || f.alignmentMetric.scoring.kind==FamilyAlignmentScoring.Kind.PODSUM),
+			"An explicit native identity preparation floor requires PODSUM; residue preparation retains30");
+		require(cosineMeasured ? Double.isFinite(cosineUpper) && cosineUpper>=0 && cosineUpper<=1 : cosineUpper==0,
+			"Recovered cosine upper must be the saved finite raw maximum or an inactive zero: "+cosineUpper);
+		require(Double.isFinite(blosumFloor) && blosumFloor>=0 && blosumFloor<=Float.MAX_VALUE,
+			"BLOSUM floor must be finite, nonnegative and representable");
+		require(Double.isFinite(scalarZ) && scalarZ>=0,"Scalar z must be finite and nonnegative");
+		require(upperMeasured ?
+			Double.isFinite(identityUpper) && identityUpper>=0 && identityUpper<=100 &&
+				Double.isFinite(blosumUpper) :
+			identityUpper==0 && blosumUpper==0,
+			"Recovered explicit-metric upper maxima must be saved raw doubles or inactive zeros: "+f.id);
 		final boolean enabled=f.measuredLower[1].measured();
 		require(enabled==f.measuredLower[2].measured(),"Identity and BLOSUM member availability must describe the same qualified alignments");
 		final double cosineLower=f.measuredLower[0].cutoff();
@@ -1194,15 +1381,22 @@ public final class FamilyReferenceExport{
 		if(enabled){
 			final double id=f.measuredLower[1].cutoff(), bl=f.measuredLower[2].cutoff();
 			identityLower=FamilyGateCodec.lower(id); blosumLower=FamilyGateCodec.lower(bl);
-			identityAccept=upperMeasured ? FamilyGateCodec.upper(id, identityUpper, identityUpperMultiplier, identityUpperAdditive) :
-				FamilyGateCodec.roundUpper(Math.max(id,30));
+			identityAccept=upperMeasured ? FamilyGateCodec.upper(id,identityUpper,identityUpperMultiplier,identityUpperAdditive,identityFloor) :
+				FamilyGateCodec.roundUpper(Math.max(id,identityFloor));
 			blosumAccept=upperMeasured ? FamilyGateCodec.finalBlosum(Math.max(bl,blosumFloor),blosumUpper) :
 				FamilyGateCodec.roundUpper(Math.max(0,Math.max(bl,blosumFloor)));
 		}
-		final FamilyReference result=new FamilyReference(f.id,f.rank,f.members,f.residues,f.validWords,
-			f.consensus,f.plain,frequencies(f.spectrum),FamilyGateCodec.lower(cosineLower),identityLower,blosumLower,
-			FamilyGateCodec.cosineAccept(cosineLower,cosineUpper),identityAccept,blosumAccept,f.consensusRaw,0,new double[10],
-			enabled ? FamilyReference.AlignmentCalibration.ENABLED : FamilyReference.AlignmentCalibration.UNAVAILABLE);
+		final FamilyReference.AlignmentCalibration alignmentCalibration=enabled ?
+			FamilyReference.AlignmentCalibration.ENABLED : FamilyReference.AlignmentCalibration.UNAVAILABLE;
+		final FamilyReference result=cosineMeasured ?
+			new FamilyReference(f.id,f.rank,f.members,f.residues,f.validWords,
+				f.consensus,f.plain,frequencies(f.spectrum),FamilyGateCodec.lower(cosineLower),identityLower,blosumLower,
+				FamilyGateCodec.cosineAccept(cosineLower,cosineUpper),identityAccept,blosumAccept,
+				f.consensusRaw,0,new double[10],alignmentCalibration) :
+			new FamilyReference(f.id,f.rank,f.members,f.residues,f.validWords,
+				f.consensus,f.plain,frequencies(f.spectrum),FamilyGateCodec.lower(cosineLower),identityLower,blosumLower,
+				0,identityAccept,blosumAccept,f.consensusRaw,0,new double[10],alignmentCalibration,
+				FamilyReference.CosineCalibration.UNAVAILABLE);
 		return scalarZ==0 ? result : withScalarBounds(result,f.statistics,scalarZ);
 	}
 
@@ -1233,8 +1427,11 @@ public final class FamilyReferenceExport{
 		if(f.explicitAlignmentCalibration){
 			return new FamilyReference(f.id,f.rank,f.members,f.residues,f.validWords,f.consensus,f.ddl,spectrum,
 				f.cosineLower,f.identityLower,f.blosumLower,f.cosineAccept,f.identityUpper,f.blosumFinal,
-				f.consensusRaw,scalarMask,scalarBounds,f.alignmentCalibration);
+				f.consensusRaw,scalarMask,scalarBounds,f.alignmentCalibration,f.cosineCalibration,
+				f.explicitCosineCalibration);
 		}
+		require(f.cosineCalibration==FamilyReference.CosineCalibration.ENABLED,
+			"Legacy payload copy cannot flatten unavailable cosine: "+f.id);
 		return new FamilyReference(f.id,f.rank,f.members,f.residues,f.validWords,f.consensus,f.ddl,spectrum,
 			f.cosineLower,f.identityLower,f.blosumLower,f.cosineAccept,f.identityUpper,f.blosumFinal,
 			f.consensusRaw,scalarMask,scalarBounds);
@@ -1244,8 +1441,11 @@ public final class FamilyReferenceExport{
 		if(f.explicitAlignmentCalibration){
 			return new FamilyReference(f.id,f.rank,f.members,f.residues,f.validWords,f.consensus,f.ddl,f.spectrum,
 				f.cosineLower,f.identityLower,f.blosumLower,f.cosineAccept,identityUpper,f.blosumFinal,
-				f.consensusRaw,f.scalarMask,f.scalarBounds,f.alignmentCalibration);
+				f.consensusRaw,f.scalarMask,f.scalarBounds,f.alignmentCalibration,f.cosineCalibration,
+				f.explicitCosineCalibration);
 		}
+		require(f.cosineCalibration==FamilyReference.CosineCalibration.ENABLED,
+			"Legacy identity copy cannot flatten unavailable cosine: "+f.id);
 		return new FamilyReference(f.id,f.rank,f.members,f.residues,f.validWords,f.consensus,f.ddl,f.spectrum,
 			f.cosineLower,f.identityLower,f.blosumLower,f.cosineAccept,identityUpper,f.blosumFinal,
 			f.consensusRaw,f.scalarMask,f.scalarBounds);
@@ -1325,7 +1525,9 @@ public final class FamilyReferenceExport{
 			a.validWords==b.validWords && a.scalarMask==b.scalarMask && a.cosineLower==b.cosineLower &&
 			a.identityLower==b.identityLower && a.blosumLower==b.blosumLower && a.cosineAccept==b.cosineAccept &&
 			a.identityUpper==b.identityUpper && a.blosumFinal==b.blosumFinal &&
-			a.alignmentCalibration==b.alignmentCalibration && Arrays.equals(a.consensusRaw,b.consensusRaw) &&
+			a.alignmentCalibration==b.alignmentCalibration && a.explicitAlignmentCalibration==b.explicitAlignmentCalibration &&
+			a.cosineCalibration==b.cosineCalibration && a.explicitCosineCalibration==b.explicitCosineCalibration &&
+			Arrays.equals(a.consensusRaw,b.consensusRaw) &&
 			Arrays.equals(a.ddl,b.ddl) && Arrays.equals(a.spectrum,b.spectrum) && Arrays.equals(a.scalarBounds,b.scalarBounds);
 	}
 
@@ -1823,6 +2025,47 @@ public final class FamilyReferenceExport{
 		require(Double.isFinite(value) && value>=minimum,"Identity padding is below its finite minimum: "+key);
 		return value;
 	}
+	/** Streams the already validated survivors in parent order with their dense output ranks. */
+	private static void writeSurvivorRoster(Path path,FamilyReference[] records){
+		assert(records!=null && records.length>0) : "Subset validation requires at least one surviving live family";
+		final ByteStreamWriter writer=new ByteStreamWriter(path.toString(),false,false,false);
+		writer.start();
+		final ByteBuilder line=new ByteBuilder();
+		try{
+			writer.println("old_rank\tfamily_id\tnew_rank\tmembers");
+			for(int i=0;i<records.length;i++){
+				final FamilyReference f=records[i];
+				writer.print(line.clear().append(f.rank).tab().append(f.id).tab().append(i).tab().append(f.members).nl());
+			}
+		}finally{require(!writer.poisonAndWait(),"Survivor roster writer failed; no PASS");}
+	}
+
+	/** Streams changed gates and their provenance, preserving original-double spelling and US-ASCII encoding. */
+	private static void writeOverrideTables(Path out,FamilyReference[] before,FamilyReference[] records,OverrideSet updates){
+		assert(before!=null && records!=null && updates!=null && before.length==records.length) :
+			"Override application preserves the parent roster used to select changed rows";
+		final ByteStreamWriter merged=new ByteStreamWriter(out.resolve("merged_overrides.tsv").toString(),false,false,false);
+		merged.start();
+		try{
+			final ByteStreamWriter sources=new ByteStreamWriter(out.resolve("override_sources.tsv").toString(),false,false,false);
+			sources.start();
+			final ByteBuilder line=new ByteBuilder();
+			try{
+				merged.println(ACCEPT_OVERRIDE_HEADER);
+				sources.println("roster_rank\tfamily_id\tidentity_source\tblosum_source");
+				for(int i=0;i<records.length;i++){
+					if(records[i].identityUpper==before[i].identityUpper && records[i].blosumFinal==before[i].blosumFinal){continue;}
+					merged.print(line.clear().append(i).tab().append(records[i].id).tab().appendSlow(updates.identity[i])
+						.tab().appendSlow(updates.blosum[i]).nl());
+					// IDs are validated ASCII; provenance paths retain the old writer's replacement of non-ASCII characters.
+					sources.print(line.clear().append(i).tab().append(records[i].id).tab()
+						.append(updates.identitySource[i].getBytes(StandardCharsets.US_ASCII)).tab()
+						.append(updates.blosumSource[i].getBytes(StandardCharsets.US_ASCII)).nl());
+				}
+			}finally{require(!sources.poisonAndWait(),"Override provenance writer failed; no PASS");}
+		}finally{require(!merged.poisonAndWait(),"Merged override writer failed; no PASS");}
+	}
+
 	private static void header(ByteFile input,String text){require(Arrays.equals(input.nextLine(),text.getBytes(StandardCharsets.US_ASCII)),"Unexpected header/PASS: "+text);}
 	private static void write(Path path,String text) throws Exception{Files.write(path,text.getBytes(StandardCharsets.US_ASCII),StandardOpenOption.CREATE_NEW);}
 	private static void require(boolean condition,String message){if(!condition){throw new IllegalArgumentException(message);}}
@@ -1839,9 +2082,9 @@ public final class FamilyReferenceExport{
 	private static final int MAX_CONSENSUS_AA=1000;
 	private static final int COMBINED25_SCALAR_FAMILIES=79565;
 	private static final String[] SCALAR_NAMES={"hydrophobicity","net_charge","aromaticity","fraction_small","pI_tail"};
-	private static final String[] OPTIONS={"referenceindex","referenceindexsha80","upperindex","upperindexsha80","consensus","consensussha80","out","maxfamilies","supplementalupper","supplementaluppersha80","scalars","scalarssha80","scalarz","mode","parent","parentsha80","overrides","overridessha80","overrideslist","overrideslistsha80","identityfloor","threads","additionalupper","additionaluppersha80","additionalqueries","additionalupperlist","additionalupperlistsha80","blosumfloor","identityuppermultiplier","identityupperadditive","floorreference","floorreferencesha80","survivors","survivorssha80","ddlprofiles","ddlprofilessha80","alignmentupper","alignmentuppersha80","alignmentqueries","rawcalibration","rawcalibrationsha80","view","references","profilevectors","profilesummary","lengthmedians","familyhydro","familygc","familygcmap","scalarbounds","alphabet","blacklist","neutralblacklist","matrixresource","matrixbinding","alphabetlocator","blacklistlocator","matrixlocator","outfamilies"};
+	private static final String[] OPTIONS={"referenceindex","referenceindexsha80","upperindex","upperindexsha80","consensus","consensussha80","out","maxfamilies","supplementalupper","supplementaluppersha80","scalars","scalarssha80","scalarz","mode","parent","parentsha80","overrides","overridessha80","overrideslist","overrideslistsha80","identityfloor","threads","additionalupper","additionaluppersha80","additionalqueries","additionalupperlist","additionalupperlistsha80","blosumfloor","identityuppermultiplier","identityupperadditive","floorreference","floorreferencesha80","survivors","survivorssha80","ddlprofiles","ddlprofilessha80","alignmentupper","alignmentuppersha80","alignmentqueries","rawcalibration","rawcalibrationsha80","view","references","profilevectors","profilesummary","lengthmedians","familyhydro","familygc","familygcmap","familygcpolicy","scalarbounds","alphabet","blacklist","neutralblacklist","matrixresource","matrixbinding","alphabetlocator","blacklistlocator","matrixlocator","outfamilies"};
 	private static final String[] COMPACT_OPTIONS={"mode","view","out","references","ddlprofiles","profilevectors","profilesummary",
-		"lengthmedians","familyhydro","familygc","familygcmap","scalarbounds","alphabet","blacklist","neutralblacklist","matrixresource",
+		"lengthmedians","familyhydro","familygc","familygcmap","familygcpolicy","scalarbounds","alphabet","blacklist","neutralblacklist","matrixresource",
 		"matrixbinding","alphabetlocator","blacklistlocator","matrixlocator","outfamilies","threads"};
 	private static final String[] REFERENCE_FILES={"profiles.tsv","spectra.tsv","members.tsv","summary.tsv","recipe.txt","timing.tsv","PASS"};
 	private static final String[] LOWER_FILES={"cutoffs.tsv","spectra.tsv","summary.tsv","recipe.txt","timing.tsv","PASS"};

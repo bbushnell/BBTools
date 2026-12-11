@@ -29,8 +29,9 @@ public final class FamilyCascadeRanking{
 			final ProteinSpectrum.Spectrum querySpectrum, final double queryNorm,
 			final ProteinSpectrum.Spectrum[] spectra, final double[] norms, final int[] canonicalRanks,
 			final int limit, final int[] out, final Scratch scratch){
+		// Touched is capacity, including the branchless append spare; scores retain exact family geometry.
 		if(work==null || querySpectrum==null || spectra==null || norms==null || out==null || scratch==null ||
-				spectra.length!=norms.length || work.scores.length!=spectra.length || work.touched.length!=spectra.length ||
+				spectra.length!=norms.length || work.scores.length!=spectra.length || work.touched.length<spectra.length ||
 				(canonicalRanks!=null && canonicalRanks.length!=spectra.length) || limit<1 || out.length<limit){
 			throw new IllegalArgumentException("Invalid DDL/cosine rank dimensions");
 		}

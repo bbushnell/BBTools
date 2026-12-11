@@ -708,6 +708,10 @@ public class GffLine implements Comparable<GffLine>, Feature, Cloneable {
 	}
 	
 	/** Returns true if feature coordinates are within scaffold bounds. */
+	//TODO: Probable bug - fields start/stop are 1-based inclusive (byte[] constructor;
+	//start()/stop() alone subtract 1). This rejects stop==scaflen and can accept start==0
+	//or reversed intervals. Expected field-domain check: 1<=start && start<=stop && stop<=scaflen.
+	//Source-traced 2026-10-17 by Sayu; caller impact unmeasured, behavior intentionally unchanged.
 	public final boolean inbounds(int scaflen){return start>=0 && stop<scaflen;}
 	
 	/** Sequence/scaffold identifier */

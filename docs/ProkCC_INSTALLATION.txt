@@ -1,0 +1,41 @@
+ProkCC 1.9.3 installation
+
+Use this BBTools release with the matching prokcc_v1.9.3.tar resource archive:
+https://sourceforge.net/projects/bbmap/files/Resources/prokcc_v1.9.3.tar
+
+Extract the archive into the BBTools resources/ directory. This creates
+resources/prokcc/. Then run:
+
+prokcc.sh in=bin.fa out=quality.tsv
+
+One FASTA file represents one bin. Keep the resource directory together:
+release.config resolves its model and table paths relative to that directory.
+The wrapper loads this configuration automatically. Taxonomy uses the QuickClade
+server by default; the configuration preserves the trained two-pass caller profile.
+
+
+Models:
+
+The protein reference set contains 8,537 families. The 18,051-input composite uses
+133 subnetworks and expanded RNA measurements. All subnetworks were shrunk before
+the composite's final post-training. The composite uses 18-bit weights; the subnet
+bundle uses 32-bit weights. Biases and normalization retain float32 values.
+
+The model files are:
+magqc_composite_v1.9.3_shrunk_13.878708pct_18bit.bbnet.gz
+magqc_subnets_v1.9.3_shrunk_39.275089pct_32bit.bbnets.gz
+
+Retained percentages use the original dense weight counts, excluding biases and
+input normalization.
+
+
+Validation and provenance:
+
+With the default server taxonomy, pooled mean absolute error across the four gene
+and base-pair completeness/contamination values was 2.658 and 2.513 percentage
+points on two frozen panels of 5,000 bins each. Error estimates remain uncalibrated;
+they are not confidence intervals.
+
+runtime_assets.tsv records resource sizes and checksums. release_provenance.tsv
+identifies the source models and configuration. The resource archive contains no
+Java classes or launcher; use the matching BBTools code distribution.

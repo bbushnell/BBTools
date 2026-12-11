@@ -233,7 +233,7 @@ public final class FamilyShortlistSidecar {
 						compTokens.length+" vs expected "+dims+".");
 				}
 				final float[] vec=new float[dims];
-				for(int d=0; d<dims; d++){vec[d]=Float.parseFloat(compTokens[d]);}
+				for(int d=0; d<dims; d++){vec[d]=parseCompositionFloat(compTokens[d]);}
 				repIdList.add(repId);
 				medLenList.add(Double.parseDouble(cols[2]));
 				sdLnLenList.add(Double.parseDouble(cols[3]));
@@ -368,6 +368,37 @@ public final class FamilyShortlistSidecar {
 			globalMinScore, globalMinCovQ, globalMinCovT, globalMinDimer, globalMinKmers, globalMinLenRatio,
 			globalMaxLenRatio, n, fallback, rLo, rHi, minDimer, minKmers, minId, minRatio, minScore, minCovQ, minCovT,
 			coveringSetSize);
+	}
+
+	/**
+	 * Fast path for the builder's eight-place, unit-normalized composition values.
+	 * The bounded integer numerator is exact in double; division by 10^8 leaves
+	 * enough guard bits for the float rounding. The exhaustive differential fixture
+	 * covers every numerator in [0,100000000], both signs, including negative zero.
+	 * All other Java float syntax retains Float.parseFloat's behavior.
+	 */
+	static float parseCompositionFloat(final String value){
+		final int length=value.length();
+		final boolean negative=(length==11 && value.charAt(0)=='-');
+		final int start=(negative ? 1 : 0);
+		if(length-start==10 && value.charAt(start+1)=='.'){
+			final char whole=value.charAt(start);
+			if(whole=='0' || whole=='1'){
+				int numerator=whole-'0';
+				boolean decimal=true;
+				for(int i=start+2; i<length; i++){
+					final int digit=value.charAt(i)-'0';
+					if(digit<0 || digit>9){decimal=false; break;}
+					numerator=numerator*10+digit;
+				}
+				if(decimal && numerator<=100000000){
+					assert(numerator>=0) : "Ten-character composition format bounds its numerator before division";
+					final float parsed=(float)(numerator/100000000.0);
+					return negative ? -parsed : parsed;
+				}
+			}
+		}
+		return Float.parseFloat(value);
 	}
 
 	/** Refuses a non-integer or negative {@code n} (calibration-set size) -- sec 3 A2's loader

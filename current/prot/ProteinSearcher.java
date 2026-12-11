@@ -537,8 +537,10 @@ public final class ProteinSearcher {
 		//operation in the canonical MAG-QC source rather than depending on an unsealed BBTools helper: the accepted
 		//v5 load-gate evidence exposed that Vector.dotRowsScalar had never entered its declared clean BBTools commit.
 		//The loop is left-to-right JLS float summation, decoupled from Shared.SIMD, so the exact SIMD aligner and its
-		//in-run parity stay on. The historical low-cost measurement was for ProkCC, not CallGenes'
-		//all-stop workload (2026-10-18 JFR: 53.63% of sampled Java execution; see BBGAP STATUS).
+		//in-run parity stay on. This order is a reproducibility requirement, not a performance claim:
+		//the 2026-10-02 five-genome release profile found dotRowsScalar dominant in CPU samples.
+		//CallGenes' all-stop workload also showed substantial cost (2026-10-18 JFR: 53.63% of sampled
+		//Java execution; see BBGAP STATUS). Neither profile supports a blanket negligible-cost claim.
 		dotRowsScalar(s.qVec, sc.compositionMatrix, sc.dims, nFamilies, s.compScores);
 
 		if(!seedsReady){scoreFamiliesKmers(q, sc, s);}

@@ -117,7 +117,7 @@ public final class FamilyMemberPreparation{
 		}
 		keyScratch=keyPolicy==null ? null : new DDLKeyTieBreak.Workspace(width);
 		consensusKeys=keyPolicy!=null && (keyPolicy.policy.needsConsensusMembership() || keyPolicy.consensusMemberBonus>0) ?
-			new DDLKeyTieBreak.KeySet(width) : null;
+			new DDLKeyTieBreak.KeySet(width,geometry.keyLayout()) : null;
 	}
 
 	/** Two in-memory passes preserve scalar order and score every member against the complete dimer aggregate.

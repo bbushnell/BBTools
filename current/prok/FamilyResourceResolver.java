@@ -149,10 +149,12 @@ public final class FamilyResourceResolver {
 	/** Reuse a manifest only for the same path and registered family/group identity. */
 	private void loadManifest(NcrnaFamilyRegistry.Entry family, String path){
 		assert(family!=null) : "Manifest headers are interpreted against a registered family or group";
-		require(path!=null && new File(path).isFile(),
+		path=requiredPath(family.id, "manifest", path==null ? "?"+family.directory+"/manifest.tsv" : path);
+		require(new File(path).isFile(),
 			"Missing required "+family.id+" manifest: "+path+" ("+family.directory+")");
 		final String identity=family.group==null ? "1:"+family.id : "2:"+family.group.id;
 		if(!path.equals(cachedPath) || !identity.equals(cachedIdentity)){
+			recordResolution(path);
 			manifest=new FamilyResourceManifest(path, family);
 			cachedPath=path;
 			cachedIdentity=identity;
@@ -171,11 +173,48 @@ public final class FamilyResourceResolver {
 	}
 	/** Explicit resources keep their paths; no fallback to a different installation. */
 	private static Handle checked(String family, String role, String path, boolean directoryAllowed){
-		final String resolved=path.startsWith("?") ? Data.findPath(path, false) : path;
-		require(resolved!=null && (new File(resolved).isFile() || directoryAllowed && new File(resolved).isDirectory()),
+		final String resolved=requiredPath(family, role, path);
+		final boolean regular=resolved!=null && new File(resolved).isFile();
+		require(regular || resolved!=null && directoryAllowed && new File(resolved).isDirectory(),
 			"Missing required "+family+" resource "+role+": "+path);
+		if(regular){recordResolution(resolved);}
 		return new Handle(family, role, resolved);
 	}
+	/** Retains the caller's family/role context and invalid-input exception contract. */
+	private static String requiredPath(final String family, final String role, final String path){
+		assert(family!=null && role!=null) : "Resource errors must identify the family and required payload role";
+		try{return shared.Resources.findOrThrow(path);}
+		catch(shared.Resources.MissingResourceException failure){
+			throw new IllegalArgumentException("Missing required "+family+" resource "+role+": "+path+"\n"+failure.getMessage(), failure);
+		}
+	}
+	private static void recordResolution(final String path){
+		final ResolutionTrace trace=ACTIVE_TRACE.get();
+		if(trace!=null){trace.paths.add(new File(path).getAbsoluteFile().toPath().normalize().toString());}
+	}
+
+	/** Records actual startup resolutions, including explicit/legacy overrides, without changing lookup.
+	 * Resolution and parsing happen serially before worker startup. No trace is enabled by default. */
+	public static ResolutionTrace traceResolutions(){
+		if(ACTIVE_TRACE.get()!=null){throw new IllegalStateException("Family resource resolution tracing is already active");}
+		final ResolutionTrace trace=new ResolutionTrace(); ACTIVE_TRACE.set(trace); return trace;
+	}
+	public static final class ResolutionTrace implements AutoCloseable{
+		private ResolutionTrace(){owner=Thread.currentThread();}
+		public String[] paths(){
+			if(Thread.currentThread()!=owner){throw new IllegalStateException("Read the serial resource trace on its owning thread");}
+			return paths.toArray(new String[paths.size()]);
+		}
+		@Override public void close(){
+			if(Thread.currentThread()!=owner || ACTIVE_TRACE.get()!=this){
+				throw new IllegalStateException("Close the active resource trace on its owning thread");
+			}
+			ACTIVE_TRACE.remove();
+		}
+		private final Thread owner;
+		private final java.util.TreeSet<String> paths=new java.util.TreeSet<String>();
+	}
+	private static final ThreadLocal<ResolutionTrace> ACTIVE_TRACE=new ThreadLocal<ResolutionTrace>();
 	public static final class Overrides {
 		/** Root names one family directory (the group root for grouped members), not the global resources directory. */
 		public String root, consensus, models, seeds, tables, endpoints, cutoffs;
@@ -208,7 +247,9 @@ public final class FamilyResourceResolver {
 		}
 		String optionalChild(String relative){
 			FamilyResourceManifest.validateRelative(relative);
-			final String value=new File(path, relative).toString();return new File(value).isFile() ? value : null;
+			final String value=new File(path, relative).toString();
+			if(!new File(value).isFile()){return null;}
+			recordResolution(value);return value;
 		}
 		private FamilyResourceResolver resolver;
 		private Overrides overrides;

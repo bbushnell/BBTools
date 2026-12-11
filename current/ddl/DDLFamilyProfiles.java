@@ -226,8 +226,10 @@ public final class DDLFamilyProfiles{
 		final FamilyResult result=new FamilyResult(widths,registerBits);
 		final char[][] sketches=registerBits==16 ? new char[widths.length][] : null;
 		final int[][] wideSketches=registerBits==32 ? new int[widths.length][] : null;
+		final int[][] ordered=registerBits==16 && geometry.keyLayout().compact ? new int[widths.length][] : null;
 		for(int i=0; i<widths.length; i++){
 			if(registerBits==16){sketches[i]=new char[widths[i]];}else{wideSketches[i]=new int[widths[i]];}
+			if(ordered!=null){ordered[i]=new int[widths[i]];}
 		}
 		final int largest=widths.length-1;
 		final FileFormat format=FileFormat.testInput(path.toString(),FileFormat.FASTA,null,false,true);
@@ -239,9 +241,13 @@ public final class DDLFamilyProfiles{
 					if(read==null || read.bases==null || read.mate!=null){throw new IllegalArgumentException("Require unpaired protein members");}
 					result.residues+=read.bases.length;
 					if(registerBits==16){
-						result.words+=positionMode.positional() ? sketchPositional(read.bases,geometry,seed,partitions,overlap,positionMode,sketches[largest],null) :
-							sketch(read.bases,geometry,seed,sketches[largest],null);
-						for(int i=0; i<largest; i++){fold(sketches[largest],sketches[i]);}
+						final int[] full=ordered==null ? null : ordered[largest];
+						result.words+=positionMode.positional() ? sketchPositional(read.bases,geometry,seed,partitions,overlap,positionMode,sketches[largest],null,full) :
+							sketch(read.bases,geometry,seed,sketches[largest],null,full);
+						for(int i=0; i<largest; i++){
+							if(ordered==null){fold(sketches[largest],sketches[i],positionMode);}
+							else{fold(full,ordered[i],positionMode);project(ordered[i],sketches[i],geometry.keyLayout());}
+						}
 						for(int i=0; i<widths.length; i++){result.profiles[i].add(sketches[i]);}
 					}else{
 						result.words+=sketch(read.bases,geometry.exact(),seed,exponent,wideSketches[largest]);
@@ -510,13 +516,18 @@ public final class DDLFamilyProfiles{
 
 	/** Fold member maxima with unsigned ordering, before any family votes are accumulated. */
 	public static void fold(int[] source,int[] target){
+		fold(source,target,ProteinPositionMode.PLAIN);
+	}
+	/** Bucket-only positional tags must keep their quadrant when the bucket mask shrinks. */
+	public static void fold(int[] source,int[] target,ProteinPositionMode mode){
 		if(source==null || target==null || source==target || target.length<1 ||
-			Integer.bitCount(target.length)!=1 || Integer.bitCount(source.length)!=1 || target.length>source.length){
+			Integer.bitCount(target.length)!=1 || Integer.bitCount(source.length)!=1 || target.length>source.length ||
+			mode==null || mode.sectorInBucket() && target.length<4){
 			throw new IllegalArgumentException("Invalid wide sketch fold");
 		}
 		Arrays.fill(target,0);
-		for(int i=0,mask=target.length-1; i<source.length; i++){
-			final int b=i&mask;
+		for(int i=0; i<source.length; i++){
+			final int b=foldedBucket(i,source.length,target.length,mode);
 			if(Integer.compareUnsigned(source[i],target[b])>0){target[b]=source[i];}
 		}
 		assert(source.length%target.length==0) : "Complete power-of-two member bucket groups preserve direct sketch maxima";
@@ -574,6 +585,11 @@ public final class DDLFamilyProfiles{
 	public static long sketch(byte[] sequence, ProteinKmerGeometry geometry, long seed, char[] out, DDLPentamerBlacklist blacklist){
 		return sketchSequence(sequence,geometry,seed,out,blacklist,false);
 	}
+	/** Retains full ordered scores for folding before compact projection and family voting. */
+	public static long sketch(byte[] sequence,ProteinKmerGeometry geometry,long seed,char[] out,
+			DDLPentamerBlacklist blacklist,int[] fullScores){
+		return sketchSequence(sequence,geometry,seed,out,blacklist,false,fullScores);
+	}
 
 	/** Same sketch from BBTools standard codes 0..19 and the extended X code.
 	 * This prevents encoded clustering residues being mistaken for ASCII input.
@@ -588,11 +604,17 @@ public final class DDLFamilyProfiles{
 
 	/** Shares the word/hash kernel between ASCII and encoded sequence storage. */
 	private static long sketchSequence(byte[] sequence,ProteinKmerGeometry geometry,long seed,char[] out,DDLPentamerBlacklist blacklist,boolean encoded){
+		return sketchSequence(sequence,geometry,seed,out,blacklist,encoded,null);
+	}
+	private static long sketchSequence(byte[] sequence,ProteinKmerGeometry geometry,long seed,char[] out,
+			DDLPentamerBlacklist blacklist,boolean encoded,int[] providedScores){
 		if(sequence==null || geometry==null || out==null || out.length<1 ||
 			Integer.bitCount(out.length)!=1){throw new IllegalArgumentException("Invalid protein sketch parameters");}
 		blacklist=ProteinBlacklistPolicy.resolve(geometry,blacklist);
 		Arrays.fill(out, (char)0);
 		final long wordMask=geometry.rollingMask();
+		final DDLKeyLayout layout=geometry.keyLayout();
+		final int[] fullScores=orderedScratch(out.length,layout,providedScores);
 		final int bucketMask=out.length-1;
 		long word=0, validWords=0;
 		int valid=0;
@@ -602,7 +624,7 @@ public final class DDLFamilyProfiles{
 			word=((word<<5)|aa)&wordMask;
 			if(++valid<geometry.span()){continue;}
 			if(blacklist==null || !blacklist.contains(blacklist.rawWord(geometry, word))){
-				store(geometry.word(word), seed, out, bucketMask);
+				store(geometry.word(word),seed,out,bucketMask,0,ProteinPositionMode.PLAIN,layout,fullScores);
 			}
 			validWords++;
 		}
@@ -633,6 +655,11 @@ public final class DDLFamilyProfiles{
 	public static long sketchPositional(byte[] sequence,ProteinKmerGeometry geometry,long seed,int partitions,int overlap,
 			ProteinPositionMode mode,char[] out,DDLPentamerBlacklist blacklist){
 		return sketchPositionalSequence(sequence,geometry,seed,partitions,overlap,out,blacklist,false,mode);
+	}
+	/** Caller-owned full scores support folding several widths from one member sketch. */
+	public static long sketchPositional(byte[] sequence,ProteinKmerGeometry geometry,long seed,int partitions,int overlap,
+			ProteinPositionMode mode,char[] out,DDLPentamerBlacklist blacklist,int[] fullScores){
+		return sketchPositionalSequence(sequence,geometry,seed,partitions,overlap,out,blacklist,false,mode,null,fullScores);
 	}
 
 	/** Encoded-residue counterpart of the exact same stop-relative positional kernel. */
@@ -665,6 +692,10 @@ public final class DDLFamilyProfiles{
 	/** Shared positional loop; relative mode normalizes stop-relative distances by residue length. */
 	private static long sketchPositionalSequence(byte[] sequence,ProteinKmerGeometry geometry,long seed,int partitions,int overlap,char[] out,
 			DDLPentamerBlacklist blacklist,boolean encoded,ProteinPositionMode mode,DDLQueryOrigins origins){
+		return sketchPositionalSequence(sequence,geometry,seed,partitions,overlap,out,blacklist,encoded,mode,origins,null);
+	}
+	private static long sketchPositionalSequence(byte[] sequence,ProteinKmerGeometry geometry,long seed,int partitions,int overlap,char[] out,
+			DDLPentamerBlacklist blacklist,boolean encoded,ProteinPositionMode mode,DDLQueryOrigins origins,int[] providedScores){
 		if(sequence==null || geometry==null || out==null || mode==null || !mode.positional()){
 			throw new IllegalArgumentException("Positional sketches require sequence, geometry, output and an explicit fixed or relative mode");
 		}
@@ -674,6 +705,8 @@ public final class DDLFamilyProfiles{
 		blacklist=ProteinBlacklistPolicy.resolve(geometry,blacklist);
 		Arrays.fill(out, (char)0);
 		if(origins!=null){origins.reset(out.length);}
+		final DDLKeyLayout layout=geometry.keyLayout();
+		final int[] fullScores=orderedScratch(out.length,layout,providedScores);
 		final int lastStart=sequence.length-geometry.span();
 		if(lastStart<0){return 0;}
 		final int segmentWords=positionalSegmentWords(partitions,geometry), tagBits=positionalTagBits(partitions);
@@ -696,12 +729,12 @@ public final class DDLFamilyProfiles{
 					final long hashWord=geometry.word(word);
 					if(origins==null){
 						storePositional(hashWord,seed,ordinal,maxQuadrant,partitions,segmentWords,tagBits,overlap,out,out.length-1,
-							sequence.length,mode);
+							sequence.length,mode,layout,fullScores);
 					}else{
 						final int start=pos-geometry.span()+1;
-						storeOrigin(positionalWord(hashWord,q,tagBits,mode),seed,out,origins,start,q,mode);
-						if(ordinal-lower<overlap && q>0){storeOrigin(positionalWord(hashWord,q-1,tagBits,mode),seed,out,origins,start,q-1,mode);}
-						if(upper-ordinal<=overlap && q<maxQuadrant){storeOrigin(positionalWord(hashWord,q+1,tagBits,mode),seed,out,origins,start,q+1,mode);}
+						storeOrigin(positionalWord(hashWord,q,tagBits,mode),seed,out,origins,start,q,mode,layout,fullScores);
+						if(ordinal-lower<overlap && q>0){storeOrigin(positionalWord(hashWord,q-1,tagBits,mode),seed,out,origins,start,q-1,mode,layout,fullScores);}
+						if(upper-ordinal<=overlap && q<maxQuadrant){storeOrigin(positionalWord(hashWord,q+1,tagBits,mode),seed,out,origins,start,q+1,mode,layout,fullScores);}
 					}
 			}
 			validWords++;
@@ -733,6 +766,7 @@ public final class DDLFamilyProfiles{
 		if(sequence==null || geometry==null || mode==null || output==null){
 			throw new IllegalArgumentException("All-key enumeration requires sequence, geometry, mode and output");
 		}
+		if(output.keyLayout()!=geometry.keyLayout()){throw new IllegalArgumentException("All-key membership and query register layouts differ");}
 		if(mode.positional()){validatePositionalWidth(output.width());validatePositionalLayout(partitions,overlap,geometry,mode);}
 		if(mode.positional()){overlap=geometry.effectiveOverlap(overlap,sequence.length);}
 		blacklist=ProteinBlacklistPolicy.resolve(geometry,blacklist);output.clear();
@@ -750,25 +784,24 @@ public final class DDLFamilyProfiles{
 			validWords++;
 			if(blacklist!=null && blacklist.contains(blacklist.rawWord(geometry,word))){continue;}
 			final long encodedWord=geometry.word(word);
-			if(!mode.positional()){observeKey(encodedWord,seed,output,0,mode);continue;}
+			if(!mode.positional()){observeKey(encodedWord,seed,output,0,mode,geometry.keyLayout());continue;}
 			final int ordinal=lastStart-(pos-geometry.span()+1);
 			final int tag=positionTag(ordinal,sequence.length,partitions,segment,mode);
-			observeKey(positionalWord(encodedWord,tag,tagBits,mode),seed,output,tag,mode);
+			observeKey(positionalWord(encodedWord,tag,tagBits,mode),seed,output,tag,mode,geometry.keyLayout());
 			if(ordinal-positionBoundary(tag,sequence.length,partitions,segment,mode)<overlap && tag>0){
-				observeKey(positionalWord(encodedWord,tag-1,tagBits,mode),seed,output,tag-1,mode);
+				observeKey(positionalWord(encodedWord,tag-1,tagBits,mode),seed,output,tag-1,mode,geometry.keyLayout());
 			}
 			if(positionBoundary(tag+1,sequence.length,partitions,segment,mode)-ordinal<=overlap && tag<maxTag){
-				observeKey(positionalWord(encodedWord,tag+1,tagBits,mode),seed,output,tag+1,mode);
+				observeKey(positionalWord(encodedWord,tag+1,tagBits,mode),seed,output,tag+1,mode,geometry.keyLayout());
 			}
 		}
 		return validWords;
 	}
 
-	private static void observeKey(long word,long seed,DDLKeyTieBreak.KeySet output,int tag,ProteinPositionMode mode){
+	private static void observeKey(long word,long seed,DDLKeyTieBreak.KeySet output,int tag,ProteinPositionMode mode,DDLKeyLayout layout){
 		final long hash=Tools.hash64shift(word^seed);
-		final int nlz=Long.numberOfLeadingZeros(hash)&63;
-		final int score=Math.max(1,(nlz<<10)+(int)((~(hash>>>(53-nlz)))&1023));
-		output.add(sketchBucket(hash,output.width()-1,tag,mode),score);
+		final int score=layout.fullScore(hash);
+		output.add(sketchBucket(hash,output.width()-1,tag,mode),layout.encode(score),score);
 	}
 
 	/** Raw ambiguity breaks words; encoded input follows Blosum62.encode (0..19 or X).
@@ -807,6 +840,8 @@ public final class DDLFamilyProfiles{
 		overlap=geometry.effectiveOverlap(overlap,sequence.length);
 		blacklist=ProteinBlacklistPolicy.resolve(geometry,blacklist);
 		Arrays.fill(out,(char)0); origins.reset(out.length);
+		final DDLKeyLayout layout=geometry.keyLayout();
+		final int[] fullScores=orderedScratch(out.length,layout,null);
 		final int lastStart=sequence.length-geometry.span();
 		if(lastStart<0){return 0;}
 		final int segmentWords=positionalSegmentWords(partitions,geometry),tagBits=positionalTagBits(partitions);
@@ -828,9 +863,9 @@ public final class DDLFamilyProfiles{
 				final long upper=positionBoundary(q+1,sequence.length,partitions,segmentWords,mode);
 				assert(q<=maxQuadrant) : "Tail length clips the occupied stop-relative tags";
 				final long hashWord=geometry.word(word);
-				storeOrigin(positionalWord(hashWord,q,tagBits,mode),seed,out,origins,start,q,mode);
-				if(ordinal-lower<overlap && q>0){storeOrigin(positionalWord(hashWord,q-1,tagBits,mode),seed,out,origins,start,q-1,mode);}
-				if(upper-ordinal<=overlap && q<maxQuadrant){storeOrigin(positionalWord(hashWord,q+1,tagBits,mode),seed,out,origins,start,q+1,mode);}
+				storeOrigin(positionalWord(hashWord,q,tagBits,mode),seed,out,origins,start,q,mode,layout,fullScores);
+				if(ordinal-lower<overlap && q>0){storeOrigin(positionalWord(hashWord,q-1,tagBits,mode),seed,out,origins,start,q-1,mode,layout,fullScores);}
+				if(upper-ordinal<=overlap && q<maxQuadrant){storeOrigin(positionalWord(hashWord,q+1,tagBits,mode),seed,out,origins,start,q+1,mode,layout,fullScores);}
 			}
 			validWords++;
 		}
@@ -839,27 +874,25 @@ public final class DDLFamilyProfiles{
 	}
 
 	/** Same absolute DDL encoding as store(), recording origins before replacing the winner. */
-	private static void storeOrigin(long word,long seed,char[] out,DDLQueryOrigins origins,int start,int tag,ProteinPositionMode mode){
+	private static void storeOrigin(long word,long seed,char[] out,DDLQueryOrigins origins,int start,int tag,ProteinPositionMode mode,
+			DDLKeyLayout layout,int[] fullScores){
 		final long key=Tools.hash64shift(word^seed);
-		final int nlz=Long.numberOfLeadingZeros(key)&63;
-		final int score=Math.max(1,(nlz<<10)+(int)((~(key>>>(53-nlz)))&1023));
 		final int bucket=sketchBucket(key,out.length-1,tag,mode);
-		assert(score>0 && score<=65535) : "Origin-traced DDL values use the same unsigned16 encoding as ordinary sketching";
-		origins.observe(bucket,score,out[bucket],start,tag);
-		if(score>out[bucket]){out[bucket]=(char)score;}
+		observeHash(key,bucket,layout,out,fullScores,origins,start,tag);
 	}
 
 	private static void storePositional(long word,long seed,int ordinal,int maxQuadrant,int partitions,
-			int segmentWords,int tagBits,int overlap,char[] out,int bucketMask,int length,ProteinPositionMode mode){
+			int segmentWords,int tagBits,int overlap,char[] out,int bucketMask,int length,ProteinPositionMode mode,
+			DDLKeyLayout layout,int[] fullScores){
 		assert(ordinal>=0) : "Stop-relative ordinals are derived only from valid in-sequence protein-word starts";
 		assert(maxQuadrant>=0 && maxQuadrant<partitions) : "Tail length clips the highest populated segment";
 		final int q=positionTag(ordinal,length,partitions,segmentWords,mode);
 		assert(q<=maxQuadrant) : "A valid word ordinal cannot exceed the clipped maximum quadrant";
-		store(positionalWord(word,q,tagBits,mode),seed,out,bucketMask,q,mode);
+		store(positionalWord(word,q,tagBits,mode),seed,out,bucketMask,q,mode,layout,fullScores);
 		final long lower=positionBoundary(q,length,partitions,segmentWords,mode);
 		final long upper=positionBoundary(q+1,length,partitions,segmentWords,mode);
-		if(ordinal-lower<overlap && q>0){store(positionalWord(word,q-1,tagBits,mode),seed,out,bucketMask,q-1,mode);}
-		if(upper-ordinal<=overlap && q<maxQuadrant){store(positionalWord(word,q+1,tagBits,mode),seed,out,bucketMask,q+1,mode);}
+		if(ordinal-lower<overlap && q>0){store(positionalWord(word,q-1,tagBits,mode),seed,out,bucketMask,q-1,mode,layout,fullScores);}
+		if(upper-ordinal<=overlap && q<maxQuadrant){store(positionalWord(word,q+1,tagBits,mode),seed,out,bucketMask,q+1,mode,layout,fullScores);}
 	}
 
 	/** Bucket-only layouts use the sector only after hashing, leaving the raw word unchanged. */
@@ -887,17 +920,54 @@ public final class DDLFamilyProfiles{
 	 * Reusing arrays avoids allocating a DDL object for every short member.
 	 */
 	private static void store(long word, long seed, char[] out, int bucketMask){
-		store(word,seed,out,bucketMask,0,ProteinPositionMode.PLAIN);
+		store(word,seed,out,bucketMask,0,ProteinPositionMode.PLAIN,DDLKeyLayout.LEGACY16,null);
 	}
 
 	/** Hash the original tagged word; placement never changes the hash used for the matching key. */
-	private static void store(long word,long seed,char[] out,int bucketMask,int tag,ProteinPositionMode mode){
+	private static void store(long word,long seed,char[] out,int bucketMask,int tag,ProteinPositionMode mode,
+			DDLKeyLayout layout,int[] fullScores){
 		final long key=Tools.hash64shift(word^seed);
-		final int nlz=Long.numberOfLeadingZeros(key)&63;
-		final int score=Math.max(1, (nlz<<10)+(int)((~(key>>>(53-nlz)))&1023));
 		final int bucket=sketchBucket(key,bucketMask,tag,mode);
-		assert(score>0 && score<=65535) : "Absolute DDL score must fit one unsigned 16-bit register";
-		if(score>out[bucket]){out[bucket]=(char)score;}
+		observeHash(key,bucket,layout,out,fullScores,null,0,tag);
+	}
+
+	/** Observe a hash using full-score ordering; projected characters never select a compact winner. */
+	public static void observeHash(final long hash,final int bucket,final DDLKeyLayout layout,final char[] out,
+			final int[] fullScores,final DDLQueryOrigins origins,final int start,final int tag){
+		assert(layout!=null && out!=null && bucket>=0 && bucket<out.length &&
+			(!layout.compact || fullScores!=null) && (fullScores==null || fullScores.length>=out.length)) :
+			"Compact exponent projection wraps, so every compact winner comparison requires full ordered scratch";
+		final int score=layout.fullScore(hash), previous=fullScores==null ? out[bucket] : fullScores[bucket];
+		if(origins!=null){origins.observe(bucket,score,previous,start,tag);}
+		if(score>previous){
+			if(fullScores!=null){fullScores[bucket]=score;}
+			out[bucket]=layout.encode(score);
+		}
+	}
+
+	/** Ordinary callers borrow per-thread scratch; explicit arrays retain full scores for folding. */
+	private static int[] orderedScratch(final int width,final DDLKeyLayout layout,final int[] supplied){
+		assert(width>0 && layout!=null) : "Ordered register scratch must cover the validated output width";
+		int[] scores=supplied;
+		if(scores!=null && scores.length!=width){throw new IllegalArgumentException("Full-score scratch width differs");}
+		if(scores==null && !layout.compact){return null;}
+		if(scores==null){
+			scores=FULL_SCORE_SCRATCH.get();
+			if(scores.length<width){scores=new int[width];FULL_SCORE_SCRATCH.set(scores);}
+		}
+		Arrays.fill(scores,0,width,0);
+		return scores;
+	}
+	private static final ThreadLocal<int[]> FULL_SCORE_SCRATCH=new ThreadLocal<int[]>(){
+		@Override protected int[] initialValue(){return new int[0];}
+	};
+
+	/** Project only after full-score selection or folding; zero remains the empty slot. */
+	public static void project(final int[] fullScores,final char[] out,final DDLKeyLayout layout){
+		if(fullScores==null || out==null || fullScores.length!=out.length || layout==null){
+			throw new IllegalArgumentException("Projection requires matching full-score and character arrays");
+		}
+		for(int i=0;i<out.length;i++){out[i]=layout.encode(fullScores[i]);}
 	}
 
 	/** Shared by winners, origins and all-key enumeration: replace only the top two selector bits. */
@@ -910,16 +980,25 @@ public final class DDLFamilyProfiles{
 
 	/** Fold a member sketch before voting, NEVER fold a modal family profile. */
 	public static void fold(char[] source, char[] target){
+		fold(source,target,ProteinPositionMode.PLAIN);
+	}
+	/** Compact layouts must instead fold full scores before projection. */
+	public static void fold(char[] source,char[] target,ProteinPositionMode mode){
 		if(source==null || target==null || source==target || target.length<1 ||
 			Integer.bitCount(target.length)!=1 || Integer.bitCount(source.length)!=1 ||
-			target.length>source.length){throw new IllegalArgumentException("Invalid sketch fold");}
+			target.length>source.length || mode==null || mode.sectorInBucket() && target.length<4){throw new IllegalArgumentException("Invalid sketch fold");}
 		Arrays.fill(target, (char)0);
-		final int mask=target.length-1;
 		for(int i=0; i<source.length; i++){
-			final int bucket=i&mask;
+			final int bucket=foldedBucket(i,source.length,target.length,mode);
 			if(source[i]>target[bucket]){target[bucket]=source[i];}
 		}
 		assert(source.length%target.length==0) : "Power-of-two member sketches must fold into complete bucket groups";
+	}
+	private static int foldedBucket(final int bucket,final int sourceWidth,final int targetWidth,final ProteinPositionMode mode){
+		assert(bucket>=0 && bucket<sourceWidth && targetWidth<=sourceWidth) : "Folding maps one source bin into the smaller complete bucket domain";
+		if(!mode.sectorInBucket()){return bucket&(targetWidth-1);}
+		final int sourceQuarter=sourceWidth>>>2,targetQuarter=targetWidth>>>2;
+		return (bucket&(targetQuarter-1))+(bucket/sourceQuarter)*targetQuarter;
 	}
 
 	/** One vote per member per slot, independent of within-member word repetition.

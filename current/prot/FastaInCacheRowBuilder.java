@@ -3,12 +3,14 @@ package prot;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 
 import dna.Data;
 import prok.CallGenes;
 import prok.GeneCaller;
 import prok.GeneModel;
+import prok.GeneSequenceMetrics;
 import prok.Orf;
 import prok.ProkObject;
 import stream.Read;
@@ -132,7 +134,7 @@ public final class FastaInCacheRowBuilder {
 			final ProteinSearcher.AssignmentBinding binding, final ProteinSearcher searcher,
 			final ProteinSearcher.AssignPolicy policy, final int lookahead, final boolean configured){
 		return buildPreparedBin(contigs,binId,qcStatus,qcDomain,qcPhylum,pgm,pgms,passes,
-			binding,searcher,policy,lookahead,configured,null);
+			binding,searcher,policy,lookahead,configured,null,null,null,1);
 	}
 
 	/** The experimental backend changes only assignment of the same final caller translations. */
@@ -141,7 +143,20 @@ public final class FastaInCacheRowBuilder {
 			final GeneModel pgm, final GeneModel[] pgms, final int passes,
 			final ProteinSearcher.AssignmentBinding binding, final ProteinSearcher searcher,
 			final ProteinSearcher.AssignPolicy policy, final int lookahead, final boolean configured,
-			final MagQCExpandedAssignment.Worker expanded){
+			final MagQCExpandedAssignment.Worker expanded, final MagQCExpandedAssignment.AssignmentStats assignmentStats,
+			final RawTranslationSink rawTranslations, final int maxContigThreads){
+		return buildPreparedBin(contigs,binId,qcStatus,qcDomain,qcPhylum,pgm,pgms,passes,
+			binding,searcher,policy,lookahead,configured,expanded,assignmentStats,rawTranslations,maxContigThreads,null);
+	}
+
+	/** Optional observation copies final calls without changing assignment or feature accounting. */
+	private static MagQCPreparedBin buildPreparedBin(final ArrayList<Read> contigs,
+			final String binId, final String qcStatus, final String qcDomain, final String qcPhylum,
+			final GeneModel pgm, final GeneModel[] pgms, final int passes,
+			final ProteinSearcher.AssignmentBinding binding, final ProteinSearcher searcher,
+			final ProteinSearcher.AssignPolicy policy, final int lookahead, final boolean configured,
+			final MagQCExpandedAssignment.Worker expanded, final MagQCExpandedAssignment.AssignmentStats assignmentStats,
+			final RawTranslationSink rawTranslations, final int maxContigThreads, final CallObserver observer){
 		if(expanded==null && (binding==null || searcher==null || policy==null)){
 			throw new RuntimeException("Prepared assignment requires binding, searcher, and policy.");
 		}
@@ -157,15 +172,54 @@ public final class FastaInCacheRowBuilder {
 			if(passes!=1){throw new RuntimeException("Per-contig gene models require passes=1.");}
 		}
 		if(passes<1){throw new RuntimeException("CallGenes passes must be >=1: "+passes);}
-		final CallerData data=configured ? callConfiguredContigs(contigs, pgm, pgms, passes, true, null) :
+		final ArrayList<byte[]> cascadeRaw=expanded!=null && expanded.usesCascade() ? new ArrayList<byte[]>() : null;
+		final ArrayList<MagQCWholeGeneAssigner.QueryMetrics> cascadeMetrics=
+			cascadeRaw!=null && expanded.needsQueryMetrics() ? new ArrayList<MagQCWholeGeneAssigner.QueryMetrics>() : null;
+		final GeneSequenceMetrics geneMetricsScratch=cascadeMetrics==null ? null : new GeneSequenceMetrics();
+		final MagQCExpandedAssignment.CensusSink census=expanded==null ? null : expanded.censusSink();
+		if(observer!=null && (!configured || census!=null)){
+			throw new IllegalArgumentException("Selected-call observation requires the configured serving path, without a census sink");
+		}
+		final RawTranslationSink translationSink=cascadeRaw==null && census==null ? rawTranslations : new RawTranslationSink(){
+			@Override public boolean needsGeneMetrics(){return cascadeMetrics!=null ||
+				rawTranslations!=null && rawTranslations.needsGeneMetrics() || census!=null && census.needsGeneMetrics();}
+			@Override public void protein(String contig,ProteinSequence query,byte[] raw){
+				if(cascadeRaw!=null){cascadeRaw.add(raw.clone());}
+				if(rawTranslations!=null){rawTranslations.protein(contig,query,raw);}
+				if(census!=null){census.protein(contig,query,raw);}
+			}
+			@Override public void protein(String contig,ProteinSequence query,byte[] raw,byte[] bases,int start,int stop){
+				if(cascadeRaw!=null){cascadeRaw.add(raw.clone());}
+				if(cascadeMetrics!=null){
+					geneMetricsScratch.measure(bases,start,stop,query.length());
+					cascadeMetrics.add(new MagQCWholeGeneAssigner.QueryMetrics(geneMetricsScratch.hasGc(),
+						geneMetricsScratch.gc,geneMetricsScratch.hh,geneMetricsScratch.caga));
+				}
+				if(rawTranslations!=null){rawTranslations.protein(contig,query,raw,bases,start,stop);}
+				if(census!=null){census.protein(contig,query,raw,bases,start,stop);}
+			}
+		};
+		final CallerData data=configured ? callConfiguredContigs(contigs, pgm, pgms, passes, true,
+			expanded==null ? null : expanded.censusSink(), translationSink, maxContigThreads, observer) :
 			callContigs(contigs, pgm, passes, true, true);
-		if(expanded==null){
-			assignFamiliesViaBinding(data.accs, data.proteins, data.proteinToContig,
-				binding, searcher, policy, lookahead);
-		}else{
-			for(final ProteinSequence protein:data.proteins){
-				final int rank=expanded.assign(protein);
-				if(rank>=0){recordFamily(data.accs,data.proteinToContig,protein.id,rank);}
+		try(MagQCAssemblyBatch.DetailPhase ignored=
+				MagQCAssemblyBatch.startDetailTiming(MagQCAssemblyBatch.DETAIL_FAMILY_ASSIGNMENT)){
+			if(expanded==null){
+				assignFamiliesViaBinding(data.accs, data.proteins, data.proteinToContig,
+					binding, searcher, policy, lookahead);
+			}else{
+				if(cascadeRaw!=null && (cascadeRaw.size()!=data.proteins.size() ||
+						(cascadeMetrics!=null && cascadeMetrics.size()!=data.proteins.size()) || assignmentStats!=null)){
+					throw new IllegalStateException("Cascade raw translations must match every validated protein; top50 diagnostics use the original backend");
+				}
+				final int[] parallelRanks=cascadeRaw==null ? null : expanded.assignRawParallel(data.proteins,cascadeRaw,cascadeMetrics);
+				for(int i=0;i<data.proteins.size();i++){
+					final ProteinSequence protein=data.proteins.get(i);
+					final int rank=parallelRanks!=null ? parallelRanks[i] : (cascadeRaw==null ?
+						expanded.assign(protein,assignmentStats,binId) :
+						expanded.assignRaw(protein,cascadeRaw.get(i),cascadeMetrics==null ? null : cascadeMetrics.get(i)));
+					if(rank>=0){recordFamily(data.accs,data.proteinToContig,protein.id,rank);}
+				}
 			}
 		}
 		final MagQCPreparedBin bin=new MagQCPreparedBin(expanded==null ? binding.familyCount() : expanded.familyCount());
@@ -205,6 +259,12 @@ public final class FastaInCacheRowBuilder {
 			bin.agg.r5=addInt(bin.agg.r5, acc.r5, "r5", binId);
 			bin.agg.rother=addInt(bin.agg.rother, acc.rother, "rother", binId);
 			bin.agg.trna=addInt(bin.agg.trna, acc.trna, "trna_total", binId);
+			if(acc.genericRna!=null){
+				for(int i=0; i<acc.genericRna.length; i++){
+					bin.agg.genericRna[i]=addInt(bin.agg.genericRna[i],acc.genericRna[i],"generic_rna_counts",binId);
+				}
+			}
+			if(configured && activeSession!=null && activeSession.genericRnaAvailable){bin.agg.genericRnaContigs++;}
 			for(final int rank : acc.fam.keys()){
 				if(rank==acc.fam.invalid()){continue;}
 				final int count=acc.fam.get(rank);
@@ -245,6 +305,7 @@ public final class FastaInCacheRowBuilder {
 			final ProteinSearcher.AssignmentBinding binding, final ProteinSearcher searcher,
 			final ProteinSearcher.AssignPolicy policy, final int lookahead, final GeneMapSink sink){
 		if(binding==null || searcher==null || policy==null || sink==null){throw new IllegalArgumentException("Gene maps require the canonical assignment binding and an explicit sink");}
+		if(sink.requiresGenericRna()){throw new IllegalArgumentException("Expanded RNA maps require the authenticated embedded caller profile");}
 		ProteinSearcher.validateLookahead(policy,lookahead);
 		return buildRows(contigs,domain,pgm,passes,true,searcher,binding,policy,lookahead,sink);
 	}
@@ -254,13 +315,22 @@ public final class FastaInCacheRowBuilder {
 			final String domain, final GeneModel pgm, final int passes, final boolean boundaryNet,
 			final ProteinSearcher searcher, final ProteinSearcher.AssignmentBinding binding,
 			final ProteinSearcher.AssignPolicy policy, final int lookahead, final GeneMapSink sink){
+		return buildRows(contigs,domain,pgm,passes,boundaryNet,searcher,binding,policy,lookahead,sink,false);
+	}
+
+	/** The profile session shares row arithmetic without resetting its loaded caller resources. */
+	private static ArrayList<String> buildRows(final ArrayList<Read> contigs,
+			final String domain, final GeneModel pgm, final int passes, final boolean boundaryNet,
+			final ProteinSearcher searcher, final ProteinSearcher.AssignmentBinding binding,
+			final ProteinSearcher.AssignPolicy policy, final int lookahead, final GeneMapSink sink, final boolean configured){
 		if(contigs==null || contigs.isEmpty()){throw new RuntimeException("No contigs supplied.");}
 		if(!"Bacteria".equals(domain) && !"Archaea".equals(domain)){
 			throw new RuntimeException("Unsupported cache domain: "+domain);
 		}
 		if(pgm==null){throw new RuntimeException("No gene model supplied.");}
 		if(passes<1){throw new RuntimeException("CallGenes passes must be >=1: "+passes);}
-		final CallerData data=callContigs(contigs, pgm, passes, boundaryNet, binding!=null, sink);
+		final CallerData data=configured ? callConfiguredContigs(contigs,pgm,passes,binding!=null,sink)
+			: callContigs(contigs, pgm, passes, boundaryNet, binding!=null, sink);
 		final HashMap<String, CacheBuilder.Acc> accs=data.accs;
 		if(binding!=null){assignFamiliesViaBinding(accs,data.proteins,data.proteinToContig,
 				binding,searcher,policy,lookahead,sink);}
@@ -318,6 +388,7 @@ public final class FastaInCacheRowBuilder {
 
 	/** Reject before even a default-model cold load can publish new process-wide geometry. */
 	private static void requireLegacyCaller(){
+		CallGenes.requireLegacyResources();
 		if(activeSession!=null){throw new IllegalStateException("Legacy caller cannot change settings during a batch session");}
 	}
 
@@ -370,15 +441,32 @@ public final class FastaInCacheRowBuilder {
 	/** Publishes source annotations before translation temporarily flips minus-strand coordinates. */
 	private static CallerData callConfiguredContigs(final ArrayList<Read> contigs, final GeneModel pgm,
 			final GeneModel[] pgms, final int passes, final boolean collectProteins, final GeneMapSink sink){
+		return callConfiguredContigs(contigs,pgm,pgms,passes,collectProteins,sink,null,1);
+	}
+
+	/** Publishes source annotations and accepted raw translations at the same final caller seam. */
+	private static CallerData callConfiguredContigs(final ArrayList<Read> contigs, final GeneModel pgm,
+			final GeneModel[] pgms, final int passes, final boolean collectProteins, final GeneMapSink sink,
+			final RawTranslationSink rawTranslations, final int maxContigThreads){
+		return callConfiguredContigs(contigs,pgm,pgms,passes,collectProteins,sink,rawTranslations,maxContigThreads,null);
+	}
+
+	/** The observer sees final selected ORFs before translation mutates strand coordinates. */
+	private static CallerData callConfiguredContigs(final ArrayList<Read> contigs, final GeneModel pgm,
+			final GeneModel[] pgms, final int passes, final boolean collectProteins, final GeneMapSink sink,
+			final RawTranslationSink rawTranslations, final int maxContigThreads, final CallObserver observer){
 		assert((pgm!=null || pgms!=null) && passes>0) : "Caller geometry and refinement count must be validated before bin work";
 		assert(pgm==null || pgms==null) : "Single-PGM and per-contig modes are mutually exclusive";
-		final GeneModel activePgm=(pgms==null ? CallGenes.makeMultipassModel(pgm, contigs, null, passes) : null);
-		final GeneCaller caller=(pgms==null ? CallGenes.makeGeneCaller(activePgm) : null);
+		final int contigThreads=pgms==null ? CallGenes.contigWorkers(contigs, maxContigThreads) : 1;
+		final GeneModel activePgm=(pgms==null ? makeMultipassModelTimed(pgm, contigs, passes, contigThreads) : null);
+		final ArrayList<Orf>[] paths=contigThreads>1 ? callContigPathsTimed(contigs, activePgm, contigThreads) : null;
+		final GeneCaller caller=(pgms==null && paths==null ? CallGenes.makeGeneCaller(activePgm) : null);
 		final ArrayList<GeneModel> seenModels=(pgms==null ? null : new ArrayList<GeneModel>());
 		final ArrayList<GeneCaller> seenCallers=(pgms==null ? null : new ArrayList<GeneCaller>());
 		final HashMap<String, CacheBuilder.Acc> accs=new HashMap<String, CacheBuilder.Acc>(contigs.size()*2);
 		final ArrayList<ProteinSequence> proteins=(collectProteins ? new ArrayList<ProteinSequence>() : null);
 		final HashMap<String, String> proteinToContig=(collectProteins ? new HashMap<String, String>() : null);
+		final boolean geneMetrics=rawTranslations!=null && rawTranslations.needsGeneMetrics();
 		for(int i=0; i<contigs.size(); i++){
 			final Read r=contigs.get(i);
 			if(r==null || r.bases==null){continue;}
@@ -399,26 +487,89 @@ public final class FastaInCacheRowBuilder {
 				throw new RuntimeException("Duplicate contig id: "+name);
 			}
 			if(sink!=null){sink.contig(r,name);}
-			final ArrayList<Orf> path=contigCaller.callGenes(r, contigPgm, true);
+			final ArrayList<Orf> path=paths==null ? callContigTimed(r, contigPgm, contigCaller) : paths[i];
+			if(paths!=null){paths[i]=null;}
 			final CacheBuilder.Acc acc=accs.get(name);
 			if(path!=null){
-				for(final Orf orf : path){addOrfChecked(acc, orf); if(sink!=null){sink.feature(r,name,orf);}}
+				for(final Orf orf : path){
+					addOrfChecked(acc,orf);
+					if(sink!=null){sink.feature(r,name,orf);}
+					if(observer!=null){observer.feature(r,name,orf);}
+				}
 				if(collectProteins){
 					final ArrayList<Orf> cds=new ArrayList<Orf>();
-					for(final Orf orf : path){if(orf.type==ProkObject.CDS){cds.add(orf);}}
+					// CallGenes.translate emits strand 0 then strand 1, preserving path order within each.
+					// Use that same order so a metric row never borrows another gene's bases.
+					for(int strand=0;strand<2;strand++){
+						for(final Orf orf : path){if(orf.type==ProkObject.CDS && orf.strand==strand){cds.add(orf);}}
+					}
 					final ArrayList<Read> translated=CallGenes.translate(r, cds);
-					if(translated!=null){for(final Read protein : translated){
+					if(translated!=null){
+						if(translated.size()!=cds.size()){throw new IllegalStateException("CallGenes translations must retain one entry per ordered CDS");}
+						for(int j=0;j<translated.size();j++){
+						final Read protein=translated.get(j);
 						if(protein==null || protein.bases==null || protein.bases.length==0){continue;}
 						final String proteinId=protein.id.replace('\t', '_');
 						if(proteinToContig.put(proteinId, name)!=null){
 							throw new RuntimeException("Duplicate translated protein id: "+proteinId);
 						}
-						proteins.add(new ProteinSequence(proteinId, protein.bases));
+						final ProteinSequence query=new ProteinSequence(proteinId, protein.bases);
+						proteins.add(query);
+						if(rawTranslations!=null){
+							if(geneMetrics){
+								final Orf orf=cds.get(j);
+								rawTranslations.protein(name,query,protein.bases,r.bases,orf.start,orf.stop);
+							}else{rawTranslations.protein(name,query,protein.bases);}
+						}
 					}}
 				}
 			}
 		}
+		if(observer!=null){observer.finish();}
 		return new CallerData(accs, proteins, proteinToContig);
+	}
+
+	private static ArrayList<Orf> callContigTimed(final Read read, final GeneModel model, final GeneCaller caller){
+		try(MagQCAssemblyBatch.DetailPhase ignored=
+				MagQCAssemblyBatch.startDetailTiming(MagQCAssemblyBatch.DETAIL_GENE_CALL_FINAL)){
+			final GeneCaller.PhaseTimingSink previous=GeneCaller.rnaTimingSink.get();
+			final GeneCaller.PhaseTimingSink timing=MagQCAssemblyBatch.geneCallerTimingSink(
+				MagQCAssemblyBatch.DETAIL_GENE_CALL_FINAL_RNA, false);
+			if(timing!=null){GeneCaller.rnaTimingSink.set(timing);}
+			try{return caller.callGenes(read, model, true);}
+			finally{if(timing!=null){restoreRnaTiming(previous);}}
+		}
+	}
+
+	private static ArrayList<Orf>[] callContigPathsTimed(final ArrayList<Read> contigs, final GeneModel model,
+			final int contigThreads){
+		try(MagQCAssemblyBatch.DetailPhase ignored=
+				MagQCAssemblyBatch.startDetailTiming(MagQCAssemblyBatch.DETAIL_GENE_CALL_FINAL)){
+			final GeneCaller.PhaseTimingSink previous=GeneCaller.rnaTimingSink.get();
+			final GeneCaller.PhaseTimingSink timing=MagQCAssemblyBatch.geneCallerTimingSink(
+				MagQCAssemblyBatch.DETAIL_GENE_CALL_FINAL_RNA, true);
+			if(timing!=null){GeneCaller.rnaTimingSink.set(timing);}
+			try{return CallGenes.callContigPaths(contigs, model, null, contigThreads);}
+			finally{if(timing!=null){restoreRnaTiming(previous);}}
+		}
+	}
+
+	private static GeneModel makeMultipassModelTimed(final GeneModel pgm, final ArrayList<Read> contigs,
+			final int passes, final int contigThreads){
+		try(MagQCAssemblyBatch.DetailPhase ignored=
+				MagQCAssemblyBatch.startDetailTiming(MagQCAssemblyBatch.DETAIL_GENE_CALL_REFINEMENT)){
+			final GeneCaller.PhaseTimingSink previous=GeneCaller.rnaTimingSink.get();
+			final GeneCaller.PhaseTimingSink timing=MagQCAssemblyBatch.geneCallerTimingSink(
+				MagQCAssemblyBatch.DETAIL_GENE_CALL_REFINEMENT_RNA, contigThreads>1);
+			if(timing!=null){GeneCaller.rnaTimingSink.set(timing);}
+			try{return CallGenes.makeMultipassModel(pgm, contigs, null, passes, null, contigThreads);}
+			finally{if(timing!=null){restoreRnaTiming(previous);}}
+		}
+	}
+
+	private static void restoreRnaTiming(final GeneCaller.PhaseTimingSink previous){
+		if(previous==null){GeneCaller.rnaTimingSink.remove();}
+		else{GeneCaller.rnaTimingSink.set(previous);}
 	}
 
 	/**
@@ -426,6 +577,7 @@ public final class FastaInCacheRowBuilder {
 	 * Unrelated GeneCallAdapter/CallGenes invocations must not share this configured JVM.
 	 */
 	static synchronized CallerSession openSession(GeneModel[] models){
+		CallGenes.requireLegacyResources();
 		if(activeSession!=null){throw new IllegalStateException("A caller batch session is already active");}
 		if(models==null || models.length==0 || models[0]==null){throw new IllegalArgumentException("Preload the batch gene models first");}
 		for(GeneModel model:models){
@@ -437,7 +589,7 @@ public final class FastaInCacheRowBuilder {
 		final CallerSettings previous=new CallerSettings();
 		try{
 			configureCaller(true);
-			activeSession=new CallerSession(models.clone(), previous);
+			activeSession=new CallerSession(models.clone(), previous, null, 1);
 			return activeSession;
 		}catch(RuntimeException|Error failure){
 			try{previous.close();}catch(RuntimeException|Error cleanup){failure.addSuppressed(cleanup);}
@@ -445,36 +597,116 @@ public final class FastaInCacheRowBuilder {
 		}
 	}
 
+	/** Uses already-loaded ordinary resources; never invokes legacy configureCaller. */
+	public static synchronized CallerSession openSession(final CallGenes.EmbeddedProfile profile){
+		return openSession(profile, 1);
+	}
+
+	static synchronized CallerSession openSession(final CallGenes.EmbeddedProfile profile, final int maxContigThreads){
+		if(activeSession!=null || profile==null){throw new IllegalStateException("One nonnull caller profile may own the batch");}
+		final GeneModel[] models=profile.beginCalling();
+		try{
+			activeSession=new CallerSession(models, null, profile, maxContigThreads);
+			return activeSession;
+		}catch(RuntimeException|Error failure){
+			try{profile.endCalling();}catch(RuntimeException|Error cleanup){failure.addSuppressed(cleanup);}
+			throw failure;
+		}
+	}
+
 	/** Owns setup lifetime; only entry/exit bookkeeping is serialized, never the per-bin work. */
-	static final class CallerSession implements AutoCloseable {
-		private CallerSession(GeneModel[] models_, CallerSettings previous_){models=models_; previous=previous_;}
+	public static final class CallerSession implements AutoCloseable {
+		private CallerSession(GeneModel[] models_, CallerSettings previous_, CallGenes.EmbeddedProfile profile_,
+				int maxContigThreads_){
+			models=models_; previous=previous_; profile=profile_;
+			publicRnaDefaults=profile!=null && Arrays.equals(profile.rnaFamilies(),MagQCCallerProfile.expectedRnaFamilies(true));
+			genericRnaAvailable=publicRnaDefaults || profile!=null &&
+				Arrays.equals(profile.rnaFamilies(),MagQCCallerProfile.expectedRnaFamilies());
+			maxContigThreads=maxContigThreads_;
+			assert((previous==null)!=(profile==null)) : "A caller session must own exactly one legacy snapshot or embedded profile";
+		}
 		/** Keeps PGM selection and caller lifecycle identical while projecting expanded-reference winners. */
 		MagQCPreparedBin buildExpanded(ArrayList<Read> contigs,String id,String status,String domain,String phylum,
-				GeneModel model,GeneModel[] modelsByContig,int passes,MagQCExpandedAssignment.Worker expanded){
+				GeneModel model,GeneModel[] modelsByContig,int passes,MagQCExpandedAssignment.Worker expanded,
+				MagQCExpandedAssignment.AssignmentStats assignmentStats){
+			return buildExpanded(contigs,id,status,domain,phylum,model,modelsByContig,passes,expanded,assignmentStats,null);
+		}
+		/** Keeps PGM selection and caller lifecycle identical while optionally exporting accepted raw translations. */
+		MagQCPreparedBin buildExpanded(ArrayList<Read> contigs,String id,String status,String domain,String phylum,
+				GeneModel model,GeneModel[] modelsByContig,int passes,MagQCExpandedAssignment.Worker expanded,
+				MagQCExpandedAssignment.AssignmentStats assignmentStats,RawTranslationSink rawTranslations){
+			return buildExpanded(contigs,id,status,domain,phylum,model,modelsByContig,passes,expanded,
+				assignmentStats,rawTranslations,null);
+		}
+
+		/** A private observer records calls from this exact serving invocation. */
+		MagQCPreparedBin buildExpanded(ArrayList<Read> contigs,String id,String status,String domain,String phylum,
+				GeneModel model,GeneModel[] modelsByContig,int passes,MagQCExpandedAssignment.Worker expanded,
+				MagQCExpandedAssignment.AssignmentStats assignmentStats,RawTranslationSink rawTranslations,
+				CallObserver observer){
 			if(expanded==null || (model==null)==(modelsByContig==null)){
 				throw new IllegalArgumentException("Expanded caller requires one model mode and a private assignment worker");
 			}
+			checkProfile(passes,modelsByContig!=null);
 			enter(modelsByContig==null ? new GeneModel[]{model} : modelsByContig);
 			try{return buildPreparedBin(contigs,id,status,domain,phylum,model,modelsByContig,passes,
-				null,null,null,0,true,expanded);}
+				null,null,null,0,true,expanded,assignmentStats,rawTranslations,maxContigThreads,observer);}
 			finally{leave();}
 		}
 		/** A worker uses only a preloaded parent and private searcher; refinement models stay local. */
 		MagQCPreparedBin build(ArrayList<Read> contigs, String id, String status, String domain, String phylum,
 				GeneModel model, int passes, ProteinSearcher.AssignmentBinding binding,
 				ProteinSearcher searcher, ProteinSearcher.AssignPolicy policy, int lookahead){
+			checkProfile(passes,false);
 			enter(model);
-			try{return buildPreparedBin(contigs, id, status, domain, phylum, model, passes,
-				binding, searcher, policy, lookahead, true);}
+			try{return buildPreparedBin(contigs, id, status, domain, phylum, model, null, passes,
+				binding, searcher, policy, lookahead, true, null, null, null, maxContigThreads);}
 			finally{leave();}
 		}
 		/** Selects a preloaded parent model independently for each input contig. */
 		MagQCPreparedBin build(ArrayList<Read> contigs, String id, String status, String domain, String phylum,
 				GeneModel[] modelsByContig, int passes, ProteinSearcher.AssignmentBinding binding,
 				ProteinSearcher searcher, ProteinSearcher.AssignPolicy policy, int lookahead){
+			checkProfile(passes,true);
 			enter(modelsByContig);
 			try{return buildPreparedBin(contigs, id, status, domain, phylum, null, modelsByContig, passes,
 				binding, searcher, policy, lookahead, true);}
+			finally{leave();}
+		}
+		/** Original-source feature maps use the same loaded profile as grading input capture. */
+		ArrayList<String> buildMapRows(final ArrayList<Read> contigs, final String domain, final GeneModel model,
+				final ProteinSearcher.AssignmentBinding binding, final ProteinSearcher searcher,
+				final ProteinSearcher.AssignPolicy policy, final int lookahead, final GeneMapSink sink){
+			if(profile==null || binding==null || searcher==null || policy==null || sink==null){
+				throw new IllegalArgumentException("Profile map capture requires an assignment binding, private searcher and sink");
+			}
+			ProteinSearcher.validateLookahead(policy,lookahead);
+			if(sink.requiresGenericRna() && !genericRnaAvailable){
+				throw new IllegalArgumentException("Expanded map capture requires the complete authenticated prokaryotic RNA roster");
+			}
+			enter(model);
+			try{return buildRows(contigs,domain,model,profile.passes(),true,searcher,binding,policy,lookahead,
+				cacheFeatures(sink,sink.requiresGenericRna()),true);}
+			finally{leave();}
+		}
+		private void checkProfile(final int passes, final boolean perContig){
+			if(profile!=null && (passes!=profile.passes() || perContig)){
+				throw new IllegalArgumentException("Embedded profile owns the whole-genome pass count and forbids per-contig models");
+			}
+		}
+		/** Streams complete selected annotations for qualification and source-capture consumers.
+		 * Unlike cache projection this preserves generic RNA; each invocation owns its sink. */
+		public void callFeatures(final ArrayList<Read> contigs, final GeneModel model,
+				final int passes, final GeneMapSink sink){
+			if(profile==null || sink==null || contigs==null || contigs.isEmpty()){
+				throw new IllegalArgumentException("Complete feature capture requires a profile session, input contigs and private sink");
+			}
+			checkProfile(passes,false);
+			if(sink.requiresGenericRna() && !genericRnaAvailable){
+				throw new IllegalArgumentException("Expanded feature capture requires the complete authenticated prokaryotic RNA roster");
+			}
+			enter(model);
+			try{callConfiguredContigs(contigs,model,passes,false,sink);}
 			finally{leave();}
 		}
 		/** Registers live work after checking every selected PGM was preloaded. */
@@ -497,19 +729,55 @@ public final class FastaInCacheRowBuilder {
 			synchronized(FastaInCacheRowBuilder.class){active--;}
 		}
 		/** Maximum overlapping bin calls, useful for checking that a batch did not serialize its work. */
-		int peakWorkers(){synchronized(FastaInCacheRowBuilder.class){return peakActive;}}
+		public int peakWorkers(){synchronized(FastaInCacheRowBuilder.class){return peakActive;}}
+		/** True only when the resolved profile has the exact complete MAG-QC prokaryotic RNA roster. */
+		public boolean hasCompleteRnaRoster(){return genericRnaAvailable;}
 		/** Caller must join all workers before restoring the process-wide calling configuration. */
 		@Override public void close(){
 			synchronized(FastaInCacheRowBuilder.class){
 				if(activeSession!=this){return;}
 				if(active!=0){throw new IllegalStateException("Join caller workers before closing the batch session");}
-				try{previous.close();}finally{activeSession=null;}
+				try{if(profile==null){previous.close();}else{profile.endCalling();}}
+				finally{activeSession=null;}
 			}
 		}
 		private final GeneModel[] models;
 		private final CallerSettings previous;
+		private final CallGenes.EmbeddedProfile profile;
+		private final boolean genericRnaAvailable, publicRnaDefaults;
+		private final int maxContigThreads;
 		private int active;
 		private int peakActive;
+	}
+
+	/** Project complete calls to the same six types represented by CacheBuilder.Acc and gene maps. */
+	public static GeneMapSink cacheFeatures(final GeneMapSink sink){
+		return cacheFeatures(sink,false);
+	}
+
+	/** An expanded sink declares its need before the caller authenticates the selected family roster. */
+	public static GeneMapSink cacheFeatures(final GeneMapSink sink, final boolean genericRna){
+		if(sink==null){throw new IllegalArgumentException("A cache projection requires a target sink");}
+		if(sink.requiresGenericRna() && !genericRna){throw new IllegalArgumentException("The legacy projection cannot feed an expanded RNA sink");}
+		return new CacheFeatureSink(sink,genericRna);
+	}
+
+	/** Generic RNA competes during calling but is outside the frozen six-type cache/map schema. */
+	private static final class CacheFeatureSink implements GeneMapSink{
+		CacheFeatureSink(final GeneMapSink target_, final boolean genericRna_){target=target_;genericRna=genericRna_;}
+		@Override public boolean requiresGenericRna(){return genericRna;}
+		@Override public void contig(Read read,String name){target.contig(read,name);}
+		@Override public void assignment(String id,int rank){target.assignment(id,rank);}
+		@Override public void feature(Read read,String name,Orf orf){
+			assert(orf!=null) : "The calling loop publishes only selected nonnull features";
+			if(orf.type==ProkObject.CDS || orf.type==ProkObject.tRNA || orf.type==ProkObject.r16S
+				|| orf.type==ProkObject.r23S || orf.type==ProkObject.r5S || orf.type==ProkObject.r18S){target.feature(read,name,orf);}
+			else if(genericRna && orf.type==ProkObject.RNA){
+				MagQCObservationLayout.requireGenericIndex(orf.ncrnaFamily); target.feature(read,name,orf);
+			}
+		}
+		private final GeneMapSink target;
+		private final boolean genericRna;
 	}
 
 	/** Accessed only under the builder class monitor; legacy adapters cannot reconfigure an active batch. */
@@ -548,6 +816,11 @@ public final class FastaInCacheRowBuilder {
 			throw overflow("r5", "contig="+orf.scafName);
 		}else if(orf.type==ProkObject.r18S && acc.rother==Integer.MAX_VALUE){
 			throw overflow("rother", "contig="+orf.scafName);
+		}
+		if(orf.type==ProkObject.RNA && activeSession!=null && activeSession.genericRnaAvailable){
+			if(!(activeSession.publicRnaDefaults && MagQCCallerProfile.additionalPublicRna(orf.ncrnaFamily))){
+				MagQCObservationLayout.requireGenericIndex(orf.ncrnaFamily);
+			}
 		}
 		acc.addOrf(orf);
 	}
@@ -611,14 +884,32 @@ public final class FastaInCacheRowBuilder {
 		acc.fam.put(rank,old<0 ? 1 : old+1);acc.mapped++;
 	}
 
+	/** One bin owns each observer; copies occur before native ORFs can be mutated. */
+	interface CallObserver{
+		void feature(Read read, String contig, Orf orf);
+		void finish();
+	}
+
 	/** Optional whole-genome capture; implementations copy mutable caller data before returning. */
-	interface GeneMapSink {
+	public interface GeneMapSink {
+		/** Expanded sinks require an authenticated complete RNA profile and cannot use the legacy projection. */
+		default boolean requiresGenericRna(){return false;}
 		/** Registers an original contig, including contigs without annotations. */
 		void contig(Read read, String name);
 		/** Copies one original ORF before translation can temporarily mutate it. */
 		void feature(Read read, String name, Orf orf);
 		/** Associates the exact translated protein ID with its accepted rank or -1. */
 		void assignment(String proteinId, int familyRank);
+	}
+
+	/** Optional exact-query export; implementations must copy mutable CallGenes bytes before returning. */
+	interface RawTranslationSink{
+		/** Records the final raw CallGenes bytes that successfully entered ProteinSequence validation. */
+		void protein(String contig, ProteinSequence query, byte[] rawAminoAcids);
+		default boolean needsGeneMetrics(){return false;}
+		default void protein(String contig, ProteinSequence query, byte[] rawAminoAcids,byte[] bases,int start,int stop){
+			protein(contig,query,rawAminoAcids);
+		}
 	}
 
 	/**
@@ -667,8 +958,8 @@ public final class FastaInCacheRowBuilder {
 		return refine;
 	}
 
-	/** CacheBuilder's canonical key after the training path's trd=t normalization. */
-	private static String canonicalName(final String id){
+	/** Shared capture/replay lookup key; the raw Read.id remains the full source identity. */
+	static String canonicalName(final String id){
 		if(id==null || id.length()==0){throw new RuntimeException("Empty contig id.");}
 		int end=id.length();
 		for(int i=0; i<end; i++){
