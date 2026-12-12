@@ -16,7 +16,7 @@
 
 ## 📊 Version
 
-Current Version: **40.06**
+Current Version: **40.07**
 
 ## 🚀 Features
 

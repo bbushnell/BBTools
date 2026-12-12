@@ -35,7 +35,9 @@ public class Resources {
 	/** Gives extraction instructions for the archive matching a current or legacy resource. */
 	public static String prokccDownloadInstructions(String archive){
 		if(!isProkccArchive(archive)){throw new IllegalArgumentException("Unknown ProkCC archive: "+archive);}
+		final String alternative=sourceforgeAlternative(archive);
 		return "Download "+archive.substring(archive.lastIndexOf('/')+1)+" from:\n  "+archive+
+			(alternative==null ? "" : "\nAlternatively:\n  "+alternative)+
 			"\nUntar it in the BBTools resources/ directory to create resources/prokcc/, then try again.\n";
 	}
 
@@ -116,7 +118,12 @@ public class Resources {
 			String url=downloadURL(bare);
 			if(isProkccArchive(url) && !archives.contains(url)){archives.add(url);}
 			sb.append("  ").append(bare);
-			if(url!=null){sb.append("  (").append(url).append(')');}
+			if(url!=null){
+				sb.append("  (").append(url);
+				final String alternative=sourceforgeAlternative(url);
+				if(alternative!=null){sb.append("; alternatively ").append(alternative);}
+				sb.append(')');
+			}
 			sb.append('\n');
 		}
 		for(String archive:archives){sb.append(prokccDownloadInstructions(archive));}
@@ -170,12 +177,19 @@ public class Resources {
 		}else{
 			if(url!=null){
 				sb.append("Download it from:\n  ").append(url).append('\n');
+				final String alternative=sourceforgeAlternative(url);
+				if(alternative!=null){sb.append("Alternatively:\n  ").append(alternative).append('\n');}
 			}else{
 				sb.append("You may need to download it from:\n  ").append(SOURCEFORGE_URL).append('\n');
 			}
 			final String destination=Data.isNetworkFile(bare) ? "BBTools/networks/" : resourceDestination(bare);
 			sb.append("Place it in ").append(destination).append(" and try again.\n");
 		}
+	}
+
+	/** The v40.07 uploads also have the same archive or resource filename on SourceForge. */
+	private static String sourceforgeAlternative(String url){
+		return url!=null && url.startsWith(GITHUB_V4007) ? SOURCEFORGE_URL+url.substring(GITHUB_V4007.length()) : null;
 	}
 
 	private static String resourceDestination(String bare){
@@ -209,26 +223,28 @@ public class Resources {
 	/** Direct download prefix for the v40.00 release (size-filtered DDL + congruent spectra). */
 	private static final String GITHUB_V4000="https://github.com/bbushnell/BBTools/releases/download/v40.00/";
 	private static final String GITHUB_V4001="https://github.com/bbushnell/BBTools/releases/download/v40.01/";
+	private static final String GITHUB_V4007="https://github.com/bbushnell/BBTools/releases/download/v40.07/";
 	private static final String NERSC_URL="https://portal.nersc.gov/cfs/bbtools/";
 	private static final String SOURCEFORGE_URL="https://sourceforge.net/projects/bbmap/files/Resources/";
 	/** One archive contains the matching ProkCC release config, model files and tables. */
-	private static final String PROKCC_ARCHIVE=SOURCEFORGE_URL+"prokcc_v1.9.3.tar";
+	private static final String PROKCC_ARCHIVE=GITHUB_V4007+"prokcc_v1.9.3.tar";
 	private static final String PROKCC_V188_ARCHIVE=SOURCEFORGE_URL+"prokcc_v1.8.8.tar";
 	private static final String PROKCC_V15_ARCHIVE=SOURCEFORGE_URL+"prokcc_v1.5.tar";
 	private static final String PROKCC_LEGACY_ARCHIVE=SOURCEFORGE_URL+"prokcc_v1.2.1.tar";
 	private static final String BBGAP_SHORT_ARCHIVE="bbgap_short_v2.tar";
 	private static final String BBGAP_TAILS_ARCHIVE="bbgap_tails_v2.tar";
-	/** The size-filtered 32k DDL sketch DB is ~9.8 GB -- too large for GitHub's 2GB cap; hosted on Zenodo
-	 * as a direct-download file link pinned to the v40.00 record (matches the v40.00 GitHub links above). */
-	private static final String ZENODO_DDL32K="https://zenodo.org/records/21630308/files/refseqSketchDDL_k25e5b32768.tsv.gz";
+	/** The size-filtered 32k DDL sketch DB is ~10.9 GB -- too large for GitHub's 2GB cap; hosted on Zenodo
+	 * as a direct-download file link for the current reference pair. */
+	private static final String ZENODO_DDL32K="https://zenodo.org/records/25108157/files/refseqSketchDDL_k25e5b32768.tsv.gz";
 
 	private static final HashMap<String, String> RESOURCE_URLS=new HashMap<>();
 	static{
+		RESOURCE_URLS.put("prokcc_v1.9.3.tar", PROKCC_ARCHIVE);
 		RESOURCE_URLS.put("magqc_composite_v1.8.8_shrunk_18bit.bbnet.gz", PROKCC_V188_ARCHIVE);
 		RESOURCE_URLS.put("magqc_subnets_v1.8.8_32bit.bbnets", PROKCC_V188_ARCHIVE);
-		RESOURCE_URLS.put("bbgap_short_v3.tar", SOURCEFORGE_URL+"bbgap_short_v3.tar");
-		RESOURCE_URLS.put("bbgap_tails_v3.tar", SOURCEFORGE_URL+"bbgap_tails_v3.tar");
-		RESOURCE_URLS.put("bbgap_heads_v3.tar", SOURCEFORGE_URL+"bbgap_heads_v3.tar");
+		RESOURCE_URLS.put("bbgap_short_v3.tar", GITHUB_V4007+"bbgap_short_v3.tar");
+		RESOURCE_URLS.put("bbgap_tails_v3.tar", GITHUB_V4007+"bbgap_tails_v3.tar");
+		RESOURCE_URLS.put("bbgap_heads_v3.tar", GITHUB_V4007+"bbgap_heads_v3.tar");
 		RESOURCE_URLS.put("magqc_composite_v1.5.graft", PROKCC_V15_ARCHIVE);
 		RESOURCE_URLS.put("magqc_graft_private_v1.5_18bit.bbnet", PROKCC_V15_ARCHIVE);
 		RESOURCE_URLS.put("magqc_graft_heads_v1.5_18bit.bbnet", PROKCC_V15_ARCHIVE);
@@ -260,7 +276,7 @@ public class Resources {
 		RESOURCE_URLS.put("protein_blacklist_reduced16_k5_raw_shadow1024.faa.gz", GITHUB_RELEASES);
 		RESOURCE_URLS.put("protein_blacklist_d120_k6_nonoverlap_shadow2048.faa.gz", GITHUB_RELEASES);
 
-		RESOURCE_URLS.put("refseqA48_with_ribo.spectra.gz", GITHUB_V4001+"refseqA48_with_ribo.spectra.gz");
+		RESOURCE_URLS.put("refseqA48_with_ribo.spectra.gz", GITHUB_V4007+"refseqA48_with_ribo.spectra.gz");
 
 		RESOURCE_URLS.put("RQCFilterData.tar", NERSC_URL);
 		RESOURCE_URLS.put("riboKmers20fused.fa.gz", NERSC_URL);
