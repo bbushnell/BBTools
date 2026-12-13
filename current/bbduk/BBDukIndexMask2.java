@@ -14,16 +14,17 @@ import var2.ScafMap;
 import var2.VcfLoader;
 
 /**
- * Index and loader for BBDuk
+ * BBDuk index backed by a power-of-two array of {@link LongIntMapX} shards.
+ * Each map associates a stored key with its reference scaffold ID.
  * @author Brian Bushnell
  * @date November 19, 2025
  *
  */
-public class BBDukIndexMask2 extends BBDukIndex {
+public class BBDukIndexMask2 extends BBDukIndex{
 
 	/**
-	 * Constructor.
-	 * @param p Parser with command line arguments
+	 * Allocates the shard maps and reserves scaffold ID zero.
+	 * @param p Parsed BBDuk settings for this index
 	 */
 	public BBDukIndexMask2(BBDukParser p){
 		
@@ -34,7 +35,6 @@ public class BBDukIndexMask2 extends BBDukIndex {
 		ordered=p.ordered;
 		boolean prealloc=p.prealloc;
 		preallocFraction=p.preallocFraction;
-		initialSize=p.initialSize;
 		refNames=p.refNames;
 		altRefNames=p.altRefNames;
 		ref=p.ref;
@@ -84,17 +84,12 @@ public class BBDukIndexMask2 extends BBDukIndex {
 		alignMM1=p.alignMM1;
 		alignMM2=p.alignMM2;
 		
-		outstream=BBDukParser.outstream;
+		outstream=p.reportStream;
 		overwrite=BBDukParser.overwrite;
 		DISPLAY_PROGRESS=BBDukParser.DISPLAY_PROGRESS;
 		RELEASE_TABLES=BBDukParser.RELEASE_TABLES;
-		int ways=p.WAYS;
-		if(Integer.bitCount(ways)>1) {
-			ways=Math.min(512, Integer.highestOneBit(ways<<1));
-			System.err.println("ways changed to "+ways);
-		}
-		WAYS=ways;
-		WAYMASK=ways-1;
+		WAYS=p.WAYS;
+		WAYMASK=WAYS-1;
 		
 		
 		refScafCounts=new int[refNames.size()];
@@ -106,17 +101,17 @@ public class BBDukIndexMask2 extends BBDukIndex {
 				assert(s==null || s.startsWith("stdin") || s.startsWith("standardin") || new File(s0).exists()) : "Can't find "+s0;
 			}
 		}
-		if(align) {
+		if(align){
 			sidechannel=new SideChannel4(alignRef, alignOut, null, alignK1, alignK2, 
 				alignMinid1, alignMinid2, alignMM1, alignMM2, overwrite, ordered);
-		}else {
+		}else{
 			sidechannel=null;
 		}
 		
 		//Initialize tables
-		ScheduleMaker scheduleMaker=new ScheduleMaker(WAYS, 12, prealloc, (prealloc ? preallocFraction : 0.9));
+		ScheduleMaker scheduleMaker=new ScheduleMaker(WAYS, 12, prealloc, (prealloc ? preallocFraction : 0.9), p.requestedInitialSize);
 		int[] schedule=scheduleMaker.makeSchedule();
-		outstream.print("Allocating kmer table: \t");
+		if(!silent && !p.json){outstream.print("Allocating kmer table: \t");}
 		keySets=Allocator.preallocate(WAYS, schedule[0]);
 	}
 	
@@ -125,11 +120,11 @@ public class BBDukIndexMask2 extends BBDukIndex {
 	/*--------------------------------------------------------------*/
 	
 	@Override
-	public boolean loaded() {
+	public boolean loaded(){
 		return assortedLoaded && kmersLoaded;
 	}
 	
-	synchronized void setKmersLoaded() {
+	synchronized void setKmersLoaded(){
 		assert(!kmersLoaded);
 		kmersLoaded=true;
 	}
@@ -158,7 +153,7 @@ public class BBDukIndexMask2 extends BBDukIndex {
 	}
 
 	@Override
-	public void cleanup() {
+	public void cleanup(){
 		
 		/* Unload kmers to save memory */
 		if(RELEASE_TABLES){unloadKmers();}
@@ -187,7 +182,8 @@ public class BBDukIndexMask2 extends BBDukIndex {
 		scaffoldLengths=null;
 	}
 	
-	/** Write statistics on a per-reference basis. */
+	/** Writes one row per reference group, subject to the nonzero-only setting.
+	 * Each row sums the lengths, matched reads and matched bases of its scaffolds. */
 	void writeRefStats(String in1, String in2, long readsIn){
 		if(outrefstats==null){return;}
 		final TextStreamWriter tsw=new TextStreamWriter(outrefstats, overwrite, false, false);
@@ -216,9 +212,9 @@ public class BBDukIndexMask2 extends BBDukIndex {
 		
 		/* Print header */
 		tsw.print("#File\t"+in1+(in2==null ? "" : "\t"+in2)+"\n");
-		tsw.print(Tools.format("#Reads\t%d\n",readsIn));
-		tsw.print(Tools.format("#Mapped\t%d\n",mapped));
-		tsw.print(Tools.format("#References\t%d\n",Tools.max(0, refNames.size())));
+		tsw.print(Tools.format("#Reads\t%d\n", readsIn));
+		tsw.print(Tools.format("#Mapped\t%d\n", mapped));
+		tsw.print(Tools.format("#References\t%d\n", Tools.max(0, refNames.size())));
 		tsw.print("#Name\tLength\tScaffolds\tBases\tCoverage\tReads\tRPKM\n");
 		
 		final float mult=1000000000f/Tools.max(1, mapped);
@@ -233,13 +229,13 @@ public class BBDukIndexMask2 extends BBDukIndex {
 			final double invlen=1.0/Tools.max(1, len);
 			final double mult2=mult*invlen;
 			if(reads>0 || !printNonZeroOnly){
-				tsw.print(Tools.format("%s\t%d\t%d\t%d\t%.4f\t%d\t%.4f\n",name,len,scafs,bases,bases*invlen,reads,reads*mult2));
+				tsw.print(Tools.format("%s\t%d\t%d\t%d\t%.4f\t%d\t%.4f\n", name, len, scafs, bases, bases*invlen, reads, reads*mult2));
 			}
 		}
 		tsw.poisonAndWait();
 	}
 	
-	/** Fills the scaffold names array with reference names. */
+	/** Replaces each scaffold name with its reference group's core name. */
 	void toRefNames(){
 		final int numRefs=refNames.size();
 		for(int r=0, s=1; r<numRefs; r++){
@@ -254,37 +250,33 @@ public class BBDukIndexMask2 extends BBDukIndex {
 	}
 	
 	@Override
-	void rebalance(int way) {//TODO
+	void rebalance(int way){//TODO
 //		LongIntMapX map=keySets[way];
 //		if(map.canRebalance() && map.size()>2L*map.arrayLength()){
 //			map.rebalance();
 //		}
 	}
 	
-	//TODO: Possible bug [bbduk/BBDukIndexMask2#005] - dump() is a no-op (LongIntMapX has no dumpKmersAsBytes),
-	//but Mask2 is the DEFAULT index (BBDukLoader:74-75: WAYS=8!=7 + indexmask2=true -> Mask2) and BBDukLoader:161-166
-	//calls index.dump() UNCONDITIONALLY when dump!=null. So `dump=file` on default settings silently writes an
-	//EMPTY file (no error/warning) - a crash-loud violation. Mod.dump()/Mask.dump() are implemented; only this
-	//default sibling isn't. ESCALATED to Brian (design call): implement dump for LongIntMapX, OR crash-loud guard
-	//when dump= meets a can't-dump index. Report: bug_reports/bbduk/BBDukIndexMask2.md.
-	void dump(ByteStreamWriter bsw, int minCount, int maxCount) {//TODO
-//		for(LongIntMapX set : keySets){
-//			set.dumpKmersAsBytes(bsw, k, minCount, maxCount, null);
-//		}
+	/** Writes occupied keys and their stored scaffold IDs in the configured dump format. */
+	@Override
+	void dump(ByteStreamWriter bsw, int minCount, int maxCount){
+		for(LongIntMapX map : keySets){
+			final long[] keys=map.keys();
+			final int[] values=map.values();
+			final long empty=map.invalid();
+			for(int i=0; i<keys.length; i++){
+				if(keys[i]!=empty && values[i]>=minCount && values[i]<=maxCount){
+					bsw.printlnKmer(keys[i], values[i], k);
+				}
+			}
+		}
 	}
 	
 	/*--------------------------------------------------------------*/
 	/*----------------         Inner Methods        ----------------*/
 	/*--------------------------------------------------------------*/
 	
-	/**
-	 * Adds short kmers on the left end of the read.
-	 * @param kmer Forward kmer
-	 * @param rkmer Reverse kmer
-	 * @param extraBase Base added to end in case of deletions
-	 * @param id Scaffold number
-	 * @return Number of kmers stored
-	 */
+	/** {@inheritDoc} */
 	long addToMapLeftShift(long kmer, long rkmer, final long extraBase, final int id, final int tnum){
 		if(verbose){outstream.println("addToMapLeftShift");}
 		long added=0;
@@ -308,13 +300,7 @@ public class BBDukIndexMask2 extends BBDukIndex {
 	}
 
 
-	/**
-	 * Adds short kmers on the right end of the read.
-	 * @param kmer Forward kmer
-	 * @param rkmer Reverse kmer
-	 * @param id Scaffold number
-	 * @return Number of kmers stored
-	 */
+	/** {@inheritDoc} */
 	long addToMapRightShift(long kmer, long rkmer, final int id, final int tnum){
 		if(verbose){outstream.println("addToMapRightShift");}
 		long added=0;
@@ -339,16 +325,7 @@ public class BBDukIndexMask2 extends BBDukIndex {
 	}
 
 
-	/**
-	 * Adds this kmer to the table, including any mutations implied by editDistance or hammingDistance.
-	 * @param kmer Forward kmer
-	 * @param rkmer Reverse kmer
-	 * @param len Kmer length
-	 * @param extraBase Base added to end in case of deletions
-	 * @param id Scaffold number
-	 * @param kmask0
-	 * @return Number of kmers stored
-	 */
+	/** {@inheritDoc} */
 	long addToMap(final long kmer, final long rkmer, final int len, final long extraBase, final int id, final long kmask0, final int hdist, final int edist, final int tnum){
 		if(verbose){outstream.println("addToMap_A; len="+len+"; kMasks[len]="+lengthMasks[len]);}
 		final LongIntMapX map=keySets[tnum];
@@ -391,7 +368,7 @@ public class BBDukIndexMask2 extends BBDukIndex {
 		//			if(dist==1){System.err.println(".\t.\t"+kmerToString(kmer, k)+" initial.");}//123
 
 		if(verbose){outstream.println("mutate_A; len="+len+"; kmer="+kmer+"; rkmer="+rkmer+"; kMasks[len]="+lengthMasks[len]);}
-		if((hash&WAYMASK)==tnum) {
+		if((hash&WAYMASK)==tnum){
 			if(verbose){outstream.println("mutate_B: "+kmerToString(kmer&~lengthMasks[len], len)+" = "+key);}
 			int x=map.setIfNotPresent(key, id, hash>>>32);
 			//				if(x>0){System.err.println(".\t.\t"+kmerToString(kmer, k)+" Added!");}//123
@@ -449,18 +426,7 @@ public class BBDukIndexMask2 extends BBDukIndex {
 	/*----------------        Index Methods         ----------------*/
 	/*--------------------------------------------------------------*/
 	
-	/**
-	 * Transforms a kmer into all canonical values for a given Hamming distance.
-	 * Returns the related id stored in the tables.
-	 * @param kmer Forward kmer
-	 * @param rkmer Reverse kmer
-	 * @param lengthMask Bitmask with single '1' set to left of kmer
-	 * @param qPos Position of kmer in query
-	 * @param len kmer length
-	 * @param qHDist Hamming distance
-	 * @param sets Kmer hash tables
-	 * @return Value stored in table, or -1
-	 */
+	/** {@inheritDoc} */
 	final int getValue(final long kmer, final long rkmer, final long lengthMask, final int qPos, final int len, final int qHDist){
 		assert(lengthMask==0 || (kmer<lengthMask && rkmer<lengthMask)) : lengthMask+", "+kmer+", "+rkmer;
 		if(verbose){outstream.println("getValue()");}
@@ -483,13 +449,13 @@ public class BBDukIndexMask2 extends BBDukIndex {
 	}
 	
 	/**
-	 * Transforms a kmer into a canonical value stored in the table and search.
+	 * Looks up the stored reference scaffold ID for the query window.
 	 * @param kmer Forward kmer
 	 * @param rkmer Reverse kmer
-	 * @param lengthMask Bitmask with single '1' set to left of kmer
+	 * @param lengthMask Length marker to combine with the stored key, or zero
 	 * @param qPos Position of kmer in query
-	 * @param sets Kmer hash tables
-	 * @return Value stored in table
+	 * @param len Number of symbols in the query window
+	 * @return Positive reference scaffold ID on a hit, or -1 for an absent key or skipped lookup
 	 */
 	private final int getValueInner(final long kmer, final long rkmer, final long lengthMask, final int len, final int qPos){
 		assert(lengthMask==0 || (kmer<lengthMask && rkmer<lengthMask)) : lengthMask+", "+kmer+", "+rkmer;
@@ -517,7 +483,7 @@ public class BBDukIndexMask2 extends BBDukIndex {
 	/*----------------        Static Methods        ----------------*/
 	/*--------------------------------------------------------------*/
 	
-	/** Current available memory */
+	/** Unused bytes in the currently allocated JVM heap. */
 	private static final long freeMemory(){
 		Runtime rt=Runtime.getRuntime();
 		return rt.freeMemory();
@@ -527,7 +493,7 @@ public class BBDukIndexMask2 extends BBDukIndex {
 	 * Transforms a kmer into a canonical value stored in the table.  Expected to be inlined.
 	 * @param kmer Forward kmer
 	 * @param rkmer Reverse kmer
-	 * @param lengthMask Bitmask with single '1' set to left of kmer
+	 * @param lengthMask Length marker to combine with the stored key, or zero
 	 * @return Canonical value
 	 */
 	private final long toValue(long kmer, long rkmer, long lengthMask){
@@ -544,15 +510,15 @@ public class BBDukIndexMask2 extends BBDukIndex {
 		return ret;
 	}
 	
-	private static final long hash(long value) {
+	private static final long hash(long value){
 		return Tools.hash64plus2(value);
 	}
 	
 	/**
-	 * Computes reverse complement of kmer.
+	 * Computes the reverse-strand key used by this index.
 	 * @param kmer Input kmer
 	 * @param len Kmer length
-	 * @return Reverse complement kmer
+	 * @return Reverse complement for nucleotides or the input kmer for amino acids
 	 */
 	private final long rcomp(long kmer, int len){
 		return amino ? kmer : AminoAcid.reverseComplementBinaryFast(kmer, len);
@@ -587,10 +553,10 @@ public class BBDukIndexMask2 extends BBDukIndex {
 	}
 	
 	@Override
-	public int ways() {return WAYS;}
+	public int ways(){return WAYS;}
 	
 	@Override
-	SideChannel4 sidechannel() {return sidechannel;}
+	SideChannel4 sidechannel(){return sidechannel;}
 
 	/*--------------------------------------------------------------*/
 	/*----------------            Fields            ----------------*/
@@ -600,18 +566,17 @@ public class BBDukIndexMask2 extends BBDukIndex {
 	private boolean assortedLoaded=false;
 
 
-	/** Number of tables (and threads, during loading) */
+	/** Number of shard maps and corresponding loader workers. */
 	private final int WAYS;
+	/** Mask selecting a shard from the low bits of the key hash. */
 	private final long WAYMASK;
 
 	/*--------------------------------------------------------------*/
 	
 	/** Fraction of available memory preallocated to arrays */
 	private final double preallocFraction;
-	/** Initial size of data structures */
-	private final int initialSize;
 	
-	/** Hold kmers.  A kmer X such that X%WAYS=Y will be stored in keySets[Y] */
+	/** Shard maps indexed by {@code hash(key) & WAYMASK}. */
 	private final LongIntMapX[] keySets;
 	
 	/*--------------------------------------------------------------*/
@@ -637,10 +602,10 @@ public class BBDukIndexMask2 extends BBDukIndex {
 	/*----------------       Variant-Related        ----------------*/
 	/*--------------------------------------------------------------*/
 
-	//TODO: Document
+	/** Optional VAR input. Takes precedence when both variant files are configured. */
 	private final String varFile;
+	/** Optional VCF input used when no VAR file is configured. */
 	private final String vcfFile;
-	
 	/** Filter reads with unsupported substitutions */
 	private final boolean filterVars;
 	
@@ -655,9 +620,9 @@ public class BBDukIndexMask2 extends BBDukIndex {
 	private final boolean rcomp;
 	/** AND bitmask with 0's at the middle base */
 	private final long middleMask;
-	/** Use KmerTable data structure */
+	/** Table option copied from the parser; this implementation always allocates LongIntMapX shards. */
 	private final boolean useTable;
-	/** Use HashArray data structure (default) */
+	/** Array option copied from the parser; this implementation always allocates LongIntMapX shards. */
 	private final boolean useArray;
 	
 	/** Normal kmer length */
@@ -687,13 +652,13 @@ public class BBDukIndexMask2 extends BBDukIndex {
 	private final int symbols;
 	private final long symbolMask;
 	
-	/** x&clearMasks[i] will clear base i */
+	/** {@code x & clearMasks[i]} will clear base i */
 	private final long[] clearMasks;
 	/** x|setMasks[j][i] will set position i to symbol j */
 	private final long[][] setMasks;
-	/** x&leftMasks[i] will clear all bases to the right of i (exclusive) */
+	/** {@code x & leftMasks[i]} will clear all bases to the right of i (exclusive) */
 	private final long[] leftMasks;
-	/** x&rightMasks[i] will clear all bases to the left of i (inclusive) */
+	/** {@code x & rightMasks[i]} will clear all bases to the left of i (inclusive) */
 	private final long[] rightMasks;
 	/** x|kMasks[i] will set the bit to the left of the leftmost base */
 	private final long[] lengthMasks;
@@ -731,8 +696,6 @@ public class BBDukIndexMask2 extends BBDukIndex {
 	/*----------------         Static Fields        ----------------*/
 	/*--------------------------------------------------------------*/
 	
-	/** Default initial size of data structures */
-	private static final int initialSizeDefault=128000;
 	/** Verbose messages */
 	private static final boolean verbose=false;
 	

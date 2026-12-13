@@ -18,13 +18,13 @@ import var2.VarMap;
  * @author Brian Bushnell
  * @date November 19, 2025
  */
-public abstract class BBDukIndex {
+public abstract class BBDukIndex{
 	
 	/*--------------------------------------------------------------*/
 	/*----------------       Abstract Methods       ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** @return True if the index is fully loaded and ready for queries. */
+	/** @return True once both auxiliary-data loading and kmer loading have completed. */
 	abstract boolean loaded();
 
 	/**
@@ -33,13 +33,13 @@ public abstract class BBDukIndex {
 	 */
 	abstract void loadAssorted(String in1_for_header);
 
-	/** Releases memory used by the index (kmers and scaffolds). */
+	/** Releases kmer tables and scaffold metadata when table release is enabled. */
 	abstract void cleanup();
 
 	/** Clear stored kmers to save memory. */
 	abstract void unloadKmers();
 
-	/** Clear stored sequence data to save memory. */
+	/** Clears scaffold names and releases lengths and per-scaffold counters. */
 	abstract void unloadScaffolds();
 
 	/** @return The number of tables/ways in the index. */
@@ -51,32 +51,52 @@ public abstract class BBDukIndex {
 	 * @param rkmer Reverse kmer
 	 * @param k Kmer length
 	 * @param extraBase Base added to end in case of deletions
-	 * @param id Scaffold ID
-	 * @param kmask Bitmask for kmer length
+	 * @param id Positive reference scaffold ID to associate with new keys
+	 * @param kmask Length marker for the packed key
 	 * @param hammingDistance Max subs allowed
 	 * @param editDistance Max edits allowed
-	 * @param tnum Thread/Table ID
-	 * @return Number of kmers stored
+	 * @param tnum Zero-based index of the shard assigned to this loader worker
+	 * @return Number of newly inserted keys on this shard, including configured variants
 	 */
 	abstract long addToMap(long kmer, long rkmer, int k, long extraBase, int id, long kmask,
 		int hammingDistance, int editDistance, int tnum);
 
-	/** Adds short kmers on the right end of the read. */
+	/**
+	 * Indexes successively shorter prefixes of the first full reference window.
+	 * @param kmer Forward packed window
+	 * @param rkmer Reverse packed window
+	 * @param id Positive reference scaffold ID
+	 * @param tnum Zero-based shard index
+	 * @return Number of newly inserted keys on this shard, including configured variants
+	 */
 	abstract long addToMapRightShift(long kmer, long rkmer, int id, int tnum);
 
-	/** Adds short kmers on the left end of the read. */
+	/**
+	 * Indexes successively shorter suffixes of the last full reference window.
+	 * @param kmer Forward packed window
+	 * @param rkmer Reverse packed window
+	 * @param extraBase Encoded following base, or -1 when unavailable
+	 * @param id Positive reference scaffold ID
+	 * @param tnum Zero-based shard index
+	 * @return Number of newly inserted keys on this shard, including configured variants
+	 */
 	abstract long addToMapLeftShift(long kmer, long rkmer, long extraBase, int id, int tnum);
 
-	/** Rebalances the specified table if necessary. */
+	/** Rebalances a shard when its implementation supports and requires it.
+	 * @param tnum Zero-based shard index */
 	abstract void rebalance(int tnum);
 
-	/** Dumps kmers to a ByteStreamWriter. */
+	/** Writes stored keys and scaffold IDs to the caller's started writer.
+	 * The caller finishes the writer and checks its error status.
+	 * @param bsw Borrowed output writer
+	 * @param i Minimum stored scaffold ID to emit, inclusive
+	 * @param maxValue Maximum stored scaffold ID to emit, inclusive */
 	abstract void dump(ByteStreamWriter bsw, int i, int maxValue);
 
 	/** Marks kmers as loaded. */
 	abstract void setKmersLoaded();
 
-	/** Fills scaffold names from reference file names. */
+	/** Replaces each scaffold name with the core name of its reference group. */
 	abstract void toRefNames();
 
 	/** @return The SideChannel4 instance for alignment, or null. */
@@ -87,15 +107,18 @@ public abstract class BBDukIndex {
 	 * @param kmer Forward kmer
 	 * @param rkmer Reverse kmer
 	 * @param l Kmer length mask
-	 * @param i Query position
+	 * @param i Query scan position used for query skipping
 	 * @param len Kmer length
-	 * @param qHammingDistance2 Hamming distance
-	 * @return Scaffold ID or -1.
+	 * @param qHammingDistance2 Maximum number of substitutions allowed in the query
+	 * @return Positive scaffold ID for a hit, or -1 for a miss or skipped lookup
 	 */
 	abstract int getValue(long kmer, long rkmer, long l, int i, int len,
 		int qHammingDistance2);
 
-	/** Writes reference statistics to a file. */
+	/** Writes per-reference statistics when a reference statistics file is configured.
+	 * @param in1 First input read filename
+	 * @param in2 Second input read filename, or null for a single input
+	 * @param readsIn Number of input reads reported in the header */
 	abstract void writeRefStats(String in1, String in2, long readsIn);
 	
 	/*--------------------------------------------------------------*/
@@ -105,11 +128,11 @@ public abstract class BBDukIndex {
 	/** A scaffold's name is stored at scaffoldNames.get(id).
 	 * scaffoldNames[0] is reserved, so the first id is 1. */
 	final ArrayList<String> scaffoldNames=new ArrayList<String>();
-	/** Names of reference files (refNames[0] is valid). */
+	/** Zero-based reference group names, including a group for literal input when supplied. */
 	ArrayList<String> refNames;
 	/** Alternate reference names (if primary ref fails). */
 	ArrayList<String> altRefNames;
-	/** Number of scaffolds per reference. */
+	/** Scaffold count for each group in refNames, including the literal group. */
 	int[] refScafCounts;
 	/** Array of reference files from which to load kmers */
 	String[] ref;
@@ -120,9 +143,9 @@ public abstract class BBDukIndex {
 	/** Optional reference for sam file */
 	String samref;
 
-	/** scaffoldCounts[id] stores the number of reads with kmer matches to that scaffold */
+	/** Number of reads attributed to each scaffold ID. */
 	AtomicLongArray scaffoldReadCounts;
-	/** scaffoldBaseCounts[id] stores the number of bases with kmer matches to that scaffold */
+	/** Sum of entire read lengths attributed to each scaffold ID. */
 	AtomicLongArray scaffoldBaseCounts;
 	/** scaffoldLengths[id] stores the length of that scaffold */
 	IntList scaffoldLengths=new IntList();
@@ -131,7 +154,7 @@ public abstract class BBDukIndex {
 	long refReads;
 	/** Number of reference bases processed for kmer loading */
 	long refBases;
-	/** Number of reference kmers encountered during loading */
+	/** Full-length reference windows counted before sampling or insertion. */
 	long refKmers;
 	/** Number of unique kmers actually stored in hash tables */
 	long storedKmers;

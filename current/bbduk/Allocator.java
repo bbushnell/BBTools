@@ -4,15 +4,13 @@ import map.LongIntMapX;
 import shared.Shared;
 import shared.Tools;
 
+/** Allocates sharded k-mer maps and constructs middle masks for k-mer lookup. */
 public class Allocator{
-
 	/**
-	 * This allocates the data structures in multiple threads.  Unfortunately, it does not lead to any speedup, at least for ARRAY type.
-	 * @param ways
-	 * @param tableType
-	 * @param schedule
-	 * @param mask
-	 * @return The preallocated table
+	 * Allocates one map per shard, using up to two workers.
+	 * @param ways Number of shard maps
+	 * @param size Positive requested initial capacity per shard, rounded down to a power of two
+	 * @return Populated array of shard maps
 	 */
 	public static final LongIntMapX[] preallocate(int ways, int size){
 
@@ -20,7 +18,7 @@ public class Allocator{
 		
 		{
 			shared.Timer tm=new shared.Timer();
-			final int t=Tools.max(1, Tools.min(Shared.threads(), 2, ways)); //More than 2 still improves allocation time, but only slightly; ~25% faster at t=4.
+			final int t=Tools.max(1, Tools.min(Shared.threads(), 2, ways));
 			final AllocThread[] allocators=new AllocThread[t];
 			for(int i=0; i<t; i++){
 				allocators[i]=new AllocThread(size, tables, i, t);
@@ -28,9 +26,9 @@ public class Allocator{
 			for(AllocThread at : allocators){at.start();}
 			for(AllocThread at : allocators){
 				while(at.getState()!=Thread.State.TERMINATED){
-					try {
+					try{
 						at.join();
-					} catch (InterruptedException e) {
+					}catch(InterruptedException e){
 						// TODO Auto-generated catch block
 						e.printStackTrace();
 					}
@@ -73,7 +71,7 @@ public class Allocator{
 	
 	/**
 	 * Worker thread for parallel k-mer table allocation.
-	 * Distributes table creation across multiple threads for faster initialization.
+	 * Allocates the shard indices assigned to this worker.
 	 * @author Brian Bushnell
 	 * @date Oct 23, 2013
 	 */
@@ -82,12 +80,10 @@ public class Allocator{
 		/**
 		 * Creates allocation thread for specific table subset.
 		 *
-		 * @param type_ Table type to create
-		 * @param schedule_ Size schedule for table growth
-		 * @param mod_ Starting index modulo for this thread
-		 * @param div_ Thread count divisor for work distribution
-		 * @param mask_ Bit mask for table operations
+		 * @param size_ Requested initial capacity of each map
 		 * @param tables_ Shared array to store created tables
+		 * @param mod_ First shard index assigned to this worker
+		 * @param div_ Stride between this worker's shard indices
 		 */
 		AllocThread(int size_, LongIntMapX[] tables_, int mod_, int div_){
 			size=Integer.highestOneBit(size_);

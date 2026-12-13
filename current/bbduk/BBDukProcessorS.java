@@ -43,17 +43,22 @@ import var2.VarMap;
  * @author Brian Bushnell
  * @date November 20, 2025
  */
-public class BBDukProcessorS {
+public class BBDukProcessorS{
 	
 	/*--------------------------------------------------------------*/
 	/*----------------        Initialization        ----------------*/
 	/*--------------------------------------------------------------*/
 	
 	/**
-	 * Constructor.
-	 * @param args Command line arguments
+	 * Creates a processor with its own counters and the configured optional trackers.
+	 * @param p Parsed settings and diagnostic destination for this run
+	 * @param index_ Loaded reference index shared with the workers
+	 * @param cris_ Shared input stream
+	 * @param ros_ Retained-read writer, or null
+	 * @param rosb_ Matched or rejected read writer, or null
+	 * @param ross_ Singleton writer, or null
 	 */
-	public BBDukProcessorS(BBDukParser p, BBDukIndex index_, Streamer cris_, 
+	public BBDukProcessorS(BBDukParser p, BBDukIndex index_, Streamer cris_,
 		Writer ros_, Writer rosb_, Writer ross_){
 		
 		parser=p;
@@ -218,12 +223,12 @@ public class BBDukProcessorS {
 		histogramsBeforeProcessing=p.histogramsBeforeProcessing;
 
 		MAKE_IHIST=p.MAKE_IHIST;
-		outstream=BBDukParser.outstream;
+		outstream=p.reportStream;
 		overwrite=BBDukParser.overwrite;
 		append=BBDukParser.append;
 		showSpeed=BBDukParser.showSpeed;
 		THREADS=BBDukParser.workers;
-		STATS_COLUMNS=BBDukParser.STATS_COLUMNS;
+		STATS_COLUMNS=p.statsColumns;
 		REPLICATE_AMBIGUOUS=BBDukParser.REPLICATE_AMBIGUOUS;
 		
 		loglogIn=(p.loglog ? CardinalityTracker.makeTracker(p.parser) : null);
@@ -242,7 +247,7 @@ public class BBDukProcessorS {
 			ref=index.ref;
 			scaffoldNames=index.scaffoldNames;
 			scaffoldLengths=index.scaffoldLengths;
-			scaffoldReadCounts=index.scaffoldReadCounts; 
+			scaffoldReadCounts=index.scaffoldReadCounts;
 			scaffoldBaseCounts=index.scaffoldBaseCounts;
 			scafMap=index.scafMap;
 			varMap=index.varMap;
@@ -288,16 +293,18 @@ public class BBDukProcessorS {
 		flowCoords=(locationFilter ? new FlowcellCoordinate() : null);
 	}
 	
-	public BBDukProcessorS(BBDukProcessorS proc) {
+	/** Creates a fresh worker sharing the run's settings, reference index and streams. */
+	public BBDukProcessorS(BBDukProcessorS proc){
 		this(proc.parser, proc.index, proc.cris, proc.ros, proc.rosb, proc.ross);
 	}
 	
 	@Override
-	public BBDukProcessorS clone() {
+	public BBDukProcessorS clone(){
 		return new BBDukProcessorS(this);
 	}
 	
-	public void add(BBDukProcessorS pt) {
+	/** Merges one finished worker's counters and trackers, including any local scaffold counts. */
+	public void add(BBDukProcessorS pt){
 		readsIn+=pt.readsIn;
 		basesIn+=pt.basesIn;
 		readsOut+=pt.readsOutu;
@@ -345,10 +352,18 @@ public class BBDukProcessorS {
 	/*----------------         Outer Methods        ----------------*/
 	/*--------------------------------------------------------------*/
 	
+	/** Writes configured reports after all workers have joined and their counts have been merged.
+	 * File reports are written in quiet mode too. This call may release the shared index.
+	 * @param startTime Start time from {@link System#nanoTime()} for the JSON elapsed time */
 	public void printOutput(long startTime){
+		printOutput(startTime, true, STATS_COLUMNS);
+	}
+
+	/** Writes the reports and releases the index only when the caller permits cleanup. */
+	void printOutput(long startTime, boolean allowCleanup, int statsColumns){
 		
 		/* Write statistics to files */
-		writeStats();
+		writeStats(statsColumns);
 		writeRPKM();
 		index.writeRefStats(in1, in2, readsIn);
 		writeRqc();
@@ -357,8 +372,14 @@ public class BBDukProcessorS {
 		}
 		
 		/* Unload kmers and sequence data to save memory */
-		if(RELEASE_TABLES){
+		if(allowCleanup && RELEASE_TABLES){
 			index.cleanup();
+		}
+		if(loglogIn!=null && khistIn!=null){
+			loglogIn.printKhist(khistIn, overwrite, append, true, 2);
+		}
+		if(loglogOut!=null && khistOut!=null){
+			loglogOut.printKhist(khistOut, overwrite, append, true, 2);
 		}
 		
 		if(silent){return;}
@@ -443,15 +464,9 @@ public class BBDukProcessorS {
 		
 		if(loglogIn!=null){
 			outstream.println("Unique "+loglogIn.k+"-mers:         \t"+loglogIn.cardinality());
-			if(khistIn!=null){
-				loglogIn.printKhist(khistIn, overwrite, append, true, 2);
-			}
 		}
 		if(loglogOut!=null){
 			outstream.println("Unique "+loglogOut.k+"-mers out:     \t"+loglogOut.cardinality());
-			if(khistOut!=null){
-				loglogOut.printKhist(khistOut, overwrite, append, true, 2);
-			}
 		}
 	}
 	
@@ -463,7 +478,7 @@ public class BBDukProcessorS {
 	 */
 	public static String toPercent(long numerator, long denominator){
 		if(denominator<1){return "0.00%";}
-		return Tools.format("%.2f%%",numerator*100.0/denominator);
+		return Tools.format("%.2f%%", numerator*100.0/denominator);
 	}
 	
 	/**
@@ -508,7 +523,7 @@ public class BBDukProcessorS {
 		if(ktrimLeft || ktrimRight || ktrimN){
 			String x=(ktrimN ? "KMasked: " : "KTrimmed:");
 			jsonStats.add("reads"+x, readsKTrimmed);
-			jsonStats.add("bases+x", basesKTrimmed);
+			jsonStats.add("bases"+x, basesKTrimmed);
 		}
 		if(swift){
 			jsonStats.add("readsTrimmedBySwift", readsTrimmedBySwift);
@@ -566,10 +581,10 @@ public class BBDukProcessorS {
 		return jsonStats.toString();
 	}
 	
-	/**
-	 * Write statistics about how many reads matched each reference scaffold.
+	/** Writes matched counts by scaffold, with percentages relative to all input reads or bases.
+	 * @param statsColumns Three for read statistics, five to include base statistics
 	 */
-	void writeStats(){
+	private void writeStats(int statsColumns){
 		if(outstats==null){return;}
 		final TextStreamWriter tsw=new TextStreamWriter(outstats, overwrite, false, false);
 		tsw.start();
@@ -595,21 +610,21 @@ public class BBDukProcessorS {
 		
 		tsw.print("#File\t"+in1+(in2==null ? "" : "\t"+in2)+"\n");
 		
-		if(STATS_COLUMNS==3){
-			tsw.print(Tools.format("#Total\t%d\n",readsIn));
-			tsw.print(Tools.format("#Matched\t%d\t%.5f%%\n",rsum,rmult*rsum));
+		if(statsColumns==3){
+			tsw.print(Tools.format("#Total\t%d\n", readsIn));
+			tsw.print(Tools.format("#Matched\t%d\t%.5f%%\n", rsum, rmult*rsum));
 			tsw.print("#Name\tReads\tReadsPct\n");
 			for(int i=0; i<list.size(); i++){
 				StringCount sn=list.get(i);
-				tsw.print(Tools.format("%s\t%d\t%.5f%%\n",sn.name,sn.reads,(sn.reads*rmult)));
+				tsw.print(Tools.format("%s\t%d\t%.5f%%\n", sn.name, sn.reads, (sn.reads*rmult)));
 			}
 		}else{
-			tsw.print(Tools.format("#Total\t%d\t%d\n",readsIn,basesIn));
-			tsw.print(Tools.format("#Matched\t%d\t%.5f%%\n",rsum,rmult*rsum,bsum,bsum*bmult));
+			tsw.print(Tools.format("#Total\t%d\t%d\n", readsIn, basesIn));
+			tsw.print(Tools.format("#Matched\t%d\t%.5f%%\t%d\t%.5f%%\n", rsum, rmult*rsum, bsum, bsum*bmult));
 			tsw.print("#Name\tReads\tReadsPct\tBases\tBasesPct\n");
 			for(int i=0; i<list.size(); i++){
 				StringCount sn=list.get(i);
-				tsw.print(Tools.format("%s\t%d\t%.5f%%\t%d\t%.5f%%\n",sn.name,sn.reads,(sn.reads*rmult),sn.bases,(sn.bases*bmult)));
+				tsw.print(Tools.format("%s\t%d\t%.5f%%\t%d\t%.5f%%\n", sn.name, sn.reads, (sn.reads*rmult), sn.bases, (sn.bases*bmult)));
 			}
 		}
 		
@@ -617,7 +632,8 @@ public class BBDukProcessorS {
 	}
 	
 	/**
-	 * Write RPKM statistics.
+	 * Writes per-scaffold coverage as attributed read bases divided by scaffold length.
+	 * RPKM uses the total matched read count. Each denominator is bounded below by one.
 	 */
 	void writeRPKM(){
 		if(outrpkm==null){return;}
@@ -632,9 +648,9 @@ public class BBDukProcessorS {
 		
 		/* Print header */
 		tsw.print("#File\t"+in1+(in2==null ? "" : "\t"+in2)+"\n");
-		tsw.print(Tools.format("#Reads\t%d\n",readsIn));
-		tsw.print(Tools.format("#Mapped\t%d\n",mapped));
-		tsw.print(Tools.format("#RefSequences\t%d\n",Tools.max(0, scaffoldNames.size()-1)));
+		tsw.print(Tools.format("#Reads\t%d\n", readsIn));
+		tsw.print(Tools.format("#Mapped\t%d\n", mapped));
+		tsw.print(Tools.format("#RefSequences\t%d\n", Tools.max(0, scaffoldNames.size()-1)));
 		tsw.print("#Name\tLength\tBases\tCoverage\tReads\tRPKM\n");
 		
 		final float mult=1000000000f/Tools.max(1, mapped);
@@ -648,15 +664,15 @@ public class BBDukProcessorS {
 			final double invlen=1.0/Tools.max(1, len);
 			final double mult2=mult*invlen;
 			if(reads>0 || !printNonZeroOnly){
-				tsw.print(Tools.format("%s\t%d\t%d\t%.4f\t%d\t%.4f\n",s,len,bases,bases*invlen,reads,reads*mult2));
+				tsw.print(Tools.format("%s\t%d\t%d\t%.4f\t%d\t%.4f\n", s, len, bases, bases*invlen, reads, reads*mult2));
 			}
 		}
 		tsw.poisonAndWait();
 	}
 	
 	/**
-	 * Write RQCFilter stats.
-	 * @param time Elapsed time, nanoseconds
+	 * Updates the RQCFilter statistics map when outrqc is set. A destination ending in
+	 * {@code hashmap} updates only the map. Other destinations also receive the formatted report.
 	 */
 	void writeRqc(){
 		if(outrqc==null){return;}
@@ -674,7 +690,7 @@ public class BBDukProcessorS {
 		if(RQC_MAP==null){return null;}
 		StringBuilder sb=new StringBuilder();
 		
-		String[] keys=new String[] {"inputReads", "inputBases", "qtrimmedReads", "qtrimmedBases", 
+		String[] keys=new String[] {"inputReads", "inputBases", "qtrimmedReads", "qtrimmedBases",
 			"qfilteredReads", "qfilteredBases", "ktrimmedReads", "ktrimmedBases", "kfilteredReads",
 			"kfilteredBases", "outputReads", "outputBases"};
 		
@@ -722,12 +738,12 @@ public class BBDukProcessorS {
 	static void putRqc(String key, Long value, boolean evict, boolean add){
 		if(RQC_MAP==null){RQC_MAP=new HashMap<String,Long>();}
 		Long old=RQC_MAP.get(key);
-		if(evict || old==null){RQC_MAP.put(key, value);}
-		else if(add){RQC_MAP.put(key, value+old);}
+		if(evict || old==null){RQC_MAP.put(key, value);}else if(add){RQC_MAP.put(key, value+old);}
 	}
 	
-	/** Calculates ratio of two specified polymer bases.
-	 * @return Ratio of polymer base counts (base1/base2) */
+	/** Compares the cumulative counts for the two configured bases at polymerLength.
+	 * Requires polymer tracking to be enabled for this processor.
+	 * @return First count divided by the second, using one as the divisor when the second count is zero. */
 	public double getPolymerRatio(){
 		return pTracker.calcRatioCumulative(polymerChar1, polymerChar2, polymerLength);
 	}
@@ -737,11 +753,16 @@ public class BBDukProcessorS {
 	/*--------------------------------------------------------------*/
 		
 	
+	/** Processes batches on this worker using streams already started by the caller.
+	 * Stops at end of input or after a batch reaches a worker-local output base limit.
+	 * The caller closes the shared streams after the workers finish. */
 	public void process(){
-		
-		//While there are more reads lists...
-		ListNum<Read> ln=null;
-		for(ln=cris.nextList(); ln!=null && !ln.poison() && !ln.last(); ln=cris.nextList()){
+		process(null);
+	}
+
+	/** Processes an optional partially skipped batch before reading from the shared input. */
+	void process(ListNum<Read> firstBatch){
+		for(ListNum<Read> ln=(firstBatch==null ? cris.nextList() : firstBatch); ln!=null && !ln.poison() && !ln.last(); ln=cris.nextList()){
 			
 			final ArrayList<Read> reads=ln.list;
 			final ArrayList<Read> bad=(rosb==null ? null : new ArrayList<Read>(Shared.bufferLen()));
@@ -757,7 +778,7 @@ public class BBDukProcessorS {
 			}
 			if(rosb!=null){rosb.add(bad, ln.id);}//Send matched list to matched output stream
 			if(ross!=null){ross.add(single, ln.id);}
-			if(sidechannel!=null) {sidechannel.writeToMapped(sideList, ln.id);}
+			if(sidechannel!=null){sidechannel.writeToMapped(sideList, ln.id);}
 
 			if(maxBasesOutm>=0 && basesOutm>=maxBasesOutm){break;}
 			if(maxBasesOutu>=0 && basesOutu>=maxBasesOutu){break;}
@@ -765,8 +786,8 @@ public class BBDukProcessorS {
 		finishedSuccessfully=true;
 	}
 	
-	private int processList(ArrayList<Read> reads, ArrayList<Read> bad, 
-			ArrayList<Read> single, ArrayList<Read> sideList) {
+	private int processList(ArrayList<Read> reads, ArrayList<Read> bad,
+			ArrayList<Read> single, ArrayList<Read> sideList){
 		final boolean ktrimLeftOrRight=ktrimLeft || ktrimRight;
 		final boolean ktrimTips=(ktrimLeft && ktrimRight);
 		final boolean doKmerTrimming=storedKmers>0 && (ktrimLeft || ktrimRight || ktrimN || ksplit);
@@ -926,8 +947,7 @@ public class BBDukProcessorS {
 				if(isNotDiscarded(r1) && r1.length()<minlen1){setDiscarded(r1);}
 				if(isNotDiscarded(r2) && r2.length()<minlen2){setDiscarded(r2);}
 
-				if(removePairsIfEitherBad){remove=isDiscarded(r1) || isDiscarded(r2);}
-				else{remove=isDiscarded(r1) && isNullOrDiscarded(r2);}
+				if(removePairsIfEitherBad){remove=isDiscarded(r1) || isDiscarded(r2);}else{remove=isDiscarded(r1) && isNullOrDiscarded(r2);}
 			}
 
 			if(remove){
@@ -947,6 +967,7 @@ public class BBDukProcessorS {
 				//Process kmers
 				if(doKmerTrimming){
 
+					final int beforeKtrim1=r1.length(), beforeKtrim2=r1.mateLength();
 					int rlen1=0, rlen2=0;
 					int xsum=0;
 					int rktsum=0;
@@ -1025,7 +1046,8 @@ public class BBDukProcessorS {
 						}else{
 							x=TrimRead.trimToPosition(r2, 0, r1.length()-1, 1);
 						}
-						if(rktsum<2){rktsum++;}
+						// Equalization can shorten the same mate that was already adapter-trimmed.
+						rktsum=(r1.length()<beforeKtrim1 ? 1 : 0)+(r2.length()<beforeKtrim2 ? 1 : 0);
 						xsum+=x;
 						assert(r1.length()==r2.length()) : r1.length()+", "+r2.length();
 					}
@@ -1201,7 +1223,7 @@ public class BBDukProcessorS {
 
 				int rlen1=0, rlen2=0;
 				if(r1!=null){
-					if(filterPolyG>0 && detectPolyLeft(r1, filterPolyG, maxNonPoly, (byte)'G')>=filterPolyG) {
+					if(filterPolyG>0 && detectPolyLeft(r1, filterPolyG, maxNonPoly, (byte)'G')>=filterPolyG){
 						setDiscarded(r1);
 						readsPolyTrimmed++;
 					}else if(trimPolyGLeft>0 || trimPolyGRight>0){
@@ -1213,7 +1235,7 @@ public class BBDukProcessorS {
 					}
 				}
 				if(r2!=null){
-					if(filterPolyG>0 && detectPolyLeft(r2, filterPolyG, maxNonPoly, (byte)'G')>=filterPolyG) {
+					if(filterPolyG>0 && detectPolyLeft(r2, filterPolyG, maxNonPoly, (byte)'G')>=filterPolyG){
 						setDiscarded(r2);
 						readsPolyTrimmed++;
 					}else if(trimPolyGLeft>0 || trimPolyGRight>0){
@@ -1238,7 +1260,7 @@ public class BBDukProcessorS {
 
 				int rlen1=0, rlen2=0;
 				if(r1!=null){
-					if(filterPolyC>0 && detectPolyLeft(r1, filterPolyC, maxNonPoly, (byte)'C')>=filterPolyC) {
+					if(filterPolyC>0 && detectPolyLeft(r1, filterPolyC, maxNonPoly, (byte)'C')>=filterPolyC){
 						setDiscarded(r1);
 						readsPolyTrimmed++;
 					}else if(trimPolyCLeft>0 || trimPolyCRight>0){
@@ -1250,7 +1272,7 @@ public class BBDukProcessorS {
 					}
 				}
 				if(r2!=null){
-					if(filterPolyC>0 && detectPolyLeft(r1, filterPolyC, maxNonPoly, (byte)'C')>=filterPolyC) {
+					if(filterPolyC>0 && detectPolyLeft(r2, filterPolyC, maxNonPoly, (byte)'C')>=filterPolyC){
 						setDiscarded(r2);
 						readsPolyTrimmed++;
 					}else if(trimPolyCLeft>0 || trimPolyCRight>0){
@@ -1386,7 +1408,7 @@ public class BBDukProcessorS {
 				}
 			}
 
-			if(!remove && quantizeQuality) {
+			if(!remove && quantizeQuality){
 				Quantizer.quantize(r1);
 				Quantizer.quantize(r2);
 			}
@@ -1408,9 +1430,9 @@ public class BBDukProcessorS {
 				addToHistograms(r1, r2);
 			}
 
-			if(!remove && sidechannel!=null) {
+			if(!remove && sidechannel!=null){
 				boolean mapped=sidechannel.map(r1, r2);
-				if(mapped) {
+				if(mapped){
 					assert(r1.mapped() || r2.mapped());
 					sideList.add(r1);
 				}
@@ -1443,7 +1465,7 @@ public class BBDukProcessorS {
 			}
 			
 			//Fix samline.
-			if(r1.samline!=null) {
+			if(r1.samline!=null){
 				SamLine sl=r1.samline;
 				sl.setSeq(r1.bases);
 				sl.setQual(r1.quality);
@@ -1462,33 +1484,18 @@ public class BBDukProcessorS {
 	/*--------------------------------------------------------------*/
 
 	private void setDiscarded(Read r){
-		if(trimFailuresTo1bp){
-			if(r.length()>1){TrimRead.trimByAmount(r, 0, r.length()-1, 1, false);}
-		}else{
-			r.setDiscarded(true);
-		}
+		r.setDiscarded(true);
+		if(trimFailuresTo1bp && r.length()>1){TrimRead.trimByAmount(r, 0, r.length()-1, 1, false);}
 	}
 
-	private boolean isDiscarded(Read r){
-		if(r==null){return false;}
-		if(r.discarded()){return true;}
-		return trimFailuresTo1bp && r.length()==1;
-	}
+	private static boolean isDiscarded(Read r){return r!=null && r.discarded();}
 
-	private boolean isNullOrDiscarded(Read r){
-		if(r==null){return true;}
-		if(r.discarded()){return true;}
-		return trimFailuresTo1bp && r.length()==1;
-	}
+	private static boolean isNullOrDiscarded(Read r){return r==null || r.discarded();}
 
-	private boolean isNotDiscarded(Read r){
-		if(r==null){return false;}
-		if(r.discarded()){return false;}
-		return !(trimFailuresTo1bp && r.length()==1);
-	}
+	private static boolean isNotDiscarded(Read r){return r!=null && !r.discarded();}
 
 	private boolean shouldRemove(Read r1, Read r2){
-		return (removePairsIfEitherBad && (isDiscarded(r1) || isDiscarded(r2))) || 
+		return (removePairsIfEitherBad && (isDiscarded(r1) || isDiscarded(r2))) ||
 			(isDiscarded(r1) && isNullOrDiscarded(r2));
 	}
 
@@ -1496,7 +1503,7 @@ public class BBDukProcessorS {
 	/*----------------        Helper Methods        ----------------*/
 	/*--------------------------------------------------------------*/
 
-	private void addToHistograms(Read r1, Read r2) {
+	private void addToHistograms(Read r1, Read r2){
 
 		if(pTracker!=null){
 			pTracker.addPair(r1);
@@ -1526,10 +1533,10 @@ public class BBDukProcessorS {
 
 
 	/**
-	 * Counts the number of kmer hits for a read.
+	 * Counts kmer hits until the allowance is exceeded or the read has been scanned.
 	 * @param r Read to process
-	 * @param sets Kmer tables
-	 * @return Number of hits
+	 * @param maxBadKmers Number of hits permitted
+	 * @return Number of hits counted
 	 */
 	private final int countSetKmers(final Read r, final int maxBadKmers){
 		if(r==null || r.length()<k || storedKmers<1){return 0;}
@@ -1594,10 +1601,10 @@ public class BBDukProcessorS {
 
 
 	/**
-	 * Counts the number of kmer hits for a read.
+	 * Counts read positions covered by at least one match.
 	 * @param r Read to process
-	 * @param sets Kmer tables
-	 * @return Number of hits
+	 * @param minCoveredBases Stop counting once coverage reaches this many bases
+	 * @return Number of covered bases counted
 	 */
 	private final int countCoveredBases(final Read r, final int minCoveredBases){
 		if(r==null || r.length()<k || storedKmers<1){return 0;}
@@ -1651,10 +1658,10 @@ public class BBDukProcessorS {
 	}
 
 	/**
-	 * Returns the id of the sequence with the most kmer matches to this read, or -1 if none are over maxBadKmers.
+	 * Selects the scaffold with the most hits if the read's total hits exceed the allowance.
 	 * @param r Read to process
-	 * @param sets Kmer tables
-	 * @return id of best match
+	 * @param maxBadKmers Number of hits permitted across all scaffolds
+	 * @return Selected scaffold ID, or -1 if none is selected
 	 */
 	private final int findBestMatch(final Read r, final int maxBadKmers){
 		idList.size=0;
@@ -1702,6 +1709,8 @@ public class BBDukProcessorS {
 			if(rename){rename(r, idList, countList);}
 			id=id0;
 		}else{
+			// Reset this read's counters just as condenseLoose does for a qualifying read.
+			for(int i=0; i<idList.size; i++){countArray[idList.get(i)]=0;}
 			max=0;
 			id=-1;
 		}
@@ -1719,9 +1728,9 @@ public class BBDukProcessorS {
 	}
 
 	/** Estimates kmer hit counts for kmers longer than k using consecutive matches
-	 * @param r
-	 * @param sets
-	 * @return Number of sets of consecutive hits of exactly length kbig
+	 * @param r Read to process
+	 * @param maxBadKmers Number of long-kmer hits permitted
+	 * @return Number of long-kmer hits counted
 	 */
 	private final int countSetKmersBig(final Read r, final int maxBadKmers){
 		if(r==null || r.length()<kbig || storedKmers<1){return 0;}
@@ -1826,10 +1835,12 @@ public class BBDukProcessorS {
 	}
 
 	/**
-	 * Trim a read to remove matching kmers and everything to their left or right, on one end.
-	 * Allows both trimRight and trimLeft, in 2 passes.
+	 * Trims one end of a read using matches within the specified range.
 	 * @param r Read to process
-	 * @param sets Kmer tables
+	 * @param start Inclusive start of the scan
+	 * @param stop Exclusive end of the scan
+	 * @param right Trim the right end
+	 * @param left Trim the left end
 	 * @return Number of bases trimmed
 	 */
 	private final int ktrimTip(final Read r, final int start, final int stop,
@@ -1987,7 +1998,8 @@ public class BBDukProcessorS {
 	/**
 	 * Trim a read to remove matching kmers and everything to their left or right.
 	 * @param r Read to process
-	 * @param sets Kmer tables
+	 * @param start Inclusive start of the scan
+	 * @param stop Exclusive end of the scan
 	 * @return Number of bases trimmed
 	 */
 	private final int ktrim(final Read r, final int start, final int stop){
@@ -2143,7 +2155,6 @@ public class BBDukProcessorS {
 	/**
 	 * Mask a read to cover matching kmers.
 	 * @param r Read to process
-	 * @param sets Kmer tables
 	 * @return Number of bases masked
 	 */
 	private final int kmask(final Read r){
@@ -2159,9 +2170,9 @@ public class BBDukProcessorS {
 		int len=0;
 		int id0=-1; //ID of first kmer found.
 
-		final boolean padFullyCovered=(kmaskFullyCovered && trimPad>0);
-		final int scanPad=(padFullyCovered ? 0 : trimPad);
-		final BitSet bs=new BitSet(padFullyCovered ? bases.length : bases.length+trimPad+1);
+		// Apply positive padding once to the completed mask, clipped to this read.
+		final int scanPad=Tools.min(0, trimPad);
+		final BitSet bs=new BitSet(bases.length);
 		if(kmaskFullyCovered){bs.set(0, bases.length);}
 
 		final int minus=k-1-scanPad;
@@ -2238,9 +2249,9 @@ public class BBDukProcessorS {
 							if(id0<0){id0=id;}
 							if(verbose){
 								outstream.println("b: Found "+kmer);
-								outstream.println("Setting "+0+", "+Tools.min(bases.length, i+trimPad+1));
+								outstream.println("Setting "+0+", "+Tools.min(bases.length, i+scanPad+1));
 							}
-							if(!kmaskFullyCovered){bs.set(0, Tools.min(bases.length, i+trimPad+1));}
+							if(!kmaskFullyCovered){bs.set(0, Tools.min(bases.length, i+scanPad+1));}
 							found++;
 						}else if(kmaskFullyCovered){
 							bs.clear(0, Tools.min(bases.length, i+scanPad+1));
@@ -2281,9 +2292,9 @@ public class BBDukProcessorS {
 							if(id0<0){id0=id;}
 							if(verbose){
 								outstream.println("c: Found "+kmer);
-								outstream.println("Setting "+Tools.max(0, i-trimPad)+", "+bases.length);
+								outstream.println("Setting "+Tools.max(0, i-scanPad)+", "+bases.length);
 							}
-							if(!kmaskFullyCovered){bs.set(Tools.max(0, i-trimPad), bases.length);}
+							if(!kmaskFullyCovered){bs.set(Tools.max(0, i-scanPad), bases.length);}
 							found++;
 						}else if(kmaskFullyCovered){
 							bs.clear(Tools.max(0, i-scanPad), bases.length);
@@ -2298,7 +2309,7 @@ public class BBDukProcessorS {
 
 		if(found==0){return 0;}
 		assert(found>0) : "Overflow in 'found' variable.";
-		if(padFullyCovered){Tools.padMask(bs, trimPad, bases.length);}
+		if(trimPad>0){Tools.padMask(bs, trimPad, bases.length);}
 
 		{//Increment counter for the scaffold whose kmer was first detected
 			if(scaffoldReadCountsT!=null){
@@ -2327,10 +2338,9 @@ public class BBDukProcessorS {
 
 
 	/**
-	 * Mask a read to cover matching kmers.
+	 * Splits an unpaired read at an internal match or trims a match at an end.
 	 * @param r Read to process
-	 * @param sets Kmer tables
-	 * @return Number of bases masked
+	 * @return True only when the split creates a mate
 	 */
 	private final boolean ksplit(final Read r){
 		if(r==null || r.length()<Tools.max(1, (useShortKmers ? Tools.min(k, mink) : k)) || storedKmers<1){return false;}
@@ -2494,7 +2504,7 @@ public class BBDukProcessorS {
 			TrimRead.trimToPosition(r, 0, leftmost-1, 1);
 			return false;
 		}else{
-			Read r2=r.subRead(rightmost+1, bases.length-1);
+			Read r2=r.subRead(rightmost+1, bases.length);
 			TrimRead.trimToPosition(r, 0, leftmost-1, 1);
 			r.mate=r2;
 			r2.mate=r;
@@ -2508,11 +2518,10 @@ public class BBDukProcessorS {
 	 * @param idList
 	 * @param countList
 	 */
-	private void rename(Read r, IntList idList, IntList countList) {
+	private void rename(Read r, IntList idList, IntList countList){
 		if(r==null || idList.size<1){return;}
 		StringBuilder sb=new StringBuilder();
-		if(r.id==null){sb.append(r.numericID);}
-		else{sb.append(r.id);}
+		if(r.id==null){sb.append(r.numericID);}else{sb.append(r.id);}
 		for(int i=0; i<idList.size; i++){
 			int id=idList.get(i);
 			int count=countList.get(i);
@@ -2525,11 +2534,11 @@ public class BBDukProcessorS {
 	}
 
 	/**
-	 * Pack a list of counts from an array to an IntList.
-	 * @param loose Counter array
-	 * @param packed Unique values
-	 * @param counts Counts of values
-	 * @return
+	 * Copies counts in touched-ID order and clears the corresponding slots in the scratch array.
+	 * @param loose Counts indexed by scaffold ID
+	 * @param packed Unique scaffold IDs touched by this read
+	 * @param counts Destination list, replaced with one count per ID
+	 * @return Largest copied count, or zero for an empty list
 	 */
 	private int condenseLoose(int[] loose, IntList packed, IntList counts){
 		counts.size=0;
@@ -2560,8 +2569,7 @@ public class BBDukProcessorS {
 		final int window=et.windowBases();
 		if(r==null || r.length()<window){return 0;}
 		final byte[] bases=r.bases;
-		if(bs==null){bs=new BitSet(r.length());}
-		else{bs.clear();}
+		if(bs==null){bs=new BitSet(r.length());}else{bs.clear();}
 
 		et.clear();
 		for(int i=0, min=window-1; i<bases.length; i++){
@@ -2574,11 +2582,9 @@ public class BBDukProcessorS {
 
 	private int trimLowEntropy(final Read r, BitSet bs, EntropyTracker et){
 		final int window=et.windowBases();
-		System.err.println("Trimming "+r.id+", len "+r.length()+", window "+window);
 		if(r==null || r.length()<window){return 0;}
 		final byte[] bases=r.bases;
-		if(bs==null){bs=new BitSet(r.length());}
-		else{bs.clear();}
+		if(bs==null){bs=new BitSet(r.length());}else{bs.clear();}
 
 		et.clear();
 		for(int i=0, min=window-1; i<bases.length; i++){
@@ -2586,17 +2592,11 @@ public class BBDukProcessorS {
 			if(i>=min && et.ns()<1 && !et.passes()){bs.set(et.leftPos(), et.rightPos()+1);}
 		}
 
-		//Now, trim from bitset - which could be spun out into a function
-		int left=0, right=0;
 		final int len=bases.length;
-		for(int i=0; i<len; i++){
-			if(bs.get(i)){left++;}
-			else {break;}
-		}
-		for(int i=len-1; i>=0; i--){
-			if(bs.get(i)){right++;}
-			else {break;}
-		}
+		int left=((entropyTrim&BBDukParser.LEFT)!=0 ? bs.nextClearBit(0) : 0);
+		final int right=((entropyTrim&BBDukParser.RIGHT)!=0 ? len-1-bs.previousClearBit(len-1) : 0);
+		// A left-only trim must keep the last base when the entire read is low entropy.
+		if(entropyTrim==BBDukParser.LEFT){left=Tools.min(left, len-1);}
 		if(left==0 && right==0){return 0;}
 		return TrimRead.trimByAmount(r, left, right, 1);
 	}
@@ -2669,13 +2669,13 @@ public class BBDukProcessorS {
 	 * @param arg Comma-separated list of literal sequences
 	 * @return Array of processed literal sequences
 	 */
-	public static final String[] processLiteralArg(String arg) {
-		if(arg==null) {return null;}
+	public static final String[] processLiteralArg(String arg){
+		if(arg==null){return null;}
 		String[] split=arg.split(",");
 		ArrayList<String> list=new ArrayList<String>(split.length);
-		for(String b : split) {
+		for(String b : split){
 			String c=processLiteralTerm(b);
-			if(c!=null) {list.add(c);}
+			if(c!=null){list.add(c);}
 		}
 		String[] ret=list.isEmpty() ? null : list.toArray(new String[0]);
 		return ret;
@@ -2686,21 +2686,21 @@ public class BBDukProcessorS {
 	 * @param b Single literal sequence or polymer specification
 	 * @return Processed literal sequence
 	 */
-	public static final String processLiteralTerm(String b) {
+	public static final String processLiteralTerm(String b){
 		assert(b.length()>0) : "Invalid literal sequence: '"+b+"'";
-		if(AminoAcid.isACGTN(b)) {
+		if(AminoAcid.isACGTN(b)){
 			return b;
 		}
 		b=b.toUpperCase().replaceAll("-", "");
-		if(b.startsWith("POLY")) {
+		if(b.startsWith("POLY")){
 			b=b.replace("POLY", "");
 			assert(AminoAcid.isACGTN(b)) : "Invalid literal sequence: '"+b+"'";
 			StringBuilder sb=new StringBuilder(40);
 			final int minlen=Tools.max(31+b.length(), b.length()*3);
-			while(sb.length()<minlen) {sb.append(b);}
+			while(sb.length()<minlen){sb.append(b);}
 			System.err.println("Adding literal polymer "+sb);
 			return sb.toString();
-		}else {
+		}else{
 			assert(false) : "Invalid literal sequence: '"+b+"'";
 		}
 		return null;
@@ -2714,7 +2714,7 @@ public class BBDukProcessorS {
 	 * @return Canonical value
 	 */
 	final long toValue(long kmer, long rkmer, long lengthMask){
-		assert(lengthMask==0 || (kmer<lengthMask && rkmer<lengthMask)) : 
+		assert(lengthMask==0 || (kmer<lengthMask && rkmer<lengthMask)) :
 			"\n"+Long.toBinaryString(lengthMask)+
 			"\n"+Long.toBinaryString(kmer)+
 			"\n"+Long.toBinaryString(rkmer)+
@@ -2771,7 +2771,7 @@ public class BBDukProcessorS {
 		return trimmed;
 	}
 
-	public static int trimPoly(final Read r, final int minPolyLeft, final int minPolyRight, 
+	public static int trimPoly(final Read r, final int minPolyLeft, final int minPolyRight,
 		int maxNonPoly, final byte c){
 		assert(minPolyLeft>0 || minPolyRight>0);
 		if(r==null){return 0;}
@@ -2789,14 +2789,14 @@ public class BBDukProcessorS {
 	public static int detectPolyLeft(final Read r, final int minPoly, final int maxNonPoly, final byte c){
 		assert(minPoly>0);
 		final byte[] bases=r.bases;
-		if(bases==null || bases.length<minPoly) {return 0;}
+		if(bases==null || bases.length<minPoly){return 0;}
 
 		int trimTo=-1;//Inclusive
-		for(int i=0, polymer=0, nonpoly=0; i<bases.length && nonpoly<=maxNonPoly; i++) {
+		for(int i=0, polymer=0, nonpoly=0; i<bases.length && nonpoly<=maxNonPoly; i++){
 			final byte b=bases[i];
-			if(b==c) {
+			if(b==c){
 				polymer++;
-				if(polymer>=minPoly) {
+				if(polymer>=minPoly){
 					nonpoly=0;//Only reset when a valid homopolymer occurs
 					trimTo=i;
 				}
@@ -2811,14 +2811,14 @@ public class BBDukProcessorS {
 	public static int detectPolyRight(final Read r, final int minPoly, final int maxNonPoly, final byte c){
 		assert(minPoly>0);
 		final byte[] bases=r.bases;
-		if(bases==null || bases.length<minPoly) {return 0;}
+		if(bases==null || bases.length<minPoly){return 0;}
 
 		int trimTo=bases.length;//Inclusive
-		for(int i=bases.length-1, polymer=0, nonpoly=0; i>=0 && nonpoly<=maxNonPoly; i--) {
+		for(int i=bases.length-1, polymer=0, nonpoly=0; i>=0 && nonpoly<=maxNonPoly; i--){
 			final byte b=bases[i];
-			if(b==c) {
+			if(b==c){
 				polymer++;
-				if(polymer>=minPoly) {
+				if(polymer>=minPoly){
 					nonpoly=0;
 					trimTo=i;
 				}
@@ -2835,15 +2835,13 @@ public class BBDukProcessorS {
 		if(r.pairnum()==0){
 			for(int i=r.length()-1; i>=0; i--){
 				byte b=r.bases[i];
-				if(b=='C' || b=='T' || b=='N'){right++;}
-				else{break;}
+				if(b=='C' || b=='T' || b=='N'){right++;}else{break;}
 			}
 
 		}else{
 			for(int i=0; i<r.length(); i++){
 				byte b=r.bases[i];
-				if(b=='G' || b=='A' || b=='N'){left++;}
-				else{break;}
+				if(b=='G' || b=='A' || b=='N'){left++;}else{break;}
 			}
 		}
 		if(left>0 || right>0){
@@ -2876,9 +2874,9 @@ public class BBDukProcessorS {
 	public long readsIn;
 	/** Total number of input bases processed */
 	public long basesIn;
-	/** Total number of reads written to output */
+	/** Number of reads retained, including when no read output was requested. */
 	public long readsOut;
-	/** Total number of bases written to output */
+	/** Number of bases in the retained reads after processing. */
 	public long basesOut;
 
 	private long readsQTrimmed;
@@ -2895,9 +2893,9 @@ public class BBDukProcessorS {
 	public long readsPolyTrimmed;
 	public long basesPolyTrimmed;
 
-	/** Number of reads modified by kmer trimming */
+	/** Reads counted as trimmed, masked or split. Trimming can also count rejected mates. */
 	public long readsKTrimmed;
-	/** Number of bases removed by kmer trimming */
+	/** Bases counted by kmer trimming, masking or splitting, including remaining bases of reads rejected during trimming. */
 	public long basesKTrimmed;
 	/** Number of reads removed by kmer filtering */
 	public long readsKFiltered;
@@ -2919,9 +2917,9 @@ public class BBDukProcessorS {
 	/** Number of unique kmers actually stored in hash tables */
 	private long storedKmers;
 
-	/** scaffoldCounts[id] stores the number of reads with kmer matches to that scaffold */
+	/** Number of reads attributed to each scaffold ID. */
 	private AtomicLongArray scaffoldReadCounts;
-	/** scaffoldBaseCounts[id] stores the number of bases with kmer matches to that scaffold */
+	/** Sum of the read lengths attributed to each scaffold ID. */
 	private AtomicLongArray scaffoldBaseCounts;
 	/** scaffoldLengths[id] stores the length of that scaffold */
 	private IntList scaffoldLengths;
@@ -2986,9 +2984,9 @@ public class BBDukProcessorS {
 	public final CardinalityTracker loglogIn;
 	/** For calculating kmer cardinality in output */
 	public final CardinalityTracker loglogOut;
-	/** Requires (and sets) cardinality tracking.  This is for input kmers. */
+	/** Destination for the input k-mer frequency histogram. */
 	private final String khistIn;
-	/** Requires (and sets) cardinality tracking.  This is for output kmers. */
+	/** Destination for the output k-mer frequency histogram. */
 	private final String khistOut;
 
 	/** Input reads */
@@ -3133,7 +3131,7 @@ public class BBDukProcessorS {
 	private final boolean qtrimRight;
 	/** Trim soft-clipped bases */
 	private final boolean trimClip;
-	/** Trim poly-A tails of at least this length */
+	/** Minimum length of a terminal run of A or T to trim at either end. */
 	private final int trimPolyA;
 
 	/** Trim poly-G prefixes of at least this length */
@@ -3142,7 +3140,7 @@ public class BBDukProcessorS {
 	private final int trimPolyGRight;
 	/** Remove reads with poly-G prefixes of at least this length */
 	private final int filterPolyG;
-	/** Allow this many consecutive mismatching symbols in the homopolymer */
+	/** Allowed mismatches while scanning for a poly-G or poly-C run. A qualifying run resets the mismatch count. */
 	int maxNonPoly=1;
 
 	/** Trim poly-C prefixes of at least this length */
@@ -3152,7 +3150,7 @@ public class BBDukProcessorS {
 	/** Remove reads with poly-C prefixes of at least this length */
 	private final int filterPolyC;
 
-	/** Trim bases at this quality or below.  Default: 4 */
+	/** Phred threshold for end quality trimming when enabled. Default is 6. */
 	private final float trimq;
 	/** Error rate for trimming (derived from trimq) */
 	private final float trimE;
@@ -3319,7 +3317,7 @@ public class BBDukProcessorS {
 	/*----------------        Histogram Flags       ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** 
+	/**
 	 * Generate histograms from the reads before rather than after processing;
 	 * default is true.  Khist is handled independently.
 	 */
@@ -3337,7 +3335,7 @@ public class BBDukProcessorS {
 	/** Verbose messages */
 	public static final boolean verbose=false;
 	/** Print messages to this stream */
-	private static PrintStream outstream=System.err;
+	private final PrintStream outstream;
 	/** Permission to overwrite existing files */
 	public static boolean overwrite=true;
 	/** Permission to append to existing files */

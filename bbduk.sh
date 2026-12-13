@@ -33,6 +33,7 @@ interleaved=auto    (int) t/f overrides interleaved autodetection.
                     Must be set mainually when streaming fastq input.
 qin=auto            Input quality offset: 33 (Sanger), 64, or auto.
 reads=-1            If positive, quit after processing X reads or pairs.
+skipreads=0         Skip the first X reads or pairs delivered by the input reader.
 copyundefined=f     (cu) Process non-AGCT IUPAC reference bases by making all
                     possible unambiguous copies.  Intended for short motifs
                     or adapter barcodes, as time/memory use is exponential.
@@ -48,17 +49,18 @@ out2=<file>         (outnonmatch2) Use this to write 2nd read of pairs to a
 outm=<file>         (outmatch) Write reads here that fail filters.  In default
                     kfilter mode, this means any read with a matching kmer.
                     In any mode, it also includes reads that fail filters such
-                    as minlength, mingc, maxgc, entropy, etc.  In other words,
-                    it includes all reads that do not go to 'out'.
+                    as minlength, mingc, maxgc, and entropy. See ottm for
+                    exclusions when writing rejected reads.
 outm2=<file>        (outmatch2) Use this to write 2nd read of pairs to a 
                     different file.
-outs=<file>         (outsingle) Use this to write singleton reads whose mate 
-                    was trimmed shorter than minlen.
+outs=<file>         (outsingle) When one mate fails minlength, also write the
+                    passing mate here. The pair still follows removeifeitherbad.
+                    Passing single-end reads are also written here.
 stats=<file>        Write statistics about which contamininants were detected.
 refstats=<file>     Write statistics on a per-reference-file basis.
 rpkm=<file>         Write RPKM for each reference sequence (for RNA-seq).
 dump=<file>         Dump kmer tables to a file, in fasta format.
-duk=<file>          Write statistics in duk's format. *DEPRECATED*
+duk=<file>          (outduk) Use bbdukOld.sh for the legacy duk report.
 nzo=t               Only write statistics about ref sequences with nonzero hits.
 overwrite=t         (ow) Grant permission to overwrite files.
 showspeed=t         (ss) 'f' suppresses display of processing speed.
@@ -70,7 +72,7 @@ statscolumns=3      (cols) Number of columns for stats output, 3 or 5.
 rename=f            Rename reads to indicate which sequences they matched.
 refnames=f          Use names of reference files rather than scaffold IDs.
 trd=f               Truncate read and ref names at the first whitespace.
-ordered=f           Set to true to output reads in same order as input.
+ordered=t           Write reads in input order. Set to false to allow reordering.
 maxbasesout=-1      If positive, quit after writing approximately this many
                     bases to out (outu/outnonmatch).
 maxbasesoutm=-1     If positive, quit after writing approximately this many
@@ -112,7 +114,8 @@ ignorevcfindels=t   Also ignore indels listed in the VCF.
 Processing parameters:
 k=31                Kmer length used for finding contaminants.  Contaminants 
                     shorter than k will not be found.  k must be at least 1.
-ways=8              Index shards for ref kmers, must be 7 or a power of 2.
+ways=8              Number of index shards for ref kmers. Use 7 or a power of 2.
+                    Other positive values select the next power of 2, capped at 512.
                     Each shard can hold ~1.5B kmers, so this may be increased
 		    if there are too many kmers, but sufficient memory.
 rcomp=t             Look for reverse-complements of kmers in addition to 
@@ -142,11 +145,11 @@ editdistance2=0     (edist2) Sets edist for short kmers, when using mink.
 forbidn=f           (fn) Forbids matching of read kmers containing N.
                     By default, these will match a reference 'A' if 
                     hdist>0 or edist>0, to increase sensitivity.
-removeifeitherbad=t (rieb) Paired reads get sent to 'outmatch' if either is 
-                    match (or either is trimmed shorter than minlen).  
-                    Set to false to require both.
-trimfailures=f      Instead of discarding failed reads, trim them to 1bp.
-                    This makes the statistics a bit odd.
+removeifeitherbad=t (rieb) Send the pair to 'outmatch' if either mate matches
+                    or falls below minlength. Set to false (requirebothbad=t)
+                    to require both mates to fail.
+trimfailures=f      Keep failed reads in the main output as 1bp placeholders.
+                    A passing 1bp read is handled normally.
 findbestmatch=f     (fbm) If multiple matches, associate read with sequence 
                     sharing most kmers.  Reduces speed.
 skipr1=f            Don't do kmer-based operations on read 1.
@@ -163,6 +166,9 @@ amino=f             Run in amino acid mode.  Some features have not been
 Speed and Memory parameters:
 threads=auto        (t) Set number of threads to use; default is number of 
                     logical processors.
+initialsize=        Optional starting size hint per index shard. Actual capacity
+                    depends on the table type and memory budget. With prealloc=t
+                    the full budget takes precedence.
 prealloc=f          Preallocate memory in table.  Allows faster table loading 
                     and more efficient memory usage, for a large reference.
 monitor=f           Kill this process if it crashes.  monitor=600,0.01 would 
@@ -195,7 +201,9 @@ ktrimtips=0         Set this to a positive number to perform ktrim on both
 kmask=              Replace bases matching ref kmers with another symbol.
                     Allows any non-whitespace character, and processes short
                     kmers on both ends if mink is set.  'kmask=lc' will
-                    convert masked bases to lowercase.
+                    convert masked bases to lowercase. Positive trimpad extends
+                    the mask on both sides, including short end matches, up to
+                    the read boundaries. Overlapping masked positions count once.
 maskfullycovered=f  (mfc) Only mask bases that are fully covered by kmers.
                     Positive trimpad then extends each masked region on both
                     sides, up to the ends of the read.
@@ -214,6 +222,10 @@ qtrim=f             Trim read ends to remove bases with quality below trimq.
                        r (right end only), 
                        l (left end only),
                        w (sliding window).
+                    QTrimmed counts each read shortened by quality trimming.
+                    Its base total includes the clipped bases and any remaining
+                    bases in a read or pair discarded by the length check at
+                    this step.
 trimq=6             Regions with average quality BELOW this will be trimmed,
                     if qtrim is set to something other than f.  Can be a 
                     floating-point number like 7.3.
@@ -221,8 +233,8 @@ quantize            Bin quality scores to reduce file size.  quantize=2 will
                     eliminate all odd quality scores, while quantize=0,10,37
                     will only allow qualty scores of 0, 10, or 37.
 trimclip=f          Trim soft-clipped bases from sam files.
-minlength=10        (ml) Reads shorter than this after trimming will be 
-                    discarded.  Pairs will be discarded if both are shorter.
+minlength=10        (ml) Minimum read length after trimming. By default a pair
+                    fails if either mate is too short; see removeifeitherbad.
 mlf=0               (minlengthfraction) Reads shorter than this fraction of 
                     original length after trimming will be discarded.
 maxlength=          Reads longer than this after trimming will be discarded.
@@ -239,8 +251,11 @@ maxnrate=1          If below 1, reads with a greater fraction of Ns
                     sequences of any length.  May be used with maxns.
 mcb=0               (minconsecutivebases) Discard reads without at least
                     this many consecutive called bases.
-ottm=f              (outputtrimmedtomatch) Output reads trimmed to shorter 
-                    than minlength to outm rather than discarding.
+ottm=t              (outputtrimmedtomatch) Write reads rejected after trimming
+                    for length or quality (e.g. minavgquality) to outm. Set to
+                    false to omit them from outm. Reads already below minlength
+                    on input and reads rejected by kmer matches still go to outm.
+                    This option does not change the total removed.
 tp=0                (trimpad) Trim this much extra around matching kmers.
 tbo=f               (trimbyoverlap) Trim adapters based on where paired 
                     reads overlap.

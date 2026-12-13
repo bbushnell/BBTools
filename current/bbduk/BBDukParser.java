@@ -10,7 +10,6 @@ import dna.Data;
 import fileIO.ByteFile;
 import fileIO.ReadWrite;
 import json.JsonObject;
-import kmer.AbstractKmerTableSet;
 import parse.Parse;
 import parse.Parser;
 import parse.PreParser;
@@ -31,7 +30,7 @@ import var2.VarMap;
  * @date November 19, 2025
  *
  */
-class BBDukParser {
+class BBDukParser{
 	
 	/*--------------------------------------------------------------*/
 	/*----------------        Initialization        ----------------*/
@@ -42,8 +41,24 @@ class BBDukParser {
 	 * @param args Command line arguments
 	 */
 	BBDukParser(String[] args, Class<?> c){
-		args=preParse(args, c);
-		runParseLoop(args);
+		this(new PreParser(args, c, true));
+	}
+
+	BBDukParser(PreParser pp){
+		reportStream=pp.outstream;
+		outstream=reportStream;
+		jsonStats=pp.jsonObject;
+		json=pp.json;
+		setParserDefaults();
+		runParseLoop(pp.args);
+		silent=Parser.silent;
+		requestedInitialSize=initialSize;
+		if(WAYS<1){throw new IllegalArgumentException("ways must be positive; received "+WAYS);}
+		if(WAYS!=BBDukIndexMod.WAYS && Integer.bitCount(WAYS)>1){
+			// Preserve mask-index rounding and size memory for the actual shard count.
+			WAYS=Integer.highestOneBit(Math.min(WAYS, 512)-1)<<1;
+			reportStream.println("ways changed to "+WAYS);
+		}
 
 		//FIXED [bbduk/BBDukParser khist]: set parser.loglog/loglogOut from khistIn/khistOut BEFORE the field-copy
 		//block below assigns the FINAL instance fields loglog/loglogOut (L63-64). Previously this block lived after
@@ -120,11 +135,8 @@ class BBDukParser {
 		//[bbduk/BBDukParser khist] the khist loglog-enable block was moved up to before the field-copy block (see FIXED note).
 
 		if(!ordered && !silent){
-			outstream.println("Set ORDERED to "+ordered);
+			if(!json){reportStream.println("Set ORDERED to "+ordered);}
 			if(jsonStats!=null){jsonStats.add("ordered", ordered);}
-		}
-		if(silent || json){
-			AbstractKmerTableSet.DISPLAY_PROGRESS=false; //TODO: Test to make sure this occurs for silent mode 
 		}
 		
 		if(hammingDistance2==-1){hammingDistance2=hammingDistance;}
@@ -195,41 +207,41 @@ class BBDukParser {
 			}
 
 			if(initialSize<1){
-				final long memOverWays=tableMemory/(12*WAYS);
+				final long memOverWays=tableMemory/(12L*WAYS);
 				final double mem2=(prealloc ? preallocFraction : 1)*tableMemory;
-				initialSize=(prealloc || memOverWays<initialSizeDefault ? (int)Tools.min(2142000000, (long)(mem2/(12*WAYS))) : initialSizeDefault);
+				initialSize=(prealloc || memOverWays<initialSizeDefault ? (int)Tools.min(2142000000, (long)(mem2/(12L*WAYS))) : initialSizeDefault);
 				if(initialSize!=initialSizeDefault && !silent){
-					outstream.println("Initial size set to "+initialSize);
+					reportStream.println("Initial size set to "+initialSize);
 				}
 			}
 		}
 		
 		if(ktrimLeft || ktrimRight || ktrimN || ksplit){
 			if(kbig>k){
-				outstream.println("***********************   WARNING   ***********************");
-				outstream.println("WARNING: When kmer-trimming or masking, the maximum value of K is "+k+".");
-				outstream.println("K has been reduced from "+kbig+" to "+k+".");
-				outstream.println("***********************************************************");
+				reportStream.println("***********************   WARNING   ***********************");
+				reportStream.println("WARNING: When kmer-trimming or masking, the maximum value of K is "+k+".");
+				reportStream.println("K has been reduced from "+kbig+" to "+k+".");
+				reportStream.println("***********************************************************");
 				kbig=k;
 			}
 		}
 		
 		if((speed>0 || qSkip>1) && kbig>k){
-			outstream.println("***********************   WARNING   ***********************");
-			outstream.println("WARNING: When speed>0 or qskip>1, the maximum value of K is "+k+".");
-			outstream.println("K has been reduced from "+kbig+" to "+k+".");
-			outstream.println("***********************************************************");
+			reportStream.println("***********************   WARNING   ***********************");
+			reportStream.println("WARNING: When speed>0 or qskip>1, the maximum value of K is "+k+".");
+			reportStream.println("K has been reduced from "+kbig+" to "+k+".");
+			reportStream.println("***********************************************************");
 			kbig=k;
 		}
 		
 		if((speed>0 && qSkip>1) || (qSkip>1 && maxSkip>1) || (speed>0 && maxSkip>1)){
-			outstream.println("WARNING: It is not recommended to use more than one of 'qskip', 'speed', and 'rskip/maxskip' together.");
-			outstream.println("qskip="+qSkip+", speed="+speed+", maxskip="+maxSkip);
+			reportStream.println("WARNING: It is not recommended to use more than one of 'qskip', 'speed', and 'rskip/maxskip' together.");
+			reportStream.println("qskip="+qSkip+", speed="+speed+", maxskip="+maxSkip);
 		}
 		
 		k2=k-1;
 		keff=Tools.max(k, kbig);
-		if(maskMiddle) {
+		if(maskMiddle){
 			midMaskLen=(midMaskLen>0 ? midMaskLen : 2-(k&1));
 		}else{
 			midMaskLen=0;
@@ -237,7 +249,7 @@ class BBDukParser {
 		if(kbig>k){
 			minSkip=maxSkip=0;
 			if(maskMiddle){
-				outstream.println("maskMiddle was disabled because kbig>k");
+				reportStream.println("maskMiddle was disabled because kbig>k");
 				maskMiddle=false;
 				midMaskLen=0;
 			}
@@ -289,7 +301,7 @@ class BBDukParser {
 		if(mink>0 && mink<k){useShortKmers=true;}
 		if(useShortKmers){
 			if(maskMiddle){
-				outstream.println("maskMiddle was disabled because useShortKmers=true");
+				reportStream.println("maskMiddle was disabled because useShortKmers=true");
 				maskMiddle=false;
 				midMaskLen=0;
 			}
@@ -331,7 +343,7 @@ class BBDukParser {
 		}
 	}
 	
-	private boolean adjustFiles() {
+	private boolean adjustFiles(){
 		
 		ref=modifyRefPath(ref, refNames);
 		altref=modifyRefPath(altref, altRefNames);
@@ -353,7 +365,7 @@ class BBDukParser {
 		}
 		if(in2!=null && (in2.contains("=") || in2.equalsIgnoreCase("null"))){in2=null;}
 		if(in2!=null){
-			if(FASTQ.FORCE_INTERLEAVED && !silent){outstream.println("Reset INTERLEAVED to false because paired input files were specified.");}
+			if(FASTQ.FORCE_INTERLEAVED && !silent){reportStream.println("Reset INTERLEAVED to false because paired input files were specified.");}
 			FASTQ.FORCE_INTERLEAVED=FASTQ.TEST_INTERLEAVED=false;
 		}
 		
@@ -396,31 +408,23 @@ class BBDukParser {
 		ref=Tools.fixExtension(ref);
 		
 		if((out2!=null || outb2!=null) && (in1!=null && in2==null)){
-			if(!FASTQ.FORCE_INTERLEAVED){outstream.println("Forcing interleaved input because paired output was specified for a single input file.");}
+			if(!FASTQ.FORCE_INTERLEAVED && !silent){reportStream.println("Forcing interleaved input because paired output was specified for a single input file.");}
 			FASTQ.FORCE_INTERLEAVED=FASTQ.TEST_INTERLEAVED=true;
 		}
 
 		if(!setOut){
 			if(!silent && !json && alignOut==null){
-				outstream.println("No output stream specified.  To write to stdout, please specify 'out=stdout.fq' or similar.");
+				reportStream.println("No output stream specified.  To write to stdout, please specify 'out=stdout.fq' or similar.");
 			}
 			out1=out2=null;
-		}else if("stdout".equalsIgnoreCase(out1) || "standarddout".equalsIgnoreCase(out1)){
+		}else if("stdout".equalsIgnoreCase(out1) || "standardout".equalsIgnoreCase(out1) || "standarddout".equalsIgnoreCase(out1)){
 			out1="stdout.fq";
 			out2=null;
 		}
 		return true;
 	}
 	
-	private String[] preParse(String[] args, Class<?> c) {
-
-		{//Preparse block for help, config files, and outstream
-			PreParser pp=new PreParser(args, c, true);
-			args=pp.args;
-			outstream=pp.outstream;
-			jsonStats=pp.jsonObject;
-			json=pp.json;
-		}
+	private void setParserDefaults(){
 		
 		/* Set global defaults */
 		ReadWrite.ZIPLEVEL=2;
@@ -442,10 +446,9 @@ class BBDukParser {
 		parser.maxNRate=-1;
 		parser.overwrite=overwrite;
 		
-		return args;
 	}
 	
-	private void runParseLoop(String[] args) {
+	private void runParseLoop(String[] args){
 		
 		
 		/* Parse arguments */
@@ -581,7 +584,7 @@ class BBDukParser {
 			}else if(a.equals("verbose")){
 				assert(false) : "Verbose flag is currently static final; must be recompiled to change.";
 			}else if(a.equals("mm") || a.equals("maskmiddle")){
-				if(b==null || Tools.startsWithLetter(b)) {
+				if(b==null || Tools.startsWithLetter(b)){
 					maskMiddle=Parse.parseBoolean(b);
 				}else{
 					midMaskLen=Integer.parseInt(b);
@@ -598,8 +601,7 @@ class BBDukParser {
 				if(x){ktrimLeft=ktrimRight=ktrimN=ksplit=false;}
 			}else if(a.equals("ksplit")){
 				boolean x=Parse.parseBoolean(b);
-				if(x){ksplit=true; ktrimLeft=ktrimRight=ktrimN=false;}
-				else{ksplit=false;}
+				if(x){ksplit=true; ktrimLeft=ktrimRight=ktrimN=false;}else{ksplit=false;}
 			}else if(a.equals("ktrim")){
 				if(b==null){b="";}
 				if(b.equalsIgnoreCase("rl") || b.equalsIgnoreCase("lr") || b.equalsIgnoreCase("tips")){
@@ -687,8 +689,9 @@ class BBDukParser {
 			}else if(a.equals("restrictright")){
 				restrictRight=Integer.parseInt(b);
 			}else if(a.equals("statscolumns") || a.equals("columns") || a.equals("cols")){
-				STATS_COLUMNS=Integer.parseInt(b);
-				assert(STATS_COLUMNS==3 || STATS_COLUMNS==5) : "statscolumns bust be either 3 or 5. Invalid value: "+STATS_COLUMNS;
+				statsColumns=Integer.parseInt(b);
+				assert(statsColumns==3 || statsColumns==5) : "statscolumns must be either 3 or 5. Invalid value: "+statsColumns;
+				STATS_COLUMNS=statsColumns;
 			}else if(a.equals("nzo") || a.equals("nonzeroonly")){
 				printNonZeroOnly=Parse.parseBoolean(b);
 			}else if(a.equals("rename")){
@@ -718,9 +721,7 @@ class BBDukParser {
 				entropyTrim=parseEnd(b);
 			}else if(a.equals("entropymark") || a.equals("markentropy")){
 				entropyMark=Parse.parseBoolean(b);
-			}
-			
-			else if(a.equals("countpolymers")){
+			}else if(a.equals("countpolymers")){
 				countPolymers=Parse.parseBoolean(b);
 			}else if(a.equals("polybase1")){
 				polymerChar1=(byte)b.charAt(0);
@@ -744,9 +745,7 @@ class BBDukParser {
 			}else if(a.equals("polymerlength") || a.equals("plen")){
 				polymerLength=Integer.parseInt(b);
 				assert(polymerLength>=1);
-			}
-			
-			else if(a.equals("minbasefrequency")){
+			}else if(a.equals("minbasefrequency")){
 				minBaseFrequency=Float.parseFloat(b);
 			}else if(a.equals("ecco") || a.equals("ecc")){
 				ecc=Parse.parseBoolean(b);
@@ -768,13 +767,9 @@ class BBDukParser {
 				histogramsBeforeProcessing=Parse.parseBoolean(b);
 			}else if(a.equals("histogramsafter") || a.equals("histafter")){
 				histogramsBeforeProcessing=!Parse.parseBoolean(b);
-			}
-			
-			else if(a.equals("trimfailures") || a.equals("trimfailuresto1bp")){
+			}else if(a.equals("trimfailures") || a.equals("trimfailuresto1bp")){
 				trimFailuresTo1bp=Parse.parseBoolean(b);
-			}
-			
-			else if(a.equals("minx") || a.equals("xmin")){
+			}else if(a.equals("minx") || a.equals("xmin")){
 				xMinLoc=Parse.parseIntKMG(b);
 			}else if(a.equals("miny") || a.equals("ymin")){
 				yMinLoc=Parse.parseIntKMG(b);
@@ -782,13 +777,9 @@ class BBDukParser {
 				xMaxLoc=Parse.parseIntKMG(b);
 			}else if(a.equals("maxy") || a.equals("ymax")){
 				yMaxLoc=Parse.parseIntKMG(b);
-			}
-			
-			else if(a.equalsIgnoreCase("pairedToSingle")){
+			}else if(a.equalsIgnoreCase("pairedToSingle")){
 				pairedToSingle=Parse.parseBoolean(b);
-			}
-			
-			else if(a.equals("filtersubs") || a.equals("filtervars")){
+			}else if(a.equals("filtersubs") || a.equals("filtervars")){
 				filterVars=Parse.parseBoolean(b);
 			}else if(a.equals("maxbadsubs") || a.equals("maxbadbars")){
 				maxBadSubs=Integer.parseInt(b);
@@ -796,25 +787,17 @@ class BBDukParser {
 				maxBadSubAlleleDepth=Integer.parseInt(b);
 			}else if(a.equals("minbadsubreaddepth") || a.equals("minbadvarreaddepth") || a.equals("mbsrd")){
 				minBadSubReadDepth=Integer.parseInt(b);
-			}
-			
-			else if(a.equals("khist") || a.equals("khistin")){
+			}else if(a.equals("khist") || a.equals("khistin")){
 				khistIn=b;
 			}else if(a.equals("khistout")){
 				khistOut=b;
 			}else if(a.equals("quantize") || a.equals("quantizesticky")){
 				quantizeQuality=Quantizer.parse(arg, a, b);
-			}
-			
-			else if(a.equals("json")){
+			}else if(a.equals("json")){
 				json=Parse.parseBoolean(b);
-			}
-			
-			else if(a.equals("swift")){
+			}else if(a.equals("swift")){
 				swift=Parse.parseBoolean(b);
-			}
-			
-			else if(a.equals("alignout") || a.equals("sideout")){
+			}else if(a.equals("alignout") || a.equals("sideout")){
 				alignOut=b;
 			}else if(a.equals("align")){
 				align=Parse.parseBoolean(b);
@@ -832,18 +815,14 @@ class BBDukParser {
 				alignMM1=Integer.parseInt(b);
 			}else if(a.equals("alignmm2") || a.equals("alignmidmask2") || a.equals("sidemm2") || a.equals("sidemidmask2")){
 				alignMM2=Integer.parseInt(b);
-			}
-			
-			else if(i==0 && in1==null && arg.indexOf('=')<0 && arg.lastIndexOf('.')>0){
+			}else if(i==0 && in1==null && arg.indexOf('=')<0 && arg.lastIndexOf('.')>0){
 				in1=args[i];
 			}else if(i==1 && out1==null && arg.indexOf('=')<0 && arg.lastIndexOf('.')>0){
 				out1=args[i];
 				setOut=true;
 			}else if(i==2 && ref==null && arg.indexOf('=')<0 && arg.lastIndexOf('.')>0){
 				ref=(new File(args[i]).exists() ? new String[] {args[i]} : args[i].split(","));
-			}
-			
-			else if(Parser.parseZip(arg, a, b)){
+			}else if(Parser.parseZip(arg, a, b)){
 				//do nothing
 			}else if(Parser.parseHist(arg, a, b)){
 				//do nothing
@@ -865,9 +844,7 @@ class BBDukParser {
 				//do nothing
 			}else if(parser.parseCardinality(arg, a, b)){
 				//do nothing
-			} 
-			
-			else{
+			}else{
 				throw new RuntimeException("Unknown parameter "+args[i]);
 			}
 		}
@@ -926,9 +903,9 @@ class BBDukParser {
 				s=Data.findPath("?sequencing_artifacts.fa.gz");
 			}else if("crisprs".equalsIgnoreCase(s)){
 				s=Data.findPath("?crisprs.fa.gz");
-			}else if(s.startsWith("poly") && s.length()==5 && AminoAcid.baseToNumber[s.charAt(4)]>=0) {
+			}else if(s.startsWith("poly") && s.length()==5 && AminoAcid.baseToNumber[s.charAt(4)]>=0){
 				s=Data.findPath("?"+s.toLowerCase()+".fa");
-			}else {
+			}else{
 				assert(false) : "Can't find reference file "+s;
 			}
 		}
@@ -936,7 +913,7 @@ class BBDukParser {
 	}
 	
 	/*--------------------------------------------------------------*/
-	/*----------------        Static Methods        ----------------*/
+	/*----------------        Parsing Helpers       ----------------*/
 	/*--------------------------------------------------------------*/
 	
 	/**
@@ -944,14 +921,14 @@ class BBDukParser {
 	 * @param arg Comma-separated list of literal sequences
 	 * @return Array of processed literal sequences
 	 */
-	static final String[] processLiteralArg(String arg) {
+	private String[] processLiteralArg(String arg){
 //		System.err.println("Caught "+arg);
-		if(arg==null) {return null;}
+		if(arg==null){return null;}
 		String[] split=arg.split(",");
 		ArrayList<String> list=new ArrayList<String>(split.length);
-		for(String b : split) {
+		for(String b : split){
 			String c=processLiteralTerm(b);
-			if(c!=null) {list.add(c);}
+			if(c!=null){list.add(c);}
 		}
 		String[] ret=list.isEmpty() ? null : list.toArray(new String[0]);
 //		System.err.println("Returning "+Arrays.toString(ret));
@@ -963,24 +940,24 @@ class BBDukParser {
 	 * @param b Single literal sequence or polymer specification
 	 * @return Processed literal sequence
 	 */
-	static final String processLiteralTerm(String b) {
+	private String processLiteralTerm(String b){
 //		System.err.println("Parsing "+b);
 		assert(b.length()>0) : "Invalid literal sequence: '"+b+"'";
-		if(AminoAcid.isACGTN(b)) {
+		if(AminoAcid.isACGTN(b)){
 //			System.err.println("Returning valid sequence "+b);
 			return b;
 		}
 		b=b.toUpperCase().replaceAll("-", "");
-		if(b.startsWith("POLY")) {
+		if(b.startsWith("POLY")){
 			b=b.replace("POLY", "");
 //			System.err.println("Parsing poly "+b);
 			assert(AminoAcid.isACGTN(b)) : "Invalid literal sequence: '"+b+"'";
 			StringBuilder sb=new StringBuilder(40);
 			final int minlen=Tools.max(31+b.length(), b.length()*3);
-			while(sb.length()<minlen) {sb.append(b);}
-			System.err.println("Adding literal polymer "+sb);
+			while(sb.length()<minlen){sb.append(b);}
+			reportStream.println("Adding literal polymer "+sb);
 			return sb.toString();
-		}else {
+		}else{
 			assert(false) : "Invalid literal sequence: '"+b+"'";
 		}
 //		System.err.println("Returning null");
@@ -1012,7 +989,7 @@ class BBDukParser {
 	Parser parser=null;
 
 	//TODO: Document
-	boolean silent=false;
+	final boolean silent;
 	boolean json=false;
 	
 	boolean swift=false; //https://issues.jgi.doe.gov/browse/AUTOQC-2193
@@ -1025,6 +1002,8 @@ class BBDukParser {
 	boolean prealloc=false;
 	/** Fraction of available memory preallocated to arrays */
 	double preallocFraction=1.0;
+	/** User's per-shard size hint before automatic sizing; nonpositive uses the scheduler default. */
+	final int requestedInitialSize;
 	/** Initial size of data structures */
 	int initialSize=-1;
 	
@@ -1264,7 +1243,7 @@ class BBDukParser {
 	/** Remove reads with poly-C prefixes of at least this length */
 	final int filterPolyC;
 	
-	/** Trim bases at this quality or below.  Default: 4 */
+	/** Phred threshold for end quality trimming when enabled. Default is 6. */
 	final float trimq;
 	/** Error rate for trimming (derived from trimq) */
 	final float trimE;
@@ -1361,6 +1340,8 @@ class BBDukParser {
 	/** Print only statistics for scaffolds that matched at least one read
 	 * Default: true. */
 	boolean printNonZeroOnly=true;
+	/** Width of this run's scaffold statistics report. */
+	int statsColumns=3;
 	
 	/** Rename reads to indicate what they matched.
 	 * Default: false. */
@@ -1407,15 +1388,15 @@ class BBDukParser {
 	final long mask;
 	final long kmask;
 	
-	/** x&clearMasks[i] will clear base i */
+	/** {@code x & clearMasks[i]} clears the symbol at position i. */
 	final long[] clearMasks;
-	/** x|setMasks[j][i] will set position i to symbol j */
+	/** {@code x | setMasks[j][i]} writes symbol j into a cleared position i. */
 	final long[][] setMasks;
-	/** x&leftMasks[i] will clear all bases to the right of i (exclusive) */
+	/** {@code x & leftMasks[i]} clears positions below i, counting from the low bits. */
 	final long[] leftMasks;
-	/** x&rightMasks[i] will clear all bases to the left of i (inclusive) */
+	/** {@code x & rightMasks[i]} keeps only positions below i, counting from the low bits. */
 	final long[] rightMasks;
-	/** x|kMasks[i] will set the bit to the left of the leftmost base */
+	/** {@code x | lengthMasks[i]} sets the length marker above i packed symbols. */
 	final long[] lengthMasks;
 	
 	/** Symbol code; -1 for undefined */
@@ -1492,7 +1473,9 @@ class BBDukParser {
 	/** Ends for some operations like entropytrim; could be migrated over to other operations */ 
 	static final int RIGHT=1, LEFT=2, RIGHTLEFT=3;
 	
-	/** Print messages to this stream */
+	/** Diagnostic destination for this run, borrowed by its loader, index and processors. */
+	final PrintStream reportStream;
+	/** Most recently parsed destination, retained for the historical implementations. */
 	public static PrintStream outstream=System.err;
 	/** Permission to overwrite existing files */
 	public static boolean overwrite=true;
@@ -1504,7 +1487,7 @@ class BBDukParser {
 	public static boolean DISPLAY_PROGRESS=true;
 	/** Number of ProcessThreads */
 	public static int workers=-1;
-	/** Number of columns for statistics output, 3 or 5 */
+	/** Last explicit report width, retained for the historical implementations. */
 	public static int STATS_COLUMNS=3;
 	/** Make unambiguous copies of ref sequences with ambiguous bases */
 	public static boolean REPLICATE_AMBIGUOUS=false;

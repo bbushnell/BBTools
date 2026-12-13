@@ -625,7 +625,17 @@ public abstract class AbstractKmerTable implements KmerTableInterface{
 	 * @return Fully populated table array, possibly empty when ways is zero
 	 */
 	public static final AbstractKmerTable[] preallocate(int ways, int tableType, int[] schedule, long mask){
+		return preallocate(ways, tableType, schedule, mask, true);
+	}
 
+	/** Allocates shards as in {@link #preallocate(int, int, int[], long)}.
+	 * @param ways Number of shards
+	 * @param tableType Table-family constant
+	 * @param schedule Borrowed capacity schedule
+	 * @param mask Hash mask for array-backed tables
+	 * @param reportTime Allow timing on standard error when global progress reporting is enabled
+	 * @return Populated array of shard tables */
+	public static final AbstractKmerTable[] preallocate(int ways, int tableType, int[] schedule, long mask, boolean reportTime){
 		final AbstractKmerTable[] tables=new AbstractKmerTable[ways];
 
 		{
@@ -647,7 +657,7 @@ public abstract class AbstractKmerTable implements KmerTableInterface{
 				}
 			}
 			tm.stop();
-			if(AbstractKmerTableSet.DISPLAY_PROGRESS){System.err.println(tm);}
+			if(reportTime && AbstractKmerTableSet.DISPLAY_PROGRESS){System.err.println(tm);}
 		}
 
 		synchronized(tables){

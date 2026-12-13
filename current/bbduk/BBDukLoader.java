@@ -21,15 +21,15 @@ import stream.Read;
 import structures.ListNum;
 
 /**
- * Index and loader for BBDuk
+ * Loads reference data into the BBDuk index selected by the parser.
  * @author Brian Bushnell
  * @date November 19, 2025
  *
  */
-public class BBDukLoader {
+public class BBDukLoader{
 	
 	/**
-	 * Constructor.
+	 * Selects the index implementation and captures the run's loading options.
 	 * @param p Parser with command line arguments
 	 */
 	public BBDukLoader(BBDukParser p){
@@ -64,7 +64,7 @@ public class BBDukLoader {
 		symbolToComplementNumber0=p.symbolToComplementNumber0;
 		trimByOverlap=p.trimByOverlap;
 		
-		outstream=BBDukParser.outstream;
+		outstream=p.reportStream;
 		overwrite=BBDukParser.overwrite;
 		DISPLAY_PROGRESS=BBDukParser.DISPLAY_PROGRESS;
 		THREADS=BBDukParser.workers;
@@ -79,6 +79,9 @@ public class BBDukLoader {
 	/*----------------         Outer Methods        ----------------*/
 	/*--------------------------------------------------------------*/
 	
+	/** Loads auxiliary data and reference kmers once for this loader.
+	 * @param in1_for_header Input filename for operations that need its header
+	 * @return Loaded index with reference counts and error status. It may contain zero keys. */
 	public synchronized BBDukIndex loadIndex(String in1_for_header){
 		index.loadAssorted(in1_for_header);
 		
@@ -91,14 +94,16 @@ public class BBDukLoader {
 		t.stop();
 		assert(loaded);
 		assert(index.loaded());
+		index.errorState|=errorState;
 		return index;
 	}
 	
 	
 	/**
-	 * Core processing method that loads reference kmers and processes input reads.
-	 * Fills kmer tables from reference sequences.
-	 * @param startTime Start time in nanoseconds for timing calculations
+	 * Loads reference kmers and publishes counts and load status on the index.
+	 * Temporarily changes shared FASTQ and FASTA input settings during loading.
+	 * Retries with the configured alternate reference if the first pass inserts zero keys.
+	 * @param startTime Unused
 	 */
 	private synchronized void loadKmers(long startTime){
 		assert(!loaded);
@@ -120,24 +125,28 @@ public class BBDukLoader {
 			FASTQ.PARSE_CUSTOM=false;
 			FastaReadInputStream.SPLIT_READS=false;
 			FastaReadInputStream.MIN_READ_LEN=1;
-			
-			
-			storedKmers=spawnLoadThreads(index.ways());
-			if(storedKmers<1 && index.altRefNames.size()>0){
-				outstream.println("Ref had no kmers; using alt ref.");
-				index.ref=index.altref;
-				index.refNames=index.altRefNames;
-				index.refScafCounts=new int[index.refNames.size()];
-				index.scaffoldNames.clear();
-				index.scaffoldLengths.clear();
+
+			try{
 				storedKmers=spawnLoadThreads(index.ways());
+				if(storedKmers<1 && index.altRefNames.size()>0){
+					outstream.println("Ref had no kmers; using alt ref.");
+					index.ref=index.altref;
+					index.refNames=index.altRefNames;
+					index.refScafCounts=new int[index.refNames.size()];
+					index.scaffoldNames.clear();
+					index.scaffoldLengths.clear();
+					// ID zero means no match; alternate scaffolds also start at one.
+					index.scaffoldNames.add("");
+					index.scaffoldLengths.add(0);
+					storedKmers=spawnLoadThreads(index.ways());
+				}
+			}finally{
+				FASTQ.TEST_INTERLEAVED=oldTI;
+				FASTQ.FORCE_INTERLEAVED=oldFI;
+				FASTQ.PARSE_CUSTOM=oldPC;
+				FastaReadInputStream.SPLIT_READS=oldSplit;
+				FastaReadInputStream.MIN_READ_LEN=oldML;
 			}
-			
-			FASTQ.TEST_INTERLEAVED=oldTI;
-			FASTQ.FORCE_INTERLEAVED=oldFI;
-			FASTQ.PARSE_CUSTOM=oldPC;
-			FastaReadInputStream.SPLIT_READS=oldSplit;
-			FastaReadInputStream.MIN_READ_LEN=oldML;
 			
 			if(useRefNames){index.toRefNames();}
 			t.stop();
@@ -161,8 +170,11 @@ public class BBDukLoader {
 		if(dump!=null){
 			ByteStreamWriter bsw=new ByteStreamWriter(dump, overwrite, false, true);
 			bsw.start();
-			index.dump(bsw, 0, Integer.MAX_VALUE);
-			bsw.poisonAndWait();
+			try{
+				index.dump(bsw, 0, Integer.MAX_VALUE);
+			}finally{
+				index.errorState|=bsw.poisonAndWait();
+			}
 		}
 		
 		if(storedKmers<1 && (ktrimRight || ktrimLeft || ktrimN || ksplit)){
@@ -186,8 +198,9 @@ public class BBDukLoader {
 	
 
 	/**
-	 * Fills tables with kmers from references, using multiple LoadThread.
-	 * @return Number of kmers stored.
+	 * Sends the same reference batches to every shard worker.
+	 * @param threads Number of index shards, with one worker per shard
+	 * @return Number of new keys inserted across all shards in this pass
 	 */
 	private long spawnLoadThreads(int threads){
 		Timer t=new Timer();
@@ -240,10 +253,10 @@ public class BBDukLoader {
 						for(LoadThread lt : loaders){
 							boolean b=true;
 							while(b){
-								try {
+								try{
 									lt.queue.put(reads2);
 									b=false;
-								} catch (InterruptedException e) {
+								}catch(InterruptedException e){
 									//TODO:  This will hang due to still-running threads.
 									throw new RuntimeException(e);
 								}
@@ -287,10 +300,10 @@ public class BBDukLoader {
 			for(LoadThread lt : loaders){
 				boolean b=true;
 				while(b){
-					try {
+					try{
 						lt.queue.put(list);
 						b=false;
-					} catch (InterruptedException e) {
+					}catch(InterruptedException e){
 						//TODO:  This will hang due to still-running threads.
 						throw new RuntimeException(e);
 					}
@@ -302,10 +315,10 @@ public class BBDukLoader {
 		for(LoadThread lt : loaders){
 			boolean b=true;
 			while(b){
-				try {
+				try{
 					lt.queue.put(POISON);
 					b=false;
-				} catch (InterruptedException e) {
+				}catch(InterruptedException e){
 					//TODO:  This will hang due to still-running threads.
 					throw new RuntimeException(e);
 				}
@@ -316,30 +329,27 @@ public class BBDukLoader {
 		boolean success=true;
 		for(LoadThread lt : loaders){
 			while(lt.getState()!=Thread.State.TERMINATED){
-				try {
+				try{
 					lt.join();
-				} catch (InterruptedException e) {
+				}catch(InterruptedException e){
 					e.printStackTrace();
 				}
 			}
 			added+=lt.addedT;
-			refKmers+=lt.refKmersT;
-			refBases+=lt.refBasesT;
-			refReads+=lt.refReadsT;
 			success&=lt.success;
 		}
 		if(!success){KillSwitch.kill("Failed loading ref kmers; aborting.");}
 		
-		//Correct statistics for number of threads, since each thread processes all reference data
-		refKmers/=threads;
-		refBases/=threads;
-		refReads/=threads;
+		// All shards scan the same input. Count this load once, including an alternate-reference pass.
+		refKmers+=loaders[0].refKmersT;
+		refBases+=loaders[0].refBasesT;
+		refReads+=loaders[0].refReadsT;
 		
 		index.scaffoldReadCounts=new AtomicLongArray(index.scaffoldNames.size());
 		index.scaffoldBaseCounts=new AtomicLongArray(index.scaffoldNames.size());
 
 		t.stop();
-		if(DISPLAY_PROGRESS && !json){
+		if(DISPLAY_PROGRESS && !silent && !json){
 			outstream.println("Added "+added+" kmers; time: \t"+t);
 			Shared.printMemory();
 			outstream.println();
@@ -360,7 +370,7 @@ public class BBDukLoader {
 	/*--------------------------------------------------------------*/
 
 	/**
-	 * Loads kmers into a table.  Each thread handles all kmers X such that X%WAYS==tnum.
+	 * Scans each reference batch and inserts keys assigned to its shard by the selected index.
 	 */
 	private class LoadThread extends Thread{
 		
@@ -375,9 +385,9 @@ public class BBDukLoader {
 		private ArrayList<Read> fetch(){
 			ArrayList<Read> list=null;
 			while(list==null){
-				try {
+				try{
 					list=queue.take();
-				} catch (InterruptedException e) {
+				}catch(InterruptedException e){
 					e.printStackTrace();
 				}
 			}
@@ -408,10 +418,10 @@ public class BBDukLoader {
 		}
 
 		/**
-		 * Store the read's kmers in a table.
-		 * @param r The current read to process
-		 * @param skip Number of bases to skip between kmers
-		 * @return Number of kmers stored
+		 * Counts full-length reference windows before sampling and adds keys for this shard.
+		 * @param r Reference read with an assigned scaffold ID
+		 * @param skip Requested sampling interval within each run of defined symbols, bounded by minSkip and maxSkip
+		 * @return Number of new keys inserted by this worker
 		 */
 		private long addToMap(Read r, int skip){
 			skip=Tools.max(minSkip, Tools.min(maxSkip, skip));
@@ -495,11 +505,11 @@ public class BBDukLoader {
 		
 		/*--------------------------------------------------------------*/
 		
-		/** Number of kmers stored by this thread */
+		/** New keys inserted into this worker's shard during this pass. */
 		public long addedT=0;
-		/** Number of items encountered by this thread */
+		/** Full-length windows before sampling, reads with bases, and bases scanned in this pass. */
 		public long refKmersT=0, refReadsT=0, refBasesT=0;
-		/** Thread number; used to determine which kmers to store */
+		/** Shard assigned to this worker. */
 		public final int tnum;
 		/** Buffer of input read lists */
 		public final ArrayBlockingQueue<ArrayList<Read>> queue=new ArrayBlockingQueue<ArrayList<Read>>(32);
@@ -513,7 +523,7 @@ public class BBDukLoader {
 	/*----------------        Static Methods        ----------------*/
 	/*--------------------------------------------------------------*/
 	
-	/** Current available memory */
+	/** Returns unused bytes within the JVM's currently allocated heap. */
 	private static final long freeMemory(){
 		Runtime rt=Runtime.getRuntime();
 		return rt.freeMemory();
@@ -550,13 +560,13 @@ public class BBDukLoader {
 	/** Has this class encountered errors while processing? */
 	public boolean errorState;
 	
-	/** Number of reference reads processed for kmer loading */
+	/** Reference reads scanned across loading passes, including mates and expanded copies. */
 	long refReads;
-	/** Number of reference bases processed for kmer loading */
+	/** Bases in the reference reads scanned across loading passes. */
 	long refBases;
-	/** Number of reference kmers encountered during loading */
+	/** Full-length windows counted before sampling, summed across loading passes. */
 	long refKmers;
-	/** Number of unique kmers actually stored in hash tables */
+	/** New keys inserted during the final reference-loading pass. */
 	long storedKmers;
 	
 	/** Set to false to force threads to share atomic counter arrays. */
@@ -582,10 +592,9 @@ public class BBDukLoader {
 	private final int hammingDistance;
 	/** Store reference kmers with up to this many edits (including indels) */
 	private final int editDistance;
-	/** Never skip more than this many consecutive kmers when hashing reference. */
+	/** Upper bound on the reference sampling interval. */
 	private final int maxSkip;
-	/** Always skip at least this many consecutive kmers when hashing reference.
-	 * 1 means every kmer is used, 2 means every other, etc. */
+	/** Lower bound on the reference sampling interval. An interval of one visits every window. */
 	private final int minSkip;
 	
 	/*--------------------------------------------------------------*/
@@ -646,7 +655,7 @@ public class BBDukLoader {
 	private final boolean overwrite;
 	/** Display progress messages such as memory usage */
 	private final boolean DISPLAY_PROGRESS;
-	/** Number of ProcessThreads */
+	/** Processing-worker count used to estimate memory for worker-local scaffold counters. */
 	private final int THREADS;
 	/** Make unambiguous copies of ref sequences with ambiguous bases */
 	private final boolean REPLICATE_AMBIGUOUS;

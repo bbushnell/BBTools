@@ -423,13 +423,14 @@ public final class KmerTable extends AbstractKmerTable{
 	 * @param mincount Minimum count threshold for output
 	 * @param maxcount Maximum count threshold for output
 	 * @param remaining Atomic counter for limiting output
-	 * @return Never returns normally
-	 * @throws RuntimeException Method is deprecated and unimplemented
+	 * @return True after visiting the chains; the caller checks writer completion
 	 */
-	@Deprecated
 	@Override
 	public boolean dumpKmersAsBytes(ByteStreamWriter bsw, int k, int mincount, int maxcount, AtomicLong remaining){
-		throw new RuntimeException("TODO");
+		for(KmerLink head : array){
+			if(head!=null){head.dumpKmersAsBytes(bsw, k, mincount, maxcount, remaining);}
+		}
+		return true;
 	}
 
 	/**
