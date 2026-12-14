@@ -48,9 +48,18 @@ public class StegoFast{
 	public StegoFast(String[] args){
 		PreParser pp=new PreParser(args, getClass(), false);
 		outstream=pp.outstream;
+		try{
+			configure(pp.args);
+		}catch(RuntimeException | Error e){
+			Shared.closeStream(outstream);
+			throw e;
+		}
+	}
+
+	private void configure(String[] args){
 		Parser parser=new Parser();
 		parser.overwrite=false;
-		for(String arg : pp.args){
+		for(String arg : args){
 			String[] split=Parse.splitOnFirst(arg, '=');
 			String a=split[0].toLowerCase(java.util.Locale.ROOT);
 			String b=split.length>1 ? split[1] : null;

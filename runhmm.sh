@@ -5,7 +5,8 @@ echo "
 Written by Brian Bushnell
 Last modified August 5, 2020
 
-Description:  Processes data.  (WIP)
+Description:  Read a HMMER hmmsearch --domtblout domain table and report
+              target name, target length and model name for each domain.
 
 Usage:  runhmm.sh in=<file> out=<file>
 
@@ -15,7 +16,9 @@ ow=f                    (overwrite) Overwrites files that already exist.
 
 Processing Parameters:
 
-None yet!
+in=<file>               Input domain table.
+out=<file>              Optional tab-separated rows, in input order.
+                        Defaults to the diagnostic stream (stderr).
 
 
 Please contact Brian Bushnell at bbushnell@lbl.gov if you encounter any problems.

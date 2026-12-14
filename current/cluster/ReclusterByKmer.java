@@ -27,12 +27,12 @@ import structures.ListNum;
 
 /**
  * Read-processing scaffold for k-mer–based clustering of reads.
- * Parses input/output configuration, sets up dual k-mer parameters (k1,k2), and runs streaming I/O.
- * Cluster creation and reclustering are handled by ClusterThreads using k1/k2-based spectra.
+ * The command-line entry point counts and copies reads. The experimental
+ * cluster creation and reassignment methods are not used by that entry point.
  * @author Brian Bushnell
  * @date Feb 7, 2014
  */
-public class ReclusterByKmer {
+public class ReclusterByKmer{
 	
 	public static void main(String[] args){
 		Timer t=new Timer();
@@ -62,8 +62,8 @@ public class ReclusterByKmer {
 		
 		for(int i=0; i<args.length; i++){
 			String arg=args[i];
-			String[] split=arg.split("=");
-			String a=split[0].toLowerCase();
+			String[] split=Parse.splitOnFirst(arg, '=');
+			String a=split[0].toLowerCase(java.util.Locale.ROOT);
 			String b=split.length>1 ? split[1] : null;
 			
 			if(Parser.parseZip(arg, a, b)){
@@ -90,12 +90,10 @@ public class ReclusterByKmer {
 				ReadWrite.verbose=verbose;
 			}else if(a.equals("build") || a.equals("genome")){
 				Data.setGenome(Integer.parseInt(b));
-			}else if(in1==null && i==0 && Tools.looksLikeInputStream(arg)){
-				in1=arg;
+			}else if(parser.in1==null && i==0 && Tools.looksLikeInputStream(arg)){
+				parser.in1=arg;
 			}else{
-				System.err.println("Unknown parameter "+args[i]);
-				assert(false) : "Unknown parameter "+args[i];
-				//				throw new RuntimeException("Unknown parameter "+args[i]);
+				throw new IllegalArgumentException("Unknown parameter "+arg);
 			}
 		}
 		
@@ -163,6 +161,7 @@ public class ReclusterByKmer {
 		if(out1!=null && out1.equalsIgnoreCase("null")){out1=null;}
 		if(out2!=null && out2.equalsIgnoreCase("null")){out2=null;}
 		
+		Tools.testForDuplicateFiles(true, in1, in2, out1, out2);
 		if(!Tools.testOutputFiles(overwrite, append, false, out1, out2)){
 			throw new RuntimeException("\n\noverwrite="+overwrite+"; Can't write to output files "+out1+", "+out2+"\n");
 		}
@@ -251,8 +250,6 @@ public class ReclusterByKmer {
 					}
 					
 					
-					boolean remove=false;
-					if(remove){reads.set(idx, null);}
 				}
 				
 				if(ros!=null){ros.add(reads, ln.id);}
@@ -329,9 +326,9 @@ public class ReclusterByKmer {
 		/* Wait for threads to die, and gather statistics */
 		for(ClusterThread ct : alct){
 			while(ct.getState()!=Thread.State.TERMINATED){
-				try {
+				try{
 					ct.join();
-				} catch (InterruptedException e) {
+				}catch(InterruptedException e){
 					// TODO Auto-generated catch block
 					e.printStackTrace();
 				}
@@ -369,9 +366,9 @@ public class ReclusterByKmer {
 		/* Wait for threads to die, and gather statistics */
 		for(ClusterThread ct : alct){
 			while(ct.getState()!=Thread.State.TERMINATED){
-				try {
+				try{
 					ct.join();
-				} catch (InterruptedException e) {
+				}catch(InterruptedException e){
 					// TODO Auto-generated catch block
 					e.printStackTrace();
 				}

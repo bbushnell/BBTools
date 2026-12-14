@@ -6,19 +6,18 @@ import map.LongHashSet;
 import structures.LongList;
 
 /**
- * Generates a deduplicated array of minimizer hash codes for an input sequence.<br>
- * For each sliding window of W consecutive k-mers, selects the smallest canonical-k-mer hash that
- * is at least minCode (default 0, so negative hashes are skipped), then backtracks to that k-mer's
- * position to begin the next window. Because sub-minCode k-mers are skipped, a window in which every
- * k-mer hashes below minCode contributes no minimizer; output codes are therefore all >= minCode,
- * with no duplicates. On average this yields about 2*(L-K)/W codes for sequence length L and window
- * size W when most k-mers qualify.
+ * Generates sorted, distinct minimizer hashes from ASCII nucleotide sequences.
+ * The scan counts complete k-mers until it has seen at least one window's worth
+ * and has a nonnegative hash to emit. It selects the smallest eligible hash,
+ * resolving ties in favor of the rightmost k-mer, then resumes immediately after
+ * that k-mer. An undefined base breaks the rolling k-mer but preserves the
+ * number of complete k-mers already counted toward the current window.
  *
  * @author Brian Bushnell
  * @date October 8, 2021
  *
  */
-public class Minimizer {
+public class Minimizer{
 	
 	/**
 	 * Demonstration and testing method for minimizer functionality.
@@ -29,11 +28,11 @@ public class Minimizer {
 	public static void main(String[] args){
 		int k=4, w=7;
 		String seq="ACGTCTGAGCCTTGACACATGACT";
-		try {
+		try{
 			k=Integer.parseInt(args[0]);
 			w=Integer.parseInt(args[1]);
 			seq=args[2];
-		} catch (NumberFormatException e) {
+		}catch(NumberFormatException e){
 			//e.printStackTrace();
 			System.err.println("Usage: bbmin.Minimizer kmerlen window seq\n"
 					+ "E.G.\n"
@@ -55,7 +54,8 @@ public class Minimizer {
 	 * Creates a Minimizer with specified parameters and precomputes bit manipulation constants.
 	 * @param k_ K-mer length for minimizer generation
 	 * @param window_ Window size for minimizer selection
-	 * @param bitsPerSymbol_ Bits per symbol (2 for nucleotides, 5 for amino acids)
+	 * @param bitsPerSymbol_ Width used to size the packed k-mer and reverse shift.
+	 * Use 2 for the implemented A/C/G/T encoding.
 	 */
 	public Minimizer(int k_, int window_, int bitsPerSymbol_){
 		k=k_;
@@ -84,7 +84,11 @@ public class Minimizer {
 		return minimize(bases, new LongList(16), new LongHashSet(16));
 	}
 
-	/** This method is typically faster since you don't need to construct a new set each time. */
+	/** Uses the caller's list and set as scratch storage. Both are cleared on entry.
+	 * @param bases ASCII nucleotide sequence
+	 * @param list Scratch list for selected hashes
+	 * @param set Scratch set for deduplication
+	 * @return Sorted array of distinct selected hashes */
 	public long[] minimize(byte[] bases, LongList list, LongHashSet set){
 		list.clear();
 		//If the set is way too big, resize it
@@ -110,7 +114,7 @@ public class Minimizer {
 			long x=baseToNumber[b];
 			long x2=baseToComplementNumber[b];
 			
-			//TODO: Possible bug [bbmin/Minimizer#002] - rolling shifts hardcode 2 bits (<<2, >>>2) but constructor accepts bitsPerSymbol (advertised 5 for amino acids) and derives shift/shift2/mask from it; should be <<bitsPerSymbol / >>>bitsPerSymbol. Latent: no caller uses bits!=2, and baseToNumber is nucleotide-only.
+			// The lookup tables and rolling shifts use two bits per nucleotide.
 			kmer=((kmer<<2)|x)&mask;
 			rkmer=((rkmer>>>2)|(x2<<shift2))&mask;
 			if(x<0){
@@ -125,8 +129,6 @@ public class Minimizer {
 				currentWindow++;
 
 				final long hashcode=hash(kmer, rkmer);
-				//TODO: Possible bug [bbmin/Minimizer#003] - leftover per-kmer debug print floods stderr and destroys throughput; remove before any real use.
-//				System.err.println("i="+i+", code="+hashcode);
 
 				//Track the best code in the window and its state
 				if(hashcode>=minCode && hashcode<=bestCode){
@@ -178,14 +180,14 @@ public class Minimizer {
 	 * @param key Input value to hash
 	 * @return Hash code as 64-bit long
 	 */
-	public static long hash(long key) {
-		key = (~key) + (key << 21); // key = (key << 21) - key - 1;
-		key = key ^ (key >>> 24);
-		key = (key + (key << 3)) + (key << 8); // key * 265
-		key = key ^ (key >>> 14);
-		key = (key + (key << 2)) + (key << 4); // key * 21
-		key = key ^ (key >>> 28);
-		key = key + (key << 31);
+	public static long hash(long key){
+		key=(~key)+(key<<21); // (key<<21)-key-1
+		key=key^(key>>>24);
+		key=(key+(key<<3))+(key<<8); // key*265
+		key=key^(key>>>14);
+		key=(key+(key<<2))+(key<<4); // key*21
+		key=key^(key>>>28);
+		key=key+(key<<31);
 		return key;
 	}
 	/**
@@ -200,8 +202,8 @@ public class Minimizer {
 	public final int k;
 	/** Window size for minimizer selection. */
 	public final int window;
-	/** Bits per symbol (2 for nucleotides, 5 for amino acids). */
-	public final int bitsPerSymbol; //2 for nucleotides, 5 for amino acids.
+	/** Packing width requested by the caller. The nucleotide scan uses two bits per base. */
+	public final int bitsPerSymbol;
 	/** Total bit shift for k-mer encoding (bitsPerSymbol * k). */
 	private final int shift;
 	/** Bit shift for reverse complement k-mer construction. */
@@ -214,11 +216,11 @@ public class Minimizer {
 	/**
 	 * Lookup table converting ASCII base characters to numeric values (A=0, C=1, G=2, T=3).
 	 */
-	static final byte[] baseToNumber = new byte[128];
+	static final byte[] baseToNumber=new byte[128];
 	/**
 	 * Lookup table converting ASCII base characters to complement numeric values.
 	 */
-	static final byte[] baseToComplementNumber = new byte[128];
+	static final byte[] baseToComplementNumber=new byte[128];
 	
 	static {
 		Arrays.fill(baseToNumber, (byte)-1);

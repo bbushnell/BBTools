@@ -3,180 +3,73 @@ package hmm;
 import java.nio.charset.StandardCharsets;
 
 import parse.Parse;
-import shared.Tools;
 import structures.ByteBuilder;
 
 /**
- * Precise parser for multi-field delimited Hidden Markov Model (HMM) search result lines.
- * Extracts 23 distinct fields from space-delimited byte arrays using robust parsing with
- * error assertions and type conversion. Handles complex multi-space delimited lines with
- * strict field extraction and supports multiple numeric types (int, float, double).
+ * Parses a HMMER hmmsearch domain-table row.
  *
  * @author Brian Bushnell
  */
-public class HMMSearchLine {
+public class HMMSearchLine{
 
 	/**
-	 * Constructs HMMSearchLine by parsing 23 fields from space-delimited byte array.
-	 * Uses sequential parsing with assertion checks to extract protein name, HMM details,
-	 * scores, and alignment coordinates from HMM search result line.
-	 * @param line_ Raw byte array containing space-delimited HMM search result
+	 * Parses 22 fixed fields and the optional description.
+	 * @param line_ Raw domain-table row
 	 */
 	public HMMSearchLine(byte[] line_){
 		line=line_;
-		
-		Tools.FORCE_JAVA_PARSE_DOUBLE=true; //TODO: put this somewhere else
-
-		int a=0, b=0;
-		
-
-//		System.err.println("1: a="+a+", b="+b);
-		
-		//These are for parsing multi-space-delimited lines
-		while(b<line.length && line[b]!=' '){b++;}
-//		System.err.println("2: a="+a+", b="+b);
-		assert(b>a) : "Missing field 0: "+new String(line);
-		name=new String(line, a, b-a, StandardCharsets.US_ASCII);
-		while(b<line.length && line[b]==' '){b++;}
-		a=b;
-//		System.err.println("3: a="+a+", b="+b);
-		
-		while(b<line.length && line[b]!=' '){b++;}
-//		System.err.println("4: a="+a+", b="+b);
-		assert(b>a) : "Missing field 1: "+new String(line);
-		field1=new String(line, a, b-a, StandardCharsets.US_ASCII);
-		while(b<line.length && line[b]==' '){b++;}
-		a=b;
-//		System.err.println("5: a="+a+", b="+b);
-		
-		while(b<line.length && line[b]!=' '){b++;}
-		assert(b>a) : "Missing field 2: "+new String(line);
-		length=Parse.parseInt(line, a, b);
-		while(b<line.length && line[b]==' '){b++;}
-		a=b;
-		
-		while(b<line.length && line[b]!=' '){b++;}
-		assert(b>a) : "Missing field 3: "+new String(line);
-		hmmName=new String(line, a, b-a, StandardCharsets.US_ASCII);
-		while(b<line.length && line[b]==' '){b++;}
-		a=b;
-		
-		while(b<line.length && line[b]!=' '){b++;}
-		assert(b>a) : "Missing field 4: "+new String(line);
-		accession=new String(line, a, b-a, StandardCharsets.US_ASCII);
-		while(b<line.length && line[b]==' '){b++;}
-		a=b;
-		
-		while(b<line.length && line[b]!=' '){b++;}
-		assert(b>a) : "Missing field 5: "+new String(line);
-		field5=Parse.parseInt(line, a, b);
-		while(b<line.length && line[b]==' '){b++;}
-		a=b;
-		
-		while(b<line.length && line[b]!=' '){b++;}
-		assert(b>a) : "Missing field 6: "+new String(line);
-		field6=Parse.parseDouble(line, a, b);
-		while(b<line.length && line[b]==' '){b++;}
-		a=b;
-		
-		while(b<line.length && line[b]!=' '){b++;}
-		assert(b>a) : "Missing field 7: "+new String(line);
-		field7=Parse.parseFloat(line, a, b);
-		while(b<line.length && line[b]==' '){b++;}
-		a=b;
-		
-		while(b<line.length && line[b]!=' '){b++;}
-		assert(b>a) : "Missing field 8: "+new String(line);
-		field8=Parse.parseFloat(line, a, b);
-		while(b<line.length && line[b]==' '){b++;}
-		a=b;
-		
-		while(b<line.length && line[b]!=' '){b++;}
-		assert(b>a) : "Missing field 9: "+new String(line);
-		field9=Parse.parseFloat(line, a, b);
-		while(b<line.length && line[b]==' '){b++;}
-		a=b;
-		
-		while(b<line.length && line[b]!=' '){b++;}
-		assert(b>a) : "Missing field 10: "+new String(line);
-		field10=Parse.parseFloat(line, a, b);
-		while(b<line.length && line[b]==' '){b++;}
-		a=b;
-		
-		while(b<line.length && line[b]!=' '){b++;}
-		assert(b>a) : "Missing field 11: "+new String(line);
-		field11=Parse.parseDouble(line, a, b);
-		while(b<line.length && line[b]==' '){b++;}
-		a=b;
-		
-		while(b<line.length && line[b]!=' '){b++;}
-		assert(b>a) : "Missing field 12: "+new String(line);
-		field12=Parse.parseDouble(line, a, b);
-		while(b<line.length && line[b]==' '){b++;}
-		a=b;
-		
-		while(b<line.length && line[b]!=' '){b++;}
-		assert(b>a) : "Missing field 13: "+new String(line);
-		field13=Parse.parseFloat(line, a, b);
-		while(b<line.length && line[b]==' '){b++;}
-		a=b;
-		
-		while(b<line.length && line[b]!=' '){b++;}
-		assert(b>a) : "Missing field 14: "+new String(line);
-		field14=Parse.parseFloat(line, a, b);
-		while(b<line.length && line[b]==' '){b++;}
-		a=b;
-		
-		while(b<line.length && line[b]!=' '){b++;}
-		assert(b>a) : "Missing field 15: "+new String(line);
-		field15=Parse.parseInt(line, a, b);
-		while(b<line.length && line[b]==' '){b++;}
-		a=b;
-		
-		while(b<line.length && line[b]!=' '){b++;}
-		assert(b>a) : "Missing field 16: "+new String(line);
-		field16=Parse.parseInt(line, a, b);
-		while(b<line.length && line[b]==' '){b++;}
-		a=b;
-		
-		while(b<line.length && line[b]!=' '){b++;}
-		assert(b>a) : "Missing field 17: "+new String(line);
-		field17=Parse.parseInt(line, a, b);
-		while(b<line.length && line[b]==' '){b++;}
-		a=b;
-		
-		while(b<line.length && line[b]!=' '){b++;}
-		assert(b>a) : "Missing field 18: "+new String(line);
-		field18=Parse.parseInt(line, a, b);
-		while(b<line.length && line[b]==' '){b++;}
-		a=b;
-		
-		while(b<line.length && line[b]!=' '){b++;}
-		assert(b>a) : "Missing field 19: "+new String(line);
-		field19=Parse.parseInt(line, a, b);
-		while(b<line.length && line[b]==' '){b++;}
-		a=b;
-		
-		while(b<line.length && line[b]!=' '){b++;}
-		assert(b>a) : "Missing field 20: "+new String(line);
-		field20=Parse.parseInt(line, a, b);
-		while(b<line.length && line[b]==' '){b++;}
-		a=b;
-		
-		while(b<line.length && line[b]!=' '){b++;}
-		assert(b>a) : "Missing field 21: "+new String(line);
-		field21=Parse.parseFloat(line, a, b);
-		while(b<line.length && line[b]==' '){b++;}
-		a=b;
-		
-		while(b<line.length && line[b]!=' '){b++;}
-		assert(b>a) : "Missing field 22: "+new String(line);
-		field22=new String(line, a, b-a, StandardCharsets.US_ASCII);
-		while(b<line.length && line[b]==' '){b++;}
-		a=b;
-		
+		Fields fields=new Fields(line);
+		name=fields.nextString();
+		field1=fields.nextString();
+		length=fields.nextInt();
+		hmmName=fields.nextString();
+		accession=fields.nextString();
+		field5=fields.nextInt();
+		field6=fields.nextDouble();
+		field7=(float)fields.nextDouble();
+		field8=(float)fields.nextDouble();
+		field9=(float)fields.nextDouble();
+		field10=(float)fields.nextDouble();
+		field11=fields.nextDouble();
+		field12=fields.nextDouble();
+		field13=(float)fields.nextDouble();
+		field14=(float)fields.nextDouble();
+		field15=fields.nextInt();
+		field16=fields.nextInt();
+		field17=fields.nextInt();
+		field18=fields.nextInt();
+		field19=fields.nextInt();
+		field20=fields.nextInt();
+		field21=(float)fields.nextDouble();
+		field22=fields.description();
 	}
-	
+
+	/** Reads the fixed columns in order, leaving the rest of the row as a description. */
+	private static final class Fields{
+		Fields(byte[] line_){line=line_;}
+
+		private void advance(){
+			start=end;
+			while(start<line.length && (line[start]==' ' || line[start]=='\t')){start++;}
+			end=start;
+			while(end<line.length && line[end]!=' ' && line[end]!='\t'){end++;}
+			if(start==end){throw new IllegalArgumentException("Missing HMMER domain-table column "+(column+1));}
+			column++;
+		}
+
+		String nextString(){advance(); return new String(line, start, end-start, StandardCharsets.US_ASCII);}
+		int nextInt(){advance(); return Parse.parseInt(line, start, end);}
+		double nextDouble(){advance(); return Parse.parseDoubleSlow(line, start, end);}
+
+		String description(){
+			while(end<line.length && (line[end]==' ' || line[end]=='\t')){end++;}
+			return new String(line, end, line.length-end, StandardCharsets.UTF_8);
+		}
+
+		private final byte[] line;
+		private int start, end, column;
+	}
+
 	/**
 	 * Creates compact tab-delimited text representation of key search result fields.
 	 * Includes protein name, sequence length, and HMM model name for summary output.
@@ -215,7 +108,7 @@ public class HMMSearchLine {
 
 	//field2 - 257
 	/** Protein sequence length (field 2) */
-	int length; //length?
+	int length;
 
 	//field3 - ATP-synt_A
 	/** HMM model name (field 3) */
@@ -294,7 +187,7 @@ public class HMMSearchLine {
 	float field21;
 
 	//field22 - -
-	/** HMM search result field 22 (string value, typically dash separator) */
+	/** Free-text target description after the 22 fixed columns */
 	String field22;
 	
 	

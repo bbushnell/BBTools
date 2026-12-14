@@ -114,7 +114,7 @@ public class Cluster{
 		}
 	}
 	
-	public float score(Read r) {
+	public float score(Read r){
 		if(r==null){return 0;}
 		return r.mate==null ? scoreSingle(r) : scorePaired(r);
 	}
@@ -123,7 +123,7 @@ public class Cluster{
 	//discard it) is stubbed with assert(false):"TODO" - deliberate NOT-IMPLEMENTED fences, not bugs. Only reached via
 	//ReclusterByKmer.reCluster (itself assert(false)-stubbed) on the dead clustering path. add()/recalculate() ARE implemented,
 	//but nothing live calls them either (process() passthrough). Abandoned scaffold - documented, not flagged.
-	public float scoreSingle(Read r) {
+	public float scoreSingle(Read r){
 		if(r==null){return 0;}
 		ReadTag rt=(ReadTag)r.obj;
 
@@ -139,7 +139,7 @@ public class Cluster{
 		return depthWeight*depthScore+gcWeight*gcScore+kmerWeight*kmerScore;
 	}
 	
-	private float scoreKmer1(ReadTag rt) {
+	private float scoreKmer1(ReadTag rt){
 		int[] kmers=rt.kmerArray1(k1);
 		
 		float score=0;
@@ -156,7 +156,7 @@ public class Cluster{
 		return score;
 	}
 	
-	private float scoreKmer2(ReadTag rt) {
+	private float scoreKmer2(ReadTag rt){
 		int[] kmers=rt.kmerArray2(k2);
 		float[] probs=rt.kmerFreq2(k2);
 		
@@ -183,19 +183,19 @@ public class Cluster{
 		return score;
 	}
 
-	private float scoreGcSingle(ReadTag rt) {
+	private float scoreGcSingle(ReadTag rt){
 		assert(false) : "TODO";
 		// TODO Auto-generated method stub
 		return 0;
 	}
 
-	private float scoreDepthSingle(ReadTag rt) {
+	private float scoreDepthSingle(ReadTag rt){
 		assert(false) : "TODO";
 		// TODO Auto-generated method stub
 		return 0;
 	}
 	
-	public float scorePaired(Read r) {
+	public float scorePaired(Read r){
 		assert(false) : "TODO";
 		if(r==null){return 0;}
 		ReadTag rt=(ReadTag)r.obj;

@@ -5,9 +5,8 @@ echo "
 Written by Brian Bushnell
 Last modified April 5, 2020
 
-Description:  Summarizes coverage information from basecov files
-              created by pileup.sh.  They should be named like
-              'sample1_basecov.txt' but other naming styles are fine too.
+Description:  Summarizes pileup.sh basecov files with one row per reported
+              position. Use delta=f. Headers must start with # or be omitted.
 
 Usage:        summarizecoverage.sh *basecov.txt out=<output file>
 
@@ -16,7 +15,10 @@ in=<file>           'in=' is not necessary.  Any filename used as a
                     parameter will be assumed to be an input basecov file.
 out=<file>          Write the summary here.  Default is stdout.
 reflen=-1           If positive, use this as the total reference length.
-                    Otherwise, assume basecov files report every ref base.
+                    Set it for sparse inputs that omit zero-depth positions.
+                    Otherwise, the denominator is the number of data rows.
+lines=-1            Global limit on nonempty input lines, including headers.
+                    Later inputs still receive a row after the limit is reached.
 
 Please contact Brian Bushnell at bbushnell@lbl.gov if you encounter any problems.
 For documentation and the latest version, visit: https://bbmap.org

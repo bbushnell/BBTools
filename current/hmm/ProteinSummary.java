@@ -4,34 +4,33 @@ import java.util.HashMap;
 
 /**
  * Tracks protein sequence hit lengths across HMM search results.
- * Maintains a mapping of reference model names to their maximum hit lengths,
+ * Maintains a mapping of reference model names to their maximum target sequence lengths,
  * allowing tracking of best protein sequence matches for a query.
  * @author Brian Bushnell
  */
-public class ProteinSummary {
+public class ProteinSummary{
 	
 	/** Creates a protein summary for tracking hits against a named query sequence.
-	 * @param name Query sequence identifier */
+	 * @param name target protein identifier */
 	public ProteinSummary(String name){
 		this.name=name;
 	}
 	
 	/** Returns true if anything changed */
 	public boolean add(HMMSearchLine line){
-		//TODO: Possible bug [hmm/ProteinSummary#001] - map keyed by line.name (target/field0), but class+field javadoc and README say "reference model name" (line.hmmName/field3); also redundant with outer map's key. Latent: map is never output in current WIP state.
-		Integer old=map.get(line.name);
+		Integer old=map.get(line.hmmName);
 		if(old==null || old<line.length){
-			map.put(line.name, line.length);
+			map.put(line.hmmName, line.length);
 			return true;
 		}
 		return false;
 	}
 	
-	/** Name of query sequence */
+	/** Name of the target protein */
 	public final String name;
 	
 	//This could alternatively be a map of names to lines, to include all data
-	/** Map of reference model name to hit length */
+	/** Map of reference model name to maximum target sequence length */
 	public HashMap<String, Integer> map=new HashMap<String, Integer>();
 	
 }

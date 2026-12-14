@@ -1,7 +1,8 @@
 package hmm;
 
 import java.io.PrintStream;
-import java.util.ArrayList;
+import java.nio.file.Files;
+import java.nio.file.Paths;
 import java.util.HashMap;
 
 import fileIO.ByteFile;
@@ -26,7 +27,7 @@ import shared.Tools;
  * @author Brian Bushnell
  * @date April 9, 2020
  */
-public class HMMSearchReport {
+public class HMMSearchReport{
 	
 	/*--------------------------------------------------------------*/
 	/*----------------        Initialization        ----------------*/
@@ -46,10 +47,7 @@ public class HMMSearchReport {
 		HMMSearchReport x=new HMMSearchReport(args);
 		
 		//Run the object
-		x.process(t);
-		
-		//Close the print stream if it was redirected
-		Shared.closeStream(x.outstream);
+		try{x.process(t);}finally{Shared.closeStream(x.outstream);}
 	}
 	
 	/**
@@ -59,32 +57,22 @@ public class HMMSearchReport {
 	 * @param args Command-line arguments including input file path
 	 */
 	public HMMSearchReport(String[] args){
-		
-		{//Preparse block for help, config files, and outstream
-			PreParser pp=new PreParser(args, /*getClass()*/null, false);
-			args=pp.args;
-			outstream=pp.outstream;
-		}
-		
-		//Set shared static variables prior to parsing
-		
-		{//Parse the arguments
-			final Parser parser=parse(args);
-			parser.out1="stdout.txt";
+		PreParser pp=new PreParser(args, null, false);
+		outstream=pp.outstream;
+		try{
+			final Parser parser=parse(pp.args);
 			overwrite=parser.overwrite;
 			append=parser.append;
-			
-			in=parser.in1;
-
-//			out=parser.out1;
+			if(parser.in1==null){throw new IllegalArgumentException("At least one input file is required.");}
+			String in=Tools.fixExtension(parser.in1.trim().replace('\\', '/'));
+			ffin=FileFormat.testInput(in, FileFormat.TXT, null, true, true);
+			ffout=FileFormat.testOutput(parser.out1, FileFormat.TXT, null, true, overwrite, append, false);
+			checkFileExistence();
+			checkStatics();
+		}catch(RuntimeException | Error e){
+			Shared.closeStream(outstream);
+			throw e;
 		}
-		
-		fixExtensions(); //Add or remove .gz or .bz2 as needed
-		checkFileExistence(); //Ensure files can be read and written
-		checkStatics(); //Adjust file-related static fields as needed for this program
-
-//		ffout=FileFormat.testOutput(out, FileFormat.TXT, null, true, overwrite, append, false);
-		ffin=FileFormat.testInput(in, FileFormat.TXT, null, true, true);
 	}
 	
 	/*--------------------------------------------------------------*/
@@ -104,8 +92,8 @@ public class HMMSearchReport {
 		Parser parser=new Parser();
 		for(int i=0; i<args.length; i++){
 			String arg=args[i];
-			String[] split=arg.split("=");
-			String a=split[0].toLowerCase();
+			String[] split=Parse.splitOnFirst(arg, '=');
+			String a=split[0].toLowerCase(java.util.Locale.ROOT);
 			String b=split.length>1 ? split[1] : null;
 			if(b!=null && b.equalsIgnoreCase("null")){b=null;}
 
@@ -117,43 +105,31 @@ public class HMMSearchReport {
 			}else if(parser.parse(arg, a, b)){
 				//do nothing
 			}else{
-				outstream.println("Unknown parameter "+args[i]);
-				assert(false) : "Unknown parameter "+args[i];
-				//				throw new RuntimeException("Unknown parameter "+args[i]);
+				throw new IllegalArgumentException("Unknown parameter "+arg);
 			}
 		}
 		
 		return parser;
 	}
 	
-	/**
-	 * Adds or removes compression extensions (.gz, .bz2) as needed.
-	 * Validates that at least one input file is specified.
-	 * Throws RuntimeException if no input file provided.
-	 */
-	private void fixExtensions(){
-		in=Tools.fixExtension(in);
-		if(in==null){throw new RuntimeException("Error - at least one input file is required.");}
-	}
-	
-	/** Validates that all specified input files exist and can be read.
-	 * Throws RuntimeException if any input files cannot be accessed. */
+	/** Checks the paths used by the reader and writer before opening the report. */
 	private void checkFileExistence(){
-		//Ensure output files can be written
-//		if(!Tools.testOutputFiles(overwrite, append, false, out)){
-//			outstream.println((out==null)+", "+out);
-//			throw new RuntimeException("\n\noverwrite="+overwrite+"; Can't write to output file "+out+"\n");
-//		}
-		
-		//Ensure input files can be read
-		if(!Tools.testInputFiles(false, true, in)){
-			throw new RuntimeException("\nCan't read some input files.\n");  
+		final String in=ffin.name();
+		if(!Tools.testInputFiles(false, true, in)){throw new IllegalArgumentException("Cannot read input file "+in);}
+		if(ffout==null){return;}
+		final String out=ffout.name();
+		if(out.indexOf('|')>=0){throw new IllegalArgumentException("Output paths cannot contain '|': "+out);}
+		if(Files.exists(Paths.get(out)) && Files.exists(Paths.get(in))){
+			try{
+				if(Files.isSameFile(Paths.get(in), Paths.get(out))){
+					throw new IllegalArgumentException("Output refers to input file "+in);
+				}
+			}catch(java.io.IOException e){throw new IllegalArgumentException("Cannot check input file "+in, e);}
 		}
-		
-//		//Ensure that no file was specified multiple times
-//		if(!Tools.testForDuplicateFiles(true, in, out)){
-//			throw new RuntimeException("\nSome file names were specified multiple times.\n");
-//		}
+		final String checked=Files.isRegularFile(Paths.get(out)) ? Paths.get(out).toAbsolutePath().toString() : out;
+		if(!Tools.testOutputFiles(overwrite, append, false, checked)){
+			throw new IllegalArgumentException("Cannot write output file "+out);
+		}
 	}
 	
 	/**
@@ -176,17 +152,14 @@ public class HMMSearchReport {
 	void process(Timer t){
 		
 		ByteFile bf=ByteFile.makeByteFile(ffin);
-		ByteStreamWriter bsw=null;//makeBSW(ffout);
-		
-//		assert(false) : "Header goes here.";
-		if(bsw!=null){
-//			assert(false) : "Header goes here.";
+		ByteStreamWriter bsw=null;
+		try{
+			bsw=makeBSW(ffout);
+			processInner(bf, bsw);
+		}finally{
+			errorState|=bf.close();
+			if(bsw!=null){errorState|=bsw.poisonAndWait();}
 		}
-		
-		processInner(bf, bsw);
-		
-		errorState|=bf.close();
-		if(bsw!=null){errorState|=bsw.poisonAndWait();}
 		
 		t.stop();
 		
@@ -205,12 +178,18 @@ public class HMMSearchReport {
 	/*----------------         Inner Methods        ----------------*/
 	/*--------------------------------------------------------------*/
 	
-	/** Adds every parsed line to the summary map and echoes it to stderr. */
+	/** Emits one target, target length and model name per domain row, in input order. */
 	private void processInner(ByteFile bf, ByteStreamWriter bsw){
-		ArrayList<HMMSearchLine> lines=load(bf);
-		for(HMMSearchLine line : lines){
+		for(byte[] raw=bf.nextLine(); raw!=null; raw=bf.nextLine()){
+			if(raw.length==0){continue;}
+			linesProcessed++;
+			bytesProcessed+=raw.length+1L;
+			int start=0;
+			while(start<raw.length && (raw[start]==' ' || raw[start]=='\t')){start++;}
+			if(start==raw.length || raw[start]=='#'){continue;}
+			HMMSearchLine line=new HMMSearchLine(raw);
 			addToMap(line);
-			System.err.println(line);
+			if(bsw==null){outstream.println(line);}else{bsw.print(line.toText().nl());}
 		}
 	}
 	
@@ -224,26 +203,6 @@ public class HMMSearchReport {
 		ps.add(line);
 	}
 	
-	/** Reads the input into HMMSearchLine objects, skipping blank and '#' comment lines. */
-	private ArrayList<HMMSearchLine> load(ByteFile bf){
-		byte[] line=bf.nextLine();
-		
-		ArrayList<HMMSearchLine> lines=new ArrayList<HMMSearchLine>();
-		while(line!=null){
-			if(line.length>0){
-				linesProcessed++;
-				bytesProcessed+=(line.length+1);
-
-				if(line[0]!='#'){
-					HMMSearchLine hline=new HMMSearchLine(line);
-					lines.add(hline);
-				}
-			}
-			line=bf.nextLine();
-		}
-		return lines;
-	}
-	
 	/** Creates and starts a ByteStreamWriter for ff, or returns null if ff is null. */
 	private static ByteStreamWriter makeBSW(FileFormat ff){
 		if(ff==null){return null;}
@@ -255,9 +214,6 @@ public class HMMSearchReport {
 	/*--------------------------------------------------------------*/
 	/*----------------            Fields            ----------------*/
 	/*--------------------------------------------------------------*/
-	
-	private String in=null;
-//	private String out=null;
 	
 	public HashMap<String, ProteinSummary> map=new HashMap<String, ProteinSummary>();
 	
@@ -273,7 +229,7 @@ public class HMMSearchReport {
 	/*--------------------------------------------------------------*/
 	
 	private final FileFormat ffin;
-//	private final FileFormat ffout;
+	private final FileFormat ffout;
 	
 	/*--------------------------------------------------------------*/
 	/*----------------        Common Fields         ----------------*/

@@ -35,7 +35,7 @@ import tracker.ReadStats;
  * @author Brian Bushnell
  * @date Feb 7, 2014
  */
-public class MergeReadHeaders {
+public class MergeReadHeaders{
 	
 	public static void main(String[] args){
 		Timer t=new Timer();
@@ -62,8 +62,8 @@ public class MergeReadHeaders {
 		
 		for(int i=0; i<args.length; i++){
 			String arg=args[i];
-			String[] split=arg.split("=");
-			String a=split[0].toLowerCase();
+			String[] split=Parse.splitOnFirst(arg, '=');
+			String a=split[0].toLowerCase(java.util.Locale.ROOT);
 			String b=split.length>1 ? split[1] : null;
 			
 			if(Parser.parseCommonStatic(arg, a, b)){
@@ -77,8 +77,7 @@ public class MergeReadHeaders {
 			}else if(parser.parseInterleaved(arg, a, b)){
 				//do nothing
 			}else if(a.equals("passes")){
-				assert(false) : "'passes' is disabled.";
-//				passes=Integer.parseInt(b);
+				throw new IllegalArgumentException("'passes' is disabled.");
 			}else if(a.equals("verbose")){
 				verbose=Parse.parseBoolean(b);
 				ByteFile1.verbose=verbose;
@@ -116,9 +115,7 @@ public class MergeReadHeaders {
 			}else if(out1==null && i==1 && !arg.contains("=")){
 				out1=arg;
 			}else{
-				System.err.println("Unknown parameter "+args[i]);
-				assert(false) : "Unknown parameter "+args[i];
-				//				throw new RuntimeException("Unknown parameter "+args[i]);
+				throw new IllegalArgumentException("Unknown parameter "+arg);
 			}
 		}
 		
@@ -167,6 +164,8 @@ public class MergeReadHeaders {
 			throw new RuntimeException("\n\noverwrite="+overwrite+"; Can't write to output files "+out1+", "+out2+"\n");
 		}
 		
+		Tools.testInputFiles(false, true, in1, in2, headerFile);
+		Tools.testForDuplicateFiles(true, in1, in2, headerFile, out1, out2);
 		Parser.processQuality();
 		
 		ffout1=FileFormat.testOutput(out1, FileFormat.FASTQ, extout, true, overwrite, append, false);
@@ -209,8 +208,8 @@ public class MergeReadHeaders {
 		long basesProcessed=0;
 		
 		TextFile tf=new TextFile(ffheader);
-		
-		{
+
+		try{
 			
 			ListNum<Read> ln=cris.nextList();
 			ArrayList<Read> reads=(ln!=null ? ln.list : null);
@@ -240,8 +239,6 @@ public class MergeReadHeaders {
 					}
 					
 					
-					boolean remove=false;
-					if(remove){reads.set(idx, null);}
 				}
 				
 				if(ros!=null){ros.add(reads, ln.id);}
@@ -253,10 +250,10 @@ public class MergeReadHeaders {
 			if(ln!=null){
 				cris.returnList(ln.id, ln.list==null || ln.list.isEmpty());
 			}
+		}finally{
+			errorState|=ReadWrite.closeStreams(cris, ros);
+			errorState|=tf.close();
 		}
-		
-		errorState|=ReadWrite.closeStreams(cris, ros);
-		errorState|=tf.close();
 		
 		t.stop();
 		outstream.println(Tools.timeReadsBasesProcessed(t, readsProcessed, basesProcessed, 8));
@@ -266,10 +263,7 @@ public class MergeReadHeaders {
 		}
 	}
 	
-	//Comprehension: MergeReadHeaders is the one LIVE tool in cluster/ (functional header-replacer, unrelated to clustering; still
-	//scriptless - direct java only). Re-traced its 3 pre-existing FIXED anchors (#001 assert->exception here; #002 dup-in1->in2 at
-	//:201; #003 wrong-tool-name at :265) - all correct. Twins #001/#002 remain UNFIXED in sibling ReclusterByKmer (see its anchors).
-	//Minor: the `remove` var (process(), ~:243) is dead (always false). No new bugs.
+	/** Returns the supplied header and rejects premature end of the header file. */
 	public static String processHeader(String s){
 		if(s==null){throw new RuntimeException("Header file has fewer lines than reads in the input.");}// [cluster/MergeReadHeaders#001] FIXED: was assert(s!=null)
 		return s;

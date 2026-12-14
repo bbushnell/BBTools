@@ -15,9 +15,9 @@ import shared.Tools;
  * @author Brian Bushnell
  * @date Mar 24, 2014
  */
-public class ClusterTools {
+public class ClusterTools{
 	
-	public static int[] toKmerCounts(byte[] bases, Object object, int k) {
+	public static int[] toKmerCounts(byte[] bases, Object object, int k){
 		// TODO Auto-generated method stub
 		return null;
 	}

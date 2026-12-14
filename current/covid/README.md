@@ -1,79 +1,11 @@
-# covid Package - COVID-19 Genomic Coverage Analysis
-*Specialized utilities for processing and analyzing COVID-19 sequencing coverage data*
+# Coverage summaries
 
-## Package Overview
-The `covid` package provides tools specifically designed for analyzing genomic coverage data from COVID-19 sequencing projects, enabling researchers to assess sequencing depth and genome coverage quality.
+`summarizecoverage.sh` produces one tab-separated row per base-coverage file in input order. It reads per-base depth from the last column of each data row; blank lines and comment lines beginning with `#` do not contribute to the histogram. It works on base-coverage tables from any reference.
 
----
+```sh
+summarizecoverage.sh in=sample1_basecov.txt sample2_basecov.txt out=summary.tsv
+```
 
-## Core Classes
+The output columns are the sample name, mean depth, and the percentage of reference bases with depth at least 1, 2, 3, 4, 5, 10 and 20. Each data row represents one base. By default the denominator is the number of data rows for that sample. Set `reflen=` to a larger reference length when omitted positions have zero coverage. An explicitly smaller length is an error.
 
-#### SummarizeCoverage (SummarizeCoverage.java)
-**Purpose**: A utility for processing and summarizing genomic coverage data, specifically designed for analyzing COVID-19 related sequencing coverage.
-
-- **Core Function**: Reads coverage files and generates statistical summaries of genome coverage across different depth thresholds.
-
-- **Key Features**:
-  - Processes multiple input coverage files in text format
-  - Calculates average coverage and percentage of genome covered at various depth levels
-  - Supports compressed input files (via .gz or .bz2 extensions)
-  - Customizable processing with command-line parameters
-  - Outputs tab-separated summary statistics
-
-- **Usage**: Analyze genomic sequencing depth for COVID-19 samples, helping researchers understand genome coverage.
-
-- **Technical Implementation**:
-  - Generates coverage histogram with depth levels up to 20x
-  - Calculates percentage of genome covered at thresholds: 1x, 2x, 3x, 4x, 5x, 10x, and 20x
-  - Handles multiple input files with flexible file naming
-  - Uses ByteFile and ByteStreamWriter for efficient file processing
-
-- **Input Processing**:
-  ```
-  Input Format: Tab-separated coverage file
-  Example Header: Chromosome   Position   Coverage
-  ```
-
-- **Output Format**:
-  ```
-  #Sample  AvgCov  %>=1x  %>=2x  %>=3x  %>=4x  %>=5x  %>=10x  %>=20x
-  SampleName  15.23  99.5   98.7   97.2   95.6   94.1   85.3    70.2
-  ```
-
-- **Key Parameters**:
-  - `lines=N`: Limit processing to N lines
-  - `refbases=X`: Set reference genome length
-  - `verbose`: Enable detailed logging
-
-- **Error Handling**:
-  - Validates input and output file accessibility
-  - Throws runtime exceptions for configuration errors
-  - Tracks and reports processing statistics
-
-- **Performance Considerations**:
-  - Multi-threaded file reading
-  - Efficient byte-level processing
-  - Minimal memory footprint
-
-- **Limitations**:
-  - Requires pre-generated coverage files
-  - Assumes tab-separated input format
-  - Designed for text-based coverage reports
-
----
-
-## Package Usage
-The covid package is specifically designed for COVID-19 genomic analysis workflows, particularly useful for:
-- Quality assessment of COVID-19 sequencing data
-- Coverage analysis for viral genome sequencing
-- Statistical summarization of sequencing depth
-- Batch processing of multiple COVID-19 samples
-- Research applications requiring coverage metrics
-
-## Dependencies
-- Relies on BBTools core file I/O utilities (ByteFile, ByteStreamWriter)
-- Integrates with standard BBTools data processing frameworks
-- Supports standard compressed file formats
-
----
-*Documentation generated using evidence-based analysis of source code*
+Use per-position input (`delta=f`). A change-only depth file (`delta=t`) omits the run lengths needed by this reader. Use a header beginning with `#` or no header; a bare `headerpound=f` header is interpreted as data. For sparse per-position files, specify the full reference length with `reflen=`. The optional `lines=` limit counts nonempty lines across all inputs, including headers. Once it is reached, later samples still receive their summary row with zero observed depth.
