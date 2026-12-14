@@ -14,7 +14,7 @@ import parse.LineParser1;
 import parse.Parse;
 import structures.ByteBuilder;
 
-/** Versioned policy serialization with embedded variance tables or explicit SD factor files.
+/** Reads and writes versioned GC policies as ordered files or compact classifier metadata.
  * Construction, preparation, evaluation and callers can read the same immutable
  * value instead of independently rebuilding a partial coefficient tuple. Factor
  * paths are loaded and tracked; in-memory policy equality also compares all values.
@@ -31,11 +31,11 @@ public final class FamilyGcPolicyCodec{
 		return read(path, new StructuralInputs());
 	}
 
-	/** Phase owners retain this existing tracker for their final input-stability check. */
+	/** Tracks the policy and any external factor files, then verifies them before returning. */
 	public static FamilyGcPolicy read(final Path path, final StructuralInputs tracked)throws IOException{
 		require(tracked!=null, "GC policy loading requires an explicit stability tracker");
 		final FamilyGcPolicy policy=readFile(tracked.track(path), tracked);
-		tracked.verify();return policy;
+		tracked.verify(); return policy;
 	}
 
 	/** Reads the full payload once from the already tracked immutable policy artifact. */
@@ -89,10 +89,10 @@ public final class FamilyGcPolicyCodec{
 		final FamilyGcVariancePrior prior;
 		try{prior=readPrior(input, new LineParser1('\t'));}
 		finally{require(!input.close(), "Could not completely read GC prior: "+path);}
-		tracked.verify();return prior;
+		tracked.verify(); return prior;
 	}
 
-	/** Shared table section is identical standalone and embedded inside a complete policy. */
+	/** Reads the declared length/variance knots and requires end of input after the last knot. */
 	private static FamilyGcVariancePrior readPrior(final ByteFile input, final LineParser1 parser){
 		require(Arrays.equals(input.nextLine(), PRIOR_HEADER_BYTES), "Unsupported GC variance prior format/version");
 		final String id=text(input, parser, "prior_id"), derivation=text(input, parser, "prior_derivation");
@@ -102,17 +102,17 @@ public final class FamilyGcPolicyCodec{
 		require(Arrays.equals(input.nextLine(), KNOT_HEADER_BYTES), "GC policy requires the declared length/variance columns");
 		final double[] lengths=new double[knots], variances=new double[knots];
 		for(int i=0; i<knots; i++){
-			final byte[] line=input.nextLine();require(line!=null, "GC policy ended before its declared knot count");
-			parser.set(line);require(parser.terms()==2, "GC prior knots require exactly length and variance");
-			lengths[i]=decimal(parser, 0);variances[i]=decimal(parser, 1);
+			final byte[] line=input.nextLine(); require(line!=null, "GC policy ended before its declared knot count");
+			parser.set(line); require(parser.terms()==2, "GC prior knots require exactly length and variance");
+			lengths[i]=decimal(parser, 0); variances[i]=decimal(parser, 1);
 		}
 		require(input.nextLine()==null, "Unexpected trailing GC policy rows or excess knots");
 		return new FamilyGcVariancePrior(id, derivation, priorMin, priorMax, lengths, variances);
 	}
 
-	/** Ordered unique fields make missing, repeated and reordered policy parts visible. */
+	/** Advances to the next required two-column field and checks its name and nonempty value. */
 	private static void field(final ByteFile input, final LineParser1 parser, final String key){
-		final byte[] line=input.nextLine();require(line!=null, "GC policy is missing field: "+key);
+		final byte[] line=input.nextLine(); require(line!=null, "GC policy is missing field: "+key);
 		parser.set(line);
 		require(parser.terms()==2 && parser.termEquals(key, 0) && !parser.termEquals("", 1),
 			"GC policy requires exactly one ordered value for field: "+key);
@@ -120,7 +120,7 @@ public final class FamilyGcPolicyCodec{
 
 	/** Strings are retained policy labels, not per-member biological parsing allocations. */
 	private static String text(final ByteFile input, final LineParser1 parser, final String key){
-		field(input, parser, key);return parser.parseString(1);
+		field(input, parser, key); return parser.parseString(1);
 	}
 
 	/** Strict integer conversion rejects overflow in the small fixed metadata header. */
@@ -130,13 +130,13 @@ public final class FamilyGcPolicyCodec{
 
 	/** Policy doubles round-trip exactly, including legitimate exponent-form values. */
 	private static double number(final ByteFile input, final LineParser1 parser, final String key){
-		field(input, parser, key);return decimal(parser, 1);
+		field(input, parser, key); return decimal(parser, 1);
 	}
 
 	/** The existing Java-compatible parser preserves serialized double bits without global flags. */
 	private static double decimal(final LineParser1 parser, final int field){
 		assert(field>=0 && field<parser.terms()) : "Policy field shape is checked before numeric conversion";
-		parser.setBounds(field);return Parse.parseDoubleSlow(parser.line(), parser.a(), parser.b());
+		parser.setBounds(field); return Parse.parseDoubleSlow(parser.line(), parser.a(), parser.b());
 	}
 
 	/*--------------------------------------------------------------*/
@@ -209,12 +209,12 @@ public final class FamilyGcPolicyCodec{
 	/*----------------       Embedded policy        ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** Complete compact metadata stores actual table values, never a label standing in for a table. */
-	public static LinkedHashMap<String,String> fields(final FamilyGcPolicy policy){
+	/** Encodes penalty-only policies or pooled policies with inline knots as gc_policy_ fields. */
+	public static LinkedHashMap<String, String> fields(final FamilyGcPolicy policy){
 		requireCorrected(policy);
 		require(policy.prior==null || policy.prior.surface==null,
 			"Separable SD factors require a policy file; compact embedding is not implemented");
-		final LinkedHashMap<String,String> out=new LinkedHashMap<String,String>();
+		final LinkedHashMap<String, String> out=new LinkedHashMap<String, String>();
 		out.put(PREFIX+"version", "3");
 		out.put(PREFIX+"mode", policy.filterEnabled() ? "pooled_variance" : "penalty_only");
 		out.put(PREFIX+"lambda", Double.toString(policy.lambda));
@@ -239,30 +239,30 @@ public final class FamilyGcPolicyCodec{
 	}
 
 	/** Any field in the namespace selects explicit corrected semantics, including malformed partial input. */
-	public static boolean hasFields(final Map<String,String> source){
+	public static boolean hasFields(final Map<String, String> source){
 		require(source!=null, "GC metadata requires its containing header");
 		for(String key:source.keySet()){if(key.startsWith(PREFIX)){return true;}}
 		return false;
 	}
 
 	/** Copies only GC fields; callers use this for forwarding and truthful effective-policy reporting. */
-	public static LinkedHashMap<String,String> policyFields(final Map<String,String> source){
+	public static LinkedHashMap<String, String> policyFields(final Map<String, String> source){
 		require(source!=null, "GC metadata requires its containing header");
-		final LinkedHashMap<String,String> out=new LinkedHashMap<String,String>();
-		for(Map.Entry<String,String> entry:source.entrySet()){
+		final LinkedHashMap<String, String> out=new LinkedHashMap<String, String>();
+		for(Map.Entry<String, String> entry:source.entrySet()){
 			if(entry.getKey().startsWith(PREFIX)){out.put(entry.getKey(), entry.getValue());}
 		}
 		return out;
 	}
 
 	/** Removes the complete namespace for an explicit GC-off path, never for fitted-parent validation. */
-	public static void removeFields(final Map<String,String> source){
+	public static void removeFields(final Map<String, String> source){
 		for(String key:policyFields(source).keySet()){source.remove(key);}
 	}
 
 	/** Decodes all fields and rejects unknown or excess entries, so a typo cannot disable part of a policy. */
-	public static FamilyGcPolicy readFields(final Map<String,String> source){
-		final Map<String,String> values=policyFields(source);
+	public static FamilyGcPolicy readFields(final Map<String, String> source){
+		final Map<String, String> values=policyFields(source);
 		require("3".equals(value(values, "version")), "Unsupported embedded GC policy version");
 		final String mode=value(values, "mode");
 		final double lambda=Double.parseDouble(value(values, "lambda"));
@@ -294,7 +294,7 @@ public final class FamilyGcPolicyCodec{
 	}
 
 	/** A corrected binding cannot inherit any part of the historical coefficient/window tuple. */
-	public static void rejectLegacyFields(final Map<String,String> values){
+	public static void rejectLegacyFields(final Map<String, String> values){
 		for(String key:LEGACY_FIELDS){
 			require(!values.containsKey(key), "Complete GC policy cannot be mixed with legacy option: "+key);
 		}
@@ -308,7 +308,7 @@ public final class FamilyGcPolicyCodec{
 	}
 
 	/** Required metadata never acquires an inferred value when a field is absent. */
-	private static String value(final Map<String,String> values, final String name){
+	private static String value(final Map<String, String> values, final String name){
 		final String text=values.get(PREFIX+name);
 		require(text!=null && !text.isEmpty(), "Missing embedded GC policy field: "+name);
 		return text;

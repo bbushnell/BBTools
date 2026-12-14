@@ -4,9 +4,9 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 
 /** Versioned identities of a decoded immutable reference model and its live numbering.
- * This is not a file checksum, training-membership proof or runtime-policy identity.
- * No paths, caller overrides or supplementary member-statistics tables enter either token.
- * Arrays are borrowed only during construction; the result retains two immutable strings.
+ * The snapshot identity covers the typed header, physical records and live-to-physical map.
+ * The roster identity covers only the ordered live family IDs. Both are independent of file paths,
+ * caller overrides and supplementary member-statistics tables. The result retains only the identities.
  * @author Fischl
  */
 public final class FamilyReferenceSnapshot{
@@ -69,9 +69,8 @@ public final class FamilyReferenceSnapshot{
 		return new FamilyReferenceSnapshot(SNAPSHOT_DOMAIN+":"+model.finish(), ROSTER_DOMAIN+":"+roster.finish());
 	}
 
-	/** V1 field order is fixed here. Numeric values use big-endian integers/raw IEEE bits.
-	 * Header schema/formula/encoding, geometry, census, scalar policy and calibrated score identity
-	 * are semantic loaded-model fields. Effective SearchConfig policy is deliberately absent.
+	/** Writes the fixed V1 header field order using big-endian integers and raw IEEE bits.
+	 * The calibrated scoring definition comes from the decoded header before any caller overrides.
 	 */
 	private static void writeHeader(final Encoder out, final FamilyReferenceCodec.Header h){
 		assert(h.alignmentMetric!=null) : "Reference header construction must bind the calibration metric";
@@ -171,7 +170,10 @@ public final class FamilyReferenceSnapshot{
 		private void octet(final int value){
 			assert(value>=0 && value<=255) : "Snapshot byte encoder must not silently discard high bits";
 			buffer[used++]=(byte)value;
-			if(used==buffer.length){digest.update(buffer); used=0;}
+			if(used==buffer.length){
+				digest.update(buffer);
+				used=0;
+			}
 		}
 		void integer(final int value){
 			for(int shift=24; shift>=0; shift-=8){octet((value>>>shift)&255);}
@@ -184,7 +186,10 @@ public final class FamilyReferenceSnapshot{
 
 		/** Count then encode UTF-8 without allocating a byte array for every family ID. */
 		void text(final String value){
-			if(value==null){integer(-1); return;}
+			if(value==null){
+				integer(-1);
+				return;
+			}
 			long length=0;
 			for(int i=0; i<value.length(); i++){
 				final char c=value.charAt(i);
@@ -193,7 +198,8 @@ public final class FamilyReferenceSnapshot{
 				else if(Character.isSurrogate(c)){
 					require(Character.isHighSurrogate(c) && i+1<value.length() && Character.isLowSurrogate(value.charAt(i+1)),
 						"Snapshot text must be valid Unicode; replacement encoding would conflate distinct identities");
-					length+=4; i++;
+					length+=4;
+					i++;
 				}else{length+=3;}
 			}
 			require(length<=Integer.MAX_VALUE, "Snapshot UTF-8 field exceeds its signed int32 length");
@@ -201,11 +207,21 @@ public final class FamilyReferenceSnapshot{
 			for(int i=0; i<value.length(); i++){
 				int c=value.charAt(i);
 				if(c<128){octet(c);}
-				else if(c<2048){octet(192|(c>>>6)); octet(128|(c&63));}
+				else if(c<2048){
+					octet(192|(c>>>6));
+					octet(128|(c&63));
+				}
 				else if(Character.isHighSurrogate((char)c)){
 					c=Character.toCodePoint((char)c, value.charAt(++i));
-					octet(240|(c>>>18)); octet(128|((c>>>12)&63)); octet(128|((c>>>6)&63)); octet(128|(c&63));
-				}else{octet(224|(c>>>12)); octet(128|((c>>>6)&63)); octet(128|(c&63));}
+					octet(240|(c>>>18));
+					octet(128|((c>>>12)&63));
+					octet(128|((c>>>6)&63));
+					octet(128|(c&63));
+				}else{
+					octet(224|(c>>>12));
+					octet(128|((c>>>6)&63));
+					octet(128|(c&63));
+				}
 			}
 		}
 

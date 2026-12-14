@@ -1238,13 +1238,13 @@ public final class FamilyEval{
 		}
 		/** Reuse for callers that provably do not load an experimental family package. */
 		public static TestingMode disabled(){return DISABLED;}
-		/** Use the already-recorded warning state for output publication on the current thread. */
+		/** Binds these recorded warnings to the current thread while publishing output. */
 		public TestingMode enterOutputScope(){
 			require(enabled() && ACTIVE_TESTING.get()==null,"Experimental output scopes cannot be nested");
 			ACTIVE_TESTING.set(this);
 			return this;
 		}
-		/** Snapshot retains warnings after the loader ThreadLocal has been cleared. */
+		/** Copies the recorded differences and overrides for publication after the loader scope closes. */
 		public TestingMode snapshot(){
 			if(!enabled()){return this;}
 			final TestingMode copy=new TestingMode();
@@ -1272,8 +1272,8 @@ public final class FamilyEval{
 			result.add("identity_difference_arrows", identityDifferenceArrows());
 			return result;
 		}
-		public void runtimeOverride(final String name,final Object expected,final Object actual){
-			if(!java.util.Objects.equals(expected,actual)){
+		public void runtimeOverride(final String name, final Object expected, final Object actual){
+			if(!java.util.Objects.equals(expected, actual)){
 				runtimeOverrides.add(name+'\t'+String.valueOf(expected)+'\t'+String.valueOf(actual));
 			}
 		}

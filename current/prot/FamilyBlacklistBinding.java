@@ -37,9 +37,11 @@ public final class FamilyBlacklistBinding{
 
 	/** Existing file-backed models must declare their actual filter; never silently retrofit them. */
 	public static void requireOfficialOptions(Map<String,String> options){
-		requireOfficialOptions(options,options.containsKey("blacklist"));
+		requireOfficialOptions(options, options.containsKey("blacklist"));
 	}
-	private static void requireOfficialOptions(Map<String,String> options,boolean enabled){
+	/** Check the selected official metadata using either path presence or a supplied object.
+	 * Descriptor selection performs no resource lookup; matching labels do not establish filter identity. */
+	private static void requireOfficialOptions(final Map<String, String> options, final boolean enabled){
 		final Descriptor selected=officialPolicy(options);
 		if(selected==null){return;}
 		require(enabled && selected.sha80.equals(options.get("blacklistsha80")) &&
@@ -63,12 +65,14 @@ public final class FamilyBlacklistBinding{
 	/** Check only configuration shape and domains; no files or digests are read. */
 	public static void validateOptions(Map<String,String> options,FamilyCalibration.VerificationMode verification){
 		require(options!=null && verification!=null,"Blacklist options require an explicit verification policy");
-		validateOptions(options,verification,options.containsKey("blacklist"),true);
+		validateOptions(options, verification, options.containsKey("blacklist"), true);
 	}
-	private static void validateOptions(Map<String,String> options,FamilyCalibration.VerificationMode verification,
-			boolean enabled,boolean fileBacked){
+	/** Validate metadata without loading a filter or measuring its digest.
+	 * enabled comes from the path or resident-object presence; fileBacked additionally requires a path value. */
+	private static void validateOptions(final Map<String, String> options, final FamilyCalibration.VerificationMode verification,
+			final boolean enabled, final boolean fileBacked){
 		require(options!=null && verification!=null,"Blacklist options require an explicit verification policy");
-		requireOfficialOptions(options,enabled);
+		requireOfficialOptions(options, enabled);
 		final boolean structural=verification==FamilyCalibration.VerificationMode.STRUCTURAL;
 		int policyFields=0;for(String key:POLICY_KEYS){if(options.containsKey(key)){policyFields++;}}
 		require(enabled==options.containsKey("blacklistsha80"),"Blacklist presence and declared identity must be supplied together");
@@ -94,7 +98,7 @@ public final class FamilyBlacklistBinding{
 				mode==DDLPentamerBlacklist.MatchMode.PREFIX && k==5),
 				"Supported exclusion policies are raw literal K5/K6 or raw K5 prefix");
 		}
-		requireOfficialOptions(options,enabled);
+		requireOfficialOptions(options, enabled);
 		require(words>0,"A required blacklist must contain at least one unique word");
 		final String provenance=value(options,"blacklistprovenance");
 		require(!provenance.trim().isEmpty() && provenance.indexOf('\t')<0 && provenance.indexOf('\n')<0 && provenance.indexOf('\r')<0,
@@ -134,19 +138,29 @@ public final class FamilyBlacklistBinding{
 		validateOptions(options,verification);
 		requireOfficialOptions(options);
 		require(options.containsKey("blacklist")== (filter!=null),"Resident blacklist presence differs from the declared policy");
-		verifyFilter(options,filter,verification,false);
+		verifyFilter(options, filter, verification, false);
 	}
 
-	/** No path lookup, digest, reload or metadata-only promotion of a monomer official filter. */
-	public static void verifyPreloaded(Map<String,String> options,DDLPentamerBlacklist filter,
-			FamilyCalibration.VerificationMode verification){
-		require(options!=null && !options.containsKey("blacklist"),"Preloaded filter controls cannot contain an input path");
-		validateOptions(options,verification,filter!=null,false);
-		verifyFilter(options,filter,verification,true);
+	/** Check a borrowed resident filter without path lookup, file I/O or digest computation.
+	 * Official monomer filters must already be the cached resolved object; metadata alone cannot promote one.
+	 * Neither input is modified or retained. The caller must keep options stable throughout the check.
+	 * @param options Recipe metadata with no blacklist path; includes the identity/policy of an enabled filter.
+	 * @param filter Already resolved filter, or null only when the selected policy allows filtering to be absent.
+	 * @param verification Explicit measured or structural policy; structural identity remains a provenance label.
+	 * @throws IllegalArgumentException If presence, identity, policy or resolved-object binding disagrees.
+	 * @see ProteinBlacklistPolicy#requireResolved(ProteinKmerGeometry, DDLPentamerBlacklist)
+	 */
+	public static void verifyPreloaded(final Map<String, String> options, final DDLPentamerBlacklist filter,
+			final FamilyCalibration.VerificationMode verification){
+		require(options!=null && !options.containsKey("blacklist"), "Preloaded filter controls cannot contain an input path");
+		validateOptions(options, verification, filter!=null, false);
+		verifyFilter(options, filter, verification, true);
 	}
 
-	private static void verifyFilter(Map<String,String> options,DDLPentamerBlacklist filter,
-			FamilyCalibration.VerificationMode verification,boolean preloaded){
+	/** Compare an object with previously validated recipe metadata.
+	 * File-backed callers may resolve an official resource; preloaded callers must have resolved it already. */
+	private static void verifyFilter(final Map<String, String> options, final DDLPentamerBlacklist filter,
+			final FamilyCalibration.VerificationMode verification, final boolean preloaded){
 		if(filter==null){return;}
 		require(filter.sha80().equals(value(options,"blacklistsha80")),"Resident blacklist declared identity differs from the recipe");
 		if(hasPolicy(options)){
@@ -160,8 +174,8 @@ public final class FamilyBlacklistBinding{
 		}
 		final Descriptor selected=officialPolicy(options);
 		if(selected!=null && !(verification==FamilyCalibration.VerificationMode.STRUCTURAL && explicitDimer(options))){
-			if(preloaded){ProteinBlacklistPolicy.requireResolved(selected.geometry,filter);}
-			else{ProteinBlacklistPolicy.resolve(selected.geometry,filter);}
+			if(preloaded){ProteinBlacklistPolicy.requireResolved(selected.geometry, filter);}
+			else{ProteinBlacklistPolicy.resolve(selected.geometry, filter);}
 		}
 		else if(filter.matchMode()==DDLPentamerBlacklist.MatchMode.REDUCED_LITERAL){
 			filter.validate(explicitGeometry(options));

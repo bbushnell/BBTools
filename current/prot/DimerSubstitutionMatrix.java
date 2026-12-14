@@ -11,9 +11,11 @@ import fileIO.ByteFile;
 import parse.LineParser1;
 import structures.ByteBuilder;
 
-/** Strict reader for full400 version1 and paired reduced version2 PODSUM55 matrices in eighth-bit units.
- * The file deliberately leaves gap choice to the aligner. No production defaults
- * or residue-only matrix readers are modified by loading this separate format.
+/** Reads PODSUM55 scores in eighth-bit units. Supported formats include the full
+ * 400-dimer table, paired row reductions and affinity/uniformity reference matrices.
+ * Reduced files map every original dimer to a class before listing the score table.
+ * The matrix file omits the gap cost. A worker uses the default of {@value #DEFAULT_GAP}
+ * eighth-bits or the cost supplied to {@link #newWorker(int)}.
  * @author Qiqi
  */
 public final class DimerSubstitutionMatrix{
@@ -110,6 +112,8 @@ public final class DimerSubstitutionMatrix{
 	/** New workers detach a private score copy and own their DP scratch. */
 	public StopAnchoredAminoLinear.SymbolWorker newWorker(){return newWorker(DEFAULT_GAP);}
 	public StopAnchoredAminoLinear.SymbolWorker newWorker(int gap){return new StopAnchoredAminoLinear.SymbolWorker(scores, gap);}
+	/** Looks up two indices in this matrix's alphabet. For a reduced matrix, first
+	 * convert original dimer codes with {@link #mappedSymbol(int)}. */
 	public int score(int query, int reference){
 		require(query>=0 && query<alphabetSize && reference>=0 && reference<alphabetSize, "Score indices must fit the declared alphabet");
 		return scores[query][reference];

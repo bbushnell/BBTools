@@ -12,11 +12,13 @@ public final class FamilyReference implements FamilyAssignment.ModelVersion{
 		return new FamilyReference(id,rank,0,0,0,null,null,null,0,0,0,0,0,0);
 	}
 
-	/** Explicitly records whether a live family has a measured cosine accept gate. */
+	/** Availability of the fitted cosine accept gate for a live family. */
 	public enum CosineCalibration{
 		ENABLED("cosine_enabled"),
 		UNAVAILABLE("cosine_unavailable");
-		CosineCalibration(String label_){label=label_;}
+		CosineCalibration(String label_){
+			label=label_;
+		}
 		public final String label;
 	}
 
@@ -85,7 +87,8 @@ public final class FamilyReference implements FamilyAssignment.ModelVersion{
 		require(alignmentCalibration!=null,"Missing alignment calibration availability: "+id);
 		require(cosineCalibration!=null,"Missing cosine calibration availability: "+id);
 		this.alignmentCalibration=alignmentCalibration; this.explicitAlignmentCalibration=explicitAlignmentCalibration;
-		this.cosineCalibration=cosineCalibration; this.explicitCosineCalibration=explicitCosineCalibration_;
+		this.cosineCalibration=cosineCalibration;
+		this.explicitCosineCalibration=explicitCosineCalibration_;
 		require(scalarMask>=0 && scalarMask<32 && scalarBounds!=null && scalarBounds.length==10,
 			"Scalar gates require a five-bit mask and ten bounds");
 		for(int i=0;i<5;i++){
@@ -193,6 +196,7 @@ public final class FamilyReference implements FamilyAssignment.ModelVersion{
 	public final AlignmentCalibration alignmentCalibration;
 	final boolean explicitAlignmentCalibration;
 	public final CosineCalibration cosineCalibration;
+	/** Whether the source schema serialized the cosine calibration state. */
 	final boolean explicitCosineCalibration;
 	public final long members,residues,validWords;
 	public final ProteinSequence consensus;

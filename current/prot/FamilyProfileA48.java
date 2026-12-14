@@ -20,10 +20,10 @@ import parse.PreParser;
 import shared.Shared;
 import structures.ByteBuilder;
 
-/** Metadata-preserving profile I/O using the existing A48 register and integer codecs.
- * One row retains all ten ordinary profile fields, including exact support and occupancy.
- * This format does not replace member information with consensus or quantize counts.
- * Position-coordinate and consensus-bound schemas remain on their existing readers.
+/** Reads ordinary and portable profile rows and dispatches indexed block profiles.
+ * The A48 row format preserves all ten ordinary fields, including the exact support
+ * and occupancy counts. The block reader handles the distinct count-bearing and
+ * key-only layouts. Position-coordinate and consensus-bound schemas have separate readers.
  * @author Brian Bushnell, Fischl
  */
 public final class FamilyProfileA48{
@@ -58,9 +58,10 @@ public final class FamilyProfileA48{
 		}finally{Shared.closeStream(pre.outstream);}
 	}
 
-	/** Retains the original summary bytes and all numeric values; publishes only after clean I/O.
-	 * Returns physical rows, not unique families: each family may have several widths/modes.
-	 * Uses the established external BGZF9 writer. A failed unpublished directory is preserved.
+	/** Exports a profile and its unchanged summary through the external BGZF level-9 writer.
+	 * The return value counts physical rows, including distinct widths or modes for one family.
+	 * Publication follows successful stream closure and input verification. A failed export
+	 * leaves its staging directory for inspection.
 	 */
 	public static long export(final Path source,final Path destination)throws Exception{
 		require(source!=null && destination!=null,"Profile export requires an input and a fresh destination");
@@ -70,7 +71,8 @@ public final class FamilyProfileA48{
 		require(!Files.exists(target,LinkOption.NOFOLLOW_LINKS) && !input.startsWith(target) && !summary.startsWith(target),
 			"The new profile directory must be absent and cannot enclose an active input: "+target);
 		final DDLFamilySearch.StructuralInputs stamps=new DDLFamilySearch.StructuralInputs();
-		stamps.track(input);stamps.track(summary);
+		stamps.track(input);
+		stamps.track(summary);
 		Files.createDirectories(target.getParent());
 		final Path staging=Files.createTempDirectory(target.getParent(),"."+target.getFileName()+"-staging-");
 		Files.copy(summary,staging.resolve("summary.tsv"));
@@ -91,7 +93,9 @@ public final class FamilyProfileA48{
 					row.read(line,false);
 					final String identity=row.namespace+"\t"+row.family+"\t"+row.width+"\t"+row.mode;
 					require(names.add(identity),"Duplicate family/width/mode row in profile export: "+identity);
-					row.append(buffer.clear());out.print(buffer.nl());count++;
+					row.append(buffer.clear());
+					out.print(buffer.nl());
+					count++;
 				}
 			}finally{require(!out.poisonAndWait(),"BGZF9 profile output failed: "+staging);}
 		}finally{require(!in.close(),"Profile input read failed: "+input);}
@@ -105,7 +109,7 @@ public final class FamilyProfileA48{
 	/*----------------         Reused row I/O        ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** Identify only supported ten-field schemas; unknown A48 layouts never become decimal. */
+	/** Selects the row or block decoder from an exact supported header. */
 	public static String format(final byte[] header){
 		if(Arrays.equals(header,DDLFamilyProfiles.HEADER16.getBytes(StandardCharsets.US_ASCII))){return "family_profile_tsv_v1";}
 		if(Arrays.equals(header,MAGIC.getBytes(StandardCharsets.US_ASCII))){return "family_profile_a48_v1";}
@@ -122,7 +126,8 @@ public final class FamilyProfileA48{
 			try{
 				kind=FamilyProfileA48.format(input.nextLine());
 				if(FamilyProfileBlockA48.isBlockFormat(kind)){
-					require(!input.close(),"Profile header reader failed: "+path);input=null;
+					require(!input.close(),"Profile header reader failed: "+path);
+					input=null;
 					blocks=new FamilyProfileBlockA48.Reader(path);
 				}else{file=input;input=null;}
 			}finally{if(input!=null){require(!input.close(),"Profile header reader failed: "+path);}}
@@ -151,7 +156,8 @@ public final class FamilyProfileA48{
 		/** Release this reader without suppressing native decompression/close failures. */
 		@Override
 		public void close()throws IOException{
-			if(closed){return;}closed=true;
+			if(closed){return;}
+			closed=true;
 			if(blocks!=null){blocks.close();}
 			else{require(!file.close(),"Profile row input failed while closing");}
 		}
@@ -175,7 +181,8 @@ public final class FamilyProfileA48{
 			require(fields.terms()==10,"A profile row requires exactly ten fields");
 			metadata(encoded);
 			if(encoded){
-				fields.setBounds(7);final int length=fields.b()-fields.a();
+				fields.setBounds(7);
+				final int length=fields.b()-fields.a();
 				if(registerBytes==null || registerBytes.length<length){registerBytes=new byte[length];}
 				System.arraycopy(line,fields.a(),registerBytes,0,length);
 				DDLFamilySearch.decodeRegisters(registerBytes,length,ENCODING,values);
@@ -186,7 +193,8 @@ public final class FamilyProfileA48{
 
 		/** Read the seven unchanged metadata fields carried before a block's three arrays. */
 		public void readMetadata(final byte[] line){
-			require(line!=null,"Missing profile metadata");fields.set(line);
+			require(line!=null,"Missing profile metadata");
+			fields.set(line);
 			require(fields.terms()==7,"Block profile metadata requires exactly seven fields");
 			metadata(true);
 		}
@@ -246,7 +254,8 @@ public final class FamilyProfileA48{
 			out.append(namespace).tab().append(family).tab().appendA48(width).tab().appendA48(members)
 				.tab().appendA48(residues).tab().appendA48(words).tab().append(mode).tab();
 			DDLFamilySearch.encodeRegisters(values,ENCODING,out);
-			appendCounts(out,support);appendCounts(out,occupancy);
+			appendCounts(out,support);
+			appendCounts(out,occupancy);
 		}
 
 		/** Counts are full nonnegative int values, never scaled to uint16 or converted to frequencies. */
@@ -269,10 +278,12 @@ public final class FamilyProfileA48{
 		private void array(final int term,final boolean encoded,final int[] counts,final char[] keys,final int max){
 			assert((counts==null)!=(keys==null)) : "An array field has one primitive destination";
 			fields.setBounds(term);
-			final byte[] line=fields.line();final int end=fields.b();
+			final byte[] line=fields.line();
+			final int end=fields.b();
 			int start=fields.a();
 			for(int i=0;i<width;i++){
-				int next=start;while(next<end && line[next]!=','){next++;}
+				int next=start;
+				while(next<end && line[next]!=','){next++;}
 				final int value=(int)integer(line,start,next,encoded,max);
 				if(counts!=null){counts[i]=value;}else{keys[i]=(char)value;}
 				require(i==width-1 ? next==end : next<end,"Profile array length differs from its declared width");

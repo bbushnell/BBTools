@@ -20,11 +20,18 @@ import prok.Orf;
 import prot.FamilyBonusFormula;
 
 /** Finite preset, explicit-override and portable-locator tests; no biological accuracy claim.
- * Run on Dori with -ea, the Vector module and out=<fresh absolute directory>.
+ * Run on Dori with {@code -ea}, the Vector module and
+ * {@code out=<fresh absolute directory>}. Parser cases require separate JVMs
+ * because they inspect the caller's static settings.
  * @author Brian Bushnell, Keqing, Ayaka
  */
 public final class FamilyModeOptionsTest{
 
+	/*--------------------------------------------------------------*/
+	/*----------------          Entry point         ----------------*/
+	/*--------------------------------------------------------------*/
+
+	/** Runs expansion checks or one real-parser case in a new fixture directory. */
 	public static void main(final String[] args)throws Exception{
 		check(FamilyModeOptionsTest.class.desiredAssertionStatus(), "Run mode checks with -ea");
 		check((args.length==1 || args.length==2 && args[1].startsWith("parser=")) && args[0].startsWith("out="),
@@ -49,6 +56,10 @@ public final class FamilyModeOptionsTest{
 		System.out.println("FAMILY_MODE_OPTIONS_PASS checks="+checks);
 	}
 
+	/*--------------------------------------------------------------*/
+	/*----------------      Real parser checks      ----------------*/
+	/*--------------------------------------------------------------*/
+
 	/** Each invocation is a fresh JVM. Initialize one resource-free native caller, then
 	 * exercise its actual argument parser with the selected expansion; no family models
 	 * are opened and no genome is called. The ordinary model.pgm locator must be installed.
@@ -62,64 +73,70 @@ public final class FamilyModeOptionsTest{
 			name.equals("specific") ? new String[]{"overlapss=42","overlapos=43","maxcdscdsoverlapss=99","maxcdscdsoverlapos=101",
 				"cdscdsoverlapoffset=7","cdscdsoverlaplengthpower=2.25","cdscdsoverlappenaltypower=1.5"} :
 			name.equals("clear") ? new String[]{"minScore=19","clearfilters=t","minStopScore=-0.7","minAvgScore=0.12","breaklimit=4","e1=0.6","e1=0.7"} : new String[0];
-		final String[] expanded=mode.equals("off") ? FamilyModeOptions.prepare(new String[]{"familymode=off"}).arguments() : prepare(locator,mode,extra).arguments();
+		final String[] expanded=mode.equals("off") ? FamilyModeOptions.prepare(new String[]{"familymode=off"}).arguments() : prepare(locator, mode, extra).arguments();
 		// Explicit generic limits keep the initial CDS-only sentinels unset, as in a fresh caller before mode expansion.
 		try(CallGenes caller=new CallGenes(new String[]{"in="+input,"out=null","cdsonly=t","trnaalign=f","trnaboundarynet=f",
 				"tax=f","passes=1","annotation=off","t=1","maxoverlapss=80","maxoverlapos=110"})){
-			final Method parse=CallGenes.class.getDeclaredMethod("parse",String[].class,boolean.class);
+			final Method parse=CallGenes.class.getDeclaredMethod("parse", String[].class, boolean.class);
 			parse.setAccessible(true);
-			try{parse.invoke(caller,(Object)expanded,false);}
+			try{parse.invoke(caller, (Object)expanded, false);}
 			catch(InvocationTargetException failure){
 				final Throwable cause=failure.getCause();
 				if(cause instanceof Error){throw (Error)cause;}
 				if(cause instanceof Exception){throw (Exception)cause;}
 				throw failure;
 			}
-			final boolean off=mode.equals("off"),heads=mode.equals("heads+tails"),clear=name.equals("clear");
-			bits(Orf.class,"e1",clear ? .7f : off ? .25f : .28125f);
-			bits(Orf.class,"f1",.119375f);
-			bits(Orf.class,"e2",-.1f);
-			bits(Orf.class,"e3",-.01f);
-			bits(Orf.class,"f2",.02f);
-			bits(Orf.class,"f3",.09f);
-			bits(CallGenes.class,"minOrfScore",clear ? -9999f : off ? 48.75f : 51.875f);
-			bits(CallGenes.class,"minStartScore",clear ? -9999f : -.4f);
-			bits(CallGenes.class,"minStopScore",clear ? -.7f : -.5f);
-			bits(CallGenes.class,"minKmerScore",clear ? -9999f : .02f);
-			bits(CallGenes.class,"minAvgScore",clear ? .12f : off ? .08f : .0825f);
-			final boolean generic=name.equals("generic"),specific=name.equals("specific");
-			integer(CallGenes.class,"minLen",generic ? 81 : 80);
-			integer(CallGenes.class,"maxOverlapSameStrand",generic || specific ? 42 : 80);
-			integer(CallGenes.class,"maxOverlapOppositeStrand",generic || specific ? 43 : 110);
-			integer(Orf.class,"maxCdsCdsOverlapSameStrand",generic ? -1 : specific ? 99 : heads ? 240 : 80);
-			integer(Orf.class,"maxCdsCdsOverlapOppositeStrand",generic ? -1 : specific ? 101 : 110);
-			integer(Orf.class,"cdsCdsOverlapOffset",specific ? 7 : 50);
+			final boolean off=mode.equals("off"), heads=mode.equals("heads+tails"), clear=name.equals("clear");
+			bits(Orf.class,"e1", clear ? .7f : off ? .25f : .28125f);
+			bits(Orf.class,"f1", .119375f);
+			bits(Orf.class,"e2", -.1f);
+			bits(Orf.class,"e3", -.01f);
+			bits(Orf.class,"f2", .02f);
+			bits(Orf.class,"f3", .09f);
+			bits(CallGenes.class,"minOrfScore", clear ? -9999f : off ? 48.75f : 51.875f);
+			bits(CallGenes.class,"minStartScore", clear ? -9999f : -.4f);
+			bits(CallGenes.class,"minStopScore", clear ? -.7f : -.5f);
+			bits(CallGenes.class,"minKmerScore", clear ? -9999f : .02f);
+			bits(CallGenes.class,"minAvgScore", clear ? .12f : off ? .08f : .0825f);
+			final boolean generic=name.equals("generic"), specific=name.equals("specific");
+			integer(CallGenes.class,"minLen", generic ? 81 : 80);
+			integer(CallGenes.class,"maxOverlapSameStrand", generic || specific ? 42 : 80);
+			integer(CallGenes.class,"maxOverlapOppositeStrand", generic || specific ? 43 : 110);
+			integer(Orf.class,"maxCdsCdsOverlapSameStrand", generic ? -1 : specific ? 99 : heads ? 240 : 80);
+			integer(Orf.class,"maxCdsCdsOverlapOppositeStrand", generic ? -1 : specific ? 101 : 110);
+			integer(Orf.class,"cdsCdsOverlapOffset", specific ? 7 : 50);
 			check(field(Orf.class,"cdsCdsOverlapLengthPower").getDouble(null)==(specific ? 2.25 : 2.5), "Parsed overlap length power differs");
 			check(field(Orf.class,"cdsCdsOverlapPenaltyPower").getDouble(null)==(specific ? 1.5 : 2), "Parsed overlap penalty power differs");
-			integer(GeneCaller.class,"breakLimit",clear ? 4 : 36);
-			bits(GeneCaller.class,"relativeOrfScoreFraction",.5f);
-			bits(GeneCaller.class,"relativeOrfScoreOffset",10f);
-			bits(GeneCaller.class,"relativeStartScoreMargin",.55f);
-			bits(GeneCaller.class,"relativeStartCodingFactor",1.1f);
-			integer(GeneCaller.class,"startRankFloor",5);
-			integer(GeneCaller.class,"startRankDivisor",2);
+			integer(GeneCaller.class,"breakLimit", clear ? 4 : 36);
+			bits(GeneCaller.class,"relativeOrfScoreFraction", .5f);
+			bits(GeneCaller.class,"relativeOrfScoreOffset", 10f);
+			bits(GeneCaller.class,"relativeStartScoreMargin", .55f);
+			bits(GeneCaller.class,"relativeStartCodingFactor", 1.1f);
+			integer(GeneCaller.class,"startRankFloor", 5);
+			integer(GeneCaller.class,"startRankDivisor", 2);
 			final FamilyBonusFormula formula=(FamilyBonusFormula)field(CallGenes.class,"tailCascadeFormula").get(caller);
 			check(off ? formula==null : formula!=null && formula.shortRescueEnabled() && formula.floorsShortRescue(),
 				"Actual parser lost the selected family rescue or added one to off");
 		}
 	}
 	/** Test-only reflection exercises the existing parser without adding a production diagnostics API. */
-	private static Field field(final Class<?> owner,final String name)throws Exception{
+	private static Field field(final Class<?> owner, final String name)throws Exception{
 		final Field result=owner.getDeclaredField(name);
 		result.setAccessible(true);
 		return result;
 	}
-	private static void bits(final Class<?> owner,final String name,final float expected)throws Exception{
-		check(Float.floatToRawIntBits(field(owner,name).getFloat(null))==Float.floatToRawIntBits(expected), "Parsed float differs: "+name);
+	/** Compares exact float bits so parser rounding changes cannot hide in a tolerance. */
+	private static void bits(final Class<?> owner, final String name, final float expected)throws Exception{
+		check(Float.floatToRawIntBits(field(owner, name).getFloat(null))==Float.floatToRawIntBits(expected), "Parsed float differs: "+name);
 	}
-	private static void integer(final Class<?> owner,final String name,final int expected)throws Exception{
-		check(field(owner,name).getInt(null)==expected, "Parsed integer differs: "+name);
+	/** Checks one static integer field set by the real caller parser. */
+	private static void integer(final Class<?> owner, final String name, final int expected)throws Exception{
+		check(field(owner, name).getInt(null)==expected, "Parsed integer differs: "+name);
 	}
+
+	/*--------------------------------------------------------------*/
+	/*----------------       Expansion checks       ----------------*/
+	/*--------------------------------------------------------------*/
 
 	/** Native defaults precede unchanged explicit arguments; legacy annotation retains its exact argv. */
 	private static void unchanged(){
@@ -146,8 +163,8 @@ public final class FamilyModeOptionsTest{
 		for(String mode:new String[]{"off", "tails", "heads+tails"}){
 			final FamilyModeOptions.Selection selection=mode.equals("off") ?
 				FamilyModeOptions.prepare(new String[]{"familymode=off"}) : prepare(locator, mode);
-			final Map<String,String> v=values(selection.arguments());
-			final boolean off=mode.equals("off"),heads=mode.equals("heads+tails");
+			final Map<String, String> v=values(selection.arguments());
+			final boolean off=mode.equals("off"), heads=mode.equals("heads+tails");
 			check((off ? "0.25" : "0.28125").equals(v.get("e1")) && "0.119375".equals(v.get("f1")), "Wrong mode start-score constants");
 			check((off ? "48.75" : "51.875").equals(v.get("minorfscore")) &&
 				(off ? "0.08" : "0.0825").equals(v.get("minavgscore")), "Wrong mode score cutoffs");
@@ -176,8 +193,8 @@ public final class FamilyModeOptionsTest{
 				"mininnerscore", "minavgscore", "minlen", "breaklimit", "relorfscorefraction", "relorfscoreoffset",
 				"relstartscoremargin", "relstartcodingfactor", "startrankfloor", "startrankdivisor",
 				"maxcdscdsoverlapss", "maxcdscdsoverlapos", "cdscdsoverlaplengthpower", "cdscdsoverlapoffset", "cdscdsoverlappenaltypower"}){
-				final String[] args=off ? FamilyModeOptions.prepare(new String[]{"familymode=off",key+"=1"}).arguments() :
-					prepare(locator,mode,key+"=1").arguments();
+				final String[] args=off ? FamilyModeOptions.prepare(new String[]{"familymode=off", key+"=1"}).arguments() :
+					prepare(locator, mode, key+"=1").arguments();
 				check("1".equals(values(args).get(key)),"An explicit parameter lost to its mode block: "+mode+" "+key);
 			}
 		}
@@ -188,13 +205,13 @@ public final class FamilyModeOptionsTest{
 		final String[][] aliases={{"maxoverlapss","overlapss","overlapsamestrand","moss","maxOverlapSameStrand"},
 			{"maxoverlapos","overlapos","overlapoppositestrand","moos","maxOverlapOppositeStrand"}};
 		for(String mode:new String[]{"off","tails","heads+tails"}){
-			for(int strand=0;strand<2;strand++){
+			for(int strand=0; strand<2; strand++){
 				final String specific=strand==0 ? "maxcdscdsoverlapss" : "maxcdscdsoverlapos";
 				final String generic=strand==0 ? "maxoverlapss" : "maxoverlapos";
 				for(String alias:aliases[strand]){
-					final String[] args=mode.equals("off") ? FamilyModeOptions.prepare(new String[]{"familymode=off",alias+"=42"}).arguments() :
-						prepare(locator,mode,alias+"=42").arguments();
-					final Map<String,String> v=values(args);
+					final String[] args=mode.equals("off") ? FamilyModeOptions.prepare(new String[]{"familymode=off", alias+"=42"}).arguments() :
+						prepare(locator, mode, alias+"=42").arguments();
+					final Map<String, String> v=values(args);
 					check("42".equals(v.get(alias.toLowerCase(Locale.ROOT))) && !v.containsKey(specific),
 						"Generic overlap alias was shadowed by a CDS mode default: "+mode+" "+alias);
 					if(!alias.equals(generic)){check(!v.containsKey(generic),"Generic alias acquired a duplicate mode default");}
@@ -202,10 +219,10 @@ public final class FamilyModeOptionsTest{
 			}
 		}
 		final String[] explicit={"overlapss=42","maxcdscdsoverlapss=99","clearfilters=t","minStopScore=-0.7","breaklimit=4","minlength=81"};
-		final String[] args=prepare(locator,"heads+tails",explicit).arguments();
-		check(Arrays.equals(explicit,Arrays.copyOfRange(args,args.length-explicit.length,args.length)),
+		final String[] args=prepare(locator,"heads+tails", explicit).arguments();
+		check(Arrays.equals(explicit, Arrays.copyOfRange(args, args.length-explicit.length, args.length)),
 			"Mode expansion changed explicit overlap/clearfilters ordering");
-		final Map<String,String> v=values(args);
+		final Map<String, String> v=values(args);
 		check("99".equals(v.get("maxcdscdsoverlapss")) && !v.containsKey("maxoverlapss") && !v.containsKey("minlen"),
 			"Explicit CDS overlap or minimum-length alias lost its intended precedence");
 	}
@@ -213,7 +230,7 @@ public final class FamilyModeOptionsTest{
 	/** Defaults are tied to the selected release recipes, then validated by the real formula parser. */
 	private static void presets(final Path locator){
 		final FamilyModeOptions.Selection tails=prepare(locator, "tails");
-		final Map<String,String> values=values(tails.arguments());
+		final Map<String, String> values=values(tails.arguments());
 		check(tails.enabled() && !tails.deploymentPriors(), "TAILS selects the wrong prior policy");
 		check("2".equals(values.get("passes")) && "0.28125".equals(values.get("e1"))
 			&& "0.119375".equals(values.get("f1")) && "51.875".equals(values.get("minorfscore")), "Release TAILS constants changed");
@@ -225,7 +242,7 @@ public final class FamilyModeOptionsTest{
 		check(!values.containsKey("headreference") && "off".equals(values.get("r4startmode")), "TAILS unexpectedly loads HEADS");
 		check(build(tails.arguments())!=null, "Release formula must pass its actual Builder contract");
 		final FamilyModeOptions.Selection heads=prepare(locator, "HEADS+TAILS");
-		final Map<String,String> headValues=values(heads.arguments());
+		final Map<String, String> headValues=values(heads.arguments());
 		check(heads.deploymentPriors() && "400".equals(headValues.get("headbonus"))
 			&& "log_tiers".equals(headValues.get("r4startarm")) && "f".equals(headValues.get("r4keepnative")),
 			"HEADS+LOG preset differs from the selected recipe");
@@ -242,11 +259,11 @@ public final class FamilyModeOptionsTest{
 		final String[] expanded=prepare(locator, "tails", user).arguments();
 		check(Arrays.equals(Arrays.copyOfRange(expanded, expanded.length-user.length, expanded.length), user),
 			"Explicit expanded arguments changed order or spelling");
-		final Map<String,String> values=values(expanded);
+		final Map<String, String> values=values(expanded);
 		check("0.9".equals(values.get("tailscale")) && !values.containsKey("minorfscore")
 			&& !values.containsKey("mininnerscore"), "Threshold aliases acquired conflicting defaults");
 		check(build(expanded)!=null, "Explicit formula setting must not acquire a duplicate normalized default");
-		final Map<String,String> disabled=values(prepare(locator, "heads+tails", "r4startmode=off", "headbonus=0").arguments());
+		final Map<String, String> disabled=values(prepare(locator, "heads+tails", "r4startmode=off", "headbonus=0").arguments());
 		check("0".equals(disabled.get("headbonus")) && !disabled.containsKey("r4bresources")
 			&& !disabled.containsKey("r4startmodel") && !disabled.containsKey("r4startnormalizer"),
 			"Disabling the chooser must not force its resource defaults");
@@ -303,21 +320,33 @@ public final class FamilyModeOptionsTest{
 			"An equivalent length-mode alias changed the release rescue default");
 		final String[] invalid=prepare(locator, "tails", "tailshortboost=null").arguments();
 		check(!values(invalid).containsKey("tailshortrescue"), "Null policy decision inherited incompatible rescue");
-		try{build(invalid);throw new AssertionError("The actual formula parser accepted a null explicit value");}
+		try{
+			build(invalid);
+			throw new AssertionError("The actual formula parser accepted a null explicit value");
+		}
 		catch(IllegalArgumentException expected){check(expected.getMessage().contains("explicit value"), "Wrong null formula diagnostic");}
 	}
 
 	/** Relocation changes only resolved paths; malformed roles and output aliases fail clearly. */
 	private static void locations(final Path root, final Path locator)throws Exception{
-		final Path moved=root.resolve("moved");Files.createDirectory(moved);
-		final Path relocated=moved.resolve("family.config");write(relocated, validLocator());
+		final Path moved=root.resolve("moved");
+		Files.createDirectory(moved);
+		final Path relocated=moved.resolve("family.config");
+		write(relocated, validLocator());
 		check(values(prepare(relocated, "tails").arguments()).get("tailreference")
 			.equals(moved.resolve("tails/classifier.config").toString()), "Locator relocation kept an original absolute path");
 		final FamilyModeOptions.Selection selected=prepare(locator, "tails");
-		try{selected.protectOutputs(new String[]{locator.toString()});throw new AssertionError("Locator output overwrite allowed");}
+		try{
+			selected.protectOutputs(new String[]{locator.toString()});
+			throw new AssertionError("Locator output overwrite allowed");
+		}
 		catch(IllegalArgumentException expected){check(expected.getMessage().contains("overwrite"), "Wrong overwrite diagnostic");}
-		final Path alias=root.resolve("locator-alias");Files.createSymbolicLink(alias, locator);
-		try{selected.protectOutputs(new String[]{alias.toString()});throw new AssertionError("Locator alias overwrite allowed");}
+		final Path alias=root.resolve("locator-alias");
+		Files.createSymbolicLink(alias, locator);
+		try{
+			selected.protectOutputs(new String[]{alias.toString()});
+			throw new AssertionError("Locator alias overwrite allowed");
+		}
 		catch(IllegalArgumentException expected){check(expected.getMessage().contains("overwrite"), "Wrong alias diagnostic");}
 		final Path invalid=root.resolve("invalid.config");
 		write(invalid, FamilyModeOptions.HEADER+"\nsmall=small\ntails=tails\nsmall=again\nheads=heads\n");
@@ -328,13 +357,19 @@ public final class FamilyModeOptionsTest{
 		reject(new String[]{"familymode=tails", "familyreference="+invalid}, "Wrong family package locator version");
 	}
 
+	/*--------------------------------------------------------------*/
+	/*----------------        Fixture helpers       ----------------*/
+	/*--------------------------------------------------------------*/
+
+	/** Supplies the fixture locator while preserving the order of extra user arguments. */
 	private static FamilyModeOptions.Selection prepare(final Path locator, final String mode, final String... extra){
 		final ArrayList<String> args=new ArrayList<String>(Arrays.asList("familymode="+mode, "familyreference="+locator));
 		args.addAll(Arrays.asList(extra));
 		return FamilyModeOptions.prepare(args.toArray(new String[args.size()]));
 	}
-	private static Map<String,String> values(final String[] args){
-		final HashMap<String,String> values=new HashMap<String,String>();
+	/** Indexes expanded arguments and fails if a normalized key appears twice. */
+	private static Map<String, String> values(final String[] args){
+		final HashMap<String, String> values=new HashMap<String, String>();
 		for(String arg:args){
 			final int equal=arg.indexOf('=');
 			final String key=(equal<0 ? arg : arg.substring(0, equal)).toLowerCase(Locale.ROOT);
@@ -343,6 +378,7 @@ public final class FamilyModeOptionsTest{
 		}
 		return values;
 	}
+	/** Feeds tail arguments through the production formula builder. */
 	private static FamilyBonusFormula build(final String[] args){
 		final FamilyBonusFormula.Builder builder=new FamilyBonusFormula.Builder();
 		for(String arg:args){
@@ -362,15 +398,27 @@ public final class FamilyModeOptionsTest{
 			final String key=equal<0 ? arg : arg.substring(0, equal);
 			options.parse(key.toLowerCase(Locale.ROOT), ordinaryValue(equal<0 ? null : arg.substring(equal+1)));
 		}
-		options.validate("tailcascade");checks++;
+		options.validate("tailcascade");
+		checks++;
 	}
+	/** Mirrors the ordinary parser's null/empty argument-value normalization. */
 	private static String ordinaryValue(final String value){return value==null || value.isEmpty() || value.equalsIgnoreCase("null") ? null : value;}
+	/** Requires rejection by the public expansion API with the expected diagnostic. */
 	private static void reject(final String[] args, final String fragment){
-		try{FamilyModeOptions.prepare(args);throw new AssertionError("Invalid preset accepted: "+Arrays.toString(args));}
+		try{
+			FamilyModeOptions.prepare(args);
+			throw new AssertionError("Invalid preset accepted: "+Arrays.toString(args));
+		}
 		catch(IllegalArgumentException expected){check(expected.getMessage().contains(fragment), "Wrong rejection: "+expected);}
 	}
+	/** Returns the smallest valid portable locator used by the expansion fixtures. */
 	private static String validLocator(){return FamilyModeOptions.HEADER+"\nsmall=small\ntails=tails\nheads=heads\n";}
+	/** Writes one UTF-8 fixture file. */
 	private static void write(final Path path, final String text)throws Exception{Files.write(path, text.getBytes(StandardCharsets.UTF_8));}
-	private static void check(final boolean condition, final String message){if(!condition){throw new AssertionError(message);}checks++;}
+	/** Counts successful checks and stops immediately on a mismatched contract. */
+	private static void check(final boolean condition, final String message){
+		if(!condition){throw new AssertionError(message);}
+		checks++;
+	}
 	private static int checks;
 }

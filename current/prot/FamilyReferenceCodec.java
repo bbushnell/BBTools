@@ -69,7 +69,7 @@ public final class FamilyReferenceCodec{
 			this(schema,k,width,seed,totalFamilies,liveFamilies,emptyFamilies,formulaVersion,spectrumEncoding,
 				scalarZ,alignmentMetric,null);
 		}
-		/** A new schema requires an explicit pinned metric and positive span. */
+		/** Checks the schema's metric, scoring, geometry and scale metadata as one binding. */
 		private Header(String schema,int k,int width,long seed,int totalFamilies,int liveFamilies,int emptyFamilies,
 				String formulaVersion,String spectrumEncoding,double scalarZ,FamilyAlignmentMetric alignmentMetric,
 				ScaleSet scaleSet){
@@ -245,7 +245,10 @@ public final class FamilyReferenceCodec{
 	}
 	private static boolean scaled24Schema(String schema){return SCALED24_SCHEMA.equals(schema);}
 
-	/** Builds a scaled 24-bit monomer header from the actual finite values the writer will emit. */
+	/** Builds the scaled monomer header from the fields active across the supplied roster.
+	 * Lower gates and scalar minima round down, upper gates and scalar maxima round up,
+	 * and spectrum values round to nearest.
+	 */
 	public static Header scaled24Header(Header source,FamilyReference[] all){
 		require(source!=null && all!=null && all.length==source.totalFamilies,
 			"Scaled 24-bit references require the matching source census");
@@ -260,8 +263,10 @@ public final class FamilyReferenceCodec{
 				"Scaled 24-bit payload widths must match the source header: "+f.id);
 			acc[0].add(f.cosineLower);
 			if(f.alignmentCalibration==FamilyReference.AlignmentCalibration.ENABLED){
-				acc[1].add(f.identityLower); acc[2].add(f.blosumLower);
-				acc[4].add(f.identityUpper); acc[5].add(f.blosumFinal);
+				acc[1].add(f.identityLower);
+				acc[2].add(f.blosumLower);
+				acc[4].add(f.identityUpper);
+				acc[5].add(f.blosumFinal);
 			}
 			if(f.cosineCalibration==FamilyReference.CosineCalibration.ENABLED){acc[3].add(f.cosineAccept);}
 			for(int i=0;i<f.scalarBounds.length;i++){
@@ -505,6 +510,7 @@ public final class FamilyReferenceCodec{
 		return out.nl();
 	}
 
+	/** Header scales in field order, with a dot on the wire for inactive fields. */
 	private static final class ScaleSet{
 		ScaleSet(Scale[] scales_){
 			require(scales_!=null,"Missing 24-bit reference scales");
@@ -561,6 +567,7 @@ public final class FamilyReferenceCodec{
 		private final Scale[] scales;
 	}
 
+	/** Decodes a header constant or a linear grid indexed by an unsigned 24-bit row code. */
 	private static final class Scale{
 		static Scale constant(final int bits){return new Scale(true,bits,decodeHigh24(bits),0,0,0,0);}
 		static Scale linear(final int baseBits,final int stepBits){
@@ -570,8 +577,13 @@ public final class FamilyReferenceCodec{
 		}
 		private Scale(boolean constant_,int constantBits_,float constantValue_,int baseBits_,float base_,
 				int stepBits_,float step_){
-			constant=constant_; constantBits=constantBits_; constantValue=constantValue_;
-			baseBits=baseBits_; base=base_; stepBits=stepBits_; step=step_;
+			constant=constant_;
+			constantBits=constantBits_;
+			constantValue=constantValue_;
+			baseBits=baseBits_;
+			base=base_;
+			stepBits=stepBits_;
+			step=step_;
 		}
 		double parse(LineParser1 lp,int term){
 			if(constant){
@@ -591,7 +603,10 @@ public final class FamilyReferenceCodec{
 		}
 		void appendTo(StringBuilder sb){
 			appendA48(sb,constant ? constantBits : baseBits);
-			if(!constant){sb.append(','); appendA48(sb,stepBits);}
+			if(!constant){
+				sb.append(',');
+				appendA48(sb,stepBits);
+			}
 		}
 		private int encode(double value,int direction,boolean narrowed){
 			require(Double.isFinite(value),"Scaled 24-bit reference payload cannot encode a nonfinite value");
@@ -619,6 +634,7 @@ public final class FamilyReferenceCodec{
 				decoded<=value : decoded>=value)),
 				"Scaled 24-bit reference payload cannot move outward with its finite scale");
 		}
+		/** Finds the last code at or below the source value in the reader's precision. */
 		private long floorCode(long code,double value,boolean narrowed){
 			if(decode(code,narrowed)>value){
 				long low=0,high=code;
@@ -635,6 +651,7 @@ public final class FamilyReferenceCodec{
 			}
 			return low-1;
 		}
+		/** Finds the first code at or above the source value in the reader's precision. */
 		private long ceilCode(long code,double value,boolean narrowed){
 			if(decode(code,narrowed)<value){
 				long low=code+1,high=MAX_UNSIGNED24+1;
@@ -670,8 +687,13 @@ public final class FamilyReferenceCodec{
 		void add(double value){
 			require(Double.isFinite(value) && value<=Float.MAX_VALUE && value>=-Float.MAX_VALUE,
 				"24-bit reference scale cannot represent a finite field");
-			if(!seen){min=max=value; seen=true;}
-			else{min=Math.min(min,value); max=Math.max(max,value);}
+			if(!seen){
+				min=max=value;
+				seen=true;
+			}else{
+				min=Math.min(min,value);
+				max=Math.max(max,value);
+			}
 		}
 		Scale toScale(int direction){
 			if(!seen){return Scale.constant(high24Nearest(0));}
@@ -746,6 +768,7 @@ public final class FamilyReferenceCodec{
 	}
 	private static int nextHigherHigh24(final int bits){return (bits&0x800000)==0 ? bits+1 : bits-1;}
 	private static int nextLowerHigh24(final int bits){return (bits&0x800000)==0 ? bits-1 : bits+1;}
+	/** Restores the omitted low eight bits of the scale's float representation. */
 	private static float decodeHigh24(final int bits){return Float.intBitsToFloat(bits<<8);}
 	private static int parseHigh24(String text,int start,int end){
 		require(end>start && end-start<=4,"A 24-bit A48 scale token needs one to four symbols");

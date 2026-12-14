@@ -9,10 +9,15 @@ import parse.LineParser1;
 import parse.Parse;
 import structures.ByteBuilder;
 
-/** Live stage-one LOG geometry for complete native same-stop candidate groups.
- * The arithmetic and masks retain the independently tested q271 geometry contract.
- * This class neither selects starts nor performs network input normalization.
- * Immutable moments/resources are shared; all mutable buffers belong to one worker.
+/**
+ * Builds the stage-one LOG input for a complete same-stop candidate group.
+ * Packs the clean B feature prefix and genome GC, then appends 29 normalized
+ * neighbour-geometry fields per coding slot. The chooser applies the network's
+ * input transform and selects the start.
+ *
+ * <p>Immutable moments and resources can be shared. Each worker owns its packer
+ * and the buffers it reuses across groups.
+ *
  * @author Fischl
  */
 public final class R4LogTierFeatures {
@@ -21,7 +26,12 @@ public final class R4LogTierFeatures {
 	/*----------------        Initialization        ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** Bind frozen construction resources and allocate reusable per-worker scratch. */
+	/**
+	 * Creates a LOG feature packer with worker-local scratch.
+	 * @param resources Frozen B moments and family priors
+	 * @param geometry Fitted neighbour-geometry moments
+	 * @param headLength Bound query-head length, currently 100 amino acids
+	 */
 	public R4LogTierFeatures(final R4BStartResources resources, final Normalizer geometry,
 			final int headLength){
 		require(resources!=null && geometry!=null && headLength==100,
@@ -31,7 +41,16 @@ public final class R4LogTierFeatures {
 		head=headLength;
 	}
 
-	/** Pack raw107K+1 stage-one inputs; only a complete group above36 returns false. */
+	/**
+	 * Packs a complete group into the selected tier without dropping candidates.
+	 * @param events Candidates in native ordinal order
+	 * @param context Resource context for the group's stop and strand
+	 * @param actualGenomeGc ACGT GC fraction of the input genome
+	 * @param slots Candidate capacity of the selected tier
+	 * @param output Destination with {@code 107*slots+1} entries
+	 * @param codingToNative Destination for native ordinals, with unused entries set to {@code -1}
+	 * @return Whether the group fits the largest tier
+	 */
 	public boolean pack(final ArrayList<GeneCaller.HeadStartCandidateEvent> events,
 			final R4BStartResources.StopContext context, final double actualGenomeGc,
 			final int slots, final float[] output, final int[] codingToNative){
@@ -62,12 +81,17 @@ public final class R4LogTierFeatures {
 		return true;
 	}
 
-	/** Validate the six retained model widths without accepting an accidental new ABI. */
+	/** Returns whether the candidate capacity identifies one of the six supported tiers. */
 	public static boolean validTier(final int slots){
 		return slots==4 || slots==8 || slots==12 || slots==16 || slots==24 || slots==36;
 	}
 
-	/** Restore the exact full-B LOG moments with named features, masks and namespace. */
+	/**
+	 * Reads and validates the named geometry moments, presence rules, and training namespace.
+	 * @param path LOG moment table in decimal or A48 format
+	 * @param expectedHeadLength Query-head length required by the runtime
+	 * @return Validated normalization parameters
+	 */
 	public static Normalizer readNormalizer(final String path, final int expectedHeadLength){
 		require(path!=null && expectedHeadLength==100, "Explicit accepted LOG moment file and H=100 required");
 		final ByteFile input=ByteFile.makeByteFile1(path, false);
@@ -137,9 +161,9 @@ public final class R4LogTierFeatures {
 		return bytes!=null && Arrays.equals(bytes, expected.getBytes(StandardCharsets.US_ASCII));
 	}
 
-	/** Reused complete group, populated in validated upstream-to-downstream coding order.
-	 * Family ordinals belong to ONE externally bound HEAD package;
-	 the adapter verifies IDs.
+	/**
+	 * Reused complete group in upstream-to-downstream coding order.
+	 * The caller binds all family ordinals to one HEADS package.
 	 */
 	public static final class Group {
 		private final int[] start=new int[SLOTS], family=new int[SLOTS], offset=new int[SLOTS];
@@ -222,7 +246,7 @@ public final class R4LogTierFeatures {
 		encode(group, work);
 	}
 
-	/** Measure primitive group geometry once; all three encodings reuse this result and its masks. */
+	/** Measures candidate geometry and presence before the LOG transform. */
 	public static void measure(final Group group, final Workspace work){
 		require(group!=null && work!=null, "Bound group and reusable workspace required");
 		work.owner=null;
@@ -280,7 +304,7 @@ public final class R4LogTierFeatures {
 		work.revision=group.revision;
 	}
 
-	/** Apply only the five signed squashes; measured pair/support work is shared across variants. */
+	/** Applies the five signed LOG transforms to the current measured group. */
 	public static void encode(final Group group, final Workspace work){
 		require(group!=null && work!=null && work.owner==group && work.revision==group.revision,
 			"Encoding must reuse the exact measured group state; measure again after changing a candidate");
@@ -372,7 +396,7 @@ public final class R4LogTierFeatures {
 		}
 	}
 
-	/** Frozen stage-one parameters; no refitting or stage-two trainer transform occurs here. */
+	/** Frozen stage-one moments for the neighbour-geometry fields. */
 	public static final class Normalizer {
 		private final long[] count;
 		private final double[] mean, sd;

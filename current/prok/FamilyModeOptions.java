@@ -18,27 +18,46 @@ import parse.Parse;
 import shared.Resources;
 import shared.Tools;
 
-/** Expands mode defaults after config expansion, before ordinary caller parsing.
- * Native off needs no resources; omitted modes with legacy annotation retain their original argv.
- * Release constants follow the accepted full-rescue002 recipe and LOG400 chooser recipe;
- * explicit arguments retain their original order and are never duplicated by defaults.
+/** Expands family-mode defaults between config expansion and ordinary caller parsing.
+ * OFF needs no family resources. Omitted modes with legacy annotation retain their
+ * original arguments. Explicit arguments keep their order and suppress matching
+ * defaults, including aliases recognized by the caller.
+ * Release constants follow the accepted full-rescue002 and LOG400 recipes.
+ * The public expansion API accepts prospective package locations; the caller's
+ * overload additionally checks the directories needed by the selected mode.
  * @author Brian Bushnell, Keqing, Ayaka
  */
 public final class FamilyModeOptions{
 
+	/*--------------------------------------------------------------*/
+	/*----------------        Initialization        ----------------*/
+	/*--------------------------------------------------------------*/
+
 	private FamilyModeOptions(){}
 
-	public enum Mode{OFF, TAILS, HEADS_TAILS}
+	/** Release presets; enabling HEADS also enables TAILS. */
+	public enum Mode{
+		OFF, TAILS, HEADS_TAILS
+	}
 
-	/** Accepts PreParser's already expanded arguments; does not expand config files again. */
+	/*--------------------------------------------------------------*/
+	/*----------------      Argument expansion      ----------------*/
+	/*--------------------------------------------------------------*/
+
+	/** Expands defaults without requiring installed package directories.
+	 * @param expanded arguments already expanded by PreParser
+	 * @return selected mode, expanded arguments and resource-route metadata
+	 */
 	public static Selection prepare(final String[] expanded){
 		return prepare(expanded, false);
 	}
 
-	/** The caller checks installed directories; expansion alone also supports prospective installs. */
+	/** Expands once, checking only non-overridden package roles when installation is required.
+	 * Config files have already been expanded; ordinary caller parsing still follows.
+	 */
 	static Selection prepare(final String[] expanded, final boolean requireInstalled){
 		if(expanded==null){throw new IllegalArgumentException("Caller arguments are required");}
-		final HashMap<String,String> explicit=new HashMap<String,String>();
+		final HashMap<String, String> explicit=new HashMap<String, String>();
 		final ArrayList<String> retained=new ArrayList<String>(expanded.length);
 		String selected=null, locator=null;
 		boolean locatorSet=false;
@@ -54,7 +73,8 @@ public final class FamilyModeOptions{
 				if(value==null || value.isEmpty() || value.equalsIgnoreCase("null")){
 					throw new IllegalArgumentException("familyreference requires a package locator file");
 				}
-				locator=value;locatorSet=true;
+				locator=value;
+				locatorSet=true;
 			}else{
 				explicit.put(key, ordinaryValue(value));
 				retained.add(arg);
@@ -68,7 +88,7 @@ public final class FamilyModeOptions{
 			}
 		}
 		final Mode mode=selected==null ? Mode.OFF : parseMode(selected);
-		final LinkedHashMap<String,String> defaults=modeDefaults(mode, explicit);
+		final LinkedHashMap<String, String> defaults=modeDefaults(mode, explicit);
 		if(mode==Mode.OFF){
 			if(locatorSet){throw new IllegalArgumentException("familymode=off does not consume familyreference");}
 			final String annotation=explicit.get("annotation");
@@ -82,7 +102,7 @@ public final class FamilyModeOptions{
 		}
 		add(defaults, "annotation", "tailcascade");
 		formulaDefaults(defaults, explicit, mode);
-		final LinkedHashMap<String,String> entries=new LinkedHashMap<String,String>();
+		final LinkedHashMap<String, String> entries=new LinkedHashMap<String, String>();
 		final boolean shortOnly=explicit.containsKey("tailshortonly") && packageBoolean("tailshortonly", explicit.get("tailshortonly"));
 		final boolean paired=explicit.containsKey("tailpaired") ? packageBoolean("tailpaired", explicit.get("tailpaired")) : !shortOnly;
 		if(paired && shortOnly){throw new IllegalArgumentException("Choose tailpaired or tailshortonly, never both");}
@@ -110,7 +130,7 @@ public final class FamilyModeOptions{
 			}
 		}else{add(defaults, "r4startmode", "off");}
 		final LinkedHashSet<String> requiredRoles=new LinkedHashSet<String>();
-		for(Map.Entry<String,String> entry:entries.entrySet()){
+		for(Map.Entry<String, String> entry:entries.entrySet()){
 			if(!explicit.containsKey(entry.getKey())){
 				final String path=entry.getValue();
 				requiredRoles.add(path.substring(0, path.indexOf('/')));
@@ -118,7 +138,7 @@ public final class FamilyModeOptions{
 		}
 		final PackageRoots roots=locatorSet || !requiredRoles.isEmpty()
 			? readRoots(locatorSet ? locator : DEFAULT_LOCATOR, mode, requiredRoles, requireInstalled) : null;
-		for(Map.Entry<String,String> entry:entries.entrySet()){
+		for(Map.Entry<String, String> entry:entries.entrySet()){
 			if(!explicit.containsKey(entry.getKey())){
 				assert(roots!=null) : "An omitted release resource needs the validated package locator";
 				defaults.put(entry.getKey(), roots.entry(entry.getValue()));
@@ -129,24 +149,24 @@ public final class FamilyModeOptions{
 	}
 
 	/** Defaults precede the original argv, so clearcutoffs and repeated explicit flags keep parser ordering. */
-	private static String[] arguments(final LinkedHashMap<String,String> defaults, final Map<String,String> explicit,
+	private static String[] arguments(final LinkedHashMap<String, String> defaults, final Map<String, String> explicit,
 			final ArrayList<String> retained){
 		assert(defaults!=null && explicit!=null && retained!=null) : "Mode preparation supplies defaults and the unchanged explicit argument sequence";
 		final ArrayList<String> result=new ArrayList<String>(defaults.size()+retained.size());
-		for(Map.Entry<String,String> entry:defaults.entrySet()){
+		for(Map.Entry<String, String> entry:defaults.entrySet()){
 			if(!explicit.containsKey(entry.getKey())){result.add(entry.getKey()+"="+entry.getValue());}
 		}
 		result.addAll(retained);
 		return result.toArray(new String[result.size()]);
 	}
 
-	/** Independent mode blocks preserve W9/028 off and W9/030 family scoring.
-	 * CDS-only overlap flags leave RNA edge limits at80/110. An explicit generic overlap
+	/** Independent blocks preserve W9/028 OFF and W9/030 family scoring constants.
+	 * CDS-only overlap flags leave RNA edge limits at 80/110. An explicit generic overlap
 	 * keeps its historical CDS fallback unless the user also supplied a CDS-specific override.
 	 */
-	private static LinkedHashMap<String,String> modeDefaults(final Mode mode, final Map<String,String> explicit){
+	private static LinkedHashMap<String, String> modeDefaults(final Mode mode, final Map<String, String> explicit){
 		assert(mode!=null && explicit!=null) : "Every preset must select an explicit mode and its override keys before expansion";
-		final LinkedHashMap<String,String> values=new LinkedHashMap<String,String>();
+		final LinkedHashMap<String, String> values=new LinkedHashMap<String, String>();
 		switch(mode){
 			case OFF:
 				add(values, "e1", "0.25", "e2", "-0.1", "e3", "-0.01", "f1", "0.119375", "f2", "0.02", "f3", "0.09",
@@ -182,9 +202,9 @@ public final class FamilyModeOptions{
 	}
 
 	/** Formula alternatives keep their own required keys; BLOSUM-only defaults must not leak into them. */
-	private static void formulaDefaults(final LinkedHashMap<String,String> defaults, final Map<String,String> explicit, final Mode mode){
+	private static void formulaDefaults(final LinkedHashMap<String, String> defaults, final Map<String, String> explicit, final Mode mode){
 		assert(defaults!=null && explicit!=null) : "Preset defaults must be filtered against expanded user keys";
-		final LinkedHashMap<String,String> formula=new LinkedHashMap<String,String>();
+		final LinkedHashMap<String, String> formula=new LinkedHashMap<String, String>();
 		if(mode==Mode.TAILS){
 			add(formula, "tailbonusmode", "formula", "tailform", "BLOSUMratio", "tailsignal", "blosum_raw",
 				"taili0", "4", "tailouter", "1.7", "tailscale", "0.75", "taila", "0", "tailb", "0.15", "tailcap", "400",
@@ -232,6 +252,7 @@ public final class FamilyModeOptions{
 	private static boolean viewStep(final String value){
 		return "familyset_view_step".equalsIgnoreCase(value) || "view_step".equalsIgnoreCase(value) || "viewstep".equalsIgnoreCase(value);
 	}
+	/** Parses the three public mode names without accepting unrelated annotation aliases. */
 	private static Mode parseMode(final String value){
 		if(value.equalsIgnoreCase("off")){return Mode.OFF;}
 		if(value.equalsIgnoreCase("tails")){return Mode.TAILS;}
@@ -263,21 +284,29 @@ public final class FamilyModeOptions{
 		return lower;
 	}
 	/** Copies only the formula keys admitted by the selected alternative and length/rescue policy. */
-	private static void copy(final LinkedHashMap<String,String> target, final Map<String,String> source, final String... keys){
+	private static void copy(final LinkedHashMap<String, String> target, final Map<String, String> source, final String... keys){
 		for(String key:keys){
 			final String value=source.get(key);
 			assert(value!=null) : "Every conditional formula key must belong to its selected mode block: "+key;
 			add(target, key, value);
 		}
 	}
-	private static void add(final LinkedHashMap<String,String> target, final String... pairs){
+	/** Appends ordered defaults and rejects duplicate keys within a preset block. */
+	private static void add(final LinkedHashMap<String, String> target, final String... pairs){
 		assert((pairs.length&1)==0) : "Each release default needs exactly one key and value";
 		for(int i=0; i<pairs.length; i+=2){
 			if(target.put(pairs[i], pairs[i+1])!=null){throw new IllegalStateException("Duplicate release default: "+pairs[i]);}
 		}
 	}
 
-	/** The tiny locator names only three roots; package-local formats retain all scientific metadata. */
+	/*--------------------------------------------------------------*/
+	/*----------------       Package locations      ----------------*/
+	/*--------------------------------------------------------------*/
+
+	/** Reads three relative roots beneath the real locator directory.
+	 * Package-local formats retain the scientific metadata. All roles must be
+	 * declared, but installed-directory checks cover only the required roles.
+	 */
 	private static PackageRoots readRoots(final String name, final Mode mode,
 			final LinkedHashSet<String> requiredRoles, final boolean requireInstalled){
 		final String found=Data.findPath(name, false);
@@ -288,7 +317,7 @@ public final class FamilyModeOptions{
 		}
 		try{
 			final Path manifest=Paths.get(found).toRealPath(), parent=manifest.getParent();
-			final HashMap<String,Path> roots=new HashMap<String,Path>();
+			final HashMap<String, Path> roots=new HashMap<String, Path>();
 			final ByteFile input=ByteFile.makeByteFile1(manifest.toString(), false);
 			try{
 				final byte[] first=input.nextLine();
@@ -310,7 +339,9 @@ public final class FamilyModeOptions{
 						throw new IllegalArgumentException("Each package needs one relative directory inside the locator root: "+line);
 					}
 				}
-			}finally{if(input.close()){throw new IOException("Could not read family package locator: "+manifest);}}
+			}finally{
+				if(input.close()){throw new IOException("Could not read family package locator: "+manifest);}
+			}
 			if(roots.size()!=3){throw new IllegalArgumentException("Family locator must name small, tails and heads: "+manifest);}
 			if(requireInstalled){
 				final LinkedHashSet<String> missing=new LinkedHashSet<String>();
@@ -338,46 +369,75 @@ public final class FamilyModeOptions{
 		return message.toString();
 	}
 
+	/** Validated locator and its three resolved package directories. */
 	private static final class PackageRoots{
-		PackageRoots(final Path manifest_, final HashMap<String,Path> roots_){manifest=manifest_;roots=roots_;}
+		PackageRoots(final Path manifest_, final HashMap<String, Path> roots_){
+			manifest=manifest_;
+			roots=roots_;
+		}
+		/** Resolves an internal role-relative filename against its validated root. */
 		String entry(final String roleAndPath){
 			final int slash=roleAndPath.indexOf('/');
 			assert(slash>0 && roots.containsKey(roleAndPath.substring(0, slash))) : "Caller entries must use a declared package role";
 			return roots.get(roleAndPath.substring(0, slash)).resolve(roleAndPath.substring(slash+1)).toString();
 		}
 		final Path manifest;
-		final HashMap<String,Path> roots;
+		final HashMap<String, Path> roots;
 	}
 
-	/** Resolved argv and explicit policy selection; no classifier has been opened by this object. */
+	/*--------------------------------------------------------------*/
+	/*----------------        Selected preset       ----------------*/
+	/*--------------------------------------------------------------*/
+
+	/** Resolved arguments and policy selection; this object opens no classifier.
+	 * The argument array is private and callers receive a defensive copy.
+	 */
 	public static final class Selection{
 		private Selection(final Mode mode_, final String[] args_, final Path manifest_, final boolean deployment_, final boolean rowScan_){
-			mode=mode_;args=args_;manifest=manifest_;deployment=deployment_;rowScan=rowScan_;
+			mode=mode_;
+			args=args_;
+			manifest=manifest_;
+			deployment=deployment_;
+			rowScan=rowScan_;
 		}
+		/** Returns a copy for ordinary caller parsing. */
 		public String[] arguments(){return args.clone();}
+		/** Returns whether the selected preset enables family evidence. */
 		public boolean enabled(){return mode!=Mode.OFF;}
 		/** Paired and direct SHORT routes support the release scan; explicit legacy routes keep their stored policy. */
 		public boolean rowScan(){return rowScan;}
 		/** The released LOG preset uses global priors; explicit older arms retain their existing contract. */
 		public boolean deploymentPriors(){return deployment;}
-		/** Protect the locator itself as well as the package inputs protected by existing loaders. */
+		/** Rejects outputs that name the locator, including existing filesystem aliases.
+		 * Package inputs are protected separately by their loaders.
+		 * @param outputs prospective output filenames; null means no outputs to check
+		 */
 		public void protectOutputs(final String[] outputs){
 			if(manifest==null || outputs==null){return;}
 			try{
-				for(String output:outputs){if(Tools.isOutputFileName(output)){
-					final Path candidate=Paths.get(output).toAbsolutePath().normalize();
-					if(candidate.equals(manifest) || Files.exists(candidate) && Files.isSameFile(candidate, manifest)){
-						throw new IllegalArgumentException("An output would overwrite the family package locator: "+output);
+				for(String output:outputs){
+					if(Tools.isOutputFileName(output)){
+						final Path candidate=Paths.get(output).toAbsolutePath().normalize();
+						if(candidate.equals(manifest) || Files.exists(candidate) && Files.isSameFile(candidate, manifest)){
+							throw new IllegalArgumentException("An output would overwrite the family package locator: "+output);
+						}
 					}
-				}}
+				}
 			}catch(IOException e){throw new IllegalArgumentException("Could not protect family package locator: "+manifest, e);}
 		}
+		/** Selected release preset, independent of any later ordinary argument parsing. */
 		public final Mode mode;
 		private final String[] args;
 		private final Path manifest;
 		private final boolean deployment, rowScan;
 	}
 
+	/*--------------------------------------------------------------*/
+	/*----------------          Constants           ----------------*/
+	/*--------------------------------------------------------------*/
+
+	/** Exact first line of a supported family-package locator. */
 	public static final String HEADER="#BBGAP_FAMILY_PACKAGES_V1";
+	/** Resource-search path used when enabled modes need an implicit package root. */
 	public static final String DEFAULT_LOCATOR="?bbgap/family.config";
 }

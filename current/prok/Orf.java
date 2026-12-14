@@ -198,7 +198,7 @@ public class Orf extends PFeature {
 		assert(Double.isFinite(d)) : shared.KillSwitch.assertDie("Nonfinite ORF score: "+d);
 		return (float)d;
 	}
-	
+
 	/** Diagnostic multiplier changes only the start subterm before the final square root. */
 	public float calcOrfScore(int overlap, final double startMultiplier){
 		return calcOrfScore(overlap, startMultiplier,
@@ -948,11 +948,11 @@ public class Orf extends PFeature {
 //	static float f3=0.09f;
 
 	/* for kinnercds=7 */ 
-	static float e1=0.25f; 
+	static float e1=0.25f;
 	static float e2=-0.1f; 
 	static float e3=-0.01f;//Decreasing this decreases TP but increases SNR
 	
-	static float f1=0.119375f; 
+	static float f1=0.119375f;
 	static float f2=0.02f; 
 	static float f3=0.09f;
 

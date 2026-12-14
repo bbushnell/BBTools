@@ -36,12 +36,12 @@ public final class StopTailCascadeSupport implements AutoCloseable{
 	 * for longer candidates. No LONG classifier, worker or evidence is synthesized.
 	 */
 	public static StopTailCascadeSupport shortOnly(final FamilyTailCascade.LoadedClassifier short40,
-			final int threads,final boolean firstStart,final FamilyMatchInformation information){
+			final int threads, final boolean firstStart, final FamilyMatchInformation information){
 		if(short40==null){
 			throw new IllegalArgumentException("SHORT-only calling requires a loaded classifier");
 		}
-		return new StopTailCascadeSupport(null,null,null,threads,false,true,short40,
-			40,firstStart,true,100,information,true,false,false);
+		return new StopTailCascadeSupport(null, null, null, threads, false, true, short40,
+			40, firstStart, true, 100, information, true, false, false);
 	}
 
 	/** The caller supplies its pinned classifier and closes this pool after all caller workers join.
@@ -193,27 +193,27 @@ public final class StopTailCascadeSupport implements AutoCloseable{
 			final FamilyTailCascade.LoadedClassifier short40,
 			final int minimumShortLength_,final boolean firstStart_,final boolean allFamilySets_,final int maximumTailLength_,
 			final FamilyMatchInformation information){
-		this(classifier,short100,short150,threads_,fixed100_,independent100_,short40,
-			minimumShortLength_,firstStart_,allFamilySets_,maximumTailLength_,information,false,false);
+		this(classifier, short100, short150, threads_, fixed100_, independent100_, short40,
+			minimumShortLength_, firstStart_, allFamilySets_, maximumTailLength_, information, false, false);
 	}
 	StopTailCascadeSupport(final FamilyTailCascade.LoadedClassifier classifier,
-			final FamilyTailCascade.LoadedClassifier short100,final FamilyTailCascade.LoadedClassifier short150,
-			final int threads_,final boolean fixed100_,final boolean independent100_,
+			final FamilyTailCascade.LoadedClassifier short100, final FamilyTailCascade.LoadedClassifier short150,
+			final int threads_, final boolean fixed100_, final boolean independent100_,
 			final FamilyTailCascade.LoadedClassifier short40,
-			final int minimumShortLength_,final boolean firstStart_,final boolean allFamilySets_,final int maximumTailLength_,
-			final FamilyMatchInformation information,final boolean aliasShort100_,final boolean aliasShort150_){
-		this(classifier,short100,short150,threads_,fixed100_,independent100_,short40,
-			minimumShortLength_,firstStart_,allFamilySets_,maximumTailLength_,information,false,
-			aliasShort100_,aliasShort150_);
+			final int minimumShortLength_, final boolean firstStart_, final boolean allFamilySets_, final int maximumTailLength_,
+			final FamilyMatchInformation information, final boolean aliasShort100_, final boolean aliasShort150_){
+		this(classifier, short100, short150, threads_, fixed100_, independent100_, short40,
+			minimumShortLength_, firstStart_, allFamilySets_, maximumTailLength_, information, false,
+			aliasShort100_, aliasShort150_);
 	}
 
 	/** A missing root is legal only for the explicit SHORT-only factory. */
 	private StopTailCascadeSupport(final FamilyTailCascade.LoadedClassifier classifier,
-			final FamilyTailCascade.LoadedClassifier short100,final FamilyTailCascade.LoadedClassifier short150,
-			final int threads_,final boolean fixed100_,final boolean independent100_,
-			final FamilyTailCascade.LoadedClassifier short40,final int minimumShortLength_,
-			final boolean firstStart_,final boolean allFamilySets_,final int maximumTailLength_,
-			final FamilyMatchInformation information,final boolean shortOnly_,final boolean aliasShort100_,
+			final FamilyTailCascade.LoadedClassifier short100, final FamilyTailCascade.LoadedClassifier short150,
+			final int threads_, final boolean fixed100_, final boolean independent100_,
+			final FamilyTailCascade.LoadedClassifier short40, final int minimumShortLength_,
+			final boolean firstStart_, final boolean allFamilySets_, final int maximumTailLength_,
+			final FamilyMatchInformation information, final boolean shortOnly_, final boolean aliasShort100_,
 			final boolean aliasShort150_){
 		shortOnly=shortOnly_;
 		if(shortOnly && (classifier!=null || short40==null || short100!=null || short150!=null ||
@@ -307,7 +307,7 @@ public final class StopTailCascadeSupport implements AutoCloseable{
 			short100==null ? null : short100.newWorker(independent100_ && !allFamilySets_ ? shortInfo : longInfo),
 			short150==null ? null : short150.newWorker(longInfo),
 			short40==null ? null : short40.newWorker(shortInfo)});
-		outputClassifiers=new FamilyTailCascade.LoadedClassifier[]{classifier,short100,short150,short40};
+		outputClassifiers=new FamilyTailCascade.LoadedClassifier[]{classifier, short100, short150, short40};
 		final AtomicInteger names=new AtomicInteger();
 		assert(!shortOnly || rawCount==1 && rawViews[0]==View.SHORT) :
 			"SHORT-only formula binding must never request LONG matrix units or information";
@@ -321,14 +321,14 @@ public final class StopTailCascadeSupport implements AutoCloseable{
 	public synchronized TailFamilyOutputCatalog outputCatalog(){
 		if(outputCatalog==null){
 			outputCatalog=shortOnly ?
-				new TailFamilyOutputCatalog(short40Classifier.familySnapshot(),null,null,null,
-					count(short40Classifier),0,0,0,false,false,true,true) :
+				new TailFamilyOutputCatalog(short40Classifier.familySnapshot(), null, null, null,
+					count(short40Classifier), 0, 0, 0, false, false, true, true) :
 				new TailFamilyOutputCatalog(longClassifier==null ? null : longClassifier.familySnapshot(),
 					short40Classifier==null ? null : short40Classifier.familySnapshot(),
 					short100Classifier==null ? null : short100Classifier.familySnapshot(),
 					short150Classifier==null ? null : short150Classifier.familySnapshot(),
-					count(longClassifier),count(short40Classifier),count(short100Classifier),count(short150Classifier),
-					aliasShort100,aliasShort150,independent100 && !allFamilySets,false,false);
+					count(longClassifier), count(short40Classifier), count(short100Classifier), count(short150Classifier),
+					aliasShort100, aliasShort150, independent100 && !allFamilySets, false, false);
 			workerOutputBindings=outputCatalog.workerBindings();
 		}
 		return outputCatalog;
@@ -471,10 +471,10 @@ public final class StopTailCascadeSupport implements AutoCloseable{
 	}
 	/** Optional diagonalStats records SHORT-only pre-X/Y row-scan evidence for diagnostics. */
 	public ContigEvidence classify(final Scan scan, final FamilyDiagonalRankStats diagonalStats){
-		return classify(scan,diagonalStats,null);
+		return classify(scan, diagonalStats, null);
 	}
 	/** Optional TAILS moments observe the full admitted order without another search. */
-	public ContigEvidence classify(final Scan scan,final FamilyDiagonalRankStats diagonalStats,
+	public ContigEvidence classify(final Scan scan, final FamilyDiagonalRankStats diagonalStats,
 			final FamilyPseudoRankStats pseudoStats){
 		if(scan==null || closed){
 			throw new IllegalStateException("Stop-tail classification requires a scan and an open pool");
@@ -541,22 +541,22 @@ public final class StopTailCascadeSupport implements AutoCloseable{
 	 * so changing or recycling the input Read cannot attach cached evidence to other bases.
 	 * The copy is retained only for this contig; no query arrays survive classification. */
 	public Replay prepareReplay(final Read input, final GeneticCode code){
-		return prepareReplay(input,code,null);
+		return prepareReplay(input, code, null);
 	}
 	/** Classify once, optionally accumulating SHORT-only row-scan diagonal rank evidence. */
 	public Replay prepareReplay(final Read input, final GeneticCode code,
 			final FamilyDiagonalRankStats diagonalStats){
-		return prepareReplay(input,code,diagonalStats,null);
+		return prepareReplay(input, code, diagonalStats, null);
 	}
 	/** Call only on the first physical search when collecting TAILS ranking moments. */
-	public Replay prepareReplay(final Read input,final GeneticCode code,
-			final FamilyDiagonalRankStats diagonalStats,final FamilyPseudoRankStats pseudoStats){
+	public Replay prepareReplay(final Read input, final GeneticCode code,
+			final FamilyDiagonalRankStats diagonalStats, final FamilyPseudoRankStats pseudoStats){
 		if(input==null || input.bases==null || input.id==null || code==null){
 			throw new IllegalArgumentException("Tail replay requires a named nucleotide contig and explicit code");
 		}
 		final Read copy=new Read(input.bases.clone(), null, input.id, input.numericID, false);
 		final Scan scan=scan(copy.id, copy.bases, code);
-		return new Replay(this, copy, classify(scan,diagonalStats,pseudoStats), scan.under100, scan.from100To199);
+		return new Replay(this, copy, classify(scan, diagonalStats, pseudoStats), scan.under100, scan.from100To199);
 	}
 
 	/** A single contig and its immutable decisions, reused sequentially across caller arms.
@@ -608,9 +608,9 @@ public final class StopTailCascadeSupport implements AutoCloseable{
 
 	/** Reuses StopTailSupport's coarse chunk-claim pattern; futures surface worker failures to the caller. */
 	private void assign(final Scan scan, final FamilyTailCascade.Assignment[] decisions,
-			final FamilyTailCascade.Assignment[] shortDecisions,final FamilyTailCascade.Assignment[] longDecisions,
+			final FamilyTailCascade.Assignment[] shortDecisions, final FamilyTailCascade.Assignment[] longDecisions,
 			final TailFamilyOutputCatalog.Output[] outputs,
-			final FamilyDiagonalRankStats diagonalStats,final FamilyPseudoRankStats pseudoStats){
+			final FamilyDiagonalRankStats diagonalStats, final FamilyPseudoRankStats pseudoStats){
 		assert(decisions.length==scan.candidates.size() && decisions.length>0) :
 			"Each scanned stop needs one stable output slot";
 		final int chunks=1+(decisions.length-1)/BATCH;
@@ -636,17 +636,17 @@ public final class StopTailCascadeSupport implements AutoCloseable{
 							}
 							if(shortOnly){
 								final boolean clipped=candidate.tail.length>=100;
-								if(clipped){System.arraycopy(candidate.tail,candidate.tail.length-99,suffix,0,99);}
+								if(clipped){System.arraycopy(candidate.tail, candidate.tail.length-99, suffix, 0, 99);}
 								final byte[] query=clipped ? suffix : candidate.tail;
 								final FamilyTailCascade.Assignment shorter;
 								if(diagonalResult==null){
 									shorter=gcBound ?
-										workers[3].assign(scan.contig,query,true,clipped ? candidate.shortTailGc() : candidate.tailGc()) :
-										workers[3].assign(scan.contig,query);
+										workers[3].assign(scan.contig, query, true, clipped ? candidate.shortTailGc() : candidate.tailGc()) :
+										workers[3].assign(scan.contig, query);
 								}else{
-									shorter=gcBound ? workers[3].assignSharedAssignment(scan.contig,query,true,
-										clipped ? candidate.shortTailGc() : candidate.tailGc(),diagonalResult) :
-										workers[3].assignSharedAssignment(scan.contig,query,diagonalResult);
+									shorter=gcBound ? workers[3].assignSharedAssignment(scan.contig, query, true,
+										clipped ? candidate.shortTailGc() : candidate.tailGc(), diagonalResult) :
+										workers[3].assignSharedAssignment(scan.contig, query, diagonalResult);
 									localStats.addQuery(diagonalResult);
 								}
 								shortDecisions[i]=decisions[i]=shorter;
@@ -721,7 +721,7 @@ public final class StopTailCascadeSupport implements AutoCloseable{
 		return classifier.familyConsensusAt(assignment.liveFamilyOrdinal).length();
 	}
 
-	private TailFamilyOutputCatalog.Output output(final FamilyTailCascade.Assignment assignment,final int workerSlot){
+	private TailFamilyOutputCatalog.Output output(final FamilyTailCascade.Assignment assignment, final int workerSlot){
 		if(assignment==null || !assignment.assigned()){return null;}
 		if(!assignment.familyId.equals(outputClassifiers[workerSlot].familyIdAt(assignment.liveFamilyOrdinal))){
 			throw new IllegalStateException("Accepted family does not match worker catalog roster: "+assignment.familyId);
@@ -751,14 +751,14 @@ public final class StopTailCascadeSupport implements AutoCloseable{
 				final long[] keys_, final int[] upstream_, final int[] queryLengths_, final int[] boundaries_,
 				final FamilyTailCascade.Assignment[] decisions_, final int accepted_,
 				final int minimum_, final int bins_, final int maximum_, final boolean firstStart_, final long noStartStops_,
-				final FamilyTailCascade.Assignment[] shortDecisions_,final FamilyTailCascade.Assignment[] longDecisions_,
+				final FamilyTailCascade.Assignment[] shortDecisions_, final FamilyTailCascade.Assignment[] longDecisions_,
 				final TailFamilyOutputCatalog.Output[] outputs_){
 			contig=contig_; length=length_; code=code_; index=index_; keys=keys_; upstream=upstream_;
 			decisions=decisions_; accepted=accepted_;
 			minimumTailLength=minimum_; maximumTailLength=maximum_; lengthBins=bins_;
 			queryLengths=queryLengths_; firstStart=firstStart_;
 			boundaries=boundaries_; noStartStops=noStartStops_;
-			shortDecisions=shortDecisions_;longDecisions=longDecisions_;outputs=outputs_;
+			shortDecisions=shortDecisions_; longDecisions=longDecisions_; outputs=outputs_;
 			if(outputs!=null && outputs.length!=decisions.length){
 				throw new IllegalArgumentException("Catalog output must cover the same unique-stop roster");
 			}
@@ -853,8 +853,8 @@ public final class StopTailCascadeSupport implements AutoCloseable{
 	private final String[] rawScoreBindings;
 	private final ThreadLocal<byte[]> shortSuffix=ThreadLocal.withInitial(()->new byte[99]);
 	private final FamilyTailCascade.LoadedClassifier longClassifier;
-		private final FamilyTailCascade.LoadedClassifier short40Classifier, short100Classifier, short150Classifier;
-		private final boolean aliasShort100, aliasShort150;
+	private final FamilyTailCascade.LoadedClassifier short40Classifier, short100Classifier, short150Classifier;
+	private final boolean aliasShort100, aliasShort150;
 	private volatile boolean closed;
 	private static final int BATCH=32;
 }

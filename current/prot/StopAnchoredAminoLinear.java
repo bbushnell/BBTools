@@ -139,7 +139,8 @@ public final class StopAnchoredAminoLinear{
 			maxMagnitude=bound;
 		}
 
-		/** The encoded interval's arrays are borrowed read-only; result coordinates are SYMBOLS. */
+		/** Aligns two dimer intervals with the full 400-symbol alphabet. Start and end
+		 * indices in the result are inclusive and relative to each interval's first dimer. */
 		public SymbolAlignment align(OverlappingDimerSequence query, OverlappingDimerSequence reference, boolean recordPath){
 			require(query!=null && reference!=null && alphabetSize==400, "Dimer intervals require a400-symbol worker");
 			return align(query.symbols, reference.symbols, recordPath);
@@ -154,8 +155,9 @@ public final class StopAnchoredAminoLinear{
 			return alignSymbols(query, query.length, reference, reference.length, recordPath);
 		}
 
-		/** Unsigned packed classes. Widen once into reused scratch, then use the identical kernel.
-		 * No residue interpretation or sentinel codes; all256 byte values can be symbols.
+		/** Reads each packed byte as an unsigned symbol index in the worker's alphabet.
+		 * With 256 classes, every byte value is a valid index. The worker reuses its
+		 * widening buffers across calls.
 		 */
 		public SymbolAlignment align(byte[] query, byte[] reference, boolean recordPath){
 			require(alphabetSize<=256 && query!=null && reference!=null, "Byte alignment needs explicit arrays and at most256 classes");
@@ -268,7 +270,9 @@ public final class StopAnchoredAminoLinear{
 			gap=gap_;alphabetSize=alphabet_;path=path_;
 		}
 		public boolean normalizationAvailable(){return state==State.ALIGNED && querySelfScore>0;}
-		/** Signed, unclamped ratio; arbitrary substitution tables can produce ratios greater than1. */
+		/** Divides the signed raw score by the self score of the consumed query suffix.
+		 * The ratio may exceed one.
+		 * @throws IllegalStateException if there is no alignment or the self score is nonpositive */
 		public double scoreRatio(){
 			if(!normalizationAvailable()){throw new IllegalStateException("Positive consumed-query self score required for normalization");}
 			return rawScore/(double)querySelfScore;

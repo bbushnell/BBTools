@@ -137,12 +137,13 @@ public final class StopTailCandidateScan{
 	private static Scan scanConfigured(final String contig, final byte[] bases, final GeneticCode code,
 			final int minimumTailLength, final int lengthBins, final int maximumTailLength, final boolean firstStart,
 			final ContigEdgeFragment.Scope scope,final boolean measureGc){
-		return scanConfigured(contig,bases,code,minimumTailLength,lengthBins,maximumTailLength,firstStart,scope,measureGc,false);
+		return scanConfigured(contig, bases, code, minimumTailLength, lengthBins, maximumTailLength, firstStart,
+			scope, measureGc, false);
 	}
 
 	private static Scan scanConfigured(final String contig, final byte[] bases, final GeneticCode code,
 			final int minimumTailLength, final int lengthBins, final int maximumTailLength, final boolean firstStart,
-			final ContigEdgeFragment.Scope scope,final boolean measureGc,final boolean head){
+			final ContigEdgeFragment.Scope scope, final boolean measureGc, final boolean head){
 		if(contig==null || contig.isEmpty() || bases==null || code==null){
 			throw new IllegalArgumentException("Stop-tail scan requires a contig name, bases and genetic code");
 		}
@@ -190,7 +191,7 @@ public final class StopTailCandidateScan{
 							final int gc=measureGc ? senseGcCount(bases,left,strand,length) : 0;
 							final int shortGc=measureGc && length>=100 ? senseGcCount(bases,left,strand,99) : gc;
 							candidates.add(new Candidate(left, strand, frame, sense, queryCodons, tail, maximumTailLength, boundary,
-								measureGc,gc,shortGc,head));
+								measureGc, gc, shortGc, head));
 							if(boundary==BOUNDARY_EDGE){edgeQueries++;}
 							else if(boundary==BOUNDARY_AMBIGUITY){ambiguityQueries++;}
 						}
@@ -285,7 +286,7 @@ public final class StopTailCandidateScan{
 	public static final class Candidate{
 		private Candidate(final int stopLeft_, final int strand_, final int frame_, final int upstreamCodons_,
 				final int queryCodons_, final byte[] tail_, final int maximum_, final int boundary_,
-				final boolean gcAvailable_,final int gc_,final int shortGc_,final boolean head_){
+				final boolean gcAvailable_, final int gc_, final int shortGc_, final boolean head_){
 			assert(queryCodons_<=upstreamCodons_ && tail_.length>=40 && tail_.length<=TAIL_LENGTH
 					&& tail_.length==Math.min(queryCodons_, maximum_))
 				: "A query is the selected sense peptide within the uninterrupted interval, capped but never padded";

@@ -157,6 +157,7 @@ public final class FamilyCompactLoader{
 			throw new IllegalArgumentException("Compact header census mismatch");
 		}
 		final boolean[] ranks=new boolean[records.length];
+		// Live rows must retain the cosine-state provenance selected by the header.
 		final boolean explicitCosine=FamilyCompactCodec.VERSION.equals(header.version);
 		final HashSet<String> ids=new HashSet<String>();
 		final IntHashMap stableIds=new IntHashMap(records.length*2+1);
@@ -409,11 +410,13 @@ public final class FamilyCompactLoader{
 						int scalarMask,FamilyCompactCodec.AlignmentCalibration alignmentCalibration,
 						double[] scalarBounds,double lengthMedian,double kdMean,long measured,
 						double meanGc,double sampleSd,byte[] consensusRaw,char[] ddl,float[] monomers){
+					// The legacy callback implies enabled cosine state without v2 provenance.
 					return live(familyId,rank,stableId,members,residues,validWords,cosineLower,identityLower,
 						blosumLower,cosineAccept,FamilyCompactCodec.CosineCalibration.ENABLED,false,
 						identityUpper,blosumFinal,scalarMask,alignmentCalibration,scalarBounds,lengthMedian,
 						kdMean,measured,meanGc,sampleSd,consensusRaw,ddl,monomers);
 				}
+				/** Retains explicit cosine state through the matching FamilyReference constructor. */
 				@Override
 				public LoadedFamily live(String familyId,int rank,int stableId,long members,
 						long residues,long validWords,float cosineLower,float identityLower,
@@ -441,6 +444,7 @@ public final class FamilyCompactLoader{
 		final long measured;
 	}
 
+	/** Maps availability after the codec has rejected missing or unknown wire labels. */
 	private static FamilyReference.CosineCalibration cosine(FamilyCompactCodec.CosineCalibration x){
 		return x==FamilyCompactCodec.CosineCalibration.ENABLED ? FamilyReference.CosineCalibration.ENABLED :
 			FamilyReference.CosineCalibration.UNAVAILABLE;

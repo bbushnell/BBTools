@@ -4,19 +4,39 @@ import java.io.IOException;
 
 import structures.ByteBuilder;
 
-/** Shared bounded serialization for dense 16-bit DDL register rows.
+/** Shared serialization for dense unsigned 16-bit DDL register rows.
+ * Binary formats are little-endian; packed A48 text is most-significant-bit first.
+ * Methods retain no buffers. Callers own the input, register row and output builder
+ * and must prevent concurrent mutation while a call is in progress.
  * @author Yelan
  */
 public final class DDLRegisterCodec{
 
+	/*--------------------------------------------------------------*/
+	/*----------------        Initialization        ----------------*/
+	/*--------------------------------------------------------------*/
+
 	private DDLRegisterCodec(){}
 
-	/** Decodes a complete compact register payload into a caller-owned uint16 row. */
+	/*--------------------------------------------------------------*/
+	/*----------------           Decoding           ----------------*/
+	/*--------------------------------------------------------------*/
+
+	/** Decodes {@code input[0..length)} into the caller-owned unsigned 16-bit row. */
 	public static void decode(byte[] input, int length, String encoding, char[] row) throws IOException{
 		decode(input, 0, length, encoding, row);
 	}
 
-	/** Strict decoder; variable A48 has TAB separators and fixed formats have none. */
+	/** Decodes exactly one payload slice into a nonempty register row.
+	 * Variable A48 integers have TAB separators; fixed formats have none. The
+	 * payload must fill the row exactly, with zero padding and no trailing bytes.
+	 * A rejected payload may have already changed part of the destination row.
+	 * @param offset first input byte, inclusive
+	 * @param length number of bytes to consume
+	 * @param encoding one of u16, a48, a48-triplet, a48-stream16, packed18 or packed24
+	 * @param row destination registers; its length determines the expected payload size
+	 * @throws IOException if the slice, encoding, values or payload length is invalid
+	 */
 	public static void decode(byte[] input, int offset, int length, String encoding, char[] row) throws IOException{
 		if(input==null || encoding==null || row==null || row.length<1 || offset<0 || length<0
 				|| offset>input.length || length>input.length-offset){
@@ -70,9 +90,14 @@ public final class DDLRegisterCodec{
 		if(cursor!=limit){throw new IOException("Trailing register bytes");}
 	}
 
-	/** A48 triplets pad each16-bit key to18bits; stream16 packs BEFORE A48 encoding.
-	 * The stream is MSB-first, padded only at its final6-bit character. Binary baselines
-	 * remain little endian and are explicitly distinct from the requested A48 formats.
+	/*--------------------------------------------------------------*/
+	/*----------------           Encoding           ----------------*/
+	/*--------------------------------------------------------------*/
+
+	/** Appends one register row without clearing the caller's builder.
+	 * A48 triplets pad each 16-bit key to 18 bits; stream16 packs before A48 encoding.
+	 * The stream is MSB-first, padded only at its final 6-bit character. Binary formats
+	 * remain little-endian. An empty row appends no payload bytes.
 	 */
 	public static void encode(char[] row, String encoding, ByteBuilder buffer){
 		assert(row!=null && buffer!=null) : "Serialization requires complete register values and an output buffer";
@@ -103,12 +128,18 @@ public final class DDLRegisterCodec{
 		}
 	}
 
+	/*--------------------------------------------------------------*/
+	/*----------------       Format primitives      ----------------*/
+	/*--------------------------------------------------------------*/
+
+	/** Converts one stored A48 byte to its six-bit value, rejecting other bytes. */
 	private static int symbol(byte value) throws IOException{
 		final int symbol=value-48;
 		if(symbol<0 || symbol>63){throw new IOException("Invalid A48 symbol");}
 		return symbol;
 	}
 
+	/** Returns the ceiling payload size, rejecting rows beyond an int-indexed buffer. */
 	private static int expectedBytes(int values, int valueBits, int symbolBits) throws IOException{
 		final long bits=(long)values*valueBits;
 		final long bytes=(bits+symbolBits-1)/symbolBits;

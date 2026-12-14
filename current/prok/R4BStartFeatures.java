@@ -3,20 +3,33 @@ package prok;
 import java.util.ArrayList;
 import java.util.Arrays;
 
-/** B-only113/2917 stage-one feature packing under UMP45's provisional Option1.
- * Uses fixed633 arithmetic and the accepted corrected39 extension. It performs
- * no inference, annotation lookup, population filtering or stage-two normalization.
+/**
+ * Packs first-stage B features for candidate starts sharing one stop.
+ * The scalar and full-slot layouts retain all 39 extension fields and use
+ * benchmark priors. The clean slot layout retains the first 36 extension fields.
+ *
+ * <p>Each worker owns an instance and reuses its scratch arrays across groups.
+ * Call {@link #begin} with a complete group before reading candidate features.
+ *
  * @author Fischl
  */
 public final class R4BStartFeatures {
 
-	/** Allocate reusable worker scratch; immutable resources may be shared across workers. */
+	/**
+	 * Creates a packer with reusable worker-local scratch.
+	 * @param resources_ Immutable normalization moments and family priors
+	 */
 	public R4BStartFeatures(final R4BStartResources resources_){
 		require(resources_!=null, "B feature packing requires explicit frozen resources");
 		resources=resources_;
 	}
 
-	/** Bind all native-ordinal candidates at one physical stop, without annotation admission. */
+	/**
+	 * Binds one complete same-stop group and builds coding and native-score ranks.
+	 * @param events_ Candidates in native ordinal order, retained until the next call
+	 * @param context_ Resource context for this group and strand
+	 * @param actualGenomeGc ACGT GC fraction of the input genome
+	 */
 	public void begin(final ArrayList<GeneCaller.HeadStartCandidateEvent> events_,
 			final R4BStartResources.StopContext context_, final double actualGenomeGc){
 		require(events_!=null && !events_.isEmpty() && Double.isFinite(actualGenomeGc) &&
@@ -57,13 +70,22 @@ public final class R4BStartFeatures {
 		}
 	}
 
-	/** Return the native ordinal belonging to a coding slot; outputs never silently change row identity. */
+	/**
+	 * Maps a coding-order slot back to the original candidate.
+	 * @param codingSlot Slot in the current group, starting at zero
+	 * @return Native ordinal of the candidate at that slot
+	 */
 	public int nativeOrdinal(final int codingSlot){
 		require(events!=null && codingSlot>=0 && codingSlot<size, "Coding slot outside the current complete group");
 		return codingOrder[codingSlot];
 	}
 
-	/** Pack old115[0..41,44..114] with original B moments, preserving all39 extensions. */
+	/**
+	 * Packs a benchmark candidate with the original B moments, omitting scalar
+	 * fields 42 and 43 and retaining all 39 extension fields.
+	 * @param ordinal Native ordinal of the candidate
+	 * @param output Destination with {@link #SCALAR_WIDTH} entries
+	 */
 	public void scalar(final int ordinal, final float[] output){
 		require(events!=null && ordinal>=0 && ordinal<size && output!=null && output.length==SCALAR_WIDTH,
 			"Scalar packing requires one current candidate and exactly113 output fields");
@@ -77,7 +99,12 @@ public final class R4BStartFeatures {
 		assert(at==SCALAR_WIDTH) : "Remove only original length-context fields42/43, retaining the39-field extension";
 	}
 
-	/** Pack36*(valid+41+39)+GC; false requests the existing whole-group overflow fallback. */
+	/**
+	 * Packs up to 36 benchmark candidates in coding order. Each slot contains a
+	 * validity flag, 41 base fields, and 39 extension fields. Genome GC comes last.
+	 * @param output Destination with {@link #SLOT_WIDTH} entries
+	 * @return Whether the whole group fits, with false requesting the caller's fallback
+	 */
 	public boolean slots(final float[] output){
 		require(events!=null && output!=null && output.length==SLOT_WIDTH,
 			"Slot packing requires a bound group and exactly2917 output fields");
@@ -96,7 +123,13 @@ public final class R4BStartFeatures {
 		return true;
 	}
 
-	/** Pack36*(valid+41+36)+GC matching FrozenB2809Kernel; false requests whole-group fallback. */
+	/**
+	 * Packs the clean 36-slot layout in coding order and appends normalized genome GC.
+	 * Unused feature slots stay zero and unused ordinal entries stay at {@code -1}.
+	 * @param output Destination with {@link #CLEAN_INPUTS} entries
+	 * @param nativeOrdinals Optional slot-to-native ordinal destination
+	 * @return Whether the whole group fits, with false requesting the caller's fallback
+	 */
 	public boolean cleanSlots(final float[] output, final int[] nativeOrdinals){
 		require(events!=null && output!=null && output.length==CLEAN_INPUTS &&
 			(nativeOrdinals==null || nativeOrdinals.length>=CLEAN_MAX_SLOTS),
@@ -196,7 +229,7 @@ public final class R4BStartFeatures {
 		}
 	}
 
-	/** Base masks follow fixed633; a missing measurement is not a measured zero. */
+	/** Marks which base fields were measured so a measured zero remains usable. */
 	private static long baseMask(final float[] x){
 		assert(x.length==33) : "Base mask indices refer to the original33-field schema";
 		long mask=(1L<<33)-1;
@@ -213,7 +246,7 @@ public final class R4BStartFeatures {
 	/*----------------      Corrected extension     ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** Exact SOURCE/mask/count order of Capture4NumericExtensionV1, without per-row strings. */
+	/** Fills corrected extension values and presence flags in the captured schema order. */
 	private void fillExtension(final GeneCaller.HeadStartCandidateEvent e){
 		assert(extension.length==39) : "The corrected extension retains all39 fields";
 		Arrays.fill(extensionPresent, true);
@@ -258,7 +291,7 @@ public final class R4BStartFeatures {
 		extension[field]=Math.log1p((float)value);
 	}
 
-	/** Most double text parses equal a direct cast; only exact FP32 midpoints need decimal tie resolution. */
+	/** Reproduces decimal-to-float conversion at exact midpoints between adjacent floats. */
 	static float capturedFloat(final double value){
 		require(Double.isFinite(value), "Nonfinite captured double diagnostic");
 		final float rounded=(float)value;

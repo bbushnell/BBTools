@@ -28,10 +28,10 @@ import shared.Shared;
 import dna.Data;
 import structures.ByteBuilder;
 
-/** Measures assigned members against their own frozen consensus, without negative queries.
- * Five exact lower-tail statistics share one alignment pass and one sort per metric.
- * Failed alignments consume the full assigned-population rejection quota; they
- * are never inserted into the score arrays as artificial zeros.
+/** Measures assigned members against the consensus of their own family.
+ * Each family uses one alignment pass and one sort per metric to calculate five
+ * cutoffs. A failed alignment counts toward the rejection quota and contributes
+ * no score to the sorted measurements.
  * @author Brian Bushnell, Fischl
  */
 public final class FamilyMemberRetention{
@@ -45,7 +45,8 @@ public final class FamilyMemberRetention{
 	/** Reads an original preparation recipe and its completed reference package. */
 	public static void main(String[] args)throws Exception{
 		final PreParser pre=new PreParser(args, FamilyMemberRetention.class, false);
-		final Parser parser=new Parser();parser.overwrite=false;
+		final Parser parser=new Parser();
+		parser.overwrite=false;
 		String preparation=null;
 		try{
 			for(String arg:pre.args){
@@ -63,7 +64,10 @@ public final class FamilyMemberRetention{
 		}finally{Shared.closeStream(pre.outstream);}
 	}
 
-	/** Runs only member measurement; the completed parent supplies the exact scorer and consensus roster. */
+	/** Measures members using the completed parent's scorer and consensus roster.
+	 * The preparation recipe supplies the original members and their input bindings.
+	 * Output goes into a new directory outside the parent package.
+	 */
 	public static void produce(Path preparation, Path prepared, Path output, int threads)throws Exception{
 		require(threads>0 && !Files.exists(output, LinkOption.NOFOLLOW_LINKS),
 			"Member retention requires positive workers and a fresh destination");
@@ -74,11 +78,13 @@ public final class FamilyMemberRetention{
 		require(Files.isRegularFile(prepared.resolve("classifier.config")) && Files.isRegularFile(completion),
 			"Member measurement requires a completed parent package, not an unbound reference file");
 		final TreeMap<String, Stamp> inputs=new TreeMap<String, Stamp>();
-		inputs.put("preparation", recipeStamp);inputs.put("references", Stamp.read(references));
+		inputs.put("preparation", recipeStamp);
+		inputs.put("references", Stamp.read(references));
 		inputs.put("completion", Stamp.read(completion));
 		for(String key:MEMBER_INPUTS){
 			final Path file=preparation.getParent().resolve(required(options, key)).normalize();
-			inputs.put(key, Stamp.read(file));options.put(key, file.toString());
+			inputs.put(key, Stamp.read(file));
+			options.put(key, file.toString());
 		}
 		final Path[] chunks=chunkPaths(inputs.get("chunks").path);
 		for(int i=0; i<chunks.length; i++){inputs.put("member_chunk_"+i, Stamp.read(chunks[i]));}
@@ -124,7 +130,8 @@ public final class FamilyMemberRetention{
 			source.verifyComplete();
 		}finally{Shared.AMINO_IN=oldAmino;}
 		for(int rank=0; rank<results.length; rank++){
-			final Summary result=results[rank];final FamilyReference ref=byRank[rank];
+			final Summary result=results[rank];
+			final FamilyReference ref=byRank[rank];
 			require(result!=null, "Missing member summary: rank="+rank+" id="+ref.id+" assigned="+ref.members);
 			requireAvailability(ref, result.assigned, result.measured, result.failed);
 		}
@@ -186,12 +193,14 @@ public final class FamilyMemberRetention{
 					require(results[row.rank]==null && ref.id.equals(row.id) && ref.members==row.members.length &&
 						(ref.members==0 || Arrays.equals(ref.consensusRaw, row.consensus)),
 						"Member input and frozen reference identity/count/consensus differ at rank "+row.rank);
-					final double[][] scores=new double[2][row.members.length];int measured=0;
+					final double[][] scores=new double[2][row.members.length];
+					int measured=0;
 					for(byte[] member:row.members){
 						final ProteinSequence query=buffers.encode(member);
 						scorer.measure(query, ref.consensus, ProteinSearcher.selfScore(query), observation);
 						if(observation.measured()){
-							scores[0][measured]=observation.identityPct();scores[1][measured++]=observation.blosum();
+							scores[0][measured]=observation.identityPct();
+							scores[1][measured++]=observation.blosum();
 						}
 					}
 					results[row.rank]=summarize(scores[0], scores[1], measured, row.members.length);
@@ -209,7 +218,10 @@ public final class FamilyMemberRetention{
 		final FamilyAlignmentMetric.Observation observation=new FamilyAlignmentMetric.Observation();
 	}
 
-	/** Sorts each measured prefix once. Exact integer rejection quotas include failed members. */
+	/** Sorts the measured prefix of each input array in place.
+	 * Cutoffs retain ties and reduce the assigned-population rejection quota by
+	 * the failed alignments before choosing a rank from the measured values.
+	 */
 	public static Summary summarize(double[] identity, double[] score, int measured, int assigned){
 		require(assigned>=0 && measured>=0 && measured<=assigned && identity!=null && score!=null &&
 			measured<=identity.length && measured<=score.length, "Measured member prefixes must fit the assigned population");
@@ -225,11 +237,16 @@ public final class FamilyMemberRetention{
 				final int quota=assigned/DIVISORS[r], slot=metric*DIVISORS.length+r;
 				if(measured==0){continue;}
 				final int index=Math.max(0, quota-result.failed);
-				final double value=row[index];int below=0, through=0;
+				final double value=row[index];
+				int below=0, through=0;
 				while(below<measured && row[below]<value){below++;}
-				through=below;while(through<measured && row[through]==value){through++;}
-				result.cutoffs[slot]=value;result.below[slot]=below;result.equal[slot]=through-below;
-				result.above[slot]=measured-through;result.achievable[slot]=result.failed<=quota;
+				through=below;
+				while(through<measured && row[through]==value){through++;}
+				result.cutoffs[slot]=value;
+				result.below[slot]=below;
+				result.equal[slot]=through-below;
+				result.above[slot]=measured-through;
+				result.achievable[slot]=result.failed<=quota;
 			}
 		}
 		return result;
@@ -405,9 +422,9 @@ public final class FamilyMemberRetention{
 	/*----------------        Small-file I/O        ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** Select level9 external BGZF only while constructing this new durable output stream.
-	 * ReadWrite's native fallback caps the level at5, so it cannot satisfy this output contract.
-	 * The returned stream has captured its codec; old process defaults are restored before use.
+	/** Constructs a stream with external BGZF compression at level 9.
+	 * The native fallback caps compression at level 5. This method temporarily changes
+	 * process defaults during construction and restores them before returning the stream.
 	 */
 	static ByteStreamWriter bgzfWriter(Path path){
 		require(Data.BGZIP() && Data.BGZIP_VERSION_levelFlag,
@@ -422,8 +439,10 @@ public final class FamilyMemberRetention{
 			return new ByteStreamWriter(path.toString(),false,false,true);
 		}finally{
 			ReadWrite.ZIPLEVEL=level;
-			ReadWrite.USE_BGZIP=use;ReadWrite.USE_BGZF=enabled;
-			ReadWrite.ALLOW_NATIVE_BGZF=nativeAllowed;ReadWrite.FORCE_BGZIP=forced;
+			ReadWrite.USE_BGZIP=use;
+			ReadWrite.USE_BGZF=enabled;
+			ReadWrite.ALLOW_NATIVE_BGZF=nativeAllowed;
+			ReadWrite.FORCE_BGZIP=forced;
 		}
 	}
 

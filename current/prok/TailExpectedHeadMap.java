@@ -14,13 +14,16 @@ import parse.Parse;
 import prot.FamilyMatchInformation;
 import shared.Tools;
 
-/** Validated expected HEADS family for each observed exact100 TAILS family.
- * The file stores live ordinals for speed and string IDs for staleness checks.
- * A copied table from another package must fail before the observer emits rows.
+/**
+ * Loads expected HEADS assignments for exact-100 LONG-TAILS families.
+ * The decimal sidecar has one row per TAILS family. Family IDs validate the
+ * stored ordinals against both loaded rosters before any lookup.
+ *
  * @author Yelan
  */
 public final class TailExpectedHeadMap{
 
+	/** Resolves the sidecar using the rosters from the loaded cascades. */
 	public static TailExpectedHeadMap read(final String name, final StopTailCascadeSupport tails,
 			final HeadStartCascadeSupport heads){
 		if(name==null){throw new IllegalArgumentException("TAILS-to-HEADS map requires a path");}
@@ -30,6 +33,7 @@ public final class TailExpectedHeadMap{
 		return read(Paths.get(resolve(name)), tails.exact100LongFamilyIds(), heads.familyIds());
 	}
 
+	/** Reads the complete sidecar and validates its table schema, family IDs, and support counts. */
 	public static TailExpectedHeadMap read(final Path path, final String[] tailIds, final String[] headIds){
 		require(path!=null && Files.isRegularFile(path), "Missing TAILS-to-HEADS sidecar: "+path);
 		require(tailIds!=null && headIds!=null && tailIds.length>0 && headIds.length>0,
@@ -89,6 +93,7 @@ public final class TailExpectedHeadMap{
 		return new TailExpectedHeadMap(entries, rows, mapped);
 	}
 
+	/** Checks for collisions between the sidecar and the proposed output files. */
 	public static void protectOutputs(final String name, final String[] outputs){
 		if(name==null){return;}
 		final ArrayList<String> files=new ArrayList<String>();
@@ -108,6 +113,13 @@ public final class TailExpectedHeadMap{
 			expected(tail.liveFamilyOrdinal, tail.familyId, primaryView);
 	}
 
+	/**
+	 * Looks up a supported mapping for a family from the LONG view.
+	 * @param tailOrdinal Live TAILS ordinal
+	 * @param tailId Live TAILS family ID
+	 * @param primaryView View of the assigned TAILS family
+	 * @return The matching sidecar entry, or {@code null} if the mapping is unavailable
+	 */
 	public Entry expected(final int tailOrdinal, final String tailId,
 			final FamilyMatchInformation.View primaryView){
 		if(primaryView!=FamilyMatchInformation.View.LONG || tailOrdinal<0 ||
@@ -116,7 +128,10 @@ public final class TailExpectedHeadMap{
 		return entry!=null && entry.tailId.equals(tailId) ? entry : null;
 	}
 
+	/** Returns the number of validated TAILS rows, including rows with zero support. */
 	public int rows(){return rows;}
+
+	/** Returns the number of TAILS rows with a supported HEADS mapping. */
 	public int mapped(){return mapped;}
 
 	public static final class Entry{

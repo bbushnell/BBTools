@@ -340,7 +340,12 @@ public class GeneCaller extends ProkObject {
 		BINARY("binary"),MARGIN_BONUS("margin_bonus"),START_PRODUCT("start_product"),START_POWER("start_power");
 		HeadScoreMode(String s){label=s;}
 		public final String label;
-		public static HeadScoreMode parse(String value){for(HeadScoreMode m:values())if(m.label.equalsIgnoreCase(value))return m;throw new IllegalArgumentException("headscoremode must be binary, margin_bonus, start_product or start_power: "+value);}
+		public static HeadScoreMode parse(String value){
+			for(HeadScoreMode m:values()){
+				if(m.label.equalsIgnoreCase(value)){return m;}
+			}
+			throw new IllegalArgumentException("headscoremode must be binary, margin_bonus, start_product or start_power: "+value);
+		}
 	}
 	private HeadScoreMode headScoreMode=HeadScoreMode.BINARY;
 
@@ -4023,8 +4028,8 @@ public class GeneCaller extends ProkObject {
 		/** Merge only completed worker/pass counters; never alias a live caller's arrays. */
 		public void add(final TailBonusSignCounts other){
 			assert(other!=null && other!=this) : "Merge distinct completed caller counters to avoid double counting";
-			for(int v=0;v<2;v++){
-				for(int b=0;b<4;b++){
+			for(int v=0; v<2; v++){
+				for(int b=0; b<4; b++){
 					matched[v][b]=Math.addExact(matched[v][b],other.matched[v][b]);
 					negative[v][b]=Math.addExact(negative[v][b],other.negative[v][b]);
 					nonzeroRescue[v][b]=Math.addExact(nonzeroRescue[v][b],other.nonzeroRescue[v][b]);
@@ -4042,8 +4047,8 @@ public class GeneCaller extends ProkObject {
 		/** Append all eight rows, including empty denominators, for one logical pass. */
 		public void append(final structures.ByteBuilder out,final int pass){
 			assert(out!=null && pass>0) : "A completed pass must identify every sign-count output row";
-			for(int v=0;v<2;v++){
-				for(int b=0;b<4;b++){
+			for(int v=0; v<2; v++){
+				for(int b=0; b<4; b++){
 					out.append(pass).tab().append(v==0 ? "SHORT" : "LONG").tab().append(BANDS[b])
 						.tab().append(matched[v][b]).tab().append(negative[v][b]).nl();
 				}
@@ -4053,8 +4058,8 @@ public class GeneCaller extends ProkObject {
 		/** Keep the existing sign table unchanged; render rescue accounting only when requested. */
 		public void appendRescue(final structures.ByteBuilder out,final int pass){
 			assert(out!=null && pass>0) : "Rescue output retains the same matched-candidate pass denominators as sign counts";
-			for(int v=0;v<2;v++){
-				for(int b=0;b<4;b++){
+			for(int v=0; v<2; v++){
+				for(int b=0; b<4; b++){
 					assert(nonzeroRescue[v][b]<=matched[v][b] && flooredNegative[v][b]<=negative[v][b]) :
 						"Rescue and negative-floor counts are subsets of the same observed matched candidates";
 					out.append(pass).tab().append(v==0 ? "SHORT" : "LONG").tab().append(BANDS[b])
@@ -4685,7 +4690,7 @@ public class GeneCaller extends ProkObject {
 		private void observe(final Orf parent,final int metric,final int count){
 			assert(parent!=null && metric>=0 && metric<3 && count>=0 && count<=cap) :
 				"Start counts must describe one native parent under the unchanged creation cap";
-			for(int stratum=0;stratum<2;stratum++){
+			for(int stratum=0; stratum<2; stratum++){
 				if(stratum==1 && !parent.startTruncated && !parent.stopTruncated){continue;}
 				final long[] row=bins[stratum][metric]=growHistRow(bins[stratum][metric],count);
 				row[count]=Math.addExact(row[count],1);
@@ -4696,19 +4701,19 @@ public class GeneCaller extends ProkObject {
 			if(other==null || other==this || cap!=other.cap){
 				throw new IllegalArgumentException("Start histogram merge requires independent callers with the same cap");
 			}
-			for(int stratum=0;stratum<2;stratum++){
-				for(int metric=0;metric<3;metric++){
+			for(int stratum=0; stratum<2; stratum++){
+				for(int metric=0; metric<3; metric++){
 					final long[] source=other.bins[stratum][metric];
 					if(source==null){continue;}
 					final long[] dest=bins[stratum][metric]=growHistRow(bins[stratum][metric],source.length-1);
-					for(int bin=0;bin<source.length;bin++){dest[bin]=Math.addExact(dest[bin],source[bin]);}
+					for(int bin=0; bin<source.length; bin++){dest[bin]=Math.addExact(dest[bin],source[bin]);}
 				}
 			}
 		}
 		public final int cap;
 		public final long[][][] bins=new long[2][3][];
 	}
-	
+
 	/** Find the coding-direction first assigned ordinary head, independently of score/list order. */
 	private static Orf leftmostAssignedHead(final ArrayList<Orf> orfs){
 		Orf leftmost=null;
@@ -4834,19 +4839,19 @@ public class GeneCaller extends ProkObject {
 			bonusDeniedUnmeasured=Math.addExact(bonusDeniedUnmeasured, other.bonusDeniedUnmeasured);
 			if(other.assignedBins!=null){
 				assignedBins=growHistRow(assignedBins,other.assignedBins.length-1);
-				for(int bin=0;bin<other.assignedBins.length;bin++){
+				for(int bin=0; bin<other.assignedBins.length; bin++){
 					assignedBins[bin]=Math.addExact(assignedBins[bin],other.assignedBins[bin]);
 				}
 			}
-			for(int distance=0;distance<2;distance++){
-				for(int margin=0;margin<3;margin++){
-					for(int family=0;family<2;family++){
+			for(int distance=0; distance<2; distance++){
+				for(int margin=0; margin<3; margin++){
+					for(int family=0; family<2; family++){
 						pairBins[distance][margin][family]=Math.addExact(pairBins[distance][margin][family],
 							other.pairBins[distance][margin][family]);
 					}
 				}
 			}
-			for(int bin=0;bin<distanceBins.length;bin++){
+			for(int bin=0; bin<distanceBins.length; bin++){
 				distanceBins[bin]=Math.addExact(distanceBins[bin],other.distanceBins[bin]);
 			}
 		}

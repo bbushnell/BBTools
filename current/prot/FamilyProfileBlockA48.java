@@ -27,13 +27,12 @@ import stream.bam.BgzfOutputStream;
 import structures.ByteBuilder;
 import structures.LongList;
 
-/** Exact family-major profile blocks with optional full-width occupancy and occupancy-support.
- * Each logical block starts at a BGZF member boundary. The compressed terminal
- * index binds every first-row ordinal to its actual physical compressed offset.
- * Only nonempty profiles with one register width share this representation.
- * Count-bearing blocks keep wire version2; released key-only blocks use version3.
- * The writer emits one terminal BGZF empty member. Readers permit empty BGZF
- * members, including an omitted optional terminator, but require #end and physical EOF.
+/** Stores nonempty family profiles of a common register width in indexed BGZF blocks.
+ * Version 2 retains occupancy and the difference between occupancy and support.
+ * Version 3 stores family IDs and keys, with the namespace supplied by the summary.
+ * Each logical block starts at a BGZF member boundary. The terminal index binds
+ * first-row ordinals to observed compressed offsets. A reader requires the
+ * {@code #end} record and physical EOF. The writer also emits an empty BGZF member.
  * @author Brian Bushnell, Fischl, Yelan
  */
 public final class FamilyProfileBlockA48{
@@ -76,13 +75,17 @@ public final class FamilyProfileBlockA48{
 		require(!Files.exists(target,LinkOption.NOFOLLOW_LINKS) && !input.startsWith(target) && !summary.startsWith(target),
 			"Block export destination must be absent and outside its inputs: "+target);
 		final DDLFamilySearch.StructuralInputs stamps=new DDLFamilySearch.StructuralInputs();
-		stamps.track(input);stamps.track(summary);
-		final Census census=census(input);stamps.verify();
+		stamps.track(input);
+		stamps.track(summary);
+		final Census census=census(input);
+		stamps.verify();
 		Files.createDirectories(target.getParent());
 		final Path staging=Files.createTempDirectory(target.getParent(),"."+target.getFileName()+"-staging-");
 		Files.copy(summary,staging.resolve("summary.tsv"));
 		write(input,staging.resolve("profiles.tsv.gz"),census,Layout.COUNTS_V2);
-		stamps.verify();Files.move(staging,target);return census.rows;
+		stamps.verify();
+		Files.move(staging,target);
+		return census.rows;
 	}
 
 	/** Export only member-modal keys in a released keys-only v3 block layout. */
@@ -95,14 +98,18 @@ public final class FamilyProfileBlockA48{
 		require(!Files.exists(target,LinkOption.NOFOLLOW_LINKS) && !input.startsWith(target) && !summary.startsWith(target),
 			"Key-only block export destination must be absent and outside its inputs: "+target);
 		final DDLFamilySearch.StructuralInputs stamps=new DDLFamilySearch.StructuralInputs();
-		stamps.track(input);stamps.track(summary);
+		stamps.track(input);
+		stamps.track(summary);
 		final String namespace=summaryNamespace(summary);
-		final Census census=census(input,namespace);stamps.verify();
+		final Census census=census(input,namespace);
+		stamps.verify();
 		Files.createDirectories(target.getParent());
 		final Path staging=Files.createTempDirectory(target.getParent(),"."+target.getFileName()+"-staging-");
 		Files.copy(summary,staging.resolve("summary.tsv"));
 		write(input,staging.resolve("profiles.tsv.gz"),census,layout);
-		stamps.verify();Files.move(staging,target);return census.rows;
+		stamps.verify();
+		Files.move(staging,target);
+		return census.rows;
 	}
 
 	/** Derive fixed widths from every row, retaining identities but never all profile arrays. */
@@ -112,7 +119,8 @@ public final class FamilyProfileBlockA48{
 
 	/** Derive fixed widths and optionally prove rows share the inherited key-only namespace. */
 	private static Census census(final Path input,final String namespace)throws IOException{
-		long count=0;int width=0,maxOccupancy=0,maxDifference=0;
+		long count=0;
+		int width=0,maxOccupancy=0,maxDifference=0;
 		final HashSet<String> identities=new HashSet<String>();
 		try(FamilyProfileA48.Reader reader=new FamilyProfileA48.Reader(input)){
 			for(Row row=reader.next();row!=null;row=reader.next()){
@@ -136,9 +144,10 @@ public final class FamilyProfileBlockA48{
 		return new Census(count,width,digits(maxOccupancy),digits(maxDifference));
 	}
 
-	/** Flush synchronously at logical boundaries; the native writer owns one reusable deflater. */
+	/** Flushes each logical block so its successor starts at a known compressed offset. */
 	private static void write(final Path input,final Path output,final Census census,final Layout layout)throws Exception{
-		final Row[] rows=new Row[BLOCK];for(int i=0;i<BLOCK;i++){rows[i]=new Row();}
+		final Row[] rows=new Row[BLOCK];
+		for(int i=0;i<BLOCK;i++){rows[i]=new Row();}
 		final LongList offsets=new LongList();
 		final ByteBuilder header=new ByteBuilder(),payload=new ByteBuilder();
 		char[] keys=new char[BLOCK*census.width];
@@ -162,7 +171,8 @@ public final class FamilyProfileBlockA48{
 				if(keys.length!=count*census.width){keys=new char[count*census.width];}
 				encode(rows,count,census,keys,payload.clear(),layout);
 				final long offset=file.getChannel().position();
-				require(offset>0 && offset<MAX_OFFSET,"Profile offset exceeds BGZF virtual-offset range");offsets.add(offset);
+				require(offset>0 && offset<MAX_OFFSET,"Profile offset exceeds BGZF virtual-offset range");
+				offsets.add(offset);
 				header.clear().append("#block\t").appendA48(first).tab().appendA48(count).tab().appendA48(payload.length).nl();
 				out.write(header.array,0,header.length);out.write(payload.array,0,payload.length);out.flush();
 				first=Math.addExact(first,count);
@@ -240,7 +250,7 @@ public final class FamilyProfileBlockA48{
 			}catch(IOException|RuntimeException|Error failure){input.close();throw failure;}
 		}
 
-		/** Decode the next block before exposing it; null requires a checked index and physical EOF. */
+		/** Returns the next borrowed row after decoding its block, or null after checking the index and EOF. */
 		public Row next()throws IOException{
 			require(!closed,"Cannot read a closed block profile");
 			if(at<count){return rows[at++];}
@@ -249,7 +259,8 @@ public final class FamilyProfileBlockA48{
 			final long virtual=input.getVirtualOffset();
 			require((virtual&65535L)==1,"A logical profile block must start at a BGZF member boundary");
 			final long offset=(virtual-1)>>>16;
-			final byte[] marker=line(first);parser.set(marker);
+			final byte[] marker=line(first);
+			parser.set(marker);
 			if(parser.termEquals("#index",0)){finish(offset);return null;}
 			require(parser.terms()==4 && parser.termEquals("#block",0),"Unknown block-profile record");
 			require(number(parser,1,Long.MAX_VALUE)==seen,"Block first-row ordinal differs from stream order");
@@ -273,7 +284,9 @@ public final class FamilyProfileBlockA48{
 					"Block index does not address the exact observed compressed group");
 			}
 			require(Arrays.equals(line(),END_BYTES) && readByte()==-1,"Extra or truncated block-profile trailer");
-			stamps.verify();dataEnd=indexOffset;finished=true;
+			stamps.verify();
+			dataEnd=indexOffset;
+			finished=true;
 		}
 
 		/** Independently reopen one validated indexed slice; no neighbouring block is inflated. */

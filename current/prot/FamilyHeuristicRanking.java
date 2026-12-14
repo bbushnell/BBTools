@@ -93,15 +93,17 @@ public final class FamilyHeuristicRanking{
 	/** The new coefficient comparison shares production raw-hit admission; old diagnostics stay reproducible. */
 	public static boolean isPivotMode(String mode){return "pivotcompare".equals(mode);}
 	public boolean usesRawAdmission(){return rawAdmission;}
-	/** Legacy register-count API cannot silently narrow a fractional threshold. */
+	/** Returns the admission threshold when it is exactly representable as an int. */
 	public int minimumHits(){
 		final double value=minimumWeightedHits();
 		require(value==Math.rint(value) && value>=Integer.MIN_VALUE && value<=Integer.MAX_VALUE,
 			"minimumHits preserves integer register counts; use minimumWeightedHits for a fractional threshold: "+value);
 		return (int)value;
 	}
-	/** Weighted admission retains the exact threshold without rounding or truncation. */
-	public double minimumWeightedHits(){return rawAdmission ? original.ddlReject : 1;}
+	/** Returns the configured admission floor in pivot mode, or one otherwise. */
+	public double minimumWeightedHits(){
+		return rawAdmission ? original.ddlReject : 1;
+	}
 	/** Exact active weight order for run provenance, including the unchanged zero-weight control. */
 	public String hydrophobicityWeights(){
 		require(familyHydrophobicity!=null,"Weight provenance requires a bound member-H comparison");
@@ -152,7 +154,7 @@ public final class FamilyHeuristicRanking{
 		}
 	}
 
-	/** Public register-count overload retains its original1..1024 domain. */
+	/** Scores an integer register count in the legacy inclusive range 1 to 1024. */
 	public static double score(int arm,int hits,double cosine,int queryLength,double familyMedian){
 		require(arm>=0 && arm<8 && hits>0 && hits<=1024 && Double.isFinite(cosine) && cosine>=0 && cosine<=1 &&
 			queryLength>0 && Double.isFinite(familyMedian) && familyMedian>0,
@@ -160,7 +162,7 @@ public final class FamilyHeuristicRanking{
 		return score(arm,(double)hits,cosine,queryLength,familyMedian);
 	}
 
-	/** Public hydrophobicity overload keeps integer validation and operation order. */
+	/** Scores an integer register count with the arm's cosine and hydrophobicity coefficients. */
 	public static double score(int arm,int hits,double cosine,int queryLength,double familyMedian,double hydroSimilarity){
 		if(arm<8){return score(arm,hits,cosine,queryLength,familyMedian);}
 		require(arm<ALL_ARMS && Double.isFinite(hydroSimilarity) && hydroSimilarity>=0 && hydroSimilarity<=1,
@@ -173,7 +175,7 @@ public final class FamilyHeuristicRanking{
 		return score(6,hits,cosine,queryLength,familyMedian)+HYDRO_WEIGHTS[arm-8]*hydroSimilarity;
 	}
 
-	/** Fractional combined25 contribution is additive in weighted-hit units. */
+	/** Scores finite positive weighted hits and a measured combined25 cosine in [0, 1]. */
 	public static double score(int arm,double hits,double cosine,int queryLength,double familyMedian){
 		// FamilyAssignment weights member/consensus hits; profile width is not a bound on that sum.
 		if(!(arm>=0 && arm<8 && Double.isFinite(hits) && hits>0 &&
@@ -306,7 +308,7 @@ public final class FamilyHeuristicRanking{
 				require(search.queryScalarsReady && (search.queryScalarMask&1)!=0,
 					"Combined25 preparation must supply this query's measured hydrophobicity "+
 					"before ranking its positive-hit families");
-			for(Comparison candidate:search.shortlist){
+				for(Comparison candidate:search.shortlist){
 					hydroSimilarities[candidate.ordinal]=
 						hydrophobicitySimilarity(search.queryScalars[0],familyHydrophobicity[candidate.ordinal]);
 					if(cosineLengthScores==null){
@@ -324,6 +326,7 @@ public final class FamilyHeuristicRanking{
 			}
 			Arrays.fill(sizes,0);Arrays.fill(ranks,0);
 			int eligible=0;
+			// The current arm raises this floor when the 50th raw candidate scores higher.
 			double cutoff=original.ddlReject;
 			Comparison target=null;
 			for(Comparison candidate:search.shortlist){
@@ -366,6 +369,7 @@ public final class FamilyHeuristicRanking{
 			}
 			final int hits=target==null ? 0 : target.ddlHits;
 			final double hitScore=target==null ? 0 : target.ddlScore;
+			// The observer receives the register count. Window membership uses the weighted score.
 			final boolean window=hitScore>0 && hitScore>=cutoff;
 			if(target!=null){
 				for(int arm=0;arm<activeArms.length;arm++){

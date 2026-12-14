@@ -341,105 +341,105 @@ public final class FamilyPortableThresholds{
 		}
 	}
 
-	/** Dispatches only the new format family; unsupported versions must fail in its reader. */
+	/** Recognizes the portable threshold header prefix. The reader checks the format version. */
 	static boolean recognizes(byte[] first){
-		return first!=null && new String(first,StandardCharsets.US_ASCII).startsWith("#family_portable_thresholds\t");
+		return first!=null && new String(first, StandardCharsets.US_ASCII).startsWith("#family_portable_thresholds\t");
 	}
 
 	/** Applies immutable buffered gates at the same final boundary as the research reader. */
-	static FamilyTailCascade.LoadedClassifier load(Path file,FamilyTailCascade.LoadedClassifier parent,
-			HashMap<String,String> selected)throws Exception{
-		final Gates gates=readPortable(file,parent,selected);
-		return parent.withNegativePercentileGates(Float.intBitsToFloat(gates.identityFloor),gates.values(2),gates.values(0),gates.values(1));
+	static FamilyTailCascade.LoadedClassifier load(Path file, FamilyTailCascade.LoadedClassifier parent,
+			HashMap<String, String> selected)throws Exception{
+		final Gates gates=readPortable(file, parent, selected);
+		return parent.withNegativePercentileGates(Float.intBitsToFloat(gates.identityFloor), gates.values(2), gates.values(0), gates.values(1));
 	}
 
-	/** Validate actual resources and effective policy before accepting any terminal thresholds. */
-	private static Gates readPortable(Path file,FamilyTailCascade.LoadedClassifier parent,
-			HashMap<String,String> selected)throws Exception{
-		rejectOtherPolicies(file,selected);
+	/** Checks the classifier binding, resource declarations, effective policy and family rows before returning gates. */
+	private static Gates readPortable(Path file, FamilyTailCascade.LoadedClassifier parent,
+			HashMap<String, String> selected)throws Exception{
+		rejectOtherPolicies(file, selected);
 		final Path root=file.toAbsolutePath().normalize().getParent();
-		final StructuralInputs tracker=new StructuralInputs();tracker.track(file);
-		final Path config=root.resolve("classifier.config");tracker.track(config);
-		final LineParser1 configHeader=new LineParser1('\t');configHeader.set(firstLine(config));
-		require(configHeader.terms()==4 && configHeader.termEquals("#family_portable_classifier",0) &&
-			configHeader.termEquals("1",1),"Portable thresholds require their versioned classifier binding");
-		final String expectedId=configHeader.parseString(2),expectedView=configHeader.parseString(3);identifier(expectedId);
-		final TreeMap<String,Path> actual=resources(selected,tracker),declared=new TreeMap<String,Path>();
-		final TreeMap<String,String> recorded=new TreeMap<String,String>();
+		final StructuralInputs tracker=new StructuralInputs(); tracker.track(file);
+		final Path config=root.resolve("classifier.config"); tracker.track(config);
+		final LineParser1 configHeader=new LineParser1('\t'); configHeader.set(firstLine(config));
+		require(configHeader.terms()==4 && configHeader.termEquals("#family_portable_classifier", 0) &&
+			configHeader.termEquals("1", 1),"Portable thresholds require their versioned classifier binding");
+		final String expectedId=configHeader.parseString(2), expectedView=configHeader.parseString(3); identifier(expectedId);
+		final TreeMap<String, Path> actual=resources(selected, tracker), declared=new TreeMap<String, Path>();
+		final TreeMap<String, String> recorded=new TreeMap<String, String>();
 		final Gates gates=new Gates(parent.familyCount());
-		final ByteFile in=ByteFile.makeByteFile1(file.toString(),false);final LineParser1 lp=new LineParser1('\t');
-		String view=null;GateScales scales=null;boolean floors=false,beta=false,scoring=false,columns=false;int rows=0;
+		final ByteFile in=ByteFile.makeByteFile1(file.toString(), false); final LineParser1 lp=new LineParser1('\t');
+		String view=null; GateScales scales=null; boolean floors=false, beta=false, scoring=false, columns=false; int rows=0;
 		try{
 			final byte[] formatHeader=in.nextLine();
-			final boolean scaledA48=Arrays.equals(formatHeader,A48_MAGIC.getBytes(StandardCharsets.US_ASCII));
-			final boolean rawA48=Arrays.equals(formatHeader,A48_RAW_MAGIC.getBytes(StandardCharsets.US_ASCII));
-			require(scaledA48 || rawA48 || Arrays.equals(formatHeader,MAGIC.getBytes(StandardCharsets.US_ASCII)),
+			final boolean scaledA48=Arrays.equals(formatHeader, A48_MAGIC.getBytes(StandardCharsets.US_ASCII));
+			final boolean rawA48=Arrays.equals(formatHeader, A48_RAW_MAGIC.getBytes(StandardCharsets.US_ASCII));
+			require(scaledA48 || rawA48 || Arrays.equals(formatHeader, MAGIC.getBytes(StandardCharsets.US_ASCII)),
 				"Unsupported portable threshold version");
-			for(byte[] line=in.nextLine();line!=null;line=in.nextLine()){
+			for(byte[] line=in.nextLine(); line!=null; line=in.nextLine()){
 				lp.set(line);
 				if(!columns){
-					if(lp.termEquals("#package",0)){
+					if(lp.termEquals("#package", 0)){
 						require(view==null && lp.terms()==3,"Portable package identity/view must occur once");
-						identifier(lp.parseString(1));view=lp.parseString(2);
+						identifier(lp.parseString(1)); view=lp.parseString(2);
 						require(expectedId.equals(lp.parseString(1)),"Portable threshold recipe identity differs from classifier.config");
 						require(view.equals(expectedView) && view.equals(view(selected)),"Portable thresholds belong to a different family view");
-					}else if(lp.termEquals("#floors",0)){
-						require(!floors && lp.terms()==3,"Portable global floors must occur once");floors=true;
-						gates.identityFloor=scaledA48 ? Float.floatToRawIntBits(parseHigh24(lp,1)) :
-							word(lp,1,0,rawA48,false,null,0);
-						gates.scoreFloor=scaledA48 ? Float.floatToRawIntBits(parseHigh24(lp,2)) :
-							word(lp,2,0,rawA48,false,null,0);
-					}else if(lp.termEquals("#member_beta",0)){
-						require(!beta && lp.terms()==2,"Portable member beta must occur once");beta=true;
-						gates.beta=scaledA48 ? parseHigh24(lp,1) :
-							rawA48 ? Float.intBitsToFloat((int)FamilyHeuristicMetadata.a48(lp,1,0,32)) :
+					}else if(lp.termEquals("#floors", 0)){
+						require(!floors && lp.terms()==3,"Portable global floors must occur once"); floors=true;
+						gates.identityFloor=scaledA48 ? Float.floatToRawIntBits(parseHigh24(lp, 1)) :
+							word(lp, 1, 0, rawA48, false, null, 0);
+						gates.scoreFloor=scaledA48 ? Float.floatToRawIntBits(parseHigh24(lp, 2)) :
+							word(lp, 2, 0, rawA48, false, null, 0);
+					}else if(lp.termEquals("#member_beta", 0)){
+						require(!beta && lp.terms()==2,"Portable member beta must occur once"); beta=true;
+						gates.beta=scaledA48 ? parseHigh24(lp, 1) :
+							rawA48 ? Float.intBitsToFloat((int)FamilyHeuristicMetadata.a48(lp, 1, 0, 32)) :
 							Double.parseDouble(lp.parseString(1));
 						require(Double.isFinite(gates.beta) && gates.beta>=0 && gates.beta<=1,"Portable member beta outside [0,1]");
-					}else if(lp.termEquals("#gate_scales",0)){
+					}else if(lp.termEquals("#gate_scales", 0)){
 						require(scaledA48 && scales==null && lp.terms()==2,"Scaled A48 gates require one scale field");
 						scales=GateScales.parse(lp.parseString(1));
-					}else if(lp.termEquals("#scoring",0)){
-						require(!scoring && lp.terms()==5,"Portable scorer binding must occur once");scoring=true;
+					}else if(lp.termEquals("#scoring", 0)){
+						require(!scoring && lp.terms()==5,"Portable scorer binding must occur once"); scoring=true;
 						require(parent.alignmentScoring().binding().equals(lp.parseString(1)) &&
 							parent.alignmentModeName().equals(lp.parseString(2)) &&
 							parent.alignmentMinimumSpan()==lp.parseInt(3) && parent.alignmentMinimumPaired()==lp.parseInt(4),
 							"Portable gates differ from the effective scorer, alphabet, units or alignment geometry");
-					}else if(lp.termEquals("#option",0)){
-						require(lp.terms()==3 && recorded.put(lp.parseString(1),lp.parseString(2))==null,"Duplicate/malformed portable policy");
-					}else if(lp.termEquals("#resource",0)){
+					}else if(lp.termEquals("#option", 0)){
+						require(lp.terms()==3 && recorded.put(lp.parseString(1), lp.parseString(2))==null,"Duplicate/malformed portable policy");
+					}else if(lp.termEquals("#resource", 0)){
 						require(lp.terms()==6,"Portable resource requires role, relative path, bytes, format and parsed header");
-						final String role=lp.parseString(1);final Path path=resolve(root,lp.parseString(2));
-						require(declared.put(role,path)==null && actual.containsKey(role) && actual.get(role).equals(path),
+						final String role=lp.parseString(1); final Path path=resolve(root, lp.parseString(2));
+						require(declared.put(role, path)==null && actual.containsKey(role) && actual.get(role).equals(path),
 							"Missing, duplicated or substituted portable resource role: "+role);
 						final byte[] first=firstLine(path);
-						require(Files.size(path)==lp.parseLong(3) && format(role,first).equals(lp.parseString(4)) &&
-							Arrays.equals(first,Base64.getDecoder().decode(lp.parseString(5))),"Portable resource header/size differs: "+role);
+						require(Files.size(path)==lp.parseLong(3) && format(role, first).equals(lp.parseString(4)) &&
+							Arrays.equals(first, Base64.getDecoder().decode(lp.parseString(5))),"Portable resource header/size differs: "+role);
 					}else{
-						require(Arrays.equals(line,COLUMNS.getBytes(StandardCharsets.US_ASCII)) && view!=null && floors && beta &&
+						require(Arrays.equals(line, COLUMNS.getBytes(StandardCharsets.US_ASCII)) && view!=null && floors && beta &&
 							scoring && (!scaledA48 || scales!=null),
 							"Incomplete or unknown portable header");
 						require(actual.keySet().equals(declared.keySet()),"Portable header must cover every parsed resource, including nested profiles");
-						require(recorded.equals(policy(selected,actual)),"Portable parent policy differs from its fitted settings");
+						require(recorded.equals(policy(selected, actual)),"Portable parent policy differs from its fitted settings");
 						columns=true;
 					}
 					continue;
 				}
 				require(lp.terms()==7 && rows<parent.familyCount() && lp.parseInt(0)==parent.familyRankAt(rows) &&
-					lp.termEquals(parent.familyIdAt(rows),1) && lp.termEquals(view,2),"Portable rows must retain ordered physical rank, live ID and view");
-				for(int g=0;g<4;g++){
-					lp.setBounds(g+3);final byte[] prefix=GATE_PREFIXES[g];
+					lp.termEquals(parent.familyIdAt(rows), 1) && lp.termEquals(view, 2),"Portable rows must retain ordered physical rank, live ID and view");
+				for(int g=0; g<4; g++){
+					lp.setBounds(g+3); final byte[] prefix=GATE_PREFIXES[g];
 					require(lp.b()-lp.a()>prefix.length,"Missing named gate word");
-					for(int k=0;k<prefix.length;k++){require(lp.line()[lp.a()+k]==prefix[k],"Portable gate role/column swap");}
-					gates.words[g][rows]=word(lp,g+3,prefix.length,rawA48,scaledA48,scales,g);
+					for(int k=0; k<prefix.length; k++){require(lp.line()[lp.a()+k]==prefix[k],"Portable gate role/column swap");}
+					gates.words[g][rows]=word(lp, g+3, prefix.length, rawA48, scaledA48, scales, g);
 				}
 				if(scaledA48 && (gates.beta==1 || !parent.familyAlignmentEnabledAt(rows))){
 					gates.words[2][rows]=gates.identityFloor;
 					gates.words[3][rows]=gates.scoreFloor;
 				}
-				gates.validate(rows,parent);rows++;
+				gates.validate(rows, parent); rows++;
 			}
 		}finally{require(!in.close(),"Portable threshold read failed");}
-		require(columns && rows==parent.familyCount(),"Truncated portable gate roster");tracker.verify();return gates;
+		require(columns && rows==parent.familyCount(),"Truncated portable gate roster"); tracker.verify(); return gates;
 	}
 
 	/** The ordinary research load has already validated provenance and policy; retain its four raw words. */

@@ -156,7 +156,7 @@ public final class StopTailCascadeResources{
 		final Path recipe=classifierRecipe(name,"HEADS classifier");
 		final ByteFile input=ByteFile.makeByteFile(recipe.toString(),false);
 		try{
-			for(byte[] line=input.nextLine();line!=null;line=input.nextLine()){
+			for(byte[] line=input.nextLine(); line!=null; line=input.nextLine()){
 				final String text=new String(line,StandardCharsets.UTF_8).trim();
 				if(HEADER.equals(text) || HEADER_V2.equals(text) || HEADER_V3.equals(text) ||
 						HEADER_V4.equals(text) || HEADER_V5.equals(text) || HEADER_V6.equals(text) ||
@@ -1423,7 +1423,7 @@ public final class StopTailCascadeResources{
 					throw new IllegalArgumentException("Caller identity evidence needs the version1 maximum-binding header");
 				}
 				int count=0;
-				for(byte[] line=input.nextLine();line!=null;line=input.nextLine()){
+				for(byte[] line=input.nextLine(); line!=null; line=input.nextLine()){
 					row.set(line);
 					if(row.terms()!=6 || ++count>8){
 						throw new IllegalArgumentException("Maximum binding needs eight six-field dependency rows");

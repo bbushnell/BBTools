@@ -534,6 +534,7 @@ public final class FamilyCalibration{
 		int familyCount();
 		long memberCount();
 		int bucketCount();
+		/** Length interval accepted by this input source. */
 		MemberLengthRange memberRange();
 		MemberInput[] loadBucket(int bucket, long maxMembers, long maxBytes);
 		void verifyComplete();
@@ -1021,9 +1022,10 @@ public final class FamilyCalibration{
 	/** Capacity-only scratch; the owning reader validates its narrower package member range first. */
 	static final class Buffers{
 		Buffers(){this(MemberLengthRange.LEGACY_CAPACITY);}
+		/** Sizes the per-length buffers for the supplied member interval. */
 		Buffers(MemberLengthRange range_){
 			require(range_!=null,"Member scratch must retain its reader's declared length interval");
-			range=range_;bytes=new byte[range.max+1][];queries=new ProteinSequence[range.max+1];
+			range=range_; bytes=new byte[range.max+1][]; queries=new ProteinSequence[range.max+1];
 		}
 		byte[] raw(int length){
 			if(!range.contains(length)){throw new IllegalArgumentException("Member scratch length outside declared interval "+range+": "+length);}

@@ -15,13 +15,14 @@ import structures.ByteBuilder;
  */
 public final class FamilyBonusFormula{
 
-	/** Freeze the selected formula and derive ratio bounds once, outside candidate scoring. */
+	/** Freeze validated builder or rebinding state and derive ratio bounds once, outside candidate scoring.
+	 * Decimal endpoint construction preserves the declared triangle support without per-candidate allocation. */
 	private FamilyBonusFormula(Form form_,Signal signal_,LengthMode lengthMode_,
 			double a_,double b_,double x_,double y_,double z_,double scale_,double cap_,double outer_,
 			double shortA_,double shortB_,double shortScale_,double shortOuter_,
-			double i0_,double longI0_,double shortI0_,boolean automaticI0_,int boundMatrixScale_,
-			boolean shortBoost_,double shortMultiplier_,int shortL1_,int shortL2_,boolean zeroFloor_,
-			double shortRescue_,boolean shortRescueFloor_,double shortRescueHalfWidth_,RescueShape shortRescueShape_){
+			double i0_, double longI0_, double shortI0_, boolean automaticI0_, int boundMatrixScale_,
+			boolean shortBoost_, double shortMultiplier_, int shortL1_, int shortL2_, boolean zeroFloor_,
+			double shortRescue_, boolean shortRescueFloor_, double shortRescueHalfWidth_, RescueShape shortRescueShape_){
 		form=form_;
 		signal=signal_;
 		lengthMode=lengthMode_;
@@ -63,7 +64,9 @@ public final class FamilyBonusFormula{
 	public boolean requiresFamilySetView(){return requiresView() || lengthMode==LengthMode.VIEW_STEP;}
 	/** Capture of the original bonus requires every experimental adjustment to be disabled. */
 	public boolean adjustsBonus(){return shortBoost || zeroFloor || shortRescue>0;}
+	/** A positive absolute-score amplitude enables the SHORT rescue route. */
 	public boolean shortRescueEnabled(){return shortRescue>0;}
+	/** The SHORT base is floored only when rescue is enabled and its own floor flag is set. */
 	public boolean floorsShortRescue(){return shortRescue>0 && shortRescueFloor;}
 	public boolean usesRawAlignmentScore(){return signal==Signal.BLOSUM_RAW;}
 
@@ -135,14 +138,19 @@ public final class FamilyBonusFormula{
 	/** Score one accepted assignment for a candidate ORF. candidateAaLength is the
 	 * translated CDS length in amino acids, excluding a real terminal stop codon. */
 	public float score(FamilyTailCascade.Assignment assignment,FamilyMatchInformation.View view,int candidateAaLength){
-		final float base=baseScore(assignment,view,candidateAaLength);
-		return assignment.assigned() ? adjustBonus(base,candidateAaLength,view,assignment.familyMedianLength) : base;
+		final float base=baseScore(assignment, view, candidateAaLength);
+		return assignment.assigned() ? adjustBonus(base, candidateAaLength, view, assignment.familyMedianLength) : base;
 	}
 
 	/** Original signed contribution, before optional flooring or positive-part boosting.
 	 * Keeping this float boundary preserves the disabled caller's exact score and
-	 * lets sign diagnostics observe the original penalty without evaluating it twice. */
-	public float baseScore(FamilyTailCascade.Assignment assignment,View view,int candidateAaLength){
+	 * lets sign diagnostics observe the original penalty without evaluating it twice.
+	 * @param assignment Borrowed measured assignment; an unassigned result contributes zero.
+	 * @param view Winning family-set view, required only by a view-dependent base formula.
+	 * @param candidateAaLength Full translated candidate length, used by candidate-length weighting.
+	 * @return The finite original caller contribution, before any boost, zero floor or rescue.
+	 */
+	public float baseScore(final FamilyTailCascade.Assignment assignment, final View view, final int candidateAaLength){
 		require(assignment!=null,"Formula scoring requires an assignment");
 		if(!assignment.assigned()){return 0;}
 		final double value;
@@ -171,15 +179,20 @@ public final class FamilyBonusFormula{
 		return (float)value;
 	}
 
-	/** Apply the released positive-part length multiplier or the separate zero floor.
+	/** Apply the positive-part length multiplier or the separate zero floor.
 	 * The length is the full translated candidate, never an aligned span or DP overlap.
-	 * Disabled and multiplier-one paths return the original float without arithmetic. */
-	public float adjustBonus(final float base,final int candidateAaLength){
-		require(!shortRescueEnabled(),"SHORT rescue requires the winning view and actual family member median");
-		require(Float.isFinite(base),"Bonus adjustment requires a finite original caller contribution");
-		if(zeroFloor){return Math.max(base,0f);}
+	 * With both adjustments off, the original float is returned. Enabled boost with multiplier one
+	 * also returns it without arithmetic; zero-floor mode is a separate adjustment.
+	 * @param base Finite original caller contribution, which may be negative.
+	 * @param candidateAaLength Full amino-acid length; must be positive when boosting is enabled.
+	 * @return Adjusted caller contribution; this overload rejects enabled SHORT rescue.
+	 */
+	public float adjustBonus(final float base, final int candidateAaLength){
+		require(!shortRescueEnabled(), "SHORT rescue requires the winning view and actual family member median");
+		require(Float.isFinite(base), "Bonus adjustment requires a finite original caller contribution");
+		if(zeroFloor){return Math.max(base, 0f);}
 		if(!shortBoost){return base;}
-		require(candidateAaLength>0,"Enabled short boost requires the full positive candidate amino-acid length");
+		require(candidateAaLength>0, "Enabled short boost requires the full positive candidate amino-acid length");
 		if(shortMultiplier==1 || base<=0 || candidateAaLength>=shortL2){return base;}
 		final double weight=candidateAaLength<=shortL1 ? 1 :
 			(shortL2-candidateAaLength)/(double)(shortL2-shortL1);
@@ -191,14 +204,20 @@ public final class FamilyBonusFormula{
 
 	/** Add the selected SHORT-only rescue after the original float bonus boundary.
 	 * The optional floor affects every matched SHORT base, including zero-weight ratios.
-	 * LONG and disabled paths preserve the original contribution exactly. */
-	public float adjustBonus(final float base,final int candidateAaLength,final View view,
+	 * Enabled rescue leaves LONG contributions unchanged. Disabled rescue delegates to the boost/zero-floor route.
+	 * @param base Finite original caller contribution.
+	 * @param candidateAaLength Full translated candidate length, not its aligned span.
+	 * @param view Actual winning family set when rescue is enabled.
+	 * @param memberMedian Prepared family-member median; flat rescue does not inspect it.
+	 * @return The adjusted finite caller contribution after the original float rounding boundary.
+	 */
+	public float adjustBonus(final float base, final int candidateAaLength, final View view,
 			final double memberMedian){
-		if(!shortRescueEnabled()){return adjustBonus(base,candidateAaLength);}
-		require(Float.isFinite(base),"SHORT rescue requires a finite original caller contribution");
-		final double term=shortRescueTerm(view,candidateAaLength,memberMedian);
+		if(!shortRescueEnabled()){return adjustBonus(base, candidateAaLength);}
+		require(Float.isFinite(base), "SHORT rescue requires a finite original caller contribution");
+		final double term=shortRescueTerm(view, candidateAaLength, memberMedian);
 		if(view==View.LONG){return base;}
-		final float adjustedBase=shortRescueFloor ? Math.max(base,0f) : base;
+		final float adjustedBase=shortRescueFloor ? Math.max(base, 0f) : base;
 		if(term==0){return adjustedBase;}
 		final double value=adjustedBase+term;
 		require(Double.isFinite(value) && value<=Float.MAX_VALUE && value>=-Float.MAX_VALUE,
@@ -209,10 +228,15 @@ public final class FamilyBonusFormula{
 	/** Mathematical added term, before float rounding, for scoring and optional counters.
 	 * Assignment.familyMedianLength is a prepared member statistic; no substitute
 	 * denominator or absolute candidate-length cutoff is used. Flat rescue is
-	 * independent of ratio and deliberately does not inspect length or median. */
-	public double shortRescueTerm(final View view,final int candidateAaLength,final double memberMedian){
+	 * independent of ratio and deliberately does not inspect length or median.
+	 * @param view Winning family set; null is allowed only while rescue is disabled.
+	 * @param candidateAaLength Positive full amino-acid length for a nonflat SHORT rescue.
+	 * @param memberMedian Finite positive family-member median for a nonflat SHORT rescue.
+	 * @return Added score before float rounding; zero when rescue is disabled or the view is not SHORT.
+	 */
+	public double shortRescueTerm(final View view, final int candidateAaLength, final double memberMedian){
 		if(!shortRescueEnabled()){return 0;}
-		require(view!=null,"SHORT rescue requires the actual winning family view");
+		require(view!=null, "SHORT rescue requires the actual winning family view");
 		if(view!=View.SHORT){return 0;}
 		if(shortRescueShape==RescueShape.FLAT){return shortRescue;}
 		require(candidateAaLength>0 && Double.isFinite(memberMedian) && memberMedian>0,
@@ -246,7 +270,10 @@ public final class FamilyBonusFormula{
 
 	/** Evaluate the joint conditional-start fit's ratio component at an empirical amplitude.
 	 * These are model-guided caller experiments, not probabilities or native-score conversions.
-	 * The compact variant retains the original .5..1.5 support; neither splices at100 aa. */
+	 * The compact variant retains the original .5..1.5 support; neither splices at100 aa.
+	 * @param ratio Positive full-candidate length divided by the prepared member median.
+	 * @return Shape weight multiplied by the configured absolute-score rescue amplitude.
+	 */
 	private double fittedShortRescue(final double ratio){
 		final double weight;
 		if(shortRescueShape==RescueShape.LOG_QUADRATIC){
@@ -489,14 +516,16 @@ public final class FamilyBonusFormula{
 	private enum RescueShape{
 		TRIANGLE("triangle"), FLAT("flat"), TRAPEZOID("trapezoid"),
 		LOG_QUADRATIC("log_quadratic"), TILTED_TRIANGLE("tilted_triangle");
-		RescueShape(String label_){label=label_;}
+		/** Retain the external recipe spelling for parsing and provenance output. */
+		RescueShape(final String label_){label=label_;}
 		/** Reject unknown spellings instead of silently falling back to the original shape. */
-		static RescueShape parse(String value){
-			for(RescueShape shape:values()){
+		static RescueShape parse(final String value){
+			for(final RescueShape shape:values()){
 				if(shape.label.equalsIgnoreCase(value)){return shape;}
 			}
 			throw new IllegalArgumentException("Unknown SHORT rescue shape: "+value);
 		}
+		/** Case-insensitive input name and exact spelling written to recipe output. */
 		final String label;
 	}
 
@@ -521,8 +550,8 @@ public final class FamilyBonusFormula{
 		OFF("off"), VIEW_STEP("familyset_view_step"),
 		ORF_STEP("candidate_orf_step"), ORF_RAMP("candidate_orf_ramp");
 		LengthMode(String label_){label=label_;}
-		/** Short endpoint is length<=99 amino acids; long endpoint is length>=100
-		 * for ORF_STEP, and length>=150 for ORF_RAMP. */
+		/** Short endpoint is {@code length<=99} amino acids; long endpoint is {@code length>=100}
+		 * for ORF_STEP, and {@code length>=150} for ORF_RAMP. */
 		double weight(View view,int candidateAaLength){
 			switch(this){
 				case OFF:
@@ -611,13 +640,20 @@ public final class FamilyBonusFormula{
 	private final double shortA,shortB,shortScale,shortOuter;
 	private final boolean automaticI0;
 	private final int boundMatrixScale;
-	private final boolean shortBoost,zeroFloor,shortRescueFloor;
+	/** Positive-part boost, global zero floor and rescue-specific SHORT floor, respectively. */
+	private final boolean shortBoost, zeroFloor, shortRescueFloor;
+	/** Absolute caller-score rescue amplitude; zero disables the rescue route. */
 	private final double shortRescue;
+	/** Triangle support half-width around ratio one, in (0,1]. */
 	private final double shortRescueHalfWidth;
-	private final double shortRescueLower,shortRescueUpper;
+	/** Precomputed decimal recipe endpoints, each converted once to double. */
+	private final double shortRescueLower, shortRescueUpper;
+	/** Fixed shape policy; nontriangle shapes reject an explicit width option. */
 	private final RescueShape shortRescueShape;
+	/** Multiplier on the positive part of the base bonus for the shortest candidates. */
 	private final double shortMultiplier;
-	private final int shortL1,shortL2;
+	/** Full-candidate amino-acid endpoints: complete boost through L1, none at or beyond L2. */
+	private final int shortL1, shortL2;
 
 	// Joint conditional-start ratio coefficients; see Q285_BONUS_STATISTICAL_DESIGN_20261206.md.
 	// Positive curvature here is the magnitude of the fitted negative quadratic coefficient.

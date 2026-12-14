@@ -18,9 +18,10 @@ import parse.Parse;
 import shared.Shared;
 import structures.ByteBuilder;
 
-/** Row-oriented portable A48 carrier for direct fixed-length family references.
- * The five legacy header lines are retained verbatim after the magic line, so
- * header/schema validation stays in FamilyReferenceCodec.
+/** Portable A48 rows for direct fixed-length family references.
+ * The magic line precedes the five-line {@link FamilyReferenceCodec} header.
+ * Each physical family has one row. Live rows encode gates and scalar bounds
+ * as raw floating-point bits. Empty rows use literal {@code NA} for the payload.
  * @author Yelan
  */
 public final class FamilyReferenceA48{
@@ -113,7 +114,7 @@ public final class FamilyReferenceA48{
 		}
 	}
 
-	/** Writes a complete physical roster with the supplied header and no sidecar state. */
+	/** Writes the complete physical roster with the supplied header and returns the uncompressed byte count. */
 	public static long write(final Path out, final FamilyReferenceCodec.Header header,
 			final FamilyReference[] records, final long maxBytes){
 		require(out!=null && !Files.exists(out, LinkOption.NOFOLLOW_LINKS), "Portable reference output must be fresh");
@@ -208,7 +209,10 @@ public final class FamilyReferenceA48{
 		out.appendA48(f.rank).tab().append(f.id).tab().appendA48(f.members).tab()
 			.appendA48(f.residues).tab().appendA48(f.validWords).tab();
 		if(f.members==0){
-			for(int i=5; i<COLUMNS_COUNT; i++){if(i>5){out.tab();} out.append("NA");}
+			for(int i=5; i<COLUMNS_COUNT; i++){
+				if(i>5){out.tab();}
+				out.append("NA");
+			}
 			return out.nl();
 		}
 		require(f.explicitAlignmentCalibration==FamilyReferenceCodec.alignmentStateSchema(header.schema) &&
@@ -216,12 +220,18 @@ public final class FamilyReferenceA48{
 			"Portable reference row disagrees with calibration-state schema: "+f.id);
 		require(f.ddl.length==header.width && f.spectrum.length==header.spectrumWidth,
 			"Portable payload widths disagree with the header: "+f.id);
-		f32(out, f.cosineLower).tab(); f32(out, f.identityLower).tab();
-		f32(out, f.blosumLower).tab(); f32(out, f.cosineAccept).tab();
-		out.append(f.cosineCalibration.label).tab(); f32(out, f.identityUpper).tab();
+		f32(out, f.cosineLower).tab();
+		f32(out, f.identityLower).tab();
+		f32(out, f.blosumLower).tab();
+		f32(out, f.cosineAccept).tab();
+		out.append(f.cosineCalibration.label).tab();
+		f32(out, f.identityUpper).tab();
 		f32(out, f.blosumFinal).tab().append(f.alignmentCalibration.label).tab()
 			.appendA48(f.scalarMask);
-		for(double bound:f.scalarBounds){out.tab(); f64(out, bound);}
+		for(double bound:f.scalarBounds){
+			out.tab();
+			f64(out, bound);
+		}
 		out.tab().append(f.consensusRaw).tab();
 		DDLRegisterCodec.encode(f.ddl, "a48-triplet", out);
 		out.tab();
@@ -250,7 +260,8 @@ public final class FamilyReferenceA48{
 	}
 
 	private static char[] ddl(final LineParser1 lp, final int term, final int width){
-		final byte[] line=lp.line(); final int start=lp.setBounds(term);
+		final byte[] line=lp.line();
+		final int start=lp.setBounds(term);
 		require(start==width*3, "Portable DDL stream has the wrong fixed width");
 		final char[] out=new char[width];
 		try{
@@ -272,7 +283,8 @@ public final class FamilyReferenceA48{
 	}
 
 	private static float[] spectrum(final LineParser1 lp, final int term, final int width){
-		final byte[] line=lp.line(); final int start=lp.setBounds(term);
+		final byte[] line=lp.line();
+		final int start=lp.setBounds(term);
 		require(start==width*6, "Portable spectrum stream has the wrong fixed width");
 		final float[] out=new float[width];
 		for(int i=0, a=lp.a(); i<out.length; i++, a+=6){

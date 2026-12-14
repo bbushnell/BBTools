@@ -2,14 +2,19 @@ package prot;
 
 import structures.ByteBuilder;
 
-/** Bounded moments over every admitted TAILS candidate, including zero scores.
- * Worker-local observations borrow a completed assignment before its next query.
- * No acceptance labels, cached replays, or selected-only samples enter this table.
+/**
+ * Accumulates original pivot and trimmed pseudo-alignment score distributions
+ * over all admitted candidates in each first TAILS search, including zero scores.
+ * Each worker accumulates its own observations and merges them after processing.
+ *
  * @author Keqing
  */
 public final class FamilyPseudoRankStats{
 
-	/** Consume the pre-shortlist values retained for the full admitted order. */
+	/**
+	 * Consumes pre-shortlist scores from a completed assignment.
+	 * @param result Assignment containing the full admitted candidate order
+	 */
 	public void addQuery(final FamilyAssignment.Result result){
 		if(result==null || result.admitted<0){throw new IllegalArgumentException("Spread needs a completed assignment");}
 		queries++;
@@ -21,14 +26,14 @@ public final class FamilyPseudoRankStats{
 		}
 	}
 
-	/** Merge once per completed worker batch/genome, never once per candidate. */
+	/** Merges the counts and moments from a distinct, completed accumulator. */
 	public void add(final FamilyPseudoRankStats other){
 		if(other==null || other==this){throw new IllegalArgumentException("Spread merge needs a distinct completed accumulator");}
 		queries=Math.addExact(queries,other.queries);emptyQueries=Math.addExact(emptyQueries,other.emptyQueries);
 		pivot.add(other.pivot);pseudo.add(other.pseudo);
 	}
 
-	/** Empty populations have unavailable moments, not fabricated zero measurements. */
+	/** Writes both ranked-score summaries, using {@code NA} for moments without observations. */
 	public void append(final ByteBuilder out){
 		if(out==null || pivot.count!=pseudo.count || emptyQueries>queries){
 			throw new IllegalStateException("Pivot and pseudo observations must cover the same admitted candidates");

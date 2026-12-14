@@ -4,7 +4,9 @@ import java.util.Arrays;
 
 import structures.ByteBuilder;
 
-/** Aggregates pre-X/Y diagonal evidence without retaining per-query rows.
+/** Accumulates query outcomes and candidate counts before the X/Y diagonal filter.
+ * Each worker can collect into its own instance and merge the finished counts
+ * with {@link #add(FamilyDiagonalRankStats)}.
  * @author Brian Bushnell, Yelan
  */
 public final class FamilyDiagonalRankStats{
@@ -18,7 +20,10 @@ public final class FamilyDiagonalRankStats{
 		addQuery(null, experiment, false);
 	}
 
-	/** Consume one experiment result and optional same-query baseline result for winner-change counters. */
+	/** Records one query using the experiment's retained pre-X/Y candidate rows.
+	 * Supply a control result from the same query to count winner changes. With
+	 * a control present, {@code validateControl} also counts mismatches in the ordinary
+	 * assignment results. */
 	public void addQuery(final FamilyAssignment.Result control,final FamilyAssignment.Result experiment,
 			final boolean validateControl){
 		addPredicateAvailability(experiment);
@@ -152,7 +157,9 @@ public final class FamilyDiagonalRankStats{
 		noAccept.add(other.noAccept);
 	}
 
-	/** Append all summary counters, including baseline counters when they were collected. */
+	/** Appends all summary counters, including baseline counters. These remain zero
+	 * when no control results were supplied. Use {@link #appendSummary(ByteBuilder, boolean)}
+	 * with {@code false} to omit those counters from experiment-only output. */
 	public void appendSummary(final ByteBuilder bb){
 		appendSummary(bb, true);
 	}

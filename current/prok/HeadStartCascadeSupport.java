@@ -16,8 +16,12 @@ import prot.cluster.TailAlignmentDecision;
 import prot.cluster.TailAlignmentGate;
 import stream.Read;
 
-/** Shared classifier and per-contig fixed-length start evidence.
- * Each ordinary biological start is classified at most once per contig.
+/**
+ * Provides fixed-length HEADS assignments with one cache per contig.
+ * The cache keys decisions by genomic start and strand. Optional alignment
+ * diagnostics can enrich a cached winner while retaining its assignment.
+ * Classifier workers and diagnostic scorers are local to each thread.
+ *
  * @author Yelan
  */
 public final class HeadStartCascadeSupport{
@@ -26,6 +30,11 @@ public final class HeadStartCascadeSupport{
 	/*----------------             Init             ----------------*/
 	/*--------------------------------------------------------------*/
 
+	/**
+	 * Binds the classifier and fixed query width for this HEADS package.
+	 * @param classifier Loaded left-pinned classifier
+	 * @param queryLength_ Query length in amino acids
+	 */
 	public HeadStartCascadeSupport(final FamilyTailCascade.LoadedClassifier classifier,
 			final int queryLength_){
 		if(classifier==null){throw new IllegalArgumentException("HEADS requires a loaded classifier");}
@@ -80,7 +89,7 @@ public final class HeadStartCascadeSupport{
 
 	public int queryLength(){return queryLength;}
 
-	/** Prepare a replayable private contig with no precomputed starts. */
+	/** Copies the contig and creates an empty HEADS assignment cache. */
 	public Replay prepareReplay(final Read input, final GeneticCode code){
 		if(input==null || input.bases==null || input.id==null || code==null){
 			throw new IllegalArgumentException("HEADS replay requires a named nucleotide contig and explicit code");
@@ -89,6 +98,7 @@ public final class HeadStartCascadeSupport{
 		return replay(copy, code, null);
 	}
 
+	/** Creates a HEADS replay from the contig and genetic code bound to a TAILS replay. */
 	public Replay prepareReplay(final StopTailCascadeSupport.Replay tailReplay){
 		if(tailReplay==null){throw new IllegalArgumentException("HEADS replay requires stop-tail replay evidence");}
 		return replay(tailReplay.copyInput(), tailReplay.evidence.code, tailReplay);
@@ -131,7 +141,7 @@ public final class HeadStartCascadeSupport{
 		}
 	}
 
-	/** Start identity in forward-genomic coordinates. */
+	/** Packs the leftmost genomic coordinate of the start codon with its strand. */
 	static long startKey(final int startLeft, final int strand){return ((long)startLeft<<1)|strand;}
 
 	private final FamilyTailCascade.LoadedClassifier classifier;
@@ -140,7 +150,7 @@ public final class HeadStartCascadeSupport{
 	/*----------------         Inner Classes        ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** A single contig and its lazily filled start decisions, reused sequentially. */
+	/** Holds a copied contig and its assignment cache for sequential caller replays. */
 	public static final class Replay{
 		private Replay(final HeadStartCascadeSupport owner_, final Read input_,
 				final ContigEvidence evidence_, final StopTailCascadeSupport.Replay tailSource_){
@@ -161,7 +171,10 @@ public final class HeadStartCascadeSupport{
 			try{return caller.callGenesWithPreparedEvidence(input, model, tailReplay, this);}
 			finally{inUse.set(false);}
 		}
+		/** Returns the number of distinct start keys classified in this replay. */
 		public int queryCount(){return evidence.size();}
+
+		/** Returns the number of classified starts that received an assignment. */
 		public int acceptedCount(){return evidence.accepted();}
 		public ContigEvidence evidence(){return evidence;}
 		final HeadStartCascadeSupport owner;
@@ -190,7 +203,7 @@ public final class HeadStartCascadeSupport{
 				final double gc, final boolean measureLeftFree){
 			return atStart(startLeft, strand, query, gc, measureLeftFree, false);
 		}
-		/** Enrich only the cached pinned winner; observer requests never reclassify a start. */
+		/** Classifies a new start or enriches its cached winner with requested diagnostics. */
 		synchronized Assignment atStart(final int startLeft, final int strand, final byte[] query,
 				final double gc, final boolean measureLeftFree, final boolean measureFreeEnd){
 			return atStart(startLeft, strand, query, gc, measureLeftFree, measureFreeEnd, null);

@@ -453,22 +453,22 @@ public final class FamilyNegativePercentile{
 		return Float.parseFloat(lp.parseString(column));
 	}
 
-	/** Optional derived policy belongs to the classifier recipe, never the original sidecar.
-	 * Absence is a separate mode: no weight pair reproduces N for every ordering of L and N.
+	/** Validates the optional pair of blend weights in the classifier recipe.
+	 * Omitting both weights keeps the original gates. Supplying both requires a negative-threshold sidecar.
 	 */
-	static void validateBlendOptions(HashMap<String,String> options){
+	static void validateBlendOptions(HashMap<String, String> options){
 		require(options!=null,"Terminal blend validation requires the resolved classifier options");
-		final boolean hasA=options.containsKey(BLEND_A),hasB=options.containsKey(BLEND_B);
+		final boolean hasA=options.containsKey(BLEND_A), hasB=options.containsKey(BLEND_B);
 		require(hasA==hasB,"Specify negativeblenda and negativeblendb together; omit both to preserve the original gates");
 		if(!hasA){return;}
 		require(options.containsKey(KEY),"Negative blend weights require an explicit negative-threshold sidecar");
-		final double a=blendWeight(options,BLEND_A),b=blendWeight(options,BLEND_B);
+		final double a=blendWeight(options, BLEND_A), b=blendWeight(options, BLEND_B);
 		require(Math.abs((a+b)-1)<=1e-12,
 			"Terminal blend weights must sum to one (absolute tolerance 1e-12); effective b is 1-a");
 	}
 
 	/** Validate each supplied weight before the paired sum check; neither may leave [0,1]. */
-	private static double blendWeight(HashMap<String,String> options,String key){
+	private static double blendWeight(HashMap<String, String> options, String key){
 		final double value=Double.parseDouble(options.get(key));
 		require(Double.isFinite(value) && value>=0 && value<=1,
 			"Terminal blend weight must be finite and in [0,1]: "+key+"="+options.get(key));

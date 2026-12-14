@@ -22,12 +22,12 @@ import prok.Orf;
 import prok.ProkObject;
 import prok.R4StartChooser;
 
-/** Finite coupling checks for the public/private caller merge, without biological resources.
- * Run on the complete merged Dori build in a fresh JVM with -ea and
- * -Dbbtools.diagnostic.minorStartMultiplier=0.5. Temporary chooser files are synthetic.
- * Separate fresh-JVM frontend checks use fixedpathguard=off and fixedpathguard=on,
- * with the ordinary model.pgm resource available. They do not open a model or run calling.
- * This does not establish corpus parity, performance, or release-default adoption.
+/** Checks caller path selection, pruning and saved-path replay using synthetic ORFs.
+ * Run the no-argument case in a fresh JVM with {@code -ea} and
+ * {@code -Dbbtools.diagnostic.minorStartMultiplier=0.5}. It writes its own temporary
+ * chooser network and normalization data. Run {@code fixedpathguard=off} and
+ * {@code fixedpathguard=on} in separate JVMs with assertions enabled and the ordinary
+ * {@code model.pgm} available. Those cases exercise the caller constructor and replay guards.
  * @author Brian Bushnell, Fischl
  */
 public final class CallGenesMergedPolicyTest {
@@ -192,7 +192,9 @@ public final class CallGenesMergedPolicyTest {
 			"Even unlimited CDS overlap must retain same-strand same-frame exclusion");
 	}
 
-	/** Ordinary DP uses effective per-strand caps when the values are installed before construction. */
+	/** Checks the overlap limits captured when each caller is constructed. A limit equal
+	 * to the ordinary same-strand limit keeps the default predecessor loop. Raising
+	 * that limit changes which edges are admitted while preserving scores on admitted edges. */
 	private static void checkOrdinaryDispatch(final Globals saved)throws Exception{
 		for(final int sameLimit:new int[]{80,240}){
 			pairPolicy(saved, sameLimit, 110, 2.5, 50, 2);
@@ -413,7 +415,9 @@ public final class CallGenesMergedPolicyTest {
 		return result;
 	}
 
-	/** Diagnostic soft-pruning must identify exactly the candidates removed by the actual caller. */
+	/** Computes the three group cutoffs from the candidates before pruning, then invokes
+	 * the caller's pruning predicate for each rank. Survivors are matched by start,
+	 * stop and strand across the two runs. */
 	private static void compareSoftPruning(final ArrayList<Orf> before, final ArrayList<Orf> after,
 			final int cutoff)throws Exception{
 		check(before.size()>after.size(), "Diagnostic comparison requires an actual removed candidate");

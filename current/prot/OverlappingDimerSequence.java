@@ -12,7 +12,9 @@ public final class OverlappingDimerSequence{
 		state=symbols.length==0 ? State.INPUT_TOO_SHORT : State.READY;
 	}
 
-	/** Encodes [from,toExclusive) in an already encoded protein; outside residues are not selected. */
+	/** Encodes the half-open residue interval {@code [from, toExclusive)}. Each adjacent
+	 * pair yields one symbol. A valid interval of zero or one residue yields
+	 * {@link State#INPUT_TOO_SHORT}. */
 	public static OverlappingDimerSequence fromEncoded(byte[] residues, int from, int toExclusive){
 		require(residues!=null && from>=0 && toExclusive>=from && toExclusive<=residues.length,
 			"Dimer interval must be explicit and within its encoded residue array");
@@ -53,7 +55,8 @@ public final class OverlappingDimerSequence{
 		return fromEncoded(sequence.enc, from, toExclusive);
 	}
 
-	/** Caller-owned packed classes, always decoded with b&255. Boundary state stays on this interval. */
+	/** Returns a new byte array of reduced class indices in symbol order. Read each
+	 * index as unsigned with {@code b & 255}. */
 	public byte[] reducedSymbols(DimerSubstitutionMatrix matrix){
 		if(matrix==null || !matrix.reduced()){throw new IllegalArgumentException("Explicit reduced dimer matrix required");}
 		final byte[] out=new byte[symbols.length];

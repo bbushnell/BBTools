@@ -26,7 +26,10 @@ public final class FamilyAlignmentMetric{
 	public FamilyAlignmentMetric(Mode mode_,int minimumSpan_,ProteinSubstitutionMatrix matrix_,int minimumPaired_){
 		this(mode_,minimumSpan_,FamilyAlignmentScoring.residue(matrix_),minimumPaired_);
 	}
-	/** Explicit score policy for residue or PODSUM metrics; mode still owns endpoint geometry. */
+	/** Binds the scoring policy to the endpoint geometry. {@code minimumSpan} is the minimum
+	 * residue span on each of the query and reference. {@code minimumPaired} counts
+	 * columns consuming a symbol on both sides, using residue pairs for residue scoring
+	 * and overlapping dimer-token pairs for PODSUM. */
 	public FamilyAlignmentMetric(Mode mode_,int minimumSpan_,FamilyAlignmentScoring scoring_,int minimumPaired_){
 		require(minimumPaired_>=0 && minimumPaired_<=1000 && (mode_!=Mode.GLOCAL_FULL_QUERY || minimumPaired_==0),
 			"Paired minimum must be in0..1000 and requires a pinned metric");
@@ -155,6 +158,7 @@ public final class FamilyAlignmentMetric{
 		}
 
 		private TailAlignmentGate gate(final int inputLength){
+			// Each overlapping dimer needs two residues, so n adjacent dimers span n+1 residues.
 			final int pairedResidueCapacity=metric.scoring.kind==FamilyAlignmentScoring.Kind.PODSUM ?
 				metric.minimumPaired+1 : metric.minimumPaired;
 			final int needed=Math.max(inputLength,pairedResidueCapacity);

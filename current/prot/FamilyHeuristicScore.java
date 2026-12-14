@@ -18,10 +18,11 @@ public final class FamilyHeuristicScore{
 	/** Compact family resources fold the selected live-order median and KD arrays into the family file. */
 	public FamilyHeuristicScore(FamilyTailCascade.LoadedClassifier base,double[] medians_,
 			double[] hydrophobicities_,int minAa,int maxAa,String armName_){
-		this(base,medians_,hydrophobicities_,minAa,legacyMaximum(minAa,maxAa),armName_,MemberLengthRange.LEGACY_CAPACITY);
+		this(base,medians_,hydrophobicities_,minAa,legacyMaximum(minAa,maxAa),armName_,
+			MemberLengthRange.LEGACY_CAPACITY);
 	}
 
-	/** Explicit intervals for retained/in-memory packages; compact callers keep the old overload. */
+	/** Binds live-order arrays and independent inclusive bounds for queries and retained members. */
 	public FamilyHeuristicScore(FamilyTailCascade.LoadedClassifier base,double[] medians_,
 			double[] hydrophobicities_,int minAa,int maxAa,String armName_,MemberLengthRange memberRange){
 		require(base!=null && medians_!=null && armName_!=null,
@@ -47,7 +48,7 @@ public final class FamilyHeuristicScore{
 			verificationMode,MemberLengthRange.LEGACY_CAPACITY);
 	}
 
-	/** Retained packages bind query filtering and original-member metadata bounds independently. */
+	/** Binds retained metadata files and independent inclusive bounds for queries and retained members. */
 	public FamilyHeuristicScore(FamilyTailCascade.LoadedClassifier base,Path medians_,String medianPin_,
 			Path familyHydro_,String hydroPin_,int minAa,int maxAa,String armName_,
 			FamilyCalibration.VerificationMode verificationMode,MemberLengthRange memberRange){
@@ -92,12 +93,15 @@ public final class FamilyHeuristicScore{
 		return FamilyHeuristicRanking.score(arm,hits,cosine,queryLength,metadata.median(ordinal),similarity);
 	}
 
-	/** Weighted caller evidence uses this distinct double overload without narrowing. */
+	/** Scores a prepared candidate using weighted hits and computes hydrophobicity only for arms that use it. */
 	public double score(int queryLength,int ordinal,double hits,double cosine,double queryMean){
 		validateQueryLength(queryLength);
 		require(ordinal>=0 && ordinal<config.families.length,"Heuristic score needs a live family ordinal");
-		if(!usesHydrophobicity()){return FamilyHeuristicRanking.score(arm,hits,cosine,queryLength,metadata.median(ordinal));}
-		final double similarity=FamilyHeuristicRanking.hydrophobicitySimilarity(queryMean,metadata.hydrophobicity(ordinal));
+		if(!usesHydrophobicity()){
+			return FamilyHeuristicRanking.score(arm,hits,cosine,queryLength,metadata.median(ordinal));
+		}
+		final double similarity=FamilyHeuristicRanking.hydrophobicitySimilarity(queryMean,
+			metadata.hydrophobicity(ordinal));
 		return FamilyHeuristicRanking.score(arm,hits,cosine,queryLength,metadata.median(ordinal),similarity);
 	}
 
@@ -150,7 +154,7 @@ public final class FamilyHeuristicScore{
 		throw new IllegalArgumentException("Unknown heuristic arm: "+name);
 	}
 
-	/** Existing compact/short callers do not silently acquire whole-gene query support. */
+	/** Checks the inclusive 1 to 200 query-length interval of the legacy constructors. */
 	private static int legacyMaximum(int minimum,int maximum){
 		require(minimum>=1 && maximum>=minimum && maximum<=200,"Legacy heuristic query interval must remain within1..200");
 		return maximum;

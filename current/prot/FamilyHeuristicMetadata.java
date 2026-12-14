@@ -20,9 +20,9 @@ import structures.IntHashMap;
  */
 public final class FamilyHeuristicMetadata{
 
-	/** Binds measured metadata from the complete physical roster, retaining live rank gaps.
-	 * The caller freezes the roster during this call; returned arrays own their values.
-	 * Ranking KD reflects the parser policy at preparation time; keep that policy stable per run.
+	/** Copies measured metadata from the full roster into live-family order.
+	 * Empty families leave gaps in the physical ranks. The caller keeps the source roster
+	 * stable during the copy and retains the parser policy used to prepare ranking KD values.
 	 */
 	public static FamilyHeuristicMetadata fromPrepared(final FamilyMemberPreparation.Prepared[] complete,
 			final boolean withHydrophobicity){
@@ -49,7 +49,9 @@ public final class FamilyHeuristicMetadata{
 		for(int rank=0, ordinal=0; rank<complete.length; rank++){
 			final FamilyMemberPreparation.Prepared family=complete[rank];
 			if(family.members==0){continue;}
-			ids[ordinal]=family.id;ranks[ordinal]=rank;members[ordinal]=family.members;
+			ids[ordinal]=family.id;
+			ranks[ordinal]=rank;
+			members[ordinal]=family.members;
 			medians[ordinal]=family.memberLengthMedian();
 			if(withHydrophobicity){hydro[ordinal]=family.rankingHydrophobicity();}
 			ordinal++;
@@ -57,7 +59,7 @@ public final class FamilyHeuristicMetadata{
 		return new FamilyHeuristicMetadata(ids,ranks,members,medians,hydro,range);
 	}
 
-	/** Native census quantile: exact middle-pair median and nearest-rank deciles. */
+	/** Returns the exact middle-pair median or the nearest-rank 10th or 90th percentile. */
 	public static double lengthQuantile(final int[] histogram,final int count,final int percent,final MemberLengthRange range){
 		require(range!=null && histogram!=null && histogram.length>range.max && count>0 && (percent==10 || percent==50 || percent==90),
 			"Quantiles require a populated declared-range histogram and a requested10/50/90 percentile");
@@ -67,13 +69,14 @@ public final class FamilyHeuristicMetadata{
 			sum+=histogram[i];
 		}
 		require(sum==count,"Quantile denominator must equal the complete family member population");
-		if(percent==50){return ((long)atRank(histogram,(count+1L)/2,range)+atRank(histogram,(count+2L)/2,range))/2.0;}
+		if(percent==50){
+			return ((long)atRank(histogram,(count+1L)/2,range)+atRank(histogram,(count+2L)/2,range))/2.0;
+		}
 		return atRank(histogram,((long)count*percent+99)/100,range);
 	}
 
-	/** Preserve the hydro table's twelve-decimal formatter AND its selected native byte parser.
-	 * Statistics export has a separate Java-parser boundary and must remain unchanged.
-	 * Scratch is caller-owned; the established outer parser policy is never modified here.
+	/** Converts a measured mean through the hydro table's twelve-decimal formatter and native byte parser.
+	 * The caller supplies scratch and selects the parser policy. Statistics export uses its own Java-parser path.
 	 */
 	public static double rankingHydrophobicity(final double mean,final ByteBuilder scratch){
 		require(Double.isFinite(mean) && mean>=-4.5 && mean<=4.5 && scratch!=null,
@@ -323,14 +326,14 @@ public final class FamilyHeuristicMetadata{
 		require(count==ids.length, "Member KD table is incomplete; no consensus fallback"); return values;
 	}
 
-	/** Reads the explicit live-roster sidecar using the existing A48 integer decoder.
-	 * Physical rank gaps remain legal; omitted, duplicated or reordered live rows do not.
-	 * The owner closes the ByteFile, including on a malformed record.
+	/** Decodes one A48 sidecar row per live family in roster order, checking its physical rank and count.
+	 * The caller closes the input after a successful read or a malformed record.
 	 */
 	private double[] readPortable(final ByteFile input,final boolean hydro,final double[] values){
 		require(Arrays.equals(input.nextLine(),PORTABLE_COLUMNS),"Portable member columns must declare rank, ID, count and float32 value");
 		assert(values.length==ids.length) : "Member reader owns one value slot per live family";
-		final LineParser1 lp=new LineParser1('\t');int ordinal=0;
+		final LineParser1 lp=new LineParser1('\t');
+		int ordinal=0;
 		for(byte[] line=input.nextLine();line!=null;line=input.nextLine()){
 			lp.set(line);
 			require(lp.terms()==4 && ordinal<ids.length && a48(lp,0,0,31)==ranks[ordinal] &&
@@ -342,7 +345,8 @@ public final class FamilyHeuristicMetadata{
 			else{require(memberRange.containsMedian(value),"Portable median must retain the exact integer/half-integer member range");}
 			values[ordinal++]=value;
 		}
-		require(ordinal==ids.length,"Portable member table is incomplete");return values;
+		require(ordinal==ids.length,"Portable member table is incomplete");
+		return values;
 	}
 
 	/** Writes only caller-consumed values and their roster binding. Medians must be
@@ -353,12 +357,14 @@ public final class FamilyHeuristicMetadata{
 		require(output!=null && !Files.exists(output) && (!hydro || hydrophobicities!=null),
 			"Portable member output must be fresh and have its selected measured values");
 		verify();
-		final ByteStreamWriter out=FamilyMemberRetention.bgzfWriter(output);out.start();
+		final ByteStreamWriter out=FamilyMemberRetention.bgzfWriter(output);
+		out.start();
 		final ByteBuilder row=new ByteBuilder();
 		try{
 			out.print(row.append(hydro ? PORTABLE_HYDRO_HEADER : PORTABLE_MEDIAN_HEADER).nl().append(PORTABLE_COLUMNS).nl());
 			for(int i=0;i<ids.length;i++){
-				final double original=hydro ? hydrophobicities[i] : lengths[i];final float value=(float)original;
+				final double original=hydro ? hydrophobicities[i] : lengths[i];
+				final float value=(float)original;
 				require(Float.isFinite(value) && (hydro || (double)value==original),"Portable length conversion must preserve the exact median");
 				row.clear().appendA48(ranks[i]).tab().append(ids[i]).tab().appendA48(members[i]).tab().appendFloatA48(value).nl();
 				out.print(row);
@@ -372,7 +378,9 @@ public final class FamilyHeuristicMetadata{
 	 */
 	static long a48(final LineParser1 lp,final int column,final int skip,final int bits){
 		assert(bits>0 && bits<=63 && skip>=0) : "A48 fields declare their raw integer width and optional role prefix";
-		lp.setBounds(column);final byte[] line=lp.line();final int start=lp.a()+skip,end=lp.b(),length=end-start;
+		lp.setBounds(column);
+		final byte[] line=lp.line();
+		final int start=lp.a()+skip,end=lp.b(),length=end-start;
 		final int symbols=(bits+5)/6;
 		require(length>0 && length<=symbols && (length==1 || line[start]!='0'),"Noncanonical A48 field width or leading zero");
 		for(int i=start;i<end;i++){require(line[i]>=48 && line[i]<=111,"Invalid A48 field symbol");}

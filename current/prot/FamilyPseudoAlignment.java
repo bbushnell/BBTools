@@ -2,9 +2,11 @@ package prot;
 
 import java.util.Arrays;
 
-/** Stop-left greedy K4 island claiming on the bound PODSUM scoring surface.
- * Reference rows and encoded sequences are borrowed, never modified. Query preparation
- * owns all capacity growth; scoring an admitted candidate allocates no heap objects.
+/**
+ * Scores a query/reference pair by extending four-residue seed blocks from the
+ * stop toward the start with the supplied PODSUM matrix and gap penalty.
+ * A worker prepares the query once and borrows each reference row while scoring it.
+ *
  * @author Brian Bushnell, Fischl
  */
 public final class FamilyPseudoAlignment{
@@ -15,9 +17,14 @@ public final class FamilyPseudoAlignment{
 	/*----------------            Scoring           ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** Returns the largest stop-ending raw score, including the empty suffix at zero.
-	 * Equal positive maxima retain the shortest suffix. Diagnostics in work describe
-	 * this pair only and remain valid until the next invocation on that workspace.
+	/**
+	 * Scores the best stop-ending suffix, with the empty suffix scoring zero.
+	 * Tied positive scores select the shortest suffix. Pair diagnostics are
+	 * overwritten by the next score of a query/reference pair.
+	 * @param referenceEncoded Encoded reference residues
+	 * @param referenceRow Reference K4 row sorted by key, with stop-nearest positions first within each key
+	 * @param work Workspace already prepared for the query
+	 * @return Nonnegative raw score of the best suffix
 	 */
 	public static int trimmedRaw(final byte[] referenceEncoded,final int[] referenceRow,
 			final Workspace work){
@@ -172,8 +179,14 @@ public final class FamilyPseudoAlignment{
 
 	/** Reusable primitive scratch and last-pair diagnostics, owned by one query worker. */
 	public static final class Workspace{
-		/** Borrow a query and sorted K4 row until the next prepare call. This is the
-		 * only growth point; candidate scoring never resizes or creates token objects.
+		/**
+		 * Encodes the overlapping query tokens and grows scratch for this query.
+		 * The sorted K4 row stays borrowed until the next preparation.
+		 * @param encoded Encoded query residues
+		 * @param row K4 row sorted by key, with stop-nearest positions first within each key
+		 * @param rowSize Number of live entries in the row
+		 * @param scoring Dimer substitution matrix used for this query
+		 * @param gapPenalty Positive cost of an unpaired query token or a one-residue diagonal shift
 		 */
 		public void prepareQuery(final byte[] encoded,final int[] row,final int rowSize,
 				final DimerSubstitutionMatrix scoring,final int gapPenalty){

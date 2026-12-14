@@ -19,9 +19,12 @@ import shared.Tools;
 import structures.IntList;
 import structures.LongList;
 
-/** Immutable B-trained moments, family priors and construction-correction context.
- * Network-training membership and construction membership are separate inputs.
- * This class never reads query annotations or derives truth from a candidate.
+/**
+ * Holds B-trained normalization moments and family priors bound to the loaded
+ * HEADS and LONG-TAILS rosters. The benchmark adapter uses saved physical-stop
+ * contributions to correct the priors. The deployment adapter uses global
+ * priors directly. Each candidate at a stop uses the same {@link StopContext}.
+ *
  * @author Fischl
  */
 public final class R4BStartResources {
@@ -56,8 +59,10 @@ public final class R4BStartResources {
 		}
 	}
 
-	/** Read existing B output tables; the caller supplies the actually loaded package rosters.
-	 * Physical input membership and own-CDS targets are separately bound, never inferred here.
+	/**
+	 * Loads the three moment tables, family totals, and expected-family map.
+	 * The supplied ID arrays must be the rosters of the loaded packages.
+	 * The physical-stop correction tables are loaded separately.
 	 */
 	public static R4BStartResources read(final Path base76, final Path base44, final Path new39,
 			final Path familyTotals, final Path expectedMap, final String[] headIds, final String[] tailIds,
@@ -72,7 +77,7 @@ public final class R4BStartResources {
 			priors.totals, readExpected(expectedMap, headIds, tailIds), priors.liveOrdinals, priors.version);
 	}
 
-	/** Bind one explicit package that stores global B moments plus A/B physical-stop priors. */
+	/** Loads a benchmark manifest with global moments and both A and B physical-stop contributions. */
 	public static PriorLookup readPackage(final String name, final String[] headIds,
 			final String[] tailIds) throws IOException{
 		final ResourcePackage pack=ResourcePackage.read(name);
@@ -96,9 +101,10 @@ public final class R4BStartResources {
 		return lookup;
 	}
 
-	/** Load general-input priors without A FASTAs, annotations or physical-stop contribution tables.
-	 * The manifest contains only the five global tables and expectedpriorfamilies.
-	 * Known training inputs may receive optimistic global priors through this explicit policy. */
+	/**
+	 * Loads deployment priors from the five global tables and the expected family count.
+	 * Every input receives the global estimates, including inputs that contributed to them.
+	 */
 	public static PriorLookup readDeploymentPackage(final String name, final String[] headIds,
 			final String[] tailIds) throws IOException{
 		final ResourcePackage pack=ResourcePackage.read(name);
@@ -107,7 +113,7 @@ public final class R4BStartResources {
 		return new PriorLookup(null, resources, PriorPolicy.DEPLOY_GLOBAL_NO_SUBTRACTION);
 	}
 
-	/** Both policies share exact moment/schema/roster validation and unmodified global statistics. */
+	/** Loads and validates the global tables used by both prior policies. */
 	private static R4BStartResources readGlobals(final ResourcePackage pack, final String[] headIds,
 			final String[] tailIds) throws IOException{
 		return read(pack.path("base76", "scalar76", "base76moments"),
@@ -144,7 +150,7 @@ public final class R4BStartResources {
 		}
 	}
 
-	/** Translate the materializer's dense family index; it is not a live family ordinal. */
+	/** Maps a row index in the family totals table to a live HEADS family ordinal. */
 	public int priorLiveOrdinal(final int familyIndex){
 		require(priorLiveOrdinals!=null && familyIndex>=0 && familyIndex<priorLiveOrdinals.length,
 			"Prior contribution requires a family index from the bound B family_totals table");
@@ -904,7 +910,7 @@ public final class R4BStartResources {
 	/*----------------       Immutable resources    ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** Retained original B stage-one moments; missing values remain literal positive zero. */
+	/** B stage-one means and standard deviations. Normalization fills missing values with positive zero. */
 	public static final class Moments {
 		public Moments(final double[] means_, final double[] deviations_){
 			require(means_!=null && deviations_!=null && means_.length==deviations_.length && means_.length>0,
@@ -916,7 +922,7 @@ public final class R4BStartResources {
 			}
 		}
 
-		/** Read the exact original feature order and double text precision using native byte I/O. */
+		/** Reads moments in the required feature order, using decimal doubles or marked A48 raw64 fields. */
 		public static Moments read(final Path path, final String marker, final String[] names) throws IOException{
 			require(path!=null && marker!=null && names!=null && names.length>0, "Explicit moment path/schema required");
 			final double[] mean=new double[names.length], sd=new double[names.length];
@@ -1017,7 +1023,7 @@ public final class R4BStartResources {
 
 	/** Deployment is a distinct policy, never a fabricated known-zero benchmark correction. */
 	public enum PriorPolicy { BENCHMARK_EXACT, DEPLOY_GLOBAL_NO_SUBTRACTION }
-	/** Diagnostic metadata outside the frozen numeric layout separates non-application from unknown. */
+	/** Records whether a correction is known, unknown, or outside the selected policy. */
 	public enum CorrectionState { KNOWN, UNKNOWN, NOT_APPLIED }
 
 	/** Validated input adapter supplies this immutable context; no truth coordinate is accepted. */

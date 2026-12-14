@@ -32,8 +32,8 @@ public final class FamilyGcVariancePrior{
 		require(minimumAa_>0 && maximumAa_>=minimumAa_, "Prior support must name a positive coding interval");
 		require(lengths_!=null && variances_!=null && lengths_.length>0 && lengths_.length==variances_.length,
 			"A variance prior requires paired nonempty length/variance knots");
-		id=id_;derivation=derivation_;minimumAa=minimumAa_;maximumAa=maximumAa_;
-		lengths=lengths_.clone();variances=variances_.clone();surface=null;
+		id=id_; derivation=derivation_; minimumAa=minimumAa_; maximumAa=maximumAa_;
+		lengths=lengths_.clone(); variances=variances_.clone(); surface=null;
 		shortFactors=tailFactors=null;
 		for(int i=0; i<lengths.length; i++){
 			require(Double.isFinite(lengths[i]) && lengths[i]>=minimumAa && lengths[i]<=maximumAa &&
@@ -55,10 +55,10 @@ public final class FamilyGcVariancePrior{
 			final Path shortFactors_, final Path tailFactors_){
 		require(token(id_) && token(derivation_) && surface_!=null,
 			"A separable prior needs printable identity/derivation and complete SD factors");
-		id=id_;derivation=derivation_;surface=surface_;
-		minimumAa=40;maximumAa=100;
+		id=id_; derivation=derivation_; surface=surface_;
+		minimumAa=40; maximumAa=100;
 		lengths=variances=null;
-		shortFactors=shortFactors_;tailFactors=tailFactors_;
+		shortFactors=shortFactors_; tailFactors=tailFactors_;
 	}
 
 	/** Loads the two supplied plaintext factors once; levels and GC coordinates are
@@ -83,15 +83,15 @@ public final class FamilyGcVariancePrior{
 	private static Curve[] readFactors(final Path path, final boolean tails){
 		final ByteFile input=ByteFile.makeByteFile1(path.toString(), false);
 		final LineParser1 parser=new LineParser1('\t');
-		final DoubleList[] coordinates={new DoubleList(),new DoubleList()};
-		final DoubleList[] values={new DoubleList(),new DoubleList()};
+		final DoubleList[] coordinates={new DoubleList(), new DoubleList()};
+		final DoubleList[] values={new DoubleList(), new DoubleList()};
 		boolean header=false;
 		try{
 			for(byte[] line=input.nextLine(); line!=null; line=input.nextLine()){
 				if(line.length==0 || line[0]=='#'){continue;}
 				if(!header){
 					require(Arrays.equals(line, FACTOR_COLUMNS), "Unsupported GC factor columns: "+path);
-					header=true;continue;
+					header=true; continue;
 				}
 				parser.set(line);
 				require(parser.terms()==6, "Each GC factor row requires six declared columns: "+path);
@@ -186,11 +186,11 @@ public final class FamilyGcVariancePrior{
 	}
 
 	/** Table writers borrow primitive values, never mutable backing arrays. */
-	public int knots(){require(surface==null, "An SD surface has factors rather than variance knots");return lengths.length;}
+	public int knots(){require(surface==null, "An SD surface has factors rather than variance knots"); return lengths.length;}
 	/** Returns the actual mean length of an explicitly indexed knot. */
-	public double lengthAt(final int index){checkIndex(index);return lengths[index];}
+	public double lengthAt(final int index){checkIndex(index); return lengths[index];}
 	/** Returns the supplied variance, without converting it to SD. */
-	public double varianceAt(final int index){checkIndex(index);return variances[index];}
+	public double varianceAt(final int index){checkIndex(index); return variances[index];}
 
 	/*--------------------------------------------------------------*/
 	/*----------------            Checks            ----------------*/
@@ -215,7 +215,7 @@ public final class FamilyGcVariancePrior{
 		public Curve(final double[] coordinates, final double[] values){
 			require(coordinates!=null && values!=null && coordinates.length>0 && coordinates.length==values.length,
 				"A surface factor requires paired nonempty coordinates and values");
-			x=coordinates.clone();y=values.clone();
+			x=coordinates.clone(); y=values.clone();
 			for(int i=0; i<x.length; i++){
 				require(Double.isFinite(x[i]) && (i==0 || x[i]>x[i-1]) && Double.isFinite(y[i]) && y[i]>=0,
 					"Surface knots must be finite and strictly ordered with nonnegative factor values");
@@ -239,9 +239,9 @@ public final class FamilyGcVariancePrior{
 		/** Number of explicit supported knots. */
 		public int size(){return x.length;}
 		/** Borrow one coordinate without exposing a mutable backing array. */
-		public double coordinateAt(final int i){checkIndex(i);return x[i];}
+		public double coordinateAt(final int i){checkIndex(i); return x[i];}
 		/** Borrow one supplied factor value without changing its units. */
-		public double valueAt(final int i){checkIndex(i);return y[i];}
+		public double valueAt(final int i){checkIndex(i); return y[i];}
 
 		/** Full factor identity includes every support coordinate and value. */
 		public boolean same(final Curve other){
@@ -252,7 +252,7 @@ public final class FamilyGcVariancePrior{
 		private void checkIndex(final int i){
 			require(i>=0 && i<x.length, "Surface factor index is outside its immutable knots");
 		}
-		private final double[] x,y;
+		private final double[] x, y;
 	}
 
 	/** Fraction-SD surface with independent SHORT and exact length100 components.
@@ -273,10 +273,10 @@ public final class FamilyGcVariancePrior{
 			final double maximum=Math.max(shapeMax*shortMax, tailMax);
 			require(Double.isFinite(maximum) && maximum*maximum<=.5+1e-12,
 				"Every clamped/interpolated surface SD must produce a valid GC sample variance");
-			lengthShape=lengthShape_;shortLevel=shortLevel_;tailLevel=tailLevel_;floor=floor_;
+			lengthShape=lengthShape_; shortLevel=shortLevel_; tailLevel=tailLevel_; floor=floor_;
 		}
 
-		/** SHORT is continuous40..99; no interpolation bridges to the distinct length100 model. */
+		/** For lengths 40 through 99, multiplies the length and GC factors. Length 100 uses its own GC curve. */
 		public double sd(final double length, final double meanGc){
 			require(Double.isFinite(length) && (length>=40 && length<=99 || length==100),
 				"Surface length must be within SHORT40..99 or exactly100 for the tail curve");
@@ -302,7 +302,7 @@ public final class FamilyGcVariancePrior{
 			return this==other || other!=null && Double.doubleToLongBits(floor)==Double.doubleToLongBits(other.floor) &&
 				lengthShape.same(other.lengthShape) && shortLevel.same(other.shortLevel) && tailLevel.same(other.tailLevel);
 		}
-		public final Curve lengthShape,shortLevel,tailLevel;
+		public final Curve lengthShape, shortLevel, tailLevel;
 		public final double floor;
 	}
 	private static boolean token(final String value){
@@ -322,14 +322,14 @@ public final class FamilyGcVariancePrior{
 	/*--------------------------------------------------------------*/
 
 	/** Endpoint choice applies beyond the outer knot means, not beyond physical support. */
-	public enum Endpoints{CLAMP,REJECT,LINEAR}
-	public final String id,derivation;
-	public final int minimumAa,maximumAa;
+	public enum Endpoints{CLAMP, REJECT, LINEAR}
+	public final String id, derivation;
+	public final int minimumAa, maximumAa;
 	/** Null identifies the unchanged historical one-dimensional variance representation. */
 	public final SdSurface surface;
 	/** Explicit resource references for the small policy-file route; absent for in-memory fixtures. */
-	public final Path shortFactors,tailFactors;
+	public final Path shortFactors, tailFactors;
 	private static final byte[] FACTOR_COLUMNS=("row\tbin_low\tbin_centre\tfamilies\tvalue_unsmoothed\tvalue_smoothed")
 		.getBytes(StandardCharsets.US_ASCII);
-	private final double[] lengths,variances;
+	private final double[] lengths, variances;
 }

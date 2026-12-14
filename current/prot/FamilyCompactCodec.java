@@ -46,6 +46,7 @@ public final class FamilyCompactCodec{
 	public enum CosineCalibration{
 		ENABLED("cosine_enabled"),
 		UNAVAILABLE("cosine_unavailable");
+		/** Stores the explicit v2 wire token; v1 records imply ENABLED. */
 		CosineCalibration(String label_){label=label_;}
 		public final String label;
 	}
@@ -60,6 +61,7 @@ public final class FamilyCompactCodec{
 		public Header(Map<String,String> fields_){
 			this(fields_, VERSION_1);
 		}
+		/** Copies lexical metadata and retains the requested v1 or v2 wire version. */
 		public Header(Map<String,String> fields_, String version_){
 			require((VERSION_1.equals(version_) || VERSION.equals(version_)) &&
 				fields_!=null && !fields_.isEmpty(),"Compact header requires metadata fields and a supported version");
@@ -98,7 +100,9 @@ public final class FamilyCompactCodec{
 				scalarMask_,alignmentCalibration_,scalarBounds_,lengthMedian_,kdMean_,measured_,meanGc_,
 				sampleSd_,consensusRaw_,ddl_,monomers_);
 		}
-		/** Stores metadata and array references without copying, normalization or validation. */
+		/** Retains the supplied cosine availability and borrowed arrays without validation.
+		 * The writer selects whether to emit the explicit v2 state field.
+		 */
 		public Record(String familyId_,int rank_,int stableId_,long members_,long residues_,long validWords_,
 				float cosineLower_,float identityLower_,float blosumLower_,float cosineAccept_,
 				CosineCalibration cosineCalibration_,float identityUpper_,float blosumFinal_,int scalarMask_,
@@ -141,8 +145,10 @@ public final class FamilyCompactCodec{
 				float identityUpper,float blosumFinal,int scalarMask,AlignmentCalibration alignmentCalibration,double[] scalarBounds,
 				double lengthMedian,double kdMean,long measured,double meanGc,double sampleSd,
 				byte[] consensusRaw,char[] ddl,float[] monomers);
-		/** Old sinks retain the original v1 callback. Explicit cosine-state records
-		 * require a state-aware override so availability and provenance are not lost. */
+		/** Delegates only implicit, enabled v1 state to the original callback.
+		 * Every explicit v2 record, including ENABLED, requires an override so its
+		 * availability and provenance survive. Rejection occurs before delegation.
+		 */
 		default T live(String familyId,int rank,int stableId,long members,long residues,long validWords,
 				float cosineLower,float identityLower,float blosumLower,float cosineAccept,
 				CosineCalibration cosineCalibration,boolean explicitCosine,
@@ -316,6 +322,15 @@ public final class FamilyCompactCodec{
 	public static ByteBuilder appendRecord(Record r,ByteBuilder out){
 		return appendRecord(r,out,false);
 	}
+	/** Appends a record with the requested cosine-state layout.
+	 * Live v1 records must have enabled cosine calibration; v2 records emit its
+	 * explicit label. Empty rows have the same inert layout in both versions.
+	 * The caller writes the matching header version separately.
+	 * @param r Record whose metadata and borrowed arrays remain stable during output
+	 * @param out Builder retaining its existing prefix, including on failure
+	 * @param explicitCosine Whether live rows include the v2 cosine-state field
+	 * @return The supplied output builder
+	 */
 	public static ByteBuilder appendRecord(Record r,ByteBuilder out,boolean explicitCosine){
 		require(r!=null && out!=null,"Missing compact record/output");
 		validateRecord(r);
@@ -471,6 +486,7 @@ public final class FamilyCompactCodec{
 		}
 		throw new IllegalArgumentException("Unknown compact alignment calibration");
 	}
+	/** Reads an explicit v2 availability token; an unknown label has no fallback. */
 	private static CosineCalibration cosineCalibration(LineParser1 lp,int term){
 		if(lp.termEquals(CosineCalibration.ENABLED.label,term)){return CosineCalibration.ENABLED;}
 		if(lp.termEquals(CosineCalibration.UNAVAILABLE.label,term)){return CosineCalibration.UNAVAILABLE;}

@@ -3,10 +3,12 @@ package prok;
 import prot.FamilyMatchInformation.View;
 import prot.FamilyTailCascade.Assignment;
 
-/** Synchronously borrowed, read-only candidate state for bounded bonus capture.
+/**
+ * Synchronously borrowed, read-only candidate state for bounded bonus capture.
  * One view belongs to one caller. Consumers must finish before the callback
  * returns and must never retain the view, its caller or its sequence arrays.
  * Reference annotations are deliberately absent from this interface.
+ *
  * @author Fischl
  */
 public final class TailBonusCaptureView{
@@ -27,8 +29,8 @@ public final class TailBonusCaptureView{
 	}
 
 	/** Caller-only lease; oriented DNA and physical coordinates have different conventions. */
-	void bind(final Orf candidate, final byte[] oriented, final StopTailCascadeSupport.ContigEvidence stops,
-			final int ordinal, final int length){
+	void bind(final Orf candidate, final byte[] oriented,
+			final StopTailCascadeSupport.ContigEvidence stops, final int ordinal, final int length){
 		assert(orf==null && candidate!=null && oriented!=null && stops!=null && length>0) :
 			"A capture callback borrows exactly one admitted candidate and its unchanged contig evidence";
 		orf=candidate;
@@ -125,7 +127,8 @@ public final class TailBonusCaptureView{
 			final int startLeft=candidate.startLeft(), strand=candidate.strand();
 			assignment=evidence.cachedAtStart(startLeft, strand);
 			if(assignment==null){
-				final int orientedStart=strand==0 ? candidate.left() : candidate.bases.length-candidate.right()-1;
+				final int orientedStart=strand==0 ? candidate.left() :
+					candidate.bases.length-candidate.right()-1;
 				final int gc=GeneCaller.headQuery(candidate.bases, orientedStart, evidence.code, query);
 				if(gc<0){state=INVALID_QUERY;return;}
 				assignment=evidence.atStart(startLeft, strand, query, gc/300.0, false, false);
@@ -163,6 +166,7 @@ public final class TailBonusCaptureView{
 		private int state;
 		private long queries, cacheHits;
 		private static final int UNDER_100=0, TRUNCATED_START=1, INVALID_QUERY=2, REJECTED=3, ASSIGNED=4;
-		private static final String[] STATES={"UNDER_100", "TRUNCATED_START", "INVALID_QUERY", "REJECTED", "ASSIGNED"};
+		private static final String[] STATES={
+			"UNDER_100", "TRUNCATED_START", "INVALID_QUERY", "REJECTED", "ASSIGNED"};
 	}
 }

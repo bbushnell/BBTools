@@ -1,6 +1,6 @@
 package prot;
 
-/** Immutable GC arithmetic and interpretation shared by assignment adapters.
+/** Immutable policy for scoring and filtering protein families by coding-sequence GC fraction.
  * Historical constructors remain explicitly legacy; they cannot silently acquire
  * corrected filtering. Corrected windows bind one immutable length-conditioned
  * variance table and explicit shrinkage/endpoint parameters. No family-size
@@ -18,25 +18,25 @@ public final class FamilyGcPolicy{
 
 	/** Compatibility for old assignment constructors whose descriptors own filtering.
 	 * This incomplete legacy adapter is not a fitted policy. */
-	static FamilyGcPolicy legacyAssignment(final boolean enabled,final double lambda,final double exponent){
+	static FamilyGcPolicy legacyAssignment(final boolean enabled, final double lambda, final double exponent){
 		return new FamilyGcPolicy(enabled ? Mode.LEGACY_DESCRIPTOR : Mode.OFF,
-			lambda,exponent,0,0,0,0);
+			lambda, exponent, 0, 0, 0, 0);
 	}
 
 	/** Identifies the exact historical sample-SD/minimum-size behavior without relabeling it. */
-	public static FamilyGcPolicy legacy(final double lambda,final double exponent,
-			final boolean filter,final double z,final int minimumMembers){
+	public static FamilyGcPolicy legacy(final double lambda, final double exponent,
+			final boolean filter, final double z, final int minimumMembers){
 		return new FamilyGcPolicy(filter ? Mode.LEGACY_SAMPLE : Mode.LEGACY_PENALTY,
-			lambda,exponent,z,minimumMembers,0,0);
+			lambda, exponent, z, minimumMembers, 0, 0);
 	}
 
 	/** Globally penalty-only corrected policy; no family-size-dependent component exists. */
-	public static FamilyGcPolicy penaltyOnly(final double lambda,final double exponent,
-			final int minimumAa,final int maximumAa){
-		return new FamilyGcPolicy(Mode.CORRECTED_PENALTY,lambda,exponent,0,0,minimumAa,maximumAa);
+	public static FamilyGcPolicy penaltyOnly(final double lambda, final double exponent,
+			final int minimumAa, final int maximumAa){
+		return new FamilyGcPolicy(Mode.CORRECTED_PENALTY, lambda, exponent, 0, 0, minimumAa, maximumAa);
 	}
 
-	/** Binds a supplied pooled variance table with configurable first implementation defaults. */
+	/** Uses the supplied variance prior, default shrinkage and clamped endpoints. */
 	public static FamilyGcPolicy pooled(final double lambda, final double exponent,
 			final double z, final int minimumAa, final int maximumAa, final FamilyGcVariancePrior prior){
 		return pooled(lambda, exponent, z, minimumAa, maximumAa, prior,
@@ -53,14 +53,14 @@ public final class FamilyGcPolicy{
 
 	/** Records the requested filter while its statistical rule awaits an explicit decision.
 	 * Binding it to a scorer fails; this is never a zero-width or disabled-filter fallback. */
-	public static FamilyGcPolicy unresolvedFilter(final double lambda,final double exponent,
-			final double z,final int minimumAa,final int maximumAa){
-		return new FamilyGcPolicy(Mode.UNRESOLVED_FILTER,lambda,exponent,z,0,minimumAa,maximumAa);
+	public static FamilyGcPolicy unresolvedFilter(final double lambda, final double exponent,
+			final double z, final int minimumAa, final int maximumAa){
+		return new FamilyGcPolicy(Mode.UNRESOLVED_FILTER, lambda, exponent, z, 0, minimumAa, maximumAa);
 	}
 
 	/** Validates all state once; enum modes distinguish missing decisions from numeric values. */
-	private FamilyGcPolicy(final Mode mode_,final double lambda_,final double exponent_,
-			final double z_,final int minimumMembers_,final int minimumAa_,final int maximumAa_){
+	private FamilyGcPolicy(final Mode mode_, final double lambda_, final double exponent_,
+			final double z_, final int minimumMembers_, final int minimumAa_, final int maximumAa_){
 		this(mode_, lambda_, exponent_, z_, minimumMembers_, minimumAa_, maximumAa_, null, 0, null);
 	}
 
@@ -93,9 +93,9 @@ public final class FamilyGcPolicy{
 			require(prior_.surface==null || endpoints_==FamilyGcVariancePrior.Endpoints.CLAMP,
 				"Separable SD surfaces require supported-knot clamping");
 		}
-		prior=prior_;shrinkage=shrinkage_;endpoints=endpoints_;
-		mode=mode_;lambda=lambda_;exponent=exponent_;z=z_;
-		minimumMembers=minimumMembers_;minimumAa=minimumAa_;maximumAa=maximumAa_;
+		prior=prior_; shrinkage=shrinkage_; endpoints=endpoints_;
+		mode=mode_; lambda=lambda_; exponent=exponent_; z=z_;
+		minimumMembers=minimumMembers_; minimumAa=minimumAa_; maximumAa=maximumAa_;
 	}
 
 	/*--------------------------------------------------------------*/
@@ -117,7 +117,7 @@ public final class FamilyGcPolicy{
 
 	/** A full descriptor must carry the same policy as the query's assignment binding.
 	 * Disabled and old descriptor-owned callers preserve their historical API behavior. */
-	public void requireDescriptor(final FamilyGcPolicy observed,final boolean available,
+	public void requireDescriptor(final FamilyGcPolicy observed, final boolean available,
 			final boolean rowFilterEnabled){
 		requireExecutable();
 		if(!enabled() || mode==Mode.LEGACY_DESCRIPTOR){return;}
@@ -132,7 +132,7 @@ public final class FamilyGcPolicy{
 	/** Selection-policy copies retain every GC field rather than rebuilding a partial tuple. */
 	public FamilyGcPolicy withExponent(final double value){
 		validateExponent(value);
-		return value==exponent ? this : new FamilyGcPolicy(mode,lambda,value,z,minimumMembers,minimumAa,maximumAa,prior,shrinkage,endpoints);
+		return value==exponent ? this : new FamilyGcPolicy(mode, lambda, value, z, minimumMembers, minimumAa, maximumAa, prior, shrinkage, endpoints);
 	}
 
 	/** True only for an explicitly enabled policy; lambda zero can still accompany a filter. */
@@ -199,7 +199,7 @@ public final class FamilyGcPolicy{
 		return Math.sqrt(variance);
 	}
 
-	/** The first default gives no own variance at n1, mixed at n30 and nearly own at n1000. */
+	/** Returns the weight of the sample variance. A singleton uses the prior alone. */
 	public double ownWeight(final long members){
 		require(mode==Mode.CORRECTED_POOLED_VARIANCE && members>0,
 			"Member-count shrinkage belongs to a pooled policy and a positive-count family");
@@ -234,14 +234,14 @@ public final class FamilyGcPolicy{
 	}
 
 	/** Shared ranking arithmetic; p1 deliberately preserves the original multiply order. */
-	public static double rankingPenalty(final double lambda,final double exponent,
-			final double queryGc,final double familyGc){
+	public static double rankingPenalty(final double lambda, final double exponent,
+			final double queryGc, final double familyGc){
 		validateExponent(exponent);
 		require(Double.isFinite(lambda) && lambda>=0 && Double.isFinite(queryGc) && queryGc>=0 && queryGc<=1 &&
 			Double.isFinite(familyGc) && familyGc>=0 && familyGc<=1,
 			"GC ranking requires finite coefficients and measured fractions");
 		final double distance=Math.abs(queryGc-familyGc);
-		return lambda*(exponent==1 ? distance : Math.pow(distance,exponent));
+		return lambda*(exponent==1 ? distance : Math.pow(distance, exponent));
 	}
 
 	/** A zero or undefined exponent cannot masquerade as a disabled ranking term. */
@@ -258,7 +258,7 @@ public final class FamilyGcPolicy{
 	}
 
 	private static long bits(final double value){return Double.doubleToLongBits(value);}
-	private static void require(final boolean valid,final String why){
+	private static void require(final boolean valid, final String why){
 		if(!valid){throw new IllegalArgumentException(why);}
 	}
 
@@ -267,15 +267,17 @@ public final class FamilyGcPolicy{
 	/*--------------------------------------------------------------*/
 
 	/** LEGACY modes exist solely to identify old API/artifact behavior during migration. */
-	public enum Mode{OFF,LEGACY_DESCRIPTOR,LEGACY_SAMPLE,LEGACY_PENALTY,CORRECTED_PENALTY,UNRESOLVED_FILTER,CORRECTED_POOLED_VARIANCE}
+	public enum Mode{OFF, LEGACY_DESCRIPTOR, LEGACY_SAMPLE, LEGACY_PENALTY, CORRECTED_PENALTY, UNRESOLVED_FILTER, CORRECTED_POOLED_VARIANCE}
 	public final Mode mode;
-	public final double lambda,exponent,z;
+	/** Ranking coefficient, power of the absolute GC difference, and filter-window SD multiplier. */
+	public final double lambda, exponent, z;
 	public final double shrinkage;
 	public final FamilyGcVariancePrior prior;
 	public final FamilyGcVariancePrior.Endpoints endpoints;
+	/** Prior weight in the pooled-variance calculation, in degrees of freedom. */
 	public static final double DEFAULT_SHRINKAGE=30;
-	public final int minimumMembers,minimumAa,maximumAa;
+	public final int minimumMembers, minimumAa, maximumAa;
 	/** Policy interpretation version; FamilyGcPolicyCodec stores the complete pooled value. */
 	public static final int VERSION=2;
-	private static final FamilyGcPolicy OFF=new FamilyGcPolicy(Mode.OFF,0,1,0,0,0,0);
+	private static final FamilyGcPolicy OFF=new FamilyGcPolicy(Mode.OFF, 0, 1, 0, 0, 0, 0);
 }

@@ -60,7 +60,9 @@ public final class TailAlignmentDecision {
 			information_,informationMeasured_,PathUnit.RESIDUE,queryStart_,queryEnd_,referenceStart_,referenceEnd_);
 	}
 
-	/** A token trace has residue bounding coordinates but is never a residue placement path. */
+	/** Records inclusive dimer-token endpoints alongside their inclusive residue bounds.
+	 * Token index i covers residues i and i+1, so the residue interval ends one
+	 * position beyond the last token index. */
 	static TailAlignmentDecision ofTokens(Reason reason,int score,int queryStart,int queryEnd,
 			int referenceStart,int referenceEnd,int columns,int paired,int identities,
 			int alignedSelfScore,int denominatorSelfScore,double identity,double scoreRatio,byte[] path){
@@ -114,7 +116,8 @@ public final class TailAlignmentDecision {
 	public final int score, queryStart, queryEnd, referenceStart, referenceEnd;
 	/** Bounding spans are measured in original residues. */
 	public final int querySpan, referenceSpan;
-	/** Columns, paired and identities count operations in pathUnit, not inferred residue pairs. */
+	/** Counts all trace columns, columns consuming both inputs, and identities,
+	 * respectively. Each count uses the unit in {@link #pathUnit}. */
 	public final int columns, paired, identities;
 	public enum PathUnit{RESIDUE,DIMER_TOKEN}
 	public final PathUnit pathUnit;
