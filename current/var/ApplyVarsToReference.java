@@ -2,6 +2,7 @@ package var;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.Locale;
 
 import align2.IndexMaker4;
 import dna.ChromosomeArray;
@@ -38,18 +39,19 @@ public class ApplyVarsToReference {
 		
 		int minChrom=-1;
 		int maxChrom=-1;
+		int ingenome=-1;
 		int outgenome=-1;
-		Data.GENOME_BUILD=-1;
 		String name=null;
 		
 		for(int i=1; i<args.length; i++){
-			final String arg=args[i].toLowerCase();
-			String[] split=arg.split("=");
-			String a=split[0];
+			final String arg=args[i];
+			String[] split=arg.split("=", 2);
+			String a=split[0].toLowerCase(Locale.ROOT);
 			String b=split.length>1 ? split[1] : null;
 			
 			if(a.equals("ingenome")){
-				Data.setGenome(Integer.parseInt(b));
+				ingenome=Integer.parseInt(b);
+				Data.setGenome(ingenome);
 				if(minChrom==-1){minChrom=1;}
 				if(maxChrom==-1){maxChrom=Data.numChroms;}
 			}else if(a.equals("outgenome")){
@@ -72,17 +74,16 @@ public class ApplyVarsToReference {
 				overwrite=Parse.parseBoolean(b);
 			}else if(a.startsWith("regen")){
 				REGEN_N_BLOCKS=Parse.parseBoolean(b);
-			}else if(a.startsWith("name=")){
-				REGEN_N_BLOCKS=Parse.parseBoolean(b);
+			}else if(a.equals("name")){
+				name=(b==null || b.isEmpty() ? null : b);
 			}else{
 				System.err.println("Unknown argument "+arg);
 			}
 		}
 		
-		assert(Data.GENOME_BUILD>-1);
+		assert(ingenome>-1);
 		assert(outgenome>-1);
-//		assert(Data.GENOME_BUILD!=outgenome);
-		if(Data.GENOME_BUILD==outgenome){
+		if(ingenome==outgenome){
 			System.out.println("Warning! Overwriting input genome "+outgenome);
 		}
 		
@@ -98,7 +99,7 @@ public class ApplyVarsToReference {
 			process(inPattern.replaceFirst("#", ""+chrom), outName, chrom);
 		}
 		
-		FastaToChromArrays2.writeInfo(outgenome, maxChrom, (name==null ? Data.name : name), ""+Data.GENOME_BUILD+"_plus_variations", false, false);
+		FastaToChromArrays2.writeInfo(outgenome, maxChrom, (name==null ? Data.name : name), ingenome+"_plus_variations", false, false);
 		
 		t.stop();
 		
@@ -128,6 +129,7 @@ public class ApplyVarsToReference {
 		ArrayList<Varlet> vars=Varlet.fromTextFile(inVarsName);
 		ChromosomeArray cha=Data.getChromosome(chrom);
 		ChromosomeArray chb=new ChromosomeArray(chrom, Shared.PLUS);
+		final int refEnd=cha.maxIndex+1;
 		
 		//Next location to read in a
 		int aloc=0;
@@ -136,36 +138,18 @@ public class ApplyVarsToReference {
 		
 		for(int i=0; i<vars.size(); i++){
 			
-			Varlet v=vars.get(i);
-			assert(v.beginLoc>=aloc) : i+"\n"+vars.get(i-1)+"\n"+v+"\n"; //Overlapping variations
-			
-			while(v.beginLoc<aloc){//skip it, for now.
+			final Varlet v=vars.get(i);
+			if(v.beginLoc<aloc){ // Skip an overlap with reference bases already consumed.
 				System.err.print("e");
-				i++;
-				if(i>=vars.size()){break;}
-				v=vars.get(i);
+				continue;
 			}
 			
 			if(STAY_NEAR_REF && Tools.absdif(aloc, bloc)>=REF_LIMIT){
-				int dif=v.lengthDif();
-				
-				if(aloc<bloc){//skip insertions
-					while(dif>0){
-//						System.err.print("i");
-						i++;
-						if(i>=vars.size()){break;}
-						v=vars.get(i);
-						dif=v.lengthDif();
-					}
-				}else{//skip deletions
-					while(dif<0){
-//						System.err.print("d");
-						i++;
-						if(i>=vars.size()){break;}
-						v=vars.get(i);
-						dif=v.lengthDif();
-					}
-				}
+				final int dif=v.lengthDif();
+				if((aloc<bloc && dif>0) || (aloc>bloc && dif<0)){continue;}
+			}
+			if(v.beginLoc>refEnd || v.lengthRef()>refEnd-v.beginLoc){
+				throw new IllegalArgumentException("Variation extends beyond the reference end on chromosome "+chrom+": "+v);
 			}
 			
 			//Advance to variation's beginning
@@ -228,7 +212,7 @@ public class ApplyVarsToReference {
 		}
 		
 		//Finish writing array
-		while(aloc<cha.array.length || aloc<=cha.maxIndex){
+		while(aloc<refEnd){
 			byte c=cha.get(aloc);
 			chb.set(bloc, c);
 			aloc++;
@@ -251,18 +235,26 @@ public class ApplyVarsToReference {
 //		else{ReadWrite.write(cac, outChromName);}
 		
 		ReadWrite.write(chb, outChromName, false);
+		// The gzip backend may start a compressor despite the subprocess preference.
+		// The metadata pass reopens this file, so wait for the registered writer now.
+		if(ReadWrite.killProcess(outChromName.replace('\\', '/'))){
+			throw new IllegalStateException("Error compressing chromosome output "+outChromName);
+		}
 	}
 	
+	/** Extends qualifying internal N runs and pads the ends of a nonempty chromosome.
+	 * An all-N chromosome is treated as one end block. */
 	public static ChromosomeArray regenNBlocks(ChromosomeArray cha, int blocksize, int trigger, int endsize){
 		ChromosomeArray chb=new ChromosomeArray(cha.chromosome, cha.strand, cha.minIndex, cha.maxIndex);
 		chb.maxIndex=-1;
+		if(cha.maxIndex<0){return chb;}
 		
 		int aloc=0;
 		int bloc=0;
 		int ns=0;
 		
 		//Process start
-		while(cha.get(aloc)=='N'){
+		while(aloc<=cha.maxIndex && cha.get(aloc)=='N'){
 			chb.set(bloc, 'N');
 			ns++;
 			aloc++;
@@ -273,6 +265,8 @@ public class ApplyVarsToReference {
 			ns++;
 			bloc++;
 		}
+		// An all-N chromosome is a single block with no intervening sequence.
+		if(aloc>cha.maxIndex){return chb;}
 		ns=0;
 		
 		
@@ -298,12 +292,9 @@ public class ApplyVarsToReference {
 		
 		
 		//Process end
-		ns=0;
-		for(int i=chb.maxIndex; i>=0; i--){
-			if(chb.get(i)!='N'){break;}
-		}
 		while(ns<endsize){
-			chb.set(chb.maxIndex+1, 'N');
+			chb.set(bloc, 'N');
+			bloc++;
 			ns++;
 		}
 		

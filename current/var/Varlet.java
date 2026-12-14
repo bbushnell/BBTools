@@ -14,7 +14,7 @@ import shared.Tools;
  * and mapping details. Packs quality metrics into single integer using bitwise operations.
  * @author Brian Bushnell
  */
-public class Varlet extends var.Variation {
+public class Varlet extends Variation {
 	
 	private static final long serialVersionUID = -606340580378991068L;
 
@@ -76,7 +76,7 @@ public class Varlet extends var.Variation {
 	
 	/**
 	 * Creates the tab-delimited header for text output format.
-	 * Contains column names for all Varlet fields in output order.
+	 * Names the 29 columns emitted by toText in their output order.
 	 * @return StringBuilder containing the complete header line with tabs
 	 */
 	public static CharSequence textHeader(){
@@ -121,7 +121,7 @@ public class Varlet extends var.Variation {
 	
 	/**
 	 * Converts this Varlet to tab-delimited text representation.
-	 * Includes all variant properties, quality metrics, and strand counts.
+	 * Writes the read evidence columns in header order. Match-string offsets are omitted.
 	 * @return StringBuilder with tab-separated values matching textHeader format
 	 */
 	public final StringBuilder toText(){
@@ -175,27 +175,28 @@ public class Varlet extends var.Variation {
 		TextFile tf=new TextFile(fname, false);
 		ArrayList<Varlet> list=new ArrayList<Varlet>(2000);
 		
-		for(String s=tf.nextLine(); s!=null; s=tf.nextLine()){
-			if(s.charAt(0)!='#'){
-				Varlet v=Varlet.fromText(s);
-				list.add(v);
+		try{
+			for(String s=tf.nextLine(); s!=null; s=tf.nextLine()){
+				if(!s.isEmpty() && s.charAt(0)!='#'){list.add(fromText(s));}
 			}
+		}finally{
+			if(tf.close()){throw new IllegalStateException("Error reading varlet table "+fname);}
 		}
-		tf.close();
 		list.trimToSize();
 		return list;
 	}
 	
 	/**
 	 * Parses a single tab-delimited line into a Varlet object.
-	 * Expects fields in the order defined by textHeader method.
+	 * Reads the 29-column writer format or the older layout with one extra field after readLen.
 	 * @param line Tab-delimited string containing variant data
 	 * @return Parsed Varlet object
 	 */
 	public static final Varlet fromText(String line){
 		String[] split=line.split("\t");
 		
-		int chrom=Byte.parseByte(split[0]);
+		if(split.length<29){throw new IllegalArgumentException("Expected at least 29 varlet columns, found "+split.length);}
+		int chrom=Integer.parseInt(split[0]);
 		byte strand=Gene.toStrand(split[1]);
 		int readStart=Integer.parseInt(split[2]);
 		int readStop=Integer.parseInt(split[3]);
@@ -207,27 +208,28 @@ public class Varlet extends var.Variation {
 		int errors=Integer.parseInt(split[8]);
 		float expectedErrors=Float.parseFloat(split[9]);
 		
-		long readID=Integer.parseInt(split[10]);
+		long readID=Long.parseLong(split[10]);
 		int readLen=Integer.parseInt(split[11]);
-		int headDist=Integer.parseInt(split[13]);
-		int tailDist=Integer.parseInt(split[14]);
-		int endDist=Integer.parseInt(split[15]);
+		int column=(split.length==29 ? 12 : 13);
+		int headDist=Integer.parseInt(split[column++]);
+		int tailDist=Integer.parseInt(split[column++]);
+		int endDist=Integer.parseInt(split[column++]);
 
-		int avgVarQuality=Integer.parseInt(split[16]);
-		int maxVarQuality=Integer.parseInt(split[17]);
-		int avgReadQuality=Integer.parseInt(split[18]);
-		int maxReadQuality=Integer.parseInt(split[19]);
-		int numReads=Integer.parseInt(split[20]);
-		int numSemiUniqueReads=Integer.parseInt(split[21]);
-		int numUniqueReads=Integer.parseInt(split[22]);
-		int paired=Integer.parseInt(split[23]);
-		int numPlusReads1=Integer.parseInt(split[24]);
-		int numMinusReads1=Integer.parseInt(split[25]);
-		int numPlusReads2=Integer.parseInt(split[26]);
-		int numMinusReads2=Integer.parseInt(split[27]);
-		
-		String ref=split[28];
-		String call=split[29];
+		int avgVarQuality=Integer.parseInt(split[column++]);
+		int maxVarQuality=Integer.parseInt(split[column++]);
+		int avgReadQuality=Integer.parseInt(split[column++]);
+		int maxReadQuality=Integer.parseInt(split[column++]);
+		int numReads=Integer.parseInt(split[column++]);
+		int numSemiUniqueReads=Integer.parseInt(split[column++]);
+		int numUniqueReads=Integer.parseInt(split[column++]);
+		int paired=Integer.parseInt(split[column++]);
+		int numPlusReads1=Integer.parseInt(split[column++]);
+		int numMinusReads1=Integer.parseInt(split[column++]);
+		int numPlusReads2=Integer.parseInt(split[column++]);
+		int numMinusReads2=Integer.parseInt(split[column++]);
+
+		String ref=split[column++];
+		String call=split[column++];
 		if(ref.length()==1 && ref.charAt(0)=='.'){ref=null;}
 		if(call.length()==1 && call.charAt(0)=='.'){call=null;}
 		
@@ -249,10 +251,26 @@ public class Varlet extends var.Variation {
 	}
 	
 
+	/** Sorts a generator buffer and combines each equal-allele group once, in place. */
+	static void mergeBuffer(ArrayList<Varlet> vars){
+		Shared.sort(vars);
+		ArrayList<Varlet> group=new ArrayList<Varlet>();
+		int out=0;
+		for(Varlet v : vars){
+			if(!group.isEmpty() && !v.equals(group.get(0))){
+				vars.set(out++, StackVariations.mergeEqualVarlets(group));
+				group.clear();
+			}
+			group.add(v);
+		}
+		if(!group.isEmpty()){vars.set(out++, StackVariations.mergeEqualVarlets(group));}
+		vars.subList(out, vars.size()).clear();
+	}
+
 	@Override
 	public boolean equals(Variation other){
 //		assert(other.getClass()!=Varlet.class);
-		return super.compareTo(other)==0;
+		return other!=null && super.compareTo(other)==0;
 	}
 	
 	//DO NOT enable this!  Varlets should use equality based on Variation data only.
@@ -263,7 +281,7 @@ public class Varlet extends var.Variation {
 	@Override
 	public int compareTo(Variation other) {
 //		if(other.getClass()==Varlet.class){} //not needed in practice
-		return(compareTo((Varlet)other));
+		return other instanceof Varlet ? compareTo((Varlet)other) : super.compareTo(other);
 	}
 	
 	/**
@@ -301,7 +319,7 @@ public class Varlet extends var.Variation {
 		return 0;
 	}
 	
-	/** TODO: Add expected errors, tailDist, endDist */
+	/** Scores accumulated read support, qualities, alignment errors and distances from the ends. */
 	public int score(){
 		int score=1000/(errors+1);
 		score+=(int)(500/(expectedErrors+1));
@@ -334,11 +352,11 @@ public class Varlet extends var.Variation {
 	/** Gets average variant quality from packed qvector */
 	public int avgVarQuality(){return qvector&0xFF;}
 	/** Gets average read quality from packed qvector */
-	public int avgReadQuality(){return (qvector>>8)&0xFF;};
+	public int avgReadQuality(){return (qvector>>8)&0xFF;}
 	/** Gets maximum variant quality from packed qvector */
-	public int maxVarQuality(){return (qvector>>16)&0xFF;};
+	public int maxVarQuality(){return (qvector>>16)&0xFF;}
 	/** Gets maximum read quality from packed qvector */
-	public int maxReadQuality(){return (qvector>>24)&0xFF;};
+	public int maxReadQuality(){return (qvector>>24)&0xFF;}
 	
 	/** Sets average variant quality in packed qvector.
 	 * @param value Average variant quality score (0-255) */

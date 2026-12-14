@@ -3,6 +3,7 @@ package var;
 import dna.Gene;
 
 
+/** Legacy tabular variant with ploidy, haplotype and score fields. Source rows use half-open coordinates. */
 public class VarLine extends Variation{
 	
 	public static final long serialVersionUID = -4089933371294357462L;
@@ -11,8 +12,10 @@ public class VarLine extends Variation{
 
 	public VarLine(){}
 
+	/** Parses a source row. Version 2 uses the VAF score and the later hapLink column. */
 	public VarLine(String s, float version){
 		String[] line=s.split("\t", -1);
+		if(line.length<7){throw new IllegalArgumentException("Expected at least seven genotype columns: "+s);}
 		
 		for(int i=0; i<line.length; i++){
 			line[i]=line[i].trim();
@@ -24,7 +27,7 @@ public class VarLine extends Variation{
 		
 		
 //		varType=(byte)find((line.length>6 ? line[6] : "null"), varTypeMap);
-		Byte b=varTypeMap2.get(line.length>6 ? line[6] : "null");
+		Byte b=varTypeMap2.get(line[6]);
 		assert(b!=null) : "Can't find "+line[6]+" in "+varTypeMap2.keySet()+"\n\nLine: "+s+"\n";
 		varType=b;
 		
@@ -91,17 +94,10 @@ public class VarLine extends Variation{
 	
 	@Override
 	public VarLine clone(){
-		VarLine v=null;
-//		try {
-//			v=(VarLine) super.clone();
-//		} catch (CloneNotSupportedException e) {
-//			// TODO Auto-generated catch block
-//			e.printStackTrace();
-//		}
-		v=(VarLine) super.clone();
-		return v;
+		return (VarLine)super.clone();
 	}
 	
+	/** Copies an all-haplotypes row into one row for each of haplotypes 1 and 2. */
 	public VarLine[] splitLine(){
 		assert(haplotype==3) : this;
 		VarLine[] r=new VarLine[2];
@@ -113,6 +109,7 @@ public class VarLine extends Variation{
 		return r;
 	}
 	
+	/** Copies a point and marks it as an unchanged reference point. */
 	public VarLine spawnEqualPoint(){
 		assert(this.isPoint());
 		VarLine v=this.clone();
@@ -121,6 +118,7 @@ public class VarLine extends Variation{
 		return v;
 	}
 	
+	/** Creates a reference point at the specified chromosome boundary and haplotype. */
 	public static VarLine makeEqualPoint(byte chrom, int loc, byte hap){
 		VarLine v=new VarLine();
 		v.chromosome=chrom;
@@ -155,6 +153,7 @@ public class VarLine extends Variation{
 		return sb.toString();
 	}
 	
+	/** Returns the column names of the legacy totalScore/hapLink layout. */
 	public static String sourceHeader(){
 		return "#locus\tploidy\tallele\tchromosome\tbegin\tend\tvarType\treference\talleleSeq\ttotalScore\thapLink\txRef";
 //		return "#locus\tploidy\tallele\tchromosome\tbegin\tend\tvarType\treference\talleleSeq\t
@@ -172,7 +171,7 @@ public class VarLine extends Variation{
 		sb.append("chr"+Gene.chromCodes[chromosome]+"\t");
 		sb.append(beginLoc+"\t");
 		
-		if(varType==INS){
+		if(isPoint()){
 			sb.append(beginLoc+"\t");
 		}else{
 			sb.append((endLoc+1)+"\t");
@@ -232,14 +231,14 @@ public class VarLine extends Variation{
 	
 	@Override
 	public boolean equals(Object other){
-		if(other.getClass()==VarLine.class){
+		if(other instanceof VarLine){
 			return equals((VarLine)other);
 		}
 		return super.equals(other);
 	}
 	
 	public boolean equals(VarLine other){
-		return compareTo(other)==0;
+		return other!=null && compareTo(other)==0;
 	}
 	
 	@Override
@@ -247,11 +246,14 @@ public class VarLine extends Variation{
 		return super.equals(other);
 	}
 	
+	/** Chromosome ploidy as encoded by the input row. */
 	public byte ploidy;
 
 	/** Which copy this variant appears on (haplotype identifier) */
 	public byte haplotype;
+	/** Variant score; -1 represents a missing value. */
 	public int totalScore;
+	/** Haplotype link identifier; -1 represents a missing value. */
 	public int hapLink;
 	
 	public static final String[] VQARRAY=new String[] {"?", "VQLOW", "VQHIGH"};

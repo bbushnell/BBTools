@@ -46,7 +46,7 @@ public class StackVariations2 {
 		int maxChrom=-1;
 		
 		boolean filter=false;
-		Data.GENOME_BUILD=-1;
+		boolean genomeSpecified=false;
 		
 		for(int i=2; i<args.length; i++){
 			final String arg=args[i];
@@ -55,9 +55,8 @@ public class StackVariations2 {
 			String b=split.length>1 ? split[1] : null;
 			
 			if(a.equalsIgnoreCase("filter")){
-				filter=true;
-			}else if(a.startsWith("filter")){
-				if(b.equals("1") || b.startsWith("t")){filter=true;}
+				if(b==null){filter=true;}
+				else if(b.equals("1") || b.startsWith("t")){filter=true;}
 				else if(b.equals("0") || b.startsWith("f")){filter=false;}
 				else{throw new RuntimeException("Unknown parameter "+args[i]);}
 			}else if(a.equalsIgnoreCase("strict")){
@@ -67,6 +66,7 @@ public class StackVariations2 {
 				else{throw new RuntimeException("Unknown parameter "+args[i]);}
 			}else if(a.equals("genome") || a.equals("build")){
 				Data.setGenome(Integer.parseInt(b));
+				genomeSpecified=true;
 				if(minChrom==-1){minChrom=1;}
 				if(maxChrom==-1){maxChrom=Data.numChroms;}
 			}else if(a.equals("minchrom")){
@@ -87,8 +87,7 @@ public class StackVariations2 {
 		}
 		
 		assert(minChrom>=0 && maxChrom>=minChrom) : "Please set minchrom and maxchrom.";
-		if(Data.GENOME_BUILD<0){throw new RuntimeException("Please set genome number.");}
-		THREADS=Tools.max(1, THREADS);
+		if(!genomeSpecified || Data.GENOME_BUILD<0){throw new RuntimeException("Please set genome number.");}
 		
 //		for(byte i=minChrom; i<=maxChrom; i++){
 //			String fname1=inPattern.replace("#", i+"");
@@ -133,6 +132,7 @@ public class StackVariations2 {
 	 * @param filter Whether to apply quality filters to variants
 	 */
 	public static final void runThreaded(String inPattern, String outPattern, int minChrom, int maxChrom, boolean filter){
+		if(THREADS<1){throw new IllegalArgumentException("Threads must be positive: "+THREADS);}
 		ArrayList<SVThread> svts=new ArrayList<SVThread>();
 		for(int i=minChrom; i<=maxChrom; i++){
 			assert(inPattern==null || !inPattern.equalsIgnoreCase(outPattern));
@@ -143,8 +143,9 @@ public class StackVariations2 {
 			svts.add(svt);
 			new Thread(svt).start();
 		}
-		while(addThread(0)>0){}
+		waitForThreads();
 		for(SVThread svt : svts){
+			if(svt.error!=null){throw new RuntimeException("Worker failed for "+svt.fname1, svt.error);}
 
 			snpKept_global+=svt.snpKept;
 			delKept_global+=svt.delKept;
@@ -572,9 +573,17 @@ public class StackVariations2 {
 		@Override
 		public void run() {
 //			addThread(1);
-			assert(activeThreads>0);
-			processFile(fname1, fname2);
-			addThread(-1);
+			try {
+				assert(activeThreads>0);
+				processFile(fname1, fname2);
+			}catch(Throwable t){
+				error=t;
+				if(t instanceof Error){throw (Error)t;}
+				if(t instanceof RuntimeException){throw (RuntimeException)t;}
+				throw new RuntimeException(t);
+			}finally {
+				addThread(-1);
+			}
 		}
 		
 		/**
@@ -594,45 +603,33 @@ public class StackVariations2 {
 				tsw.println(Varlet.textHeader());
 			}
 			
-			for(final long key : keys){
-				String blockname=GenerateVarlets2.fname(key, inName);
-				
-				ArrayList<Varlet> initial=Varlet.fromTextFile(blockname);
+			boolean errorState=false;
+			try {
+				for(final long key : keys){
+					String blockname=GenerateVarlets2.fname(key, inName);
 
-				for(Varlet v : initial){
-					if(v.varType==Variation.NOREF){totalInNR++;}
-					totalIn++;
+					ArrayList<Varlet> initial=Varlet.fromTextFile(blockname);
 
-					int dif=v.lengthDif();
-					deltaLenIn+=dif;
-				}
+					for(Varlet v : initial){
+						if(v.varType==Variation.NOREF){totalInNR++;}
+						totalIn++;
 
-				if(verbose){System.err.println("Initial:  \t"+initial.size());}
-				
-				int merged=mergeAll2(initial, tsw);
-				
-				initial=null;
-				if(verbose){System.err.println("Merged:   \t"+merged);}
-				
-			}
-			
-			if(tsw!=null){
-				tsw.poison();
-				if(DELETE_INPUT){
-					for(int i=0; i<10 && tsw.isAlive(); i++){
-						try {
-							tsw.join(10000);
-						} catch (InterruptedException e) {
-							// TODO Auto-generated catch block
-							e.printStackTrace();
-						}
+						int dif=v.lengthDif();
+						deltaLenIn+=dif;
 					}
-					if(tsw.isAlive()){
-						System.err.println(tsw.getClass().getName()+" for "+outName+" refused to die.");
-						assert(false);
-					}
+
+					if(verbose){System.err.println("Initial:  \t"+initial.size());}
+
+					int merged=mergeAll2(initial, tsw);
+
+					initial=null;
+					if(verbose){System.err.println("Merged:   \t"+merged);}
+
 				}
+			}finally {
+				if(tsw!=null){errorState=tsw.poisonAndWait();}
 			}
+			if(errorState){throw new RuntimeException("Error writing "+outName);}
 			
 			if(DELETE_INPUT){
 				for(final long key : keys){
@@ -679,8 +676,7 @@ public class StackVariations2 {
 //						System.err.println("Merging "+temp.size()+" x "+v.beginLoc+" ~ "+v.call);
 						Varlet result=mergeEqualVarlets(temp);
 						
-						processMergedVar(result, tsw);
-						out++;
+						if(processMergedVar(result, tsw)){out++;}
 						
 						temp.clear();
 						temp.add(v);
@@ -689,11 +685,8 @@ public class StackVariations2 {
 			}
 			
 			if(!temp.isEmpty()){
-				if(temp.size()>=MIN_READS_TO_KEEP){
-					Varlet result=mergeEqualVarlets(temp);
-					out++;
-					processMergedVar(result, tsw);
-				}
+				Varlet result=mergeEqualVarlets(temp);
+				if(processMergedVar(result, tsw)){out++;}
 				temp.clear();
 			}
 			
@@ -716,8 +709,8 @@ public class StackVariations2 {
 			if(v.numReads<MIN_READS_TO_KEEP){return false;}
 			if(v.numReads==MIN_READS_TO_KEEP){
 				if(v.maxVarQuality()<MIN_QUALITY_AT_MIN_READS ||
-						v.errors<=MAX_ERRORS_AT_MIN_READS ||
-						v.expectedErrors<=MAX_EXPECTED_ERRORS_AT_MIN_READS ||
+						v.errors>MAX_ERRORS_AT_MIN_READS ||
+						v.expectedErrors>MAX_EXPECTED_ERRORS_AT_MIN_READS ||
 						(v.paired<1 && REQUIRE_PAIRED_AT_MIN_READS)){
 					return false;
 				}
@@ -921,6 +914,8 @@ public class StackVariations2 {
 		private final boolean filter;
 		/** Chromosome number being processed by this thread */
 		private final int chrom;
+		/** Worker failure, if any */
+		private Throwable error=null;
 	}
 	
 	/**
@@ -933,14 +928,29 @@ public class StackVariations2 {
 		synchronized(THREADLOCK){
 			while(x>0 && activeThreads>=THREADS){
 				try {
-					THREADLOCK.wait(200);
+					THREADLOCK.wait();
 				} catch (InterruptedException e) {
-					// TODO Auto-generated catch block
-					e.printStackTrace();
+					throw new RuntimeException(e);
 				}
 			}
 			activeThreads+=x;
+			if(x<0){THREADLOCK.notifyAll();}
 			return activeThreads;
+		}
+	}
+
+	/**
+	 * Waits for all currently active worker threads to finish.
+	 */
+	private static void waitForThreads(){
+		synchronized(THREADLOCK){
+			while(activeThreads>0){
+				try {
+					THREADLOCK.wait();
+				} catch (InterruptedException e) {
+					throw new RuntimeException(e);
+				}
+			}
 		}
 	}
 

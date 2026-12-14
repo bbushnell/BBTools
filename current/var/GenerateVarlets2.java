@@ -18,12 +18,12 @@ import parse.PreParser;
 import shared.Shared;
 import shared.Timer;
 import shared.Tools;
-import stream.ConcurrentLegacyReadInputStream;
+import stream.ConcurrentGenericReadInputStream;
 import stream.RTextInputStream;
 import stream.Read;
 import stream.SiteScore;
 import stream.SiteScoreR;
-import structures.ListNum;
+import template.ThreadWaiter;
 
 /** Splits output files across blocks for low memory usage */
 public class GenerateVarlets2 {
@@ -42,7 +42,7 @@ public class GenerateVarlets2 {
 			//outstream=pp.outstream;
 		}
 		
-		Data.GENOME_BUILD=-1;
+		boolean genomeSpecified=false;
 		
 		String reads1=args[0];
 		String reads2=args[1].equalsIgnoreCase("null") ?  null : args[1];
@@ -58,7 +58,7 @@ public class GenerateVarlets2 {
 		
 		for(int i=3; i<args.length; i++){
 			final String arg=args[i];
-			final String[] split=arg.split("=");
+			final String[] split=arg.split("=", 2);
 			String a=split[0].toLowerCase();
 			String b=split.length>1 ? split[1] : null;
 			
@@ -80,6 +80,7 @@ public class GenerateVarlets2 {
 				maxChrom=Byte.parseByte(b);
 			}else if(a.startsWith("build") || a.startsWith("genomebuild") || a.startsWith("genome")){
 				Data.setGenome(Integer.parseInt(b));
+				genomeSpecified=true;
 				System.out.println("Set GENOME_BUILD to "+Data.GENOME_BUILD);
 			}else if(a.equals("threads") || a.equals("t")){
 				THREADS=(Integer.parseInt(b));
@@ -96,7 +97,7 @@ public class GenerateVarlets2 {
 			}
 		}
 		assert(minChrom<=maxChrom && minChrom>=0);
-		if(Data.GENOME_BUILD<0){throw new RuntimeException("Please set genome number.");}
+		if(!genomeSpecified){throw new RuntimeException("Please set genome number.");}
 		
 		if(ReadWrite.ZIPLEVEL<2){ReadWrite.ZIPLEVEL=2;}
 		GenerateVarlets2 gv=new GenerateVarlets2(reads1, reads2, outname, minChrom, maxChrom, MAX_READS, sitesfile);
@@ -138,7 +139,7 @@ public class GenerateVarlets2 {
 		assert(outname==null || outname.contains("#")) : "Output file name must contain the character '#' to be used for key number.";
 		makeKeyMap();
 		
-		cris=(USE_CRIS ? new ConcurrentLegacyReadInputStream(stream, maxReads) : null);
+		cris=(USE_CRIS ? new ConcurrentGenericReadInputStream(stream, null, maxReads) : null);
 		if(CONDENSE_SNPS){assert(!SPLIT_SUBS);}
 	}
 	
@@ -146,17 +147,21 @@ public class GenerateVarlets2 {
 	 * Sorts keys and writes all accumulated variations to output files. */
 	public void finish(){
 		
-		ArrayList<Long> keys=new ArrayList<Long>();
-		keys.addAll(keymap.keySet());
-		Shared.sort(keys);
-		for(long k : keys){
-			ArrayList<Varlet> vars=keymap.remove(k);
-			if(!vars.isEmpty()){writeList(vars);}
+		try{
+			ArrayList<Long> keys=new ArrayList<Long>(keymap.keySet());
+			Shared.sort(keys);
+			for(long k : keys){
+				ArrayList<Varlet> vars=keymap.remove(k);
+				if(!vars.isEmpty()){
+					if(MERGE_EQUAL_VARLETS){Varlet.mergeBuffer(vars);}
+					writeList(vars);
+				}
+			}
+		}finally{
+			if(cris!=null ? ReadWrite.closeStream(cris) : stream.close()){
+				throw new IllegalStateException("Error closing mapped-read input");
+			}
 		}
-		
-		if(cris!=null){ReadWrite.closeStream(cris);}
-		else{stream.close();}
-		
 	}
 	
 	/** Main processing method that executes the varlet generation pipeline.
@@ -169,7 +174,8 @@ public class GenerateVarlets2 {
 			sitemap=loadSites(sitesfile);
 		}
 		
-		cris.start();
+		if(THREADS<1){throw new IllegalArgumentException("At least one processing thread is required");}
+		if(cris!=null){cris.start();}
 		ProcessThread[] threadHandles=new ProcessThread[THREADS];
 		for(int i=0; i<THREADS; i++){
 			threadHandles[i]=new ProcessThread();
@@ -188,18 +194,9 @@ public class GenerateVarlets2 {
 		long sitesProcessed=0;
 		long readsProcessed=0;
 		
+		ThreadWaiter.waitForThreadsToFinish(threadHandles);
 		for(int i=0; i<threadHandles.length; i++){
 			ProcessThread pt=threadHandles[i];
-			while(!pt.finished()){
-				synchronized(pt){
-					try {
-						pt.wait(1000);
-					} catch (InterruptedException e) {
-						// TODO Auto-generated catch block
-						e.printStackTrace();
-					}
-				}
-			}
 			varsMade+=pt.varsMade;
 			norefsMade+=pt.norefsMade;
 			snpMade+=pt.snpMade;
@@ -214,6 +211,9 @@ public class GenerateVarlets2 {
 		}
 		
 		finish();
+		for(ProcessThread pt : threadHandles){
+			if(pt.failure!=null){throw new IllegalStateException("Error generating varlets", pt.failure);}
+		}
 		
 		t.stop();
 
@@ -234,25 +234,25 @@ public class GenerateVarlets2 {
 	}
 	
 	
-	/**
-	 * @param sitesfile2
-	 * @return
-	 */
+	/** Loads alignment sites by read ID and mate number. */
 	private static final HashMap<Long, SiteR> loadSites(String fname) {
 		HashMap<Long, SiteR> map=new HashMap<Long, SiteR>(4096);
 		TextFile tf=new TextFile(fname, false);
-		
-		for(String s=tf.nextLine(); s!=null; s=tf.nextLine()){
-			SiteScoreR[] array=CalcCoverageFromSites.toSites(s);
-			for(SiteScoreR ssr : array){
-				SiteR sr=new SiteR(ssr);
-				Long key=sr.idPairnum;
+		try{
+			for(String s=tf.nextLine(); s!=null; s=tf.nextLine()){
+				SiteScoreR[] array=CalcCoverageFromSites.toSites(s);
+				for(SiteScoreR ssr : array){
+					SiteR sr=new SiteR(ssr);
+					Long key=sr.idPairnum;
+
+					SiteR head=map.get(key);
+					sr.next=head;
+					map.put(key, sr);
+				}
 				
-				SiteR head=map.get(key);
-				sr.next=head;
-				map.put(key, sr);
 			}
-			
+		}finally{
+			if(tf.close()){throw new IllegalStateException("Error reading site file "+fname);}
 		}
 		return map;
 	}
@@ -275,52 +275,25 @@ public class GenerateVarlets2 {
 		for(Varlet v : list){
 			pw.println(v.toText());
 		}
-		ReadWrite.finishWriting(pw, os, fname, allowSubprocess);
+		if(ReadWrite.finishWriting(pw, os, fname, allowSubprocess)){throw new IllegalStateException("Error writing "+fname);}
 	}
 	 
 	
 	/** Worker thread for processing reads and generating varlets.
 	 * Each thread maintains its own statistics and processes read lists independently. */
-	private final class ProcessThread extends Thread {
+	private final class ProcessThread extends VarletReadWorker {
 		
 		public ProcessThread(){
+			super(GenerateVarlets2.this.stream, GenerateVarlets2.this.cris);
 		}
-		
-		@Override
-		public void run(){
-			
-			final boolean processReads=true;
-			if(!processReads){System.err.println("Warning: Skipping read processing.");}
-			
-			if(cris!=null){
-				ListNum<Read> ln=cris.nextList();
-				ArrayList<Read> reads=(ln!=null ? ln.list : null);
-				
-				while(!terminate && reads!=null && reads.size()>0){
-					if(processReads){processReads(reads);}
-					cris.returnList(ln);
-					ln=cris.nextList();
-					reads=(ln!=null ? ln.list : null);
-				}
-				cris.returnList(ln);
-			}else{
-				ArrayList<Read> reads=stream.nextList();
-				while(!terminate && reads!=null && reads.size()>0){
-					if(processReads){processReads(reads);}
-					reads=stream.nextList();
-				}
-			}
-			
-			finished=true;
-			synchronized(this){this.notifyAll();}
-		}
-		
+
 		/**
 		 * Processes a list of reads to generate varlets.
 		 * Handles both single and paired-end reads, applying filtering rules.
 		 * @param reads List of reads to process for variant detection
 		 */
-		private void processReads(ArrayList<Read> reads){
+		@Override
+		void processReads(ArrayList<Read> reads){
 
 			if(sitemap==null){
 				for(Read r : reads){
@@ -419,11 +392,7 @@ public class GenerateVarlets2 {
 			}
 		}
 		
-		/**
-		 * @param ssr
-		 * @param list
-		 * @return
-		 */
+		/** Finds the alignment matching a retained site, or returns null if none matches. */
 		private SiteScore find(SiteScoreR ssr, ArrayList<SiteScore> list) {
 			for(SiteScore ss : list){
 				if(ssr.equals(ss)){return ss;}
@@ -586,7 +555,7 @@ public class GenerateVarlets2 {
 				if(list.size()>=WRITE_BUFFER){
 
 					if(MERGE_EQUAL_VARLETS){
-						mergeEqualVarlets(list);
+						Varlet.mergeBuffer(list);
 					}else{
 						Shared.sort(list);
 					}
@@ -596,50 +565,12 @@ public class GenerateVarlets2 {
 				}
 			}
 		}
-		
-		/**
-		 * Merges identical varlets to reduce redundancy in output.
-		 * Sorts varlets and combines those with identical positions and variations.
-		 * @param vars List of varlets to merge
-		 */
-		private void mergeEqualVarlets(ArrayList<Varlet> vars){
-			
-			Shared.sort(vars);
-			ArrayList<Varlet> list=new ArrayList<Varlet>(8);
-			for(int i=0; i<vars.size(); i++){
-				Varlet a=vars.get(i);
-				vars.set(i, null);
-				Varlet b=(list.isEmpty() ? null : list.get(0));
-				if(b==null || a.equals(b)){
-					list.add(a);
-				}else{//purge
-					Varlet c=StackVariations.mergeEqualVarlets(list);
-					vars.set(i-1, c);
-					list.clear();
-					list.add(a);
-				}
-			}
-			if(!list.isEmpty()){
-				Varlet c=StackVariations.mergeEqualVarlets(list);
-				vars.set(list.size()-1, c);
-			}
-			Tools.condenseStrict(vars);
-		}
 
-		/** Returns whether this thread has finished processing */
-		protected boolean finished(){return finished;}
-		/** Signals this thread to terminate processing */
-		protected void terminate(){terminate=true;}
-		
 		/**
 		 * Translator for processing colorspace reads and generating alignment match strings
 		 */
 		private final TranslateColorspaceRead tcr=new TranslateColorspaceRead(PAC_BIO_MODE ?
 				new MultiStateAligner9ts(ALIGN_ROWS, ALIGN_COLUMNS) :  new MultiStateAligner9ts(ALIGN_ROWS, ALIGN_COLUMNS));
-		/** Flag indicating whether this thread has completed processing */
-		private boolean finished=false;
-		/** Flag indicating this thread should terminate processing */
-		private boolean terminate=false;
 		/** Count of total variations generated by this thread */
 		private long varsMade=0;
 		/** Count of no-reference variations generated by this thread */
@@ -738,7 +669,7 @@ public class GenerateVarlets2 {
 	/** Input stream for reading sequence data */
 	private final RTextInputStream stream;
 	/** Concurrent input stream for multi-threaded read processing */
-	private final ConcurrentLegacyReadInputStream cris;
+	private final ConcurrentGenericReadInputStream cris;
 	
 	
 	/** Whether to use concurrent read input stream for multi-threaded processing */

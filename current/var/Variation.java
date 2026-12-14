@@ -17,12 +17,14 @@ import structures.Range;
 
 
 
+/** Legacy variant on one chromosome. Nonpoint calls use zero-based inclusive coordinates. */
 public class Variation implements Comparable<Variation>, Serializable, Cloneable {
 	
 //	>locus  ploidy  haplotype       chromosome      begin   end     varType reference       alleleSeq       totalScore      hapLink xRef
 
 	private static final long serialVersionUID = -3847258470952802740l;
 
+	/** Copies the chromosome, allele and coordinates shared by both record types. */
 	public Variation(VarLine line){
 //		this(line.chromosome, line.beginLoc, line.endLoc, line.xRef, line.varType, line.ref, line.call);
 		this(line.chromosome, line.beginLoc, line.endLoc, line.varType, line.ref, line.call);
@@ -92,6 +94,7 @@ public class Variation implements Comparable<Variation>, Serializable, Cloneable
 	}
 	
 	
+	/** Copies unique alleles, optionally omitting reference calls. */
 	public static final HashSet<Variation> toVariations(VarLine[] array, boolean retainEqual){
 		HashSet<Variation> set=new HashSet<Variation>(array.length);
 		for(VarLine line : array){
@@ -106,9 +109,9 @@ public class Variation implements Comparable<Variation>, Serializable, Cloneable
 	}
 	
 	public static final Variation[] toVariationArray(VarLine[][] array, boolean retainEqual){
-		HashSet<Variation> set=toVariations(array[0], retainEqual);
-		for(int i=1; i<array.length; i++){
-			set.addAll(toVariations(array[i], retainEqual));
+		HashSet<Variation> set=new HashSet<Variation>();
+		for(VarLine[] lines : array){
+			set.addAll(toVariations(lines, retainEqual));
 		}
 		Variation[] vars=set.toArray(new Variation[set.size()]);
 		Arrays.sort(vars);
@@ -123,25 +126,20 @@ public class Variation implements Comparable<Variation>, Serializable, Cloneable
 	}
 	
 	@SuppressWarnings("unchecked")
+	/** Returns the set elements in natural order with the requested runtime component type. */
 	public static final <X extends Comparable<? super X>> X[] toArray(Class<X> c, Set<X> set){
 		
-		set.getClass().getTypeParameters();
-		X[] array=(X[])Array.newInstance(c,set.size());
-		
-		array=set.toArray(array);
-		int i=0;
-		for(X x : set){
-			array[i]=x;
-			i++;
-		}
+		X[] array=set.toArray((X[])Array.newInstance(c, set.size()));
 		Arrays.sort(array);
 		return array;
 	}
 	
 	
+	/** Preserves input order and retains each non-REF, non-NOREF row once if it overlaps an annotation. */
 	public static VarLine[] filterCodingVariances(VarLine[] variances, int chrom, boolean nearby){
 		Range[] ranges=(nearby ? Data.geneNearbyRangeMatrix(chrom) : Data.geneCodeAndExonRangeMatrix(chrom));
 		
+		if(ranges.length==0){return new VarLine[0];}
 		ArrayList<VarLine> list=new ArrayList<VarLine>(8+variances.length/8);
 		
 		for(VarLine var : variances){
@@ -149,10 +147,6 @@ public class Variation implements Comparable<Variation>, Serializable, Cloneable
 			if(var.varType!=VarLine.REF && var.varType!=VarLine.NOREF){
 				int loc=var.beginLoc;
 				int rnum=Search.findPointBinary(loc, ranges);
-				
-				if(ranges[rnum].intersects(var.beginLoc, var.endLoc)){
-					list.add(var);
-				}
 				
 				for(int i=rnum; i<ranges.length; i++){
 					Range r=ranges[i];
@@ -172,6 +166,7 @@ public class Variation implements Comparable<Variation>, Serializable, Cloneable
 	
 
 
+	/** Groups overlapping inclusive intervals. Each range carries its member variations in obj1. */
 	public static Range[] makeVarRanges(Variation[] va){
 		//			System.out.println("va.length="+va.length);
 		
@@ -214,6 +209,7 @@ public class Variation implements Comparable<Variation>, Serializable, Cloneable
 		return ra2.toArray(new Range[ra2.size()]);
 	}
 	
+	/** Extracts the numeric ID from a legacy dbSNP cross-reference. */
 	public static final int toRsid(String s){return xRefToId(s);}
 	public static final int xRefToId(String s){
 //		System.out.println(s);
@@ -393,7 +389,7 @@ public class Variation implements Comparable<Variation>, Serializable, Cloneable
 		sb.append("chr"+Gene.chromCodes[chromosome]+"\t");
 		sb.append(beginLoc+"\t");
 		
-		if(varType==INS){
+		if(isPoint()){
 			sb.append(beginLoc+"\t");
 		}else{
 			sb.append((endLoc+1)+"\t");
@@ -433,6 +429,7 @@ public class Variation implements Comparable<Variation>, Serializable, Cloneable
 		return -1;
 	}
 	
+	/** Returns the number of reference bases spanned. Insertions and reference points span zero bases. */
 	public final int lengthRef(){
 		switch(varType){
 			case SNP: {
@@ -529,6 +526,7 @@ public class Variation implements Comparable<Variation>, Serializable, Cloneable
 //		return endLoc-beginLoc+1;
 //	}
 	
+	/** Returns true for an insertion or a reference point between bases. */
 	public final boolean isPoint(){
 		return varType==INS || varType==REFPOINT;
 	}
@@ -675,7 +673,9 @@ public class Variation implements Comparable<Variation>, Serializable, Cloneable
 		return false;
 	}
 	
+	/** Zero-based first affected position, or the insertion boundary. */
 	public int beginLoc=-2;
+	/** Inclusive last affected position. For a point this equals beginLoc. */
 	public int endLoc=-2;
 	
 	public int chromosome=-1;
@@ -775,11 +775,11 @@ public class Variation implements Comparable<Variation>, Serializable, Cloneable
 	 */
 	@Override
 	public boolean equals(Object other){
-		return equals((Variation)other);
+		return other instanceof Variation && equals((Variation)other);
 	}
 	
 	public boolean equals(Variation other){
-		return compareTo(other)==0;
+		return other!=null && compareTo(other)==0;
 	}
 	
 	public boolean intersects(int point){

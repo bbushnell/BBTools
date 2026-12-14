@@ -96,13 +96,45 @@ public class GenerateConsensusVariations {
 	}
 	
 	public static void process(final String invars, final String incov, final String outfile, final int chrom, final int mincov){
-		TextFile tf=new TextFile(invars, true);
 		CoverageArray ca=ReadWrite.read(CoverageArray.class, incov, true);
-		TextStreamWriter tsw=new TextStreamWriter(outfile, true, false, true);
-		tsw.start();
-		
 		ChromosomeArray cha=Data.getChromosome(chrom);
-		
+		TextFile tf=null;
+		TextStreamWriter tsw=null;
+		boolean started=false;
+		Throwable failure=null;
+		try{
+			tf=new TextFile(invars, true);
+			tsw=new TextStreamWriter(outfile, true, false, true);
+			tsw.start();
+			started=true;
+			writeConsensus(tf, tsw, ca, cha, mincov);
+		}catch(RuntimeException | Error e){
+			failure=e;
+		}finally{
+			try{
+				if(started && tsw.poisonAndWait()){
+					throw new IllegalStateException("Error writing consensus variations to "+outfile);
+				}
+			}catch(RuntimeException | Error e){failure=retainFailure(failure, e);}
+			try{
+				if(tf!=null && tf.close()){
+					throw new IllegalStateException("Error closing input variations from "+invars);
+				}
+			}catch(RuntimeException | Error e){failure=retainFailure(failure, e);}
+			Data.unload(chrom, true);
+		}
+		if(failure instanceof RuntimeException){throw (RuntimeException)failure;}
+		if(failure instanceof Error){throw (Error)failure;}
+	}
+
+	private static Throwable retainFailure(Throwable failure, Throwable next){
+		if(failure==null){return next;}
+		if(failure!=next){failure.addSuppressed(next);}
+		return failure;
+	}
+
+	private static void writeConsensus(TextFile tf, TextStreamWriter tsw, CoverageArray ca,
+			ChromosomeArray cha, int mincov){
 		Varlet prev=null;
 		
 		tsw.println(Varlet.header());
@@ -161,11 +193,6 @@ public class GenerateConsensusVariations {
 			VARLEN_OUT+=prev.lengthDif();
 			if(prev.varType==Variation.NOREF){NOREFS_OUT++;}
 		}
-		
-		tf.close();
-		tsw.poison();
-		Data.unload(chrom, true);
-		
 	}
 	
 	

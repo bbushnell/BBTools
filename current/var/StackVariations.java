@@ -49,9 +49,9 @@ public class StackVariations {
 			String a=split[0];
 			String b=split.length>1 ? split[1] : null;
 			
-			if(a.equalsIgnoreCase("filter")){filter=true;}
-			else if(a.startsWith("filter")){
-				if(b.equals("1") || b.startsWith("t")){filter=true;}
+			if(a.equalsIgnoreCase("filter")){
+				if(b==null){filter=true;}
+				else if(b.equals("1") || b.startsWith("t")){filter=true;}
 				else if(b.equals("0") || b.startsWith("f")){filter=false;}
 				else{throw new RuntimeException("Unknown parameter "+arg);}
 			}else if(a.equalsIgnoreCase("strict")){
@@ -118,6 +118,7 @@ public class StackVariations {
 	 * @param filter Whether to apply quality filtering to variations
 	 */
 	public static final void runThreaded(String inPattern, String outPattern, int minChrom, int maxChrom, boolean filter){
+		if(THREADS<1){throw new IllegalArgumentException("Threads must be positive: "+THREADS);}
 		ArrayList<SVThread> svts=new ArrayList<SVThread>();
 		for(int i=minChrom; i<=maxChrom; i++){
 			String fname1=inPattern.replace("#", i+"");
@@ -130,8 +131,9 @@ public class StackVariations {
 			svts.add(svt);
 			new Thread(svt).start();
 		}
-		while(addThread(0)>0){}
+		waitForThreads();
 		for(SVThread svt : svts){
+			if(svt.error!=null){throw new RuntimeException("Worker failed for "+svt.fname1, svt.error);}
 
 			snpKept_global+=svt.snpKept;
 			delKept_global+=svt.delKept;
@@ -347,16 +349,7 @@ public class StackVariations {
 				}else{
 //					System.err.println("Merging "+temp.size()+" x "+v.beginLoc+" ~ "+v.call);
 					Varlet result=mergeEqualVarlets(temp);
-					if(result.numReads>MIN_READS_TO_KEEP){
-						out.add(result);
-					}else if(result.numReads==MIN_READS_TO_KEEP){
-						if(result.maxVarQuality()>=MIN_QUALITY_AT_MIN_READS &&
-								result.errors<=MAX_ERRORS_AT_MIN_READS &&
-								result.expectedErrors<=MAX_EXPECTED_ERRORS_AT_MIN_READS &&
-								(result.paired>0 || !REQUIRE_PAIRED_AT_MIN_READS)){
-							out.add(result);
-						}
-					}
+					if(passesMinReadsToKeep(result)){out.add(result);}
 					temp.clear();
 					temp.add(v);
 				}
@@ -366,10 +359,8 @@ public class StackVariations {
 		}
 		
 		if(!temp.isEmpty()){
-			if(temp.size()>=MIN_READS_TO_KEEP){
-				Varlet result=mergeEqualVarlets(temp);
-				out.add(result);
-			}
+			Varlet result=mergeEqualVarlets(temp);
+			if(passesMinReadsToKeep(result)){out.add(result);}
 			temp.clear();
 		}
 		
@@ -386,7 +377,15 @@ public class StackVariations {
 		return out;
 	}
 	
-	
+	private static boolean passesMinReadsToKeep(Varlet v){
+		if(v.numReads>MIN_READS_TO_KEEP){return true;}
+		if(v.numReads<MIN_READS_TO_KEEP){return false;}
+		return v.maxVarQuality()>=MIN_QUALITY_AT_MIN_READS &&
+				v.errors<=MAX_ERRORS_AT_MIN_READS &&
+				v.expectedErrors<=MAX_EXPECTED_ERRORS_AT_MIN_READS &&
+				(v.paired>0 || !REQUIRE_PAIRED_AT_MIN_READS);
+	}
+
 	/**
 	 * Combines multiple identical Varlets into a single high-confidence call.
 	 * Aggregates read counts, quality scores, and strand information.
@@ -550,9 +549,17 @@ public class StackVariations {
 		@Override
 		public void run() {
 //			addThread(1);
-			assert(activeThreads>0);
-			processFile(fname1, fname2, filter);
-			addThread(-1);
+			try {
+				assert(activeThreads>0);
+				processFile(fname1, fname2, filter);
+			}catch(Throwable t){
+				error=t;
+				if(t instanceof Error){throw (Error)t;}
+				if(t instanceof RuntimeException){throw (RuntimeException)t;}
+				throw new RuntimeException(t);
+			}finally {
+				addThread(-1);
+			}
 		}
 		
 		/**
@@ -791,6 +798,8 @@ public class StackVariations {
 		private final String fname2;
 		/** Whether to apply quality filtering in this thread */
 		private final boolean filter;
+		/** Worker failure, if any */
+		private Throwable error=null;
 	}
 	
 	/**
@@ -803,14 +812,29 @@ public class StackVariations {
 		synchronized(THREADLOCK){
 			while(x>0 && activeThreads>=THREADS){
 				try {
-					THREADLOCK.wait(200);
+					THREADLOCK.wait();
 				} catch (InterruptedException e) {
-					// TODO Auto-generated catch block
-					e.printStackTrace();
+					throw new RuntimeException(e);
 				}
 			}
 			activeThreads+=x;
+			if(x<0){THREADLOCK.notifyAll();}
 			return activeThreads;
+		}
+	}
+
+	/**
+	 * Waits for all currently active worker threads to finish.
+	 */
+	private static void waitForThreads(){
+		synchronized(THREADLOCK){
+			while(activeThreads>0){
+				try {
+					THREADLOCK.wait();
+				} catch (InterruptedException e) {
+					throw new RuntimeException(e);
+				}
+			}
 		}
 	}
 
