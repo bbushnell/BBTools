@@ -243,7 +243,14 @@ public class SimilarityMeasures {
     	//NN-INPUT (live: Oracle:408 cosineDifference -> QuickBin CellNet; SIMD path mirrors this in Vector). Normalizes
     	//a,b by inva,invb; the 1e-15 norm floor below keeps the denominator nonzero so the result is finite even for
     	//all-zero/all-N spectra (callers don't isFinite-guard cosineDifference). DO NOT alter -- pretrained-net input.
-    	if(GC_COMPENSATED) {return cosineSimilarityCompensated(a, b, 4);}
+		if(GC_COMPENSATED) {
+			if(a.length!=b.length){throw new IllegalArgumentException("GC-compensated spectra must have equal widths: "+a.length+" and "+b.length);}
+			for(int k=2; k<BinObject.gcmapMatrix.length; k++){
+				int[] gcmap=BinObject.gcmapMatrix[k];
+				if(gcmap.length==a.length){return cosineSimilarityCompensated(a, b, k, gcmap);}
+			}
+			throw new IllegalArgumentException("No GC map for spectrum width "+a.length);
+		}
     	if(Shared.SIMD) {return Vector.cosineSimilarity(a, b, inva, invb);}
         float dotProduct=0f;
         float normVec1=0f;

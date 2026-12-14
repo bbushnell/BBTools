@@ -59,14 +59,11 @@ public class KmerProb {
 		return data;
 	}
 	
-	/** Probability that two sequences with this 
-	 * kmer frequency cosine difference come from the same genome.
-	 * The length is the length of the shorter sequence.
-	 * Genomes used for this were 5000 bacteria, <95% ANI,
-	 * around 700m pairs.
-	 * @param length
-	 * @param dif
-	 * @return
+	/** Looks up the probability that two sequences came from the same genome.
+	 * Call {@link #load()} before the first lookup.
+	 * @param length Length of the shorter sequence in bases
+	 * @param dif Nonnegative tetramer-frequency cosine difference, binned in steps of 1/1024
+	 * @return Probability from the selected length row, using its last column for larger differences
 	 */
 	public static float prob(long length, float dif) {
 		//NN-INPUT (lookup, not computed): result becomes Oracle.kmerProb -> CellNet vector[13]. Table from a trusted
@@ -81,7 +78,7 @@ public class KmerProb {
 	
 	//Bins contain everything UP TO that size.
 	//For example, bin 0 is 256, which contains 1-256.
-	//Bin 1 is 256-362, then 363-512, etc.
+	//Bin 1 is 257-362, then 363-512, etc.
 	/**
 	 * Maps sequence length to matrix bin index using log2 scaling.
 	 * Clamps size to 200-200000 range then applies logarithmic binning.

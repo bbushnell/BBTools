@@ -13,9 +13,10 @@ import bin.Contig;
 import bin.Oracle;
 
 /**
- * 5-Dimensional BinMap optimized with a "Sliced" architecture and Array-based lookup.
- * Organizes clusters primarily by GC level (Slice), then by 4 Depth dimensions.
- * Uses a fixed array for GC slices to eliminate boxing/hashing overhead.
+ * QuickBin's cluster index, partitioned by quantized GC level. Within each
+ * occupied level, the selected {@link Key} defines the remaining coordinates.
+ * Binner builds the index serially. Parallel lookups use a stable index and
+ * a separate working key and oracle for each worker.
  * 
  * @author Brian Bushnell
  * @contributor Amber
@@ -25,14 +26,13 @@ public class BinMap2 extends BinObject implements Iterable<ArrayList<Cluster>> {
 	
 	public BinMap2(ArrayList<Contig> contigs) {
 		contigList=contigs;
-		// Pre-allocate slices. Max GC is 1.0. 
-		// If width is 0.02, max index is 50. Size 60 is plenty safe.
-		// We could calculate (int)(1/Key.gcLevelWidth)+5, but 100 covers any weird float edge cases.
+		// Reserve a slot for each GC level. The first insertion creates its slice.
 		int arraySize=(int)(1.0f/Key.gcLevelWidth)+1;
 		slices=new BinMapSlice[arraySize];
 	}
 	
-	/** Higher is less stringent; 1.0 is neutral, 0 is exact match */
+	/** Merges into the best eligible cluster, indexes a new cluster if large enough,
+	 * or appends the bin to the residual list and returns null. */
 	public Cluster addOrMerge(Bin a, int minSizeToCompare, int minSizeToMerge, 
 			int minSizeToAdd, Oracle oracle, Key key, int matrixRange) {
 		if(minSizeToMerge>=0 && a.size()>=minSizeToMerge) {
@@ -49,7 +49,7 @@ public class BinMap2 extends BinObject implements Iterable<ArrayList<Cluster>> {
 
 	/**
 	 * Adds a bin to the map, creating the appropriate GC slice if needed (lazy init).
-	 * Note: If map build is single-threaded, no synchronization needed here.
+	 * Structural writes require a single builder because the global GC bounds are shared.
 	 */
 	public Cluster add(Bin a, Key key) {
 		Cluster c=a.toCluster();
@@ -59,7 +59,6 @@ public class BinMap2 extends BinObject implements Iterable<ArrayList<Cluster>> {
 		int gc=key.gcLevel;
 		
 		// Update global GC bounds
-		//claim: these GC-bounds updates are NOT synchronized -> safe ONLY under single-threaded map build (the line-53 comment states that assumption); the per-slice dim2-5 bounds ARE protected (BinMapSlice.add is synchronized). A future concurrent add would race here.
 		minGridGC=Math.min(minGridGC, gc);
 		maxGridGC=Math.max(maxGridGC, gc);
 		
@@ -232,6 +231,7 @@ public class BinMap2 extends BinObject implements Iterable<ArrayList<Cluster>> {
 		return true;
 	}
 	
+	/** Returns the number of occupied key buckets across all slices. */
 	public int size() {
 		int size=0;
 		for(BinMapSlice s : slices) {
@@ -240,6 +240,7 @@ public class BinMap2 extends BinObject implements Iterable<ArrayList<Cluster>> {
 		return size;
 	}
 	
+	/** Returns the cumulative bucket probes across all maps, including cleared maps. */
 	public long hashLookups() {
 		return BinMapSlice.hashLookups.get();
 //		long x=0;
@@ -249,6 +250,7 @@ public class BinMap2 extends BinObject implements Iterable<ArrayList<Cluster>> {
 //		return x;
 	}
 
+	/** Returns the cumulative probes that found a bucket across all maps. */
 	public long hashLookupsValid() {
 		return BinMapSlice.hashLookupsValid.get();
 //		long x=0;

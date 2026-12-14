@@ -7,7 +7,6 @@ import shared.Random;
 import fileIO.ByteStreamWriter;
 import fileIO.FileFormat;
 import map.IntHashSet;
-import map.LongHashSet;
 import parse.Parse;
 import parse.Parser;
 import parse.PreParser;
@@ -59,7 +58,7 @@ public class AllToAllVectorMaker extends BinObject {
 		Parser parser=new Parser();
 		for(int i=0; i<args.length; i++){
 			String arg=args[i];
-			String[] split=arg.split("=");
+			String[] split=Parse.splitOnFirst(arg, '=');
 			String a=split[0].toLowerCase();
 			String b=split.length>1 ? split[1] : null;
 			if(b!=null && b.equalsIgnoreCase("null")){b=null;}
@@ -113,6 +112,22 @@ public class AllToAllVectorMaker extends BinObject {
 			Parser.processQuality();
 			out1=parser.out1;
 		}
+		loader.checkInput(true);
+		if(!(positiveRate>=0 && positiveRate<=1)){
+			throw new IllegalArgumentException("rate must be between 0 and 1: "+positiveRate);
+		}
+		if(lines>0 && maxClusterContigs<1){
+			throw new IllegalArgumentException("mcc must be at least 1 when generating vector rows.");
+		}
+		if(outKmerDif!=null && outKmerDif.indexOf('%')<0){
+			throw new IllegalArgumentException("kmerdif= needs a '%' for the different-taxon (0) and same-taxon (1) files.");
+		}
+		if(outKmerDif!=null || outKmerFraction!=null){
+			Tools.testForDuplicateFiles(true, out1, outKmerFraction,
+					outKmerDif==null ? null : outKmerDif.replaceFirst("%", "0"),
+					outKmerDif==null ? null : outKmerDif.replaceFirst("%", "1"));
+			kmerDifMatrix=new FloatList[2][KmerProb.quantizeLength(Long.MAX_VALUE)+1];
+		}else{kmerDifMatrix=null;}
 		maxProduct=maxKmerDif*maxDepthRatio*0.75f;
 		KmerProb.load();
 		ffout1=FileFormat.testOutput(out1, FileFormat.TXT, null, true, true, false, false);
@@ -139,13 +154,14 @@ public class AllToAllVectorMaker extends BinObject {
 			}
 		}
 		
+		if(lines>0){checkPairAvailability(map);}
 		outputResults(contigs, map);
 		if(outKmerDif!=null) {
 			outputKmerDifs(outKmerDif, 0);
 			outputKmerDifs(outKmerDif, 1);
 		}
 		if(outKmerFraction!=null) {
-			outputKmerDifFraction(outKmerFraction, 1.0/1024, 0.25);
+			outputKmerDifFraction(outKmerFraction);
 		}
 		
 		t.stop();
@@ -162,7 +178,35 @@ public class AllToAllVectorMaker extends BinObject {
 		outstream.println("Time:                         \t"+t);
 		outstream.println("Reads Processed:    "+loader.contigsLoaded+
 				" \t"+Tools.format("%.2fk bases/sec", (loader.basesLoaded/(double)(t.elapsed))*1000000));
-		assert(!errorState) : "An error was encountered.";
+	}
+
+	/** Checks taxon and length requirements before opening output. */
+	private void checkPairAvailability(HashMap<Integer, ArrayList<Contig>> map){
+		int eligibleTaxa=0;
+		boolean hasFirst=false, hasPositivePair=false;
+		for(ArrayList<Contig> group : map.values()){
+			int eligible=0;
+			boolean hasFirstInGroup=false;
+			for(Contig c : group){
+				if(c.size()>=minlen){
+					eligible++;
+					if(c.size()<=maxlen){hasFirstInGroup=true;}
+				}
+			}
+			if(eligible>0){eligibleTaxa++;}
+			hasFirst|=hasFirstInGroup;
+			hasPositivePair|=(hasFirstInGroup && eligible>=2);
+		}
+		if(!hasFirst){
+			throw new IllegalArgumentException("No labeled contig within minlen="+minlen+" and maxlen="+maxlen+".");
+		}
+		if(positiveRate<1 && eligibleTaxa<2){
+			throw new IllegalArgumentException("Different-taxon pairs require contigs of at least minlen from two taxa.");
+		}
+		if(positiveRate>0 && !hasPositivePair){
+			throw new IllegalArgumentException("Same-taxon pairs require two distinct contigs of at least minlen from one taxon, "+
+					"including one within maxlen.");
+		}
 	}
 	
 	/**
@@ -173,21 +217,22 @@ public class AllToAllVectorMaker extends BinObject {
 	 */
 	//claim: NN TRAINING-vector generator (makequickbinvector.sh). The feature vector is computed by oracle.toVector (the FROZEN NN-input path, in Oracle) - this tool only SELECTS pairs + formats output, so its selection/filter logic shapes the training-data DISTRIBUTION (changing it changes future training) but does NOT compute NN values. Last vector column = label (positive=same taxon).
 	private void outputResults(ArrayList<Contig> contigs, HashMap<Integer, ArrayList<Contig>> map){
-		LongHashSet used=new LongHashSet();
-		ByteStreamWriter bsw=ByteStreamWriter.makeBSW(ffout1);
-		
 		randy=Shared.threadLocalRandom(seed);
 		Oracle oracle=new Oracle(999999, 0);
+		if(ffout1!=null){
+			Contig first=contigs.get(0);
+			oracle.toVector(first, contigs.size()>1 ? contigs.get(1) : first, vecBuffer, false);
+		}
+		ByteStreamWriter bsw=ByteStreamWriter.makeBSW(ffout1);
 		if(bsw!=null) {//Print header
-			vecBuffer.clear();
-			oracle.toVector(contigs.get(0), contigs.get(1), vecBuffer, true);
 			int weights=Oracle.printWeightInVector>0 ? 1 : 0;
-			bsw.print("#dims\t").print(vecBuffer.size-(1+weights)).tab().print(1).tab().println(weights);
+			bsw.print("#dims\t").print(vecBuffer.size).tab().print(1).tab().println(weights);
 		}
 		ArrayList<ArrayList<Contig>> clusters=new ArrayList<ArrayList<Contig>>(map.values());
 		
 		while(linesOut<lines) {
-			final boolean positive=(randy.nextFloat()<=positiveRate);
+			final float draw=randy.nextFloat();
+			final boolean positive=(positiveRate>0 && draw<=positiveRate);
 			ByteBuilder bb=null;
 			while(bb==null) {bb=makeLine(clusters, oracle, positive);}
 			if(bb!=null) {
@@ -199,14 +244,12 @@ public class AllToAllVectorMaker extends BinObject {
 			}
 		}
 
-		if(bsw!=null) {
-			errorState=bsw.poisonAndWait() | errorState;
-		}
+		if(bsw!=null){finishOutput(bsw);}
 	}
 	
 	/**
 	 * Outputs k-mer difference distributions to file.
-	 * Generates percentile distributions for different contig lengths.
+	 * Writes the legacy sum-weighted percentiles by shorter-bin length.
 	 * @param fname Output filename (% replaced with sign value)
 	 * @param sign Classification sign (0=different taxa, 1=same taxa)
 	 */
@@ -214,47 +257,44 @@ public class AllToAllVectorMaker extends BinObject {
 		fname=fname.replaceFirst("%", sign+"");
 		ByteStreamWriter bsw=ByteStreamWriter.makeBSW(fname, true, false, true);
 		FloatList[] matrix=kmerDifMatrix[sign];
-		assert(matrix!=null);
 		for(int lenIdx=0; lenIdx<matrix.length; lenIdx++) {
 			FloatList list=matrix[lenIdx];
-//			System.err.println(lenIdx+": "+(list==null ? "null" : list.size()+""));
 			if(list!=null && list.size()>=100) {
 				int length=KmerProb.dequantizeLength(lenIdx);
 				list.sort();
 				bsw.print(length).tab().print(list.size());
+				final double total=list.sum();
+				int pos=0;
+				double cumulative=list.get(0);
 				for(int i=0; i<=100; i++) {
-					bsw.tab().print(list.percentile(i*0.01), 8);
+					final double target=total*(i*0.01);
+					while(pos+1<list.size() && cumulative<target){cumulative+=list.get(++pos);}
+					bsw.tab().print(list.get(pos), 8);
 				}
 				bsw.println();
 			}
 		}
 		
-		int x=Tools.binarySearch(new float[1], 1);
-		//TODO: use this to make an array of percentiles indexed by kmer dif.
-		
-		bsw.poisonAndWait();
+		finishOutput(bsw);
 	}
 	
 	/**
 	 * Outputs probability fractions indexed by k-mer difference values.
-	 * Creates lookup table for classification probability by k-mer similarity.
+	 * Writes class-normalized cumulative fractions at the legacy difference thresholds.
 	 *
 	 * @param fname Output filename
-	 * @param incr Increment size for k-mer difference bins
-	 * @param max Maximum k-mer difference value
 	 */
-	private void outputKmerDifFraction(String fname, double incr, double max) {
+	private void outputKmerDifFraction(String fname) {
 		ByteStreamWriter bsw=ByteStreamWriter.makeBSW(fname, true, false, true);
 		bsw.println("#ceil(size)\tcount\tprobs");
 		FloatList[] matrix1=kmerDifMatrix[1];
 		FloatList[] matrix0=kmerDifMatrix[0];
 		
-		bsw.print(" \t ");
-		float key=0;
-		for(int i=0; key<=max; i++) {
-			key=(float)(i*incr);
-			bsw.tab().print(key, 10);
+		bsw.print("#difference\t ");
+		for(int i=0; i<FRACTION_COLUMNS; i++) {
+			bsw.tab().print(i*DIFFERENCE_STEP, 10);
 		}
+		bsw.println();
 		
 		for(int lenIdx=0; lenIdx<matrix1.length; lenIdx++) {
 			FloatList list1=matrix1[lenIdx];
@@ -262,46 +302,45 @@ public class AllToAllVectorMaker extends BinObject {
 			int size=Tools.min(list1==null ? 0 : list1.size(), list0==null ? 0 : list0.size());
 			if(size>100) {
 				int length=KmerProb.dequantizeLength(lenIdx);
-				FloatList fractions=fractionIndexedByKmerDif(list1, list0, incr, max);
+				FloatList fractions=fractionIndexedByKmerDif(list1, list0);
 				bsw.print(length).tab().print(size);
 				for(int i=0; i<fractions.size(); i++) {
 					bsw.tab().print(fractions.get(i), 8);
 				}
 				bsw.println();
-//				bsw.poisonAndWait();
-//				assert(false);
 			}
 		}
 		
-		int x=Tools.binarySearch(new float[1], 1);
-		//TODO: use this to make an array of percentiles indexed by kmer dif.
-		
-		bsw.poisonAndWait();
+		finishOutput(bsw);
+	}
+
+	/** Waits for buffered output and reports the actual destination on failure. */
+	private static void finishOutput(ByteStreamWriter writer){
+		if(writer.poisonAndWait()){throw new IllegalStateException("Error writing "+writer.fname);}
 	}
 	
 	/**
 	 * Calculates probability fractions from positive and negative k-mer difference lists.
-	 * Creates smoothed probability curves for classification decisions.
+	 * Counts observations at or below each threshold and retains the legacy positive
+	 * count floor and backward monotonic smoothing.
 	 *
 	 * @param plus K-mer differences for same-taxa pairs
 	 * @param minus K-mer differences for different-taxa pairs
-	 * @param incr Bin size for difference values
-	 * @param max Maximum difference to analyze
 	 * @return List of probability fractions indexed by k-mer difference
 	 */
-	private FloatList fractionIndexedByKmerDif(FloatList plus, FloatList minus, double incr, double max) {
-		plus.shrink().sort();
-		minus.shrink().sort();
+	private FloatList fractionIndexedByKmerDif(FloatList plus, FloatList minus) {
+		plus.sort();
+		minus.sort();
 		float invPlus=1f/Math.max(1, plus.size());
 		float invMinus=1f/Math.max(1, minus.size());
-		FloatList fractions=new FloatList(1+(int)Math.ceil(max/incr));
-		float key=0;
-		for(int i=0; key<=max; i++) {
-			key=(float)(i*incr);
-			int idxPlus=Tools.max(1, Tools.binarySearch(plus.array, key));
-			int idxMinus=Tools.binarySearch(minus.array, key);
-			float fractionPlus=idxPlus*invPlus;
-			float fractionMinus=idxMinus*invMinus;
+		FloatList fractions=new FloatList(FRACTION_COLUMNS);
+		int countPlus=0, countMinus=0;
+		for(int i=0; i<FRACTION_COLUMNS; i++) {
+			final float key=i*DIFFERENCE_STEP;
+			while(countPlus<plus.size() && plus.get(countPlus)<=key){countPlus++;}
+			while(countMinus<minus.size() && minus.get(countMinus)<=key){countMinus++;}
+			float fractionPlus=Math.max(1, countPlus)*invPlus;
+			float fractionMinus=countMinus*invMinus;
 			float fraction=fractionPlus/(fractionPlus+fractionMinus);
 			fractions.add(fraction);
 		}
@@ -350,7 +389,6 @@ public class AllToAllVectorMaker extends BinObject {
 	 * @return Formatted training line or null if no valid pair found
 	 */
 	private ByteBuilder makeLine(ArrayList<ArrayList<Contig>> clusters, Oracle oracle, final boolean positive) {
-		//TODO: Possible bug [bin/AllToAllVectorMaker#001] - latent HANG: if clusters.size()==1 and a negative pair is requested, this loop spins forever (randy.nextInt(1)=0 -> blist==alist always). Reliably hangs on single-taxon training data (positiveRate default 0.5 -> ~half the lines request negative). Also the caller's while(bb==null){bb=makeLine(...)} in outputResults can spin if pairs systematically can't form (heavy filters / degenerate data). Crash-loud guard recommended (e.g. assert positiveRate>=1 || clusters.size()>=2). Escalated to Brian (NN-training tool, behavior change, not smoke-testable here).
 		ArrayList<Contig> alist=clusters.get(randy.nextInt(clusters.size()));
 		ArrayList<Contig> blist=alist;
 		while(!positive && alist==blist) {blist=clusters.get(randy.nextInt(clusters.size()));}
@@ -375,7 +413,7 @@ public class AllToAllVectorMaker extends BinObject {
 	 */
 	private FloatList makeVector(ArrayList<Contig> alist, ArrayList<Contig> blist, 
 			int minSize, int maxSize, Oracle oracle) {
-		int numClusters=randy.nextInt3();
+		int numClusters=(maxClusterContigs==1 ? 0 : randy.nextInt3());
 //		System.err.println(numClusters+", "+(alist==blist));
 //		System.err.println("numClusters="+numClusters);
 		if(numClusters==0) {
@@ -497,6 +535,7 @@ public class AllToAllVectorMaker extends BinObject {
 				if(randy.nextFloat()<0.05f) {break;}
 			}
 		}
+		if(set.isEmpty()){return null;}
 		if(size<minSize || size>maxSize) {//fail
 			if(size<minSize && tries>1 && set.size()>=maxElements) {
 				return selectCluster(list, maxElements+maxClusterContigs, minSize, maxSize, used, tries-1);
@@ -611,6 +650,8 @@ public class AllToAllVectorMaker extends BinObject {
 //			System.err.println("Failed filter: "+same+", product="+product);
 			return false;
 		}
+		// Each accepted pair produces one vector row. Reuse its filter score.
+		if(kmerDifMatrix!=null){getDifList(Math.min(a.size(), b.size()), same ? 1 : 0).add(kmerDif);}
 		return true;
 	}
 	
@@ -649,11 +690,11 @@ public class AllToAllVectorMaker extends BinObject {
 	 * Gets k-mer difference list for given size and classification.
 	 * Creates new list if none exists for this size category.
 	 *
-	 * @param size Contig size to quantize into bins
+	 * @param size Shorter bin's length in bases
 	 * @param sameGenome Classification (0=different taxa, 1=same taxa)
 	 * @return FloatList for accumulating k-mer differences
 	 */
-	FloatList getDifList(int size, int sameGenome) {
+	private FloatList getDifList(long size, int sameGenome) {
 		int idx=KmerProb.quantizeLength(size);
 		FloatList[] matrix=kmerDifMatrix[sameGenome];
 		if(matrix[idx]==null) {matrix[idx]=new FloatList();}
@@ -661,7 +702,10 @@ public class AllToAllVectorMaker extends BinObject {
 	}
 	
 	/** Matrix storing k-mer difference distributions by size and classification */
-	FloatList[][] kmerDifMatrix=new FloatList[2][38];
+	private final FloatList[][] kmerDifMatrix;
+	private static final float DIFFERENCE_STEP=1f/1024;
+	/** Thresholds from 0 through 257/1024, matching the legacy table width. */
+	private static final int FRACTION_COLUMNS=258;
 	
 	/*--------------------------------------------------------------*/
 	
@@ -736,11 +780,6 @@ public class AllToAllVectorMaker extends BinObject {
 	private final ByteBuilder lineBuffer=new ByteBuilder();
 	/** Reusable buffer for feature vector construction */
 	private final FloatList vecBuffer=new FloatList();
-	
-	/*--------------------------------------------------------------*/
-	
-	/** Flag indicating whether errors occurred during processing */
-	private boolean errorState=false;
 	
 	/*--------------------------------------------------------------*/
 	

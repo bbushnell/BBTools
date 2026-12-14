@@ -1,13 +1,22 @@
 package bin;
 
 import java.io.File;
+import java.io.IOException;
 import java.io.PrintStream;
+import java.io.UncheckedIOException;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map.Entry;
+import java.util.function.Consumer;
 
 import bloom.BloomFilter;
 import bloom.KmerCountAbstract;
@@ -244,8 +253,12 @@ public class DataLoader extends BinObject {
 		}else if(a.equals("cov") || a.equals("covin")){
 			covIn=b;
 		}else if(new File(arg).isFile()) {
-			if(looksLikeCovFile(arg)) {
-				System.err.println("Adding cov file "+ReadWrite.stripPath(arg));
+			CoverageTable table=coverageTableType(arg);
+			if(table==CoverageTable.STATS) {
+				outstream.println("Adding covstats file "+ReadWrite.stripPath(arg));
+				covstats.add(arg);
+			}else if(table==CoverageTable.PROFILE) {
+				outstream.println("Adding cov file "+ReadWrite.stripPath(arg));
 				covIn=arg;
 			}else {
 				FileFormat ff=FileFormat.testInput(arg, FileFormat.SAM, null, false, false);
@@ -258,9 +271,6 @@ public class DataLoader extends BinObject {
 				}else if(ff.bbnet()){
 					System.err.println("Adding network file "+ff.simpleName());
 					netFileSmall=netFileMid=netFileLarge=arg;
-				}else if(b.contains("stats") && ff.text()){
-					System.err.println("Adding covstats file "+ff.simpleName());
-					covstats.add(arg);
 				}else {
 					return false;
 				}
@@ -279,15 +289,25 @@ public class DataLoader extends BinObject {
 	 * @return true if file appears to be a coverage file
 	 */
 	static boolean looksLikeCovFile(String s) {
-		if(s==null) {return false;}
-		if(FileFormat.isSequence(s)) {return false;}
+		return coverageTableType(s)==CoverageTable.PROFILE;
+	}
+
+	private enum CoverageTable {PROFILE, STATS, OTHER}
+
+	/** Recognizes BBMap stats and QuickBin profiles before falling back to a coverage filename. */
+	private static CoverageTable coverageTableType(String s) {
+		if(s==null || FileFormat.isSequence(s)){return CoverageTable.OTHER;}
 		String ext=ReadWrite.rawExtension(s);
-		if("txt".equals(ext) || "tsv".equals(ext) || "cov".equals(ext)) {
-			if(s.contains("cov")) {return true;}
+		if(!"txt".equals(ext) && !"tsv".equals(ext) && !"cov".equals(ext)){return CoverageTable.OTHER;}
+		if(new File(s).isFile()){
 			String[] lines=TextFile.toStringLines(s, 2);
-			return lines.length>1 && lines[0].startsWith("#Contigs");
+			if(lines.length>0){
+				String header=lines[0];
+				if(header.equals("#ID\tAvg_fold") || header.startsWith("#ID\tAvg_fold\t")){return CoverageTable.STATS;}
+				if(lines.length>1 && header.startsWith("#Contigs")){return CoverageTable.PROFILE;}
+			}
 		}
-		return false;
+		return ReadWrite.stripPath(s).contains("cov") ? CoverageTable.PROFILE : CoverageTable.OTHER;
 	}
 	
 	/*--------------------------------------------------------------*/
@@ -304,10 +324,15 @@ public class DataLoader extends BinObject {
 		assert(FastaReadInputStream.settingsOK());
 	}
 	
-	/** Validates input files and configuration parameters.
-	 * Currently a placeholder for input validation logic. */
-	void checkInput() {
-		//TODO; validate input files
+	/** Checks for a source of contigs. CovMaker can also use a profile or alignment header. */
+	void checkInput(boolean requireAssembly) {
+		if(ref==null){
+			if(requireAssembly){throw new IllegalArgumentException("An assembly FASTA is required (in=<assembly.fa>).");}
+			if(covIn==null && readFiles.isEmpty()){
+				throw new IllegalArgumentException("Supply an assembly (ref=<assembly.fa>), a QuickBin coverage profile, "+
+						"or a SAM/BAM file with a reference header.");
+			}
+		}
 	}
 	
 	/*--------------------------------------------------------------*/
@@ -344,7 +369,7 @@ public class DataLoader extends BinObject {
 		net0mid=loadNetwork(netFileMid, "all", Binner.netCutoff_mid, numDepths);
 		net0large=loadNetwork(netFileLarge, "all", Binner.netCutoff_large, numDepths);
 		
-		if(net0small==null && net0mid==null && net0large==null && QuickBin.vectorOut==null) {
+		if(net0small==null && net0mid==null && net0large==null && !collectFeatureVectors) {
 			Binner.cutoffMultA=Binner.cutoffMultB=Binner.cutoffMultC=Binner.cutoffMultD=1;
 		}
 
@@ -392,8 +417,13 @@ public class DataLoader extends BinObject {
 		final boolean vic=Read.VALIDATE_IN_CONSTRUCTOR;
 		Read.VALIDATE_IN_CONSTRUCTOR=Shared.threads()<4;
 		final boolean parseCov=(covIn==null && readFiles.isEmpty() && covstats.isEmpty() && !flatMode);
-		final ArrayList<Contig> contigs=loadAndProcessContigs(fname, parseCov);
-		Read.VALIDATE_IN_CONSTRUCTOR=vic;
+		final ArrayList<Contig> contigs;
+		try{
+			contigs=loadAndProcessContigs(fname, parseCov);
+		}finally{
+			Read.VALIDATE_IN_CONSTRUCTOR=vic;
+		}
+		if(errorState){throw new IllegalStateException("Error loading assembly "+fname);}
 
 		//Everything downstream indexes contigs.get(0), so an empty list dies with a bare
 		//IndexOutOfBoundsException.  Reachable whenever a filter removes every contig.
@@ -439,6 +469,11 @@ public class DataLoader extends BinObject {
 			numDepths=1;
 		}else {
 			contigs=calculateDepth(contigs);
+			if(covIn!=null && contigs.isEmpty()){
+				//The profile header supplies the sample count even when length filtering removes every row.
+				Read.VALIDATE_IN_CONSTRUCTOR=vic;
+				return contigs;
+			}
 			numDepths=contigs.isEmpty() ? 0 : contigs.get(0).numDepths();
 		}
 		double entropy=calcDepthSum(contigs);
@@ -487,7 +522,7 @@ public class DataLoader extends BinObject {
 		//per-sample sum assumes independence, and correlated columns over-count evidence
 		//(Brian's ruling 2026-09-09: warn+document rather than per-sample weights).
 		//depthoracle=lr/fused also consume the LR, so they calibrate too.
-		if(Binner.useCovLRGate || Binner.useCovLRHeuristic ||
+		if(collectDepthVectors || Binner.useCovLRGate || Binner.useCovLRHeuristic ||
 				Binner.depthOracleMode!=Binner.DEPTH_LEGACY){
 			CovLR.calibrate(contigs, numDepths);
 			if(!autoCondense && numDepths>1){
@@ -553,7 +588,7 @@ public class DataLoader extends BinObject {
 		assert(matched==fastaMap.size()) : "Mismatch: "+matched+" vs "+fastaMap.size();
 
 		for(Contig c : finalContigsArray){
-			if(c!=null && c.pairMap!=null){
+			if(c!=null && c.pairMap!=null && !c.pairMap.isEmpty()){
 				IntHashMap2 oldPairs=c.pairMap;
 				IntHashMap2 newPairs=new IntHashMap2((int)(oldPairs.size()*1.5f));
 				int[] keys=oldPairs.keys();
@@ -577,9 +612,10 @@ public class DataLoader extends BinObject {
 		ArrayList<Contig> result=new ArrayList<Contig>(finalContigsArray.length);
 		for(Contig c : finalContigsArray){result.add(c);}
 		System.err.println("Resulting subset size: "+result.size());
+		if(result.isEmpty()){return result;}
 		Collections.sort(result); //Ensures they are in length-descending order, tiebroken by fasta order.
 
-		numDepths=result.isEmpty() ? 0 : result.get(0).numDepths();
+		numDepths=result.get(0).numDepths();
 		double entropy=calcDepthSum(result);
 		System.err.println("Depth Entropy:      \t"+entropy);
 		System.err.println("Samples Equivalent: \t"+samplesEquivalent);
@@ -589,57 +625,49 @@ public class DataLoader extends BinObject {
 	}
 	
 	static ObjectIntMap<String> loadMapFromFasta(String fname, int minSize){
-		FileFormat ff=FileFormat.testInput(fname, FileFormat.FA, null, false, true, false);
 		ObjectIntMap<String> map=new ObjectIntMap<String>(String.class);
-		Streamer st=StreamerFactory.makeStreamer(ff, null, true, -1);
-		st.start();
-		for(ListNum<Read> ln=st.nextList(); ln!=null; ln=st.nextList()) {
-//			System.err.println("Processing ln "+ln.id+", size "+ln.size());
-			for(Read r : ln) {
-//				System.err.println("Processing read "+r.id+", size "+r.length());
-				if(r.length()>=minSize) {
-//					System.err.println("Adding read to map: "+r.id);
-					int old=map.put(Tools.trimToWhitespace(r.id), map.size());
-					assert(old<0) : "Duplicate contig "+r.id+", rid="+r.numericID+", msize="+map.size()+", old="+old;
-//					System.err.println("Added.  Map="+map.toString());
-				}
-			}
-		}
+		readFasta(fname, minSize, r -> {
+			int old=map.put(Tools.trimToWhitespace(r.id), map.size());
+			assert(old<0) : "Duplicate contig "+r.id+", rid="+r.numericID+", msize="+map.size()+", old="+old;
+		});
 		return map;
 	}
 	
 	static ObjectSet<String> loadSetFromFasta(String fname, int minSize){
-		FileFormat ff=FileFormat.testInput(fname, FileFormat.FA, null, false, true, false);
 		ObjectSet<String> set=new ObjectSet<String>(String.class);
-		Streamer st=StreamerFactory.makeStreamer(ff, null, true, -1);
-		st.start();
-		for(ListNum<Read> ln=st.nextList(); ln!=null; ln=st.nextList()) {
-			for(Read r : ln) {
-				if(r.length()>=minSize) {
-					boolean added=set.add(Tools.trimToWhitespace(r.id));
-					assert(added) : "Duplicate contig "+r.id;
-				}
-			}
-		}
+		readFasta(fname, minSize, r -> {
+			boolean added=set.add(Tools.trimToWhitespace(r.id));
+			assert(added) : "Duplicate contig "+r.id;
+		});
 		return set;
 	}
 	
 	static ArrayList<Contig> loadContigsFromFasta(String fname, int minSize, boolean keepSequence){
-		FileFormat ff=FileFormat.testInput(fname, FileFormat.FA, null, false, true, false);
 		ArrayList<Contig> contigs=new ArrayList<Contig>();
+		readFasta(fname, minSize, r -> contigs.add(keepSequence ? new Contig(r.id, r.bases, contigs.size()) :
+				new Contig(r.id, r.length(), contigs.size())));
+		return contigs;
+	}
+
+	/** Streams qualifying records and checks the reader before returning any reference data to the caller. */
+	private static void readFasta(String fname, int minSize, Consumer<Read> consumer){
+		FileFormat ff=FileFormat.testInput(fname, FileFormat.FA, null, false, true, false);
 		Streamer st=StreamerFactory.makeStreamer(ff, null, true, -1);
-		st.start();
-		for(ListNum<Read> ln=st.nextList(); ln!=null; ln=st.nextList()) {
-			for(Read r : ln) {
-				if(r.length()>=minSize) {
-					String id=r.id;
-					Contig c=(keepSequence ? new Contig(id, r.bases, contigs.size()) : 
-						new Contig(id, r.length(), contigs.size()));
-					contigs.add(c);
+		try{
+			st.start();
+			for(ListNum<Read> ln=st.nextList(); ln!=null; ln=st.nextList()){
+				for(Read r : ln){
+					if(r.length()>=minSize){consumer.accept(r);}
 				}
 			}
+		}catch(RuntimeException | Error failure){
+			try{st.close();}catch(RuntimeException | Error closing){
+				if(closing!=failure){failure.addSuppressed(closing);}
+			}
+			throw failure;
 		}
-		return contigs;
+		st.close();
+		if(st.errorState()){throw new IllegalStateException("Error reading reference FASTA "+fname);}
 	}
 	
 	/**
@@ -668,22 +696,22 @@ public class DataLoader extends BinObject {
 
 		FileFormat ff=FileFormat.testInput(fname, FileFormat.FASTA, null, true, true);
 		Streamer cris=StreamerFactory.getReadInputStream(maxReads, true, ff, null, 1);
-		cris.start(); //Start the stream
-		if(verbose){outstream.println("Started cris");}
-		outstream.print("Loading contigs:\t");
-		phaseTimer.start();
 		SpectraCounter sc=new SpectraCounter(outstream, parseCov, parseTID, sizeMap);
-		sc.makeSpectra(contigs, cris, minContigToLoad);
+		cris.start();
+		try{
+			if(verbose){outstream.println("Started cris");}
+			outstream.print("Loading contigs:\t");
+			phaseTimer.start();
+			sc.makeSpectra(contigs, cris, minContigToLoad);
+		}finally{errorState|=ReadWrite.closeStream(cris);}
 		errorState|=sc.errorState;
 		contigsLoaded+=sc.contigsLoaded;
 		basesLoaded+=sc.basesLoaded;
 		contigsRetained+=sc.contigsRetained;
 		basesRetained+=sc.basesRetained;
 		phaseTimer.stopAndPrint();
-		Collections.sort(contigs);//TODO:  This messes up cov files if the assembly is not descending
+		Collections.sort(contigs);//Size descending, then input order for equal lengths.
 		for(int i=0; i<contigs.size(); i++) {contigs.get(i).setID(i);}
-		errorState|=ReadWrite.closeStream(cris);
-
 		return contigs;
 	}
 	
@@ -696,12 +724,15 @@ public class DataLoader extends BinObject {
 	 * @return List of processed contigs
 	 */
 	public ArrayList<Contig> loadAndProcessContigsST(String fname, boolean parseCov) {
-		final ArrayList<Contig> contigs=loadContigsST(ref, minContigToLoad);
+		final ArrayList<Contig> contigs=loadContigsST(fname, minContigToLoad);
 		boolean parseTID=false;
 		outstream.print("Calculating kmer frequency spectra: \t");
 		SpectraCounter sc=new SpectraCounter(outstream, parseCov, parseTID, sizeMap);
 		sc.makeSpectra(contigs, null, minContigToLoad);
 		errorState|=sc.errorState;
+		//loadContigsST counted length-qualified records before their spectra were checked.
+		contigsRetained-=sc.contigsDiscarded;
+		basesRetained-=sc.basesDiscarded;
 		//loadContigsST assigned IDs, but makeSpectra may have evicted junk contigs, so renumber.
 		//IDs must stay dense and equal to the list position; cov files index contigs by ID.
 		for(int i=0; i<contigs.size(); i++) {contigs.get(i).setID(i);}
@@ -750,14 +781,8 @@ public class DataLoader extends BinObject {
 			contigs=loadCovFile(covIn, contigs, MAX_DEPTH_COUNT);
 		}else if(covstats.size()>0) {
 			HashMap<String, Contig> contigMap=toMap(contigs, false);
-			//TODO: Possible bug [bin/DataLoader#001] - loop bound is readFiles.size() but it indexes covstats.get(i)
-			//(and passes i as the sample index). covstats is set independently of readFiles (covstats= flag), so:
-			//(1) covstats given but no reads -> loop never runs -> depthCalculated stays false -> assert(line ~422)
-			//crashes; (2) readFiles.size()>covstats.size() -> covstats.get(i) AIOOBE; (3) more covstats than reads ->
-			//files silently dropped. Likely fix: iterate covstats.size(). DESIGN Q for Brian: is covstats-only meant
-			//to be supported, or must covstats pair 1:1 with readFiles (then assert that)? Not patched (semantics call).
-			for(int i=0; i<readFiles.size(); i++) {
-				calcDepthFromCovStats(covstats.get(i), i, contigMap, minContigToLoad);
+			for(int i=0; i<covstats.size(); i++) {
+				calcDepthFromCovStats(covstats.get(i), i, contigMap, contigs);
 			}
 		}else if(sam) {
 			Timer t=new Timer(outstream);
@@ -842,30 +867,24 @@ public class DataLoader extends BinObject {
 	 */
 	public double calcDepthSum(ArrayList<Contig> contigs) {
 		assert(numDepths==contigs.get(0).numDepths());
-		if(numDepths<2) {return numDepths;}
+		if(numDepths<2){
+			// Restore the single-sample defaults after any previous run or condensation.
+			sampleDepthSum=invSampleDepthSum=null;
+			sampleEntropy=1;
+			samplesEquivalent=1;
+			return numDepths;
+		}
 		BinObject.sampleDepthSum=new double[numDepths];
-		long sizeSum=0;
 		for(Contig c : contigs) {
 			for(int i=0; i<numDepths; i++) {
 				BinObject.sampleDepthSum[i]+=(c.depth(i)*c.size());
 			}
-			sizeSum+=c.size();
-		}//Now we have total sequenced bp
-//		for(int i=0; i<numDepths; i++) {
-//			BinObject.sampleDepthSum[i]/=sizeSum;//Now it is actually avg depths
-//		}
-		//TODO: Probable bug [bin/DataLoader#dsum1] - dividing by minInv makes the LARGEST library's
-		//entry 1.0 (minInv is the inverse of the largest sampleDepthSum), but the field comment at
-		//BinObject.invSampleDepthSum says values are relative to the SMALLEST sample.  Doc/code
-		//mismatch; not fixed because normDepth consumers only need cross-sample consistency, and
-		//which convention was intended is unverified.  Also: sizeSum (above) and maxInv (below) are
-		//computed but never used - leftovers of the commented-out avg-depth path.  Flagged 2026-09-09.
+		}
 		BinObject.invSampleDepthSum=new double[numDepths];
-		double maxInv=0, minInv=1;
+		double minInv=1;
 		for(int i=0; i<numDepths; i++) {
 			double d=1/Tools.max(1, BinObject.sampleDepthSum[i]);
 			BinObject.invSampleDepthSum[i]=d;
-			maxInv=Math.max(maxInv, d);
 			minInv=Math.min(minInv, d);
 		}
 		for(int i=0; i<numDepths; i++) {
@@ -1077,38 +1096,40 @@ public class DataLoader extends BinObject {
 	 * @param fname Path to coverage statistics file
 	 * @param sample Sample index for multi-sample data
 	 * @param contigMap Map of contig names to objects
-	 * @param minlen Minimum contig length filter
+	 * @param retained Contigs remaining after filtering, indexed by ID
 	 */
-	void calcDepthFromCovStats(String fname, int sample, HashMap<String, Contig> contigMap, int minlen) {
+	private void calcDepthFromCovStats(String fname, int sample, HashMap<String, Contig> contigMap, ArrayList<Contig> retained) {
 		ByteFile bf=ByteFile.makeByteFile(fname, true);
 		outstream.print("Loading covstats file ("+fname+"): \t");
-		byte[] line=null;
 		LineParser2 lp=new LineParser2('\t');
+		BitSet seen=new BitSet(retained.size());
 		int found=0;
-		for(line=bf.nextLine(); line!=null; line=bf.nextLine()){
-			if(Tools.startsWith(line, '#')) {
-				//header
-				assert(Tools.startsWith(line, "#ID\tAvg_fold")) : new String(line);
-			}else {
+		boolean readError;
+		try {
+			for(byte[] line=bf.nextLine(); line!=null; line=bf.nextLine()){
+				if(Tools.startsWith(line, '#')) {
+					assert(Tools.startsWith(line, "#ID\tAvg_fold")) : new String(line);
+					continue;
+				}
 				lp.set(line);
-				String name=lp.parseString();
-				String shortName=ContigRenamer.toShortName(name);
-				float depth=lp.parseFloat();
-				Contig c=contigMap.get(shortName);
-				assert(c!=null || minlen>0 || ignoreMissingContigs) : 
-					"Can't find contig that is specified in covstats: "+shortName;
-				//Note: redundant nested if(c!=null) (cosmetic; inner check is dead) -- harmless cleanup candidate.
+				Contig c=contigMap.get(ContigRenamer.toShortName(lp.parseString()));
 				if(c!=null) {
-					if(c!=null) {
-						c.setDepth(depth, sample);
-						found++;
-					}
+					c.setDepth(lp.parseFloat(), sample);
+					seen.set(c.id());
+					found++;
 				}
 			}
+		}finally {
+			readError=bf.close();
+		}
+		if(readError){throw new RuntimeException("Error reading covstats file "+fname);}
+		int missing=seen.nextClearBit(0);
+		assert(missing>=retained.size()) : KillSwitch.assertDie("Missing retained contig '"+retained.get(missing).shortName+
+				"' in covstats file "+fname+". Regenerate covstats from the corresponding SAM file(s).");
+		for(; missing<retained.size(); missing=seen.nextClearBit(missing+1)){
+			retained.get(missing).setDepth(0, sample);
 		}
 		assert(found<=contigMap.size()) : "Duplicate entries found in covstats file.";
-		assert(found==contigMap.size() || minlen>0) : "Some contigs were not found in covstats file.";
-		assert(found>0) : "No matching entries found in covstats file.";
 		depthCalculated=true;
 		phaseTimer.stopAndPrint();
 	}
@@ -1286,41 +1307,37 @@ public class DataLoader extends BinObject {
 		System.err.print("Loading coverage from "+fname+": ");
 		Timer t=new Timer(System.err, false);
 		LineParser1 lp=new LineParser1('\t');
-		ByteFile bf=ByteFile.makeByteFile(fname, true);
-
-		byte[] line=bf.nextLine();
-		int numDepths=0;
-		boolean looksLikeCovstats=false;
-		for(; Tools.startsWith(line, '#'); line=bf.nextLine()) {
-			if(Tools.startsWith(line, "#Depths")) {
-				numDepths=lp.set(line).parseInt(1);
-			}else if(Tools.startsWith(line, "#ID")) {
-				looksLikeCovstats=true;//e.g. pileup.sh/bbmap.sh covstats= output; wrong flag, not this method's format
-			}
-		}
-		assert(numDepths>0) : KillSwitch.assertDie("Coverage file "+fname+" is missing the required '#Depths' header line."+
-			(looksLikeCovstats ?
-				"\nThis looks like a covstats file (from pileup.sh/bbmap.sh covstats=); use covstats= "+
-				"instead of cov=/covin= for this file." :
-				"\nExpected the multi-sample format written by DataLoader.writeCov, not a generic coverage file."));
-		final int edgeStart=3+numDepths;
-		final int samples=numDepths;
-		int loaded=0;
-
 		HashMap<String, FloatList> map=new HashMap<String, FloatList>();
-		for(; line!=null; line=bf.nextLine()) {
-			lp.set(line);
-			String name=lp.parseString(0);
-			int id=lp.parseInt(1);
-			int size=lp.parseInt(2);
-			int edges=(lp.terms()-edgeStart)/2;
-			FloatList list=new FloatList(samples);
-			for(int i=0; i<samples; i++) {
-				float f=lp.parseFloat(i+3);
-				list.add(f);
+		try(CoverageReader bf=new CoverageReader(fname)){
+			byte[] line=bf.nextLine();
+			int numDepths=0;
+			boolean looksLikeCovstats=false;
+			for(; Tools.startsWith(line, '#'); line=bf.nextLine()) {
+				if(Tools.startsWith(line, "#Depths")) {
+					numDepths=lp.set(line).parseInt(1);
+				}else if(Tools.startsWith(line, "#ID")) {
+					looksLikeCovstats=true;//e.g. pileup.sh/bbmap.sh covstats= output; wrong flag, not this method's format
+				}
 			}
-			map.put(name, list);
-			loaded++;
+			assert(numDepths>0) : KillSwitch.assertDie("Coverage file "+fname+" is missing the required '#Depths' header line."+
+				(looksLikeCovstats ?
+					"\nThis looks like a covstats file (from pileup.sh/bbmap.sh covstats=); use covstats= "+
+					"instead of cov=/covin= for this file." :
+					"\nExpected the multi-sample format written by DataLoader.writeCov, not a generic coverage file."));
+			final int samples=numDepths;
+
+			for(; line!=null; line=bf.nextLine()) {
+				lp.set(line);
+				String name=lp.parseString(0);
+				int id=lp.parseInt(1);
+				int size=lp.parseInt(2);
+				FloatList list=new FloatList(samples);
+				for(int i=0; i<samples; i++) {
+					float f=lp.parseFloat(i+3);
+					list.add(f);
+				}
+				map.put(name, list);
+			}
 		}
 		t.stopAndPrint();
 		return map;
@@ -1337,10 +1354,7 @@ public class DataLoader extends BinObject {
 		System.err.print("Loading coverage from "+fname+": ");
 		Timer t=new Timer(System.err, false);
 		LineParser1 lp=new LineParser1('\t');
-		ByteFile bf=ByteFile.makeByteFile(fname, true);
-		Throwable failure=null;
-
-		try{
+		try(CoverageReader bf=new CoverageReader(fname)){
 			byte[] line=bf.nextLine();
 			int numDepths=0;
 			boolean looksLikeCovstats=false;
@@ -1377,19 +1391,23 @@ public class DataLoader extends BinObject {
 			}
 			t.stopAndPrint();
 			return map;
-		}catch(RuntimeException | Error e){
-			failure=e;
-			throw e;
-		}finally{
-			try{
-				if(bf.close()){throw new RuntimeException("Error reading coverage from "+fname);}
-			}catch(RuntimeException | Error closing){
-				if(failure==null){throw closing;}
-				if(failure!=closing){failure.addSuppressed(closing);}
-			}
 		}
 	}
-	
+
+	/** Checks the latched read and close status before a coverage profile can be used. */
+	private static final class CoverageReader implements AutoCloseable {
+		CoverageReader(String fname){file=ByteFile.makeByteFile(fname, true);}
+
+		byte[] nextLine(){return file.nextLine();}
+
+		@Override
+		public void close(){
+			if(file.close()){throw new IllegalStateException("Error reading coverage from "+file.name());}
+		}
+
+		private final ByteFile file;
+	}
+
 	/**
 	 * Loads coverage file and assigns depth profiles to existing contigs.
 	 * Parses multi-sample coverage data with optional edge information.
@@ -1478,99 +1496,103 @@ public class DataLoader extends BinObject {
 		
 		//Map for Name -> Contig (Injection Mode)
 		HashMap<String, Contig> nameMap=creationMode ? null : toMap(contigs, false);
+		BitSet seen=creationMode ? null : new BitSet(contigs.size());
 		
 		//Map for FileID -> RefID (For fixing edges later)
 		//Note: IntHashMap2 returns -1 for missing keys
 		IntHashMap2 fileToRef=new IntHashMap2();
 		
-		ByteFile bf=ByteFile.makeByteFile(fname, true);
-		LineParser1 lp=new LineParser1('\t');
-		byte[] line=bf.nextLine();
-		
-		//Header parsing
-		int numDepths=0;
-		boolean looksLikeCovstats=false;
-		for(; Tools.startsWith(line, '#'); line=bf.nextLine()) {
-			if(Tools.startsWith(line, "#Depths")) {
-				numDepths=lp.set(line).parseInt(1);
-			}else if(Tools.startsWith(line, "#ID")) {
-				looksLikeCovstats=true;//e.g. pileup.sh/bbmap.sh covstats= output; wrong flag, not this method's format
-			}
-		}
-		assert(numDepths>0) : KillSwitch.assertDie("Coverage file "+fname+" is missing the required '#Depths' header line."+
-			(looksLikeCovstats ?
-				"\nThis looks like a covstats file (from pileup.sh/bbmap.sh covstats=); use covstats= "+
-				"instead of cov=/covin= for this file." :
-				"\nExpected the multi-sample format written by DataLoader.writeCov (QuickBin's own "+
-				"covout= output), not a generic coverage file."));
-		final int edgeStart=3+numDepths;
-		final int samples=Tools.min(numDepths, maxSamples);
-
+		final int loadedSamples;
 		int matched=0, lines=0, dif=0;
-		for(; line!=null; line=bf.nextLine()) {
-			lines++;
-			lp.set(line);
-			String name=lp.parseString(0);
-			int fileID=lp.parseInt(1);
-			int size=lp.parseInt(2);
-			
-			Contig c=null;
-			if(creationMode){
-				if(size>=minContigToLoad){
-					c=new Contig(name, size, contigs.size());
-					contigs.add(c);
+		try(CoverageReader bf=new CoverageReader(fname)){
+			LineParser1 lp=new LineParser1('\t');
+			byte[] line=bf.nextLine();
+
+			//Header parsing
+			int numDepths=0;
+			boolean looksLikeCovstats=false;
+			for(; Tools.startsWith(line, '#'); line=bf.nextLine()) {
+				if(Tools.startsWith(line, "#Depths")) {
+					numDepths=lp.set(line).parseInt(1);
+				}else if(Tools.startsWith(line, "#ID")) {
+					looksLikeCovstats=true;//e.g. pileup.sh/bbmap.sh covstats= output; wrong flag, not this method's format
 				}
-			}else{
-				//Removes fasta symbol if present
-				if(name.length()>0 && name.charAt(0)=='>'){name=name.substring(1);} 
-				String shortName=ContigRenamer.toShortName(name);
-				c=nameMap.get(shortName);
 			}
-			
-			if(c!=null){
-				assert(c.size()==size) : "Size mismatch: "+c.name+", "+c.size+", "+size+"\n"+new String(line);
-				matched++;
-				//Register ID mapping: FileID -> RealID
-				fileToRef.put(fileID, c.id());
-				if(fileID!=c.id()) {dif++;}
-				
-				//Load Depths
-				//Note: both branches below are identical (cosmetic) -- the numDepths()==0 distinction is vestigial
-				//(setDepth triggers allocation either way). Harmless cleanup candidate.
-				if(c.numDepths()==0) {
-					for(int i=0; i<samples; i++) {
-						c.setDepth(lp.parseFloat(i+3), i); //Triggers allocation
+			assert(numDepths>0) : KillSwitch.assertDie("Coverage file "+fname+" is missing the required '#Depths' header line."+
+				(looksLikeCovstats ?
+					"\nThis looks like a covstats file (from pileup.sh/bbmap.sh covstats=); use covstats= "+
+					"instead of cov=/covin= for this file." :
+					"\nExpected the multi-sample format written by DataLoader.writeCov (QuickBin's own "+
+					"covout= output), not a generic coverage file."));
+			final int edgeStart=3+numDepths;
+			loadedSamples=Tools.min(numDepths, maxSamples);
+
+			for(; line!=null; line=bf.nextLine()) {
+				lines++;
+				lp.set(line);
+				String name=lp.parseString(0);
+				int fileID=lp.parseInt(1);
+				int size=lp.parseInt(2);
+
+				Contig c=null;
+				if(creationMode){
+					if(size>=minContigToLoad){
+						c=new Contig(name, size, contigs.size());
+						contigs.add(c);
 					}
-				} else {
-					for(int i=0; i<samples; i++) {
+				}else{
+					//Removes fasta symbol if present
+					if(name.length()>0 && name.charAt(0)=='>'){name=name.substring(1);}
+					String shortName=ContigRenamer.toShortName(name);
+					c=nameMap.get(shortName);
+					if(c!=null){seen.set(c.id());}
+				}
+
+				if(c!=null){
+					assert(c.size()==size) : "Size mismatch: "+c.name+", "+c.size+", "+size+"\n"+new String(line);
+					matched++;
+					//Register ID mapping: FileID -> RealID
+					fileToRef.put(fileID, c.id());
+					if(fileID!=c.id()) {dif++;}
+
+					//Load Depths
+					for(int i=0; i<loadedSamples; i++){
 						c.setDepth(lp.parseFloat(i+3), i);
 					}
-				}
-				
-				//Load Edges (Raw FileIDs)
-				int edgesInLine=(lp.terms()-edgeStart)/2;
-				if(edgesInLine>0 && makePairGraph) {
-					if(c.pairMap==null) {
-						c.pairMap=new IntHashMap2((1+(edgesInLine*4)/3)|1);
-					}
-					for(int term=edgeStart; term<lp.terms(); term+=2) {
-						int destFileID=lp.parseInt(term);
-						int weight=lp.parseInt(term+1);
-						//Store raw FileID as key. Will be fixed in Pass 2.
-						c.pairMap.put(destFileID, weight); 
+
+					//Load Edges (Raw FileIDs)
+					int edgesInLine=(lp.terms()-edgeStart)/2;
+					if(edgesInLine>0 && makePairGraph) {
+						if(c.pairMap==null) {
+							c.pairMap=new IntHashMap2((1+(edgesInLine*4)/3)|1);
+						}
+						for(int term=edgeStart; term<lp.terms(); term+=2) {
+							int destFileID=lp.parseInt(term);
+							int weight=lp.parseInt(term+1);
+							//Store raw FileID as key. Will be fixed in Pass 2.
+							c.pairMap.put(destFileID, weight);
+						}
 					}
 				}
 			}
 		}
-		assert(matched>0 || lines==0) : "No coverage matched contig names.";
-		bf.close();
-		
+
+		final int firstMissing=creationMode ? contigs.size() : seen.nextClearBit(0);
+		assert(firstMissing>=contigs.size()) : KillSwitch.assertDie("Missing retained contig '"+contigs.get(firstMissing).shortName+
+				"' in coverage profile "+fname+". Regenerate the profile from the corresponding SAM/BAM files.");
+		for(int i=firstMissing; i<contigs.size(); i=seen.nextClearBit(i+1)){
+			Contig c=contigs.get(i);
+			c.clearDepth();
+			for(int sample=0; sample<loadedSamples; sample++){c.appendDepth(0);}
+		}
+
 		//Pass 2 (Memory Only): Fix Edges
-		//Run if IDs shifted OR if we skipped lines (need to prune edges to skipped contigs)
-		if(dif>0 || matched<lines){
+		//Missing profile rows also leave some destination IDs without a mapping.
+		if(dif>0 || matched<lines || firstMissing<contigs.size()){
 			fixEdgesInMemory(contigs, fileToRef);
 		}
 		
+		this.numDepths=loadedSamples;
 		depthCalculated=true;
 		phaseTimer.stopAndPrint();
 		return contigs;
@@ -1592,7 +1614,7 @@ public class DataLoader extends BinObject {
 				for(int i=0; i<keys.length; i++){
 					int fileID=keys[i];
 					if(fileID>=0){ //Standard IntHashMap2 check, ignoring invalid keys
-						//Lookup: Returns RefID+1, or 0 if missing
+						//Mapped reference ID, or -1 for a destination outside the retained set.
 						int refID=fileToRef.get(fileID);
 						
 						if(refID>=0){
@@ -1618,8 +1640,9 @@ public class DataLoader extends BinObject {
 	 */
 	public long trimEdges(ArrayList<Contig> contigs, int maxEdges, int minWeight, boolean reciprocal) {
 		phaseTimer.start();
-		long trimmed=trimEdgesPass(contigs, maxEdges+99, minWeight, reciprocal);
-		trimmed+=trimEdgesPass(contigs, maxEdges, minWeight, reciprocal);
+		long trimmed=trimEdgesPass(contigs, maxEdges, minWeight, reciprocal);
+		// Check reciprocity again after every contig has applied its edge cap.
+		if(reciprocal){trimmed+=trimEdgesPass(contigs, maxEdges, minWeight, true);}
 		phaseTimer.stop("Trimmed "+trimmed+" edges: ");
 		return trimmed;
 	}
@@ -1641,11 +1664,12 @@ public class DataLoader extends BinObject {
 			Contig c=contigs.get(i);
 			assert(c.id()==i);
 			if(c.pairMap!=null) {
+				if(c.pairMap.isEmpty()){c.pairMap=null; continue;}
 				trimmed+=c.pairMap.size();
 				ArrayList<KeyValue> list=KeyValue.toList(c.pairMap);
 				c.pairMap.clear();
 				for(KeyValue kv : list) {
-					if(c.pairMap.size()>=Binner.maxEdges) {break;}
+					if(c.pairMap.size()>=maxEdges) {break;}
 					if(kv.value>=minWeight && kv.key<contigs.size()) {
 						if(!reciprocal || contigs.get(kv.key).countEdgesTo(c)>minWeight) {
 							c.pairMap.put(kv.key, kv.value);
@@ -1669,6 +1693,13 @@ public class DataLoader extends BinObject {
 	 * @param outstream Output stream for status messages
 	 */
 	public static void writeCov(String fname, Collection<Contig> contigs, int numDepths, PrintStream outstream) {
+		writeCov(fname, contigs, numDepths, outstream, true, false);
+	}
+
+	/** A profile has a single header and ID dictionary. Append mode can create a new profile. */
+	static void writeCov(String fname, Collection<Contig> contigs, int numDepths, PrintStream outstream,
+			boolean overwrite, boolean append){
+		if(!overwrite || append){fname=reserveCovOutput(fname, append);}
 		outstream.print("Writing coverage to "+fname+": ");
 		Timer t=new Timer(outstream);
 		ByteStreamWriter bsw=new ByteStreamWriter(fname, true, false, true);
@@ -1684,8 +1715,34 @@ public class DataLoader extends BinObject {
 			c.toCov(bb.clear());
 			bsw.print(bb.nl());
 		}
-		bsw.poisonAndWait();
+		if(bsw.poisonAndWait()){throw new IllegalStateException("Error writing coverage table "+fname);}
 		t.stopAndPrint();
+	}
+
+	/** Claims a new output before the compression backend opens it. Concurrent creators cannot both succeed. */
+	private static String reserveCovOutput(String fname, boolean append){
+		String name=fname.trim().replace('\\', '/');
+		if(name.equals("stdout") || name.startsWith("stdout.") || name.equals("stderr") || name.equals("/dev/null")){return name;}
+		if(name.startsWith("stderr.")){
+			if(!ReadWrite.isCompressed(name)){return name;}
+			// External compressors can treat this alias as a disk file while the raw stream uses stderr.
+			throw new IllegalArgumentException("Use stdout or an explicit file path for protected compressed coverage output: "+name);
+		}
+		// The raw writer maps bars to underscores. Use one spelling for both reservation and writing.
+		Path path=Paths.get(name.replace('|', '_'));
+		try{
+			if(name.indexOf('|')>=0 && Files.exists(Paths.get(name), LinkOption.NOFOLLOW_LINKS)){
+				throw new FileAlreadyExistsException(name);
+			}
+			if(path.getParent()!=null){Files.createDirectories(path.getParent());}
+			Files.createFile(path);
+		}catch(FileAlreadyExistsException e){
+			String reason=append ? "Cannot append to an existing coverage profile" : "Coverage output exists and overwrite=f";
+			throw new IllegalArgumentException(reason+": "+e.getFile(), e);
+		}catch(IOException e){
+			throw new UncheckedIOException("Cannot create coverage output "+path, e);
+		}
+		return path.toString();
 	}
 	
 	/*--------------------------------------------------------------*/
@@ -1725,9 +1782,9 @@ public class DataLoader extends BinObject {
 	/** Total number of bases loaded from assembly file */
 	long basesLoaded=0;
 	
-	/** Number of contigs retained after size filtering */
+	/** Number of contigs retained after length and sequence-content filtering */
 	long contigsRetained=0;
-	/** Number of bases retained after contig size filtering */
+	/** Number of bases in contigs retained after length and sequence-content filtering */
 	long basesRetained=0;
 	
 	/** Kmer length for Bloom filter construction */
@@ -1739,6 +1796,7 @@ public class DataLoader extends BinObject {
 	
 	/** Sketcher for generating contig fingerprints */
 	BinSketcher sketcher;
+	boolean collectDepthVectors, collectFeatureVectors;
 
 	/** Minimum contig length to load from assembly */
 	int minContigToLoad=100;

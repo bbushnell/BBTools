@@ -4,6 +4,7 @@ import java.io.File;
 import java.io.PrintStream;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
@@ -12,10 +13,10 @@ import fileIO.FileFormat;
 import fileIO.ReadWrite;
 import map.IntLongHashMap;
 import parse.LineParser1;
-import parse.LineParser4;
 import parse.Parse;
 import parse.Parser;
 import parse.PreParser;
+import shared.KillSwitch;
 import shared.Shared;
 import shared.Timer;
 import shared.Tools;
@@ -64,11 +65,7 @@ public class ContigRenamer implements Accumulator<ContigRenamer.ProcessThread> {
 		//Create an instance of this class
 		ContigRenamer x=new ContigRenamer(args);
 		
-		//Run the object
-		x.process(t);
-		
-		//Close the print stream if it was redirected
-		Shared.closeStream(x.outstream);
+		try{x.process(t);}finally{Shared.closeStream(x.outstream);}
 	}
 	
 	/**
@@ -83,49 +80,51 @@ public class ContigRenamer implements Accumulator<ContigRenamer.ProcessThread> {
 			outstream=pp.outstream;
 		}
 		
-		//Set shared static variables prior to parsing
-		ReadWrite.USE_PIGZ=ReadWrite.USE_UNPIGZ=true;
-		ReadWrite.setZipThreads(Shared.threads());
-		
-		samFilter.includeUnmapped=false;
-		samFilter.includeSupplementary=false;
-		samFilter.includeDuplicate=false;
-		samFilter.includeNonPrimary=false;
-		samFilter.includeQfail=false;
+		try{
+			//Set shared static variables prior to parsing
+			ReadWrite.USE_PIGZ=ReadWrite.USE_UNPIGZ=true;
+			ReadWrite.setZipThreads(Shared.threads());
+
+			samFilter.includeUnmapped=false;
+			samFilter.includeSupplementary=false;
+			samFilter.includeDuplicate=false;
+			samFilter.includeNonPrimary=false;
+			samFilter.includeQfail=false;
 //		samFilter.minMapq=4;
-		
-		{//Parse the arguments
-			final Parser parser=parse(args);
-			
-			Parser.processQuality();
-			
-			maxReads=parser.maxReads;
-			overwrite=ReadStats.overwrite=parser.overwrite;
-			append=ReadStats.append=parser.append;
-			
-			extin=parser.extin;
 
-			out=parser.out1;
-			extout=parser.extout;
+			{//Parse the arguments
+				final Parser parser=parse(args);
+
+				Parser.processQuality();
+
+				maxReads=parser.maxReads;
+				overwrite=ReadStats.overwrite=parser.overwrite;
+				append=ReadStats.append=parser.append;
+
+				extin=parser.extin;
+
+				out=parser.out1;
+				extout=parser.extout;
+			}
+
+			{
+				samFilter.setSamtoolsFilter();
+
+				streamerThreads=Tools.max(1, Tools.min(streamerThreads, Shared.threads()));
+				assert(streamerThreads>0) : streamerThreads;
+			}
+
+			fixExtensions(); //Add or remove .gz or .bz2 as needed
+			ffout=FileFormat.testOutput(out, FileFormat.FASTA, extout, true, overwrite, append, ordered);
+			checkFileExistence(); //Ensure files can be read and written
+			checkStatics(); //Adjust file-related static fields as needed for this program
+
+			//Create input FileFormat objects
+			ffref=FileFormat.testInput(ref, FileFormat.FASTA, null, true, true);
+		}catch(RuntimeException | Error e){
+			Shared.closeStream(outstream);
+			throw e;
 		}
-		
-		{
-			samFilter.setSamtoolsFilter();
-			
-			streamerThreads=Tools.max(1, Tools.min(streamerThreads, Shared.threads()));
-			assert(streamerThreads>0) : streamerThreads;
-		}
-
-		validateParams();
-		fixExtensions(); //Add or remove .gz or .bz2 as needed
-		checkFileExistence(); //Ensure files can be read and written
-		checkStatics(); //Adjust file-related static fields as needed for this program 
-		
-		//Create output FileFormat objects
-		ffout=FileFormat.testOutput(out, FileFormat.FASTA, extout, true, overwrite, append, ordered);
-
-		//Create input FileFormat objects
-		ffref=FileFormat.testInput(ref, FileFormat.FASTA, null, true, true);
 	}
 	
 	/*--------------------------------------------------------------*/
@@ -146,7 +145,7 @@ public class ContigRenamer implements Accumulator<ContigRenamer.ProcessThread> {
 			String arg=args[i];
 			
 			//Break arguments into their constituent parts, in the form of "a=b"
-			String[] split=arg.split("=");
+			String[] split=Parse.splitOnFirst(arg, '=');
 			String a=split[0].toLowerCase();
 			String b=split.length>1 ? split[1] : null;
 			if(b!=null && b.equalsIgnoreCase("null")){b=null;}
@@ -201,7 +200,9 @@ public class ContigRenamer implements Accumulator<ContigRenamer.ProcessThread> {
 	private void checkFileExistence(){
 
 		//Ensure there is an input file
-		if(in==null){throw new RuntimeException("Error - an input file is required.");}
+		if(in.isEmpty() && cami==null){
+			throw new IllegalArgumentException("Supply a SAM/BAM mapping file (sam=) or a CAMI key (cami=).");
+		}
 
 		//Ensure there is an input file
 		if(ref==null){throw new RuntimeException("Error - a reference file is required.");}
@@ -214,6 +215,7 @@ public class ContigRenamer implements Accumulator<ContigRenamer.ProcessThread> {
 		
 		ArrayList<String> x=new ArrayList<String>();
 		x.addAll(in);
+		if(in.isEmpty()){x.add(cami);}
 		x.add(ref);
 		
 		//Ensure input files can be read
@@ -221,6 +223,11 @@ public class ContigRenamer implements Accumulator<ContigRenamer.ProcessThread> {
 			throw new RuntimeException("\nCan't read some input files.\n");  
 		}
 		
+		if(ffout!=null && !(ffout.stdio() && !ffout.samOrBam())){
+			RenamerPaths paths=new RenamerPaths("ContigRenamer", overwrite || append);
+			for(String input : x){paths.addInput(input);}
+			paths.checkOutput(ffout.name(), ffout.bam());
+		}
 		x.add(out);
 		
 		//Ensure that no file was specified multiple times
@@ -239,13 +246,6 @@ public class ContigRenamer implements Accumulator<ContigRenamer.ProcessThread> {
 		assert(FastaReadInputStream.settingsOK());
 	}
 	
-	/** Ensure parameter ranges are within bounds and required parameters are set */
-	private boolean validateParams(){
-//		assert(minfoo>0 && minfoo<=maxfoo) : minfoo+", "+maxfoo;
-//		assert(false) : "TODO";
-		return true;
-	}
-	
 	/*--------------------------------------------------------------*/
 	/*----------------         Outer Methods        ----------------*/
 	/*--------------------------------------------------------------*/
@@ -257,26 +257,25 @@ public class ContigRenamer implements Accumulator<ContigRenamer.ProcessThread> {
 		final boolean vic=Read.VALIDATE_IN_CONSTRUCTOR;
 		Read.VALIDATE_IN_CONSTRUCTOR=Shared.threads()<4;
 		
-		//Reset counters
-		readsProcessed=readsOut=0;
-		basesProcessed=basesOut=0;
-		
-		if(in.size()>0) {
-			processSam();
-		}else if(cami!=null) {
-			processCami();
-		}else {
-			assert(false) : "No input.";
+		try{
+			//Reset counters
+			readsProcessed=readsOut=0;
+			basesProcessed=basesOut=0;
+
+			if(in.size()>0) {
+				processSam();
+			}else {
+				processCami();
+			}
+			processReference();
+
+			if(verbose){outstream.println("Finished; closing streams.");}
+
+			//Write anything that was accumulated by ReadStats
+			errorState|=ReadStats.writeAll();
+		}finally{
+			Read.VALIDATE_IN_CONSTRUCTOR=vic;
 		}
-		processReference();
-		
-		if(verbose){outstream.println("Finished; closing streams.");}
-		
-		//Write anything that was accumulated by ReadStats
-		errorState|=ReadStats.writeAll();
-		
-		//Reset read validation
-		Read.VALIDATE_IN_CONSTRUCTOR=vic;
 		
 		//Report timing and results
 		t.stop();
@@ -300,10 +299,14 @@ public class ContigRenamer implements Accumulator<ContigRenamer.ProcessThread> {
 			//Create a read input stream
 			Streamer ss=makeStreamer(ffin);
 
-			if(scafMap.isEmpty()) {scafMap=makeScafMap();}
-
-			//Process the reads in separate threads
-			spawnThreads(ss);
+			try{
+				ListNum<SamLine> first=ss.nextLines();
+				ArrayList<byte[]> header=SamReadInputStream.getSharedHeader(false);
+				if(i==0){readDictionary(header, i);}
+				if(first!=null){spawnThreads(ss, first);}
+				if(i>0){readDictionary(header, i);}
+			}finally{ss.close();}
+			if(ss.errorState()){throw new IllegalStateException("Error reading mapping file "+ss.fname());}
 			
 			for(Scaf scaf : scafMap.values()) {
 				scaf.process();
@@ -317,22 +320,34 @@ public class ContigRenamer implements Accumulator<ContigRenamer.ProcessThread> {
 	 */
 	private void processCami() {
 		LineParser1 lp=new LineParser1('\t');
-		ArrayList<byte[]> lines=ByteFile.toLines(cami);
 		scafMap=new HashMap<String, Scaf>();
 		addDepth=false;
-		addTid=true;
-		for(byte[] line : lines) {
-			if(!Tools.startsWith(line, '@')){
+		ByteFile bf=ByteFile.makeByteFile(cami, true);
+		boolean readError;
+		try{
+			long row=0;
+			for(byte[] line=bf.nextLine(); line!=null; line=bf.nextLine()){
+				row++;
+				if(line.length==0 || line[0]=='@'){continue;}
 				lp.set(line);
+				if(lp.terms()<3){
+					if(line[0]=='#'){continue;}
+					throw new IllegalArgumentException("Expected SEQUENCEID, BINID and TAXID in "+cami+" at row "+row);
+				}
+				final int taxID;
+				if(line[0]=='#'){
+					// A scaffold name may itself start with '#'. Keep a complete data row.
+					try{taxID=Integer.parseInt(lp.parseString(2));}catch(NumberFormatException e){continue;}
+				}else{taxID=lp.parseInt(2);}
 				String name=lp.parseString(0);
-				int taxID=lp.parseInt(2);
 				Scaf scaf=new Scaf(name, 1);
 				Scaf old=scafMap.putIfAbsent(name, scaf);
 				assert(old==null) : "Name conflict for scaffold "+name;
 				scaf.tidList.add(taxID);
 				scaf.covList.add(1);
 			}
-		}
+		}finally{readError=bf.close();}
+		if(readError){throw new RuntimeException("Error reading CAMI key file "+cami);}
 	}
 	
 	/** Creates input stream for reading reference contigs.
@@ -355,28 +370,55 @@ public class ContigRenamer implements Accumulator<ContigRenamer.ProcessThread> {
 	}
 	
 	/**
-	 * Creates scaffold map from SAM header @SQ lines.
-	 * Parses scaffold names and lengths from the header.
-	 * @return Map of scaffold names to Scaf objects
+	 * Builds the scaffold map from the first dictionary and verifies that later dictionaries match it.
+	 * Dictionary order is irrelevant; reference names and lengths must match exactly.
 	 */
-	private static HashMap<String, Scaf> makeScafMap() {
-		//@SQ	SN:foo	LN:999
-		LineParser4 lp=new LineParser4("\t:\t:");
-		ArrayList<byte[]> header=SamReadInputStream.getSharedHeader(true);
-		HashMap<String, Scaf> map=new HashMap<String, Scaf>(header.size()+1);
-		for(byte[] line : header) {
+	private void readDictionary(ArrayList<byte[]> header, int sample){
+		LineParser1 lp=new LineParser1('\t');
+		if(header==null){throw new IllegalArgumentException("Missing SAM/BAM reference dictionary in "+in.get(sample)+".");}
+		if(sample==0){scafMap=new HashMap<String, Scaf>(header.size()+1);}
+		HashSet<String> seen=new HashSet<String>(header.size()+1);
+		for(byte[] line : header){
 			if(Tools.startsWith(line, "@SQ\t")){
 				lp.set(line);
-				assert(lp.termEquals("SN", 1)) : "\n"+lp.parseString(1)+"\n"+lp+"\n"+new String(line);
-				String name=lp.parseString(2);
-				assert(lp.termEquals("LN", 3));
-				int len=lp.parseInt(4);
-				Scaf scaf=new Scaf(name, len);
-				Scaf old=map.putIfAbsent(name, scaf);
-				assert(old==null) : "Name conflict for scaffold "+name;
+				String name=null;
+				int len=0;
+				for(int i=1; i<lp.terms(); i++){
+					if(lp.termStartsWith("SN:", i)){name=lp.parseString(i).substring(3);}
+					else if(lp.termStartsWith("LN:", i)){len=lp.parseInt(i, 3);}
+				}
+				if(name==null || name.isEmpty() || len<1){
+					throw new IllegalArgumentException("Expected a reference name (SN) and a positive length (LN) in "+new String(line));
+				}
+				if(!seen.add(name)){throw new IllegalArgumentException("Duplicate reference "+name+" in "+in.get(sample)+".");}
+				if(sample==0){
+					scafMap.put(name, new Scaf(name, len));
+				}else{
+					Scaf scaf=scafMap.get(name);
+					assert(scaf!=null) : KillSwitch.assertDie("Reference "+name+" is present in "+in.get(sample)+" but absent from "+in.get(0)+".");
+					if(scaf!=null){assertDictionaryLength(scaf, len, in.get(sample));}
+				}
 			}
 		}
-		return map;
+		if(sample==0){
+			if(scafMap.isEmpty()){throw new IllegalArgumentException("Missing SAM/BAM reference dictionary in "+in.get(sample)+".");}
+		}else if(seen.size()!=scafMap.size()){
+			for(String name : scafMap.keySet()){
+				assert(seen.contains(name)) : KillSwitch.assertDie("Reference "+name+" is present in "+in.get(0)+" but absent from "+in.get(sample)+".");
+			}
+		}
+	}
+
+	private void assertDictionaryLength(final Scaf scaf, final int length, final String source){
+		assert(scaf.length==length) : KillSwitch.assertDie("Reference length mismatch for "+scaf.name+": "+
+				scaf.length+" bases in "+in.get(0)+", "+length+" bases in "+source+".");
+	}
+
+	private void checkLength(final Scaf scaf, final int length, final String source){
+		if(scaf.length!=length){
+			throw new IllegalArgumentException("Reference length mismatch for "+scaf.name+": "+
+					scaf.length+" bases in "+in.get(0)+", "+length+" bases in "+source+".");
+		}
 	}
 	
 	/** Creates output stream for writing renamed contigs.
@@ -397,7 +439,7 @@ public class ContigRenamer implements Accumulator<ContigRenamer.ProcessThread> {
 	/*--------------------------------------------------------------*/
 	
 	/** Spawn process threads */
-	private void spawnThreads(final Streamer ss){
+	private void spawnThreads(final Streamer ss, ListNum<SamLine> first){
 		
 		//Do anything necessary prior to processing
 		
@@ -407,7 +449,7 @@ public class ContigRenamer implements Accumulator<ContigRenamer.ProcessThread> {
 		//Fill a list with ProcessThreads
 		ArrayList<ProcessThread> alpt=new ArrayList<ProcessThread>(threads);
 		for(int i=0; i<threads; i++){
-			alpt.add(new ProcessThread(ss, i));
+			alpt.add(new ProcessThread(ss, i==0 ? first : null));
 		}
 		
 		//Start the threads
@@ -417,9 +459,12 @@ public class ContigRenamer implements Accumulator<ContigRenamer.ProcessThread> {
 		
 		//Wait for threads to finish
 		boolean success=ThreadWaiter.waitForThreadsToFinish(alpt, this);
-		errorState|=!success;
-		
-		//Do anything necessary after processing
+		if(!success){
+			for(ProcessThread pt : alpt){
+				if(pt.failure!=null){throw new IllegalStateException("Error processing "+ss.fname(), pt.failure);}
+			}
+			throw new IllegalStateException("Worker failed while processing "+ss.fname());
+		}
 		
 	}
 	
@@ -441,44 +486,27 @@ public class ContigRenamer implements Accumulator<ContigRenamer.ProcessThread> {
 	/** Reads reference contigs and outputs them with renamed headers */
 	private void processReference(){
 		ConcurrentReadInputStream cris=makeRefCris();
-		ConcurrentReadOutputStream ros=makeCros();
-		ListNum<Read> ln=null;
-		for(ln=cris.nextList(); ln!=null && ln.size()>0; ln=cris.nextList()) {
-			for(Read r : ln) {
-				r.id=(rename(r.id, r.length(), r.numericID));
-				readsOut++;
-				basesOut+=r.length();
-				readsProcessed++;
-				basesProcessed+=r.length();
+		ConcurrentReadOutputStream ros=null;
+		try{
+			for(ListNum<Read> ln=cris.nextList(); ln!=null; ln=cris.nextList()){
+				boolean terminal=ln.isEmpty();
+				try{
+					if(terminal){break;}
+					for(Read r : ln){
+						r.id=rename(r.id, r.length(), r.numericID);
+						readsOut++;
+						basesOut+=r.length();
+						readsProcessed++;
+						basesProcessed+=r.length();
+					}
+					if(ffout!=null){
+						if(ros==null){ros=makeCros();}
+						ros.add(ln.list, ln.id);
+					}
+				}finally{cris.returnList(ln.id, terminal);}
 			}
-			if(ros!=null) {ros.add(ln.list, ln.id);}
-			cris.returnList(ln);
-		}
-
-		//Notify the input stream that the list was used
-		cris.returnList(ln);
-
-		//Notify the input stream that the final list was used
-		if(ln!=null){
-			cris.returnList(ln.id, ln.list==null || ln.list.isEmpty());
-		}
-		
-		//TODO:  This caused a crash
-//		java -ea  --add-modules jdk.incubator.vector -Xmx31g -Xms31g -cp /clusterfs/jgi/groups/gentech/homes/bbushnell/BBTools/current/ bin.ContigRenamer -Xmx31g in=renamed0.fa out=renamed.fa flat.sam.gz wipe depth=f delimiter=_
-//			WARNING: Using incubator modules: jdk.incubator.vector
-//			Executing bin.ContigRenamer [-Xmx31g, in=renamed0.fa, out=renamed.fa, flat.sam.gz, wipe, depth=f, delimiter=_]
-//
-//			Exception in thread "main" java.lang.IllegalStateException: Queue full
-//				at java.base/java.util.AbstractQueue.add(AbstractQueue.java:98)
-//				at java.base/java.util.concurrent.ArrayBlockingQueue.add(ArrayBlockingQueue.java:330)
-//				at stream.ConcurrentGenericReadInputStream.close(ConcurrentGenericReadInputStream.java:668)
-//				at fileIO.ReadWrite.closeStreams(ReadWrite.java:2319)
-//				at bin.ContigRenamer.processReference(ContigRenamer.java:464)
-//				at bin.ContigRenamer.process(ContigRenamer.java:271)
-//				at bin.ContigRenamer.main(ContigRenamer.java:68)
-
-		
-		errorState|=ReadWrite.closeStreams(cris, ros);
+			if(ros==null && ffout!=null && !cris.errorState()){ros=makeCros();} // Empty assembly.
+		}finally{errorState|=ReadWrite.closeStreams(cris, ros);}
 	}
 	
 	/**
@@ -513,39 +541,43 @@ public class ContigRenamer implements Accumulator<ContigRenamer.ProcessThread> {
 	private String rename(final String old, final int scaflen, long numericID) {
 		final String name=old;
 		final String shortName=toShortName(name);
-		final int oldTaxid=TaxTree.parseHeaderStatic2(old, null);
 		Scaf scaf=scafMap.get(shortName);
 		if(scaf==null) {scaf=scafMap.get(name);}
 		assert(scaf!=null) : "Can't find "+shortName+" in map of size "+scafMap.size();
-		//claim: with -ea (always on for BBTools) the assert above crashes first; this null-fallback only runs under -da (graceful degrade). Not dead, but unreachable in normal runs.
-		if(scaf==null) {return old+delimiter+"cov_0";}
+		ByteBuilder bb=new ByteBuilder(old.length()+(in.size()*9)+20);
+		if(wipe){
+			bb.append("contig_").append(numericID);
+		}else{
+			bb.append(old);
+		}
+		if(scaf==null){
+			// Under -da, retain the contig with zero coverage for each mapping file.
+			if(addDepth){
+				for(int i=0; i<in.size(); i++){bb.append(delimiter).append("cov_0");}
+			}
+			return bb.toString();
+		}
+		if(!in.isEmpty()){checkLength(scaf, scaflen, ref);}
 		
 		IntList tids=scaf.tidList;
 		FloatList covs=scaf.covList;
-		//TODO: Possible bug [bin/ContigRenamer#001] - QUESTION (intent): the pick below uses "maxTid<=0 OR cov>maxCov". While the current best tid is invalid (<=0) it takes each next entry regardless of cov, and a later higher-cov INVALID tid can overwrite a valid one (then maxTid<=0 -> no taxid appended at the addTid line below), suppressing a valid lower-cov tid. Only matters with multiple SAM inputs (one (tid,cov) per file). Intended ("untaxed-coverage-wins") or should it pick the max-cov VALID tid? Float to Brian; NOT changed (annotation-only behavior, intent unclear).
-		float maxCov=0;
+		float maxCov=-1;
 		int maxTid=-1;
-		for(int i=0; i<covs.size(); i++) {
+		for(int i=0; i<covs.size(); i++){
 			int tid=tids.get(i);
 			float cov=covs.get(i);
-			if(maxTid<=0 || cov>maxCov) {
+			if(tid>0 && cov>maxCov){
 				maxCov=cov;
 				maxTid=tid;
 			}
 		}
 		
-		ByteBuilder bb=new ByteBuilder(old.length()+(covs.size*9)+20);
-		if(wipe) {
-			bb.append("contig_").append(numericID);
-		}else {
-			bb.append(old);
+		if(addTid && maxTid>0 && (wipe || TaxTree.parseHeaderStatic2(old, null)<0)){
+			bb.append(delimiter).append("tid_").append(maxTid);
 		}
-		
-		if(oldTaxid<0 && maxTid>0 && addTid) {bb.append(delimiter).append("tid_").append(maxTid);}
-		for(int i=0; i<covs.size && addDepth; i++) {
+		for(int i=0; i<covs.size && addDepth; i++){
 			bb.append(delimiter).append("cov_").append(covs.get(i), 2);
 		}
-//		assert(false) : oldTaxid+", "+maxTid+", "+bb;
 		return bb.toString();
 	}
 	
@@ -558,9 +590,9 @@ public class ContigRenamer implements Accumulator<ContigRenamer.ProcessThread> {
 	class ProcessThread extends Thread {
 		
 		//Constructor
-		ProcessThread(final Streamer ss_, final int tid_){
+		ProcessThread(final Streamer ss_, ListNum<SamLine> first_){
 			ss=ss_;
-			tid=tid_;
+			first=first_;
 		}
 		
 		//Called by start()
@@ -574,17 +606,22 @@ public class ContigRenamer implements Accumulator<ContigRenamer.ProcessThread> {
 			//Do anything necessary after processing
 			
 			//Indicate successful exit status
-			success=true;
+			success=(failure==null);
 		}
 		
 		/** Iterate through the reads */
 		void processInner(){
 			
 			//Grab and process all lists
-			for(ListNum<SamLine> ln=ss.nextLines(); ln!=null; ln=ss.nextLines()){
+			ListNum<SamLine> ln=first==null ? ss.nextLines() : first;
+			first=null;
+			for(; ln!=null; ln=ss.nextLines()){
 //				if(verbose){outstream.println("Got list of size "+list.size());} //Disabled due to non-static access
 				
-				processList(ln);
+				// Drain the stream after a failure so the producer can finish normally.
+				if(failure==null){
+					try{processList(ln);}catch(RuntimeException | AssertionError e){failure=e;}
+				}
 			}
 			
 		}
@@ -603,12 +640,8 @@ public class ContigRenamer implements Accumulator<ContigRenamer.ProcessThread> {
 			for(int idx=0; idx<reads.size(); idx++){
 				final SamLine r=reads.get(idx);
 
-				//Track the initial length for statistics
-				final int initialLength=r.length();
-
-				//Increment counters
-				readsProcessedT+=r.length();
-				basesProcessedT+=initialLength;
+				readsProcessedT++;
+				basesProcessedT+=r.length();
 				
 				addLine(r);
 			}
@@ -620,7 +653,9 @@ public class ContigRenamer implements Accumulator<ContigRenamer.ProcessThread> {
 			if(samFilter!=null && !samFilter.passesFilter(sl)){return;}
 			String key=sl.rnameS();
 			Scaf scaf=scafMap.get(key);
-			assert(scaf!=null) : "Can't find scaffold "+key+" in map of size "+scafMap.size();
+			if(scaf==null){
+				throw new IllegalArgumentException("Alignment refers to '"+key+"', absent from the reference dictionary of "+in.get(0));
+			}
 			scaf.add(sl);
 		}
 
@@ -634,8 +669,8 @@ public class ContigRenamer implements Accumulator<ContigRenamer.ProcessThread> {
 		
 		/** Shared input stream */
 		private final Streamer ss;
-		/** Thread ID */
-		final int tid;
+		private ListNum<SamLine> first;
+		private Throwable failure;
 	}
 	
 	/**

@@ -11,11 +11,11 @@ import bin.Cluster;
 import bin.Oracle;
 
 /**
- * A slice of the BinMap corresponding to a single quantized GC level.
+ * One occupied GC level of {@link BinMap2}.
  * Maintains its own bounds for dimensions 2-5 to minimize search space.
  * 
  * @author Brian Bushnell
- * @Contributor Amber
+ * @contributor Amber
  * @date January 20, 2026
  */
 public class BinMapSlice {
@@ -61,9 +61,8 @@ public class BinMapSlice {
 			int minD5, int maxD5, 
 			long minSizeToCompare, boolean verbose) {
 		
-		//CLEVER [verified in-file]: intersect the requested dim2-5 range with this slice's ACTUAL observed bounds (start=max(req,actual), stop=min(req,actual)) -> the inner loop visits only populated cells; if any dim's intersection is empty, bail (line below).
-		// Intersect requested search range with actual data bounds for this slice
-		// This is the "Pruning" magic
+		// Restrict the search to this slice's observed bounds. Individual buckets
+		// inside that range can still be empty.
 		final int start2=Math.max(minD2, minDim2);
 		final int stop2=Math.min(maxD2, maxDim2);
 		
@@ -116,7 +115,7 @@ public class BinMapSlice {
 	 * Stops early when clusters become too small for comparison.
 	 *
 	 * @param a Query bin
-	 * @param clusters List of candidate clusters
+	 * @param clusters Candidate clusters in descending size order, required for early termination
 	 * @param minSizeToCompare Minimum size threshold for comparison
 	 * @param oracle Similarity calculator that tracks best match
 	 * @return Index of best match or -1 if none found

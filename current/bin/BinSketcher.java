@@ -73,6 +73,8 @@ public class BinSketcher extends BinObject implements Accumulator<BinSketcher.Pr
 //		sketch(input, force);
 //	}
 	
+	/** Sketches eligible objects and waits for all workers.
+	 * @throws IllegalStateException if a worker fails to complete */
 	public void sketch(ArrayList<? extends Sketchable> input, boolean force) {
 		ArrayList<Sketchable> updateList=new ArrayList<Sketchable>();
 		float mult=(force ? 1 : 2);
@@ -124,6 +126,7 @@ public class BinSketcher extends BinObject implements Accumulator<BinSketcher.Pr
 		
 		//Do anything necessary after processing
 		t.stopAndPrint();
+		if(!success){throw new IllegalStateException("Sketch worker failed to complete bin sketching.");}
 	}
 	
 	/**
@@ -208,14 +211,16 @@ public class BinSketcher extends BinObject implements Accumulator<BinSketcher.Pr
 				Sketchable c=contigs.get(i);
 				synchronized(c) {
 					Sketch sketch=c.toSketch(smm, dummy);
-					if(send) {
-						String results=SendSketch.sendSketch(sketch, "refseq", params, 0);
-						if(results==null) {continue;}
-
-						JsonObject all=jp.parseJsonObject(results);
-						if(all==null){continue;}
-						c.setFrom(all);
+					if(!send){continue;}
+					if(sketch==null){
+						c.setFrom(null);
+						continue;
 					}
+					String results=SendSketch.sendSketch(sketch, "refseq", params, 0);
+					if(results==null){continue;}
+					JsonObject all=jp.parseJsonObject(results);
+					if(all==null){continue;}
+					c.setFrom(all);
 					assert(c.sketchedSize()==c.size());
 				}
 			}
@@ -241,21 +246,27 @@ public class BinSketcher extends BinObject implements Accumulator<BinSketcher.Pr
 		 * @param to Ending index for this section (exclusive)
 		 */
 		void processSection(final int from, int to){
-			ArrayList<Sketch> sketches=new ArrayList<Sketch>(1+contigs.size()/threads);
+			ArrayList<Sketch> sketches=new ArrayList<Sketch>();
+			ArrayList<Sketchable> submitted=new ArrayList<Sketchable>();
 			for(int i=from; i<contigs.size() && i<to; i+=threads) {
 				Sketchable c=contigs.get(i);
 				synchronized(c) {
 					Sketch sketch=c.toSketch(smm, dummy);
-//					assert(sketch!=null) : "Handle null sketches.";//Handled!
-					sketches.add(sketch);//Can be null
+					if(!send){continue;}
+					if(sketch==null){
+						c.setFrom(null);
+					}else{
+						sketches.add(sketch);
+						submitted.add(c);
+					}
 				}
 			}
 //			t.stopAndStart("Thread "+tid+" sketch time: ");
-			if(!send) {return;}
+			if(sketches.isEmpty()){return;}
 			ArrayList<JsonObject> results=SendSketch.sendSketches(sketches, "refseq", params);
 			assert(results.size() == sketches.size()) : results.size()+", "+sketches.size();
-			for(int i=from, j=0; i<contigs.size() && i<to; i+=threads, j++) {
-				Sketchable c=contigs.get(i);
+			for(int j=0; j<submitted.size(); j++) {
+				Sketchable c=submitted.get(j);
 				synchronized(c) {
 					JsonObject jo=results.get(j);
 					c.setFrom(jo);

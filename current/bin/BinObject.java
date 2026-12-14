@@ -23,9 +23,13 @@ import tax.TaxTree;
  */
 public class BinObject {
 	
+	/** Initializes the full k-mer tables used for QuickBin's composition features. */
 	public static void setQuant(int x) {
+		if(x!=1){
+			throw new IllegalArgumentException("Unsupported QuickBin k-mer quantization factor "+x+
+					"; use quant=1 for full k-mer counts.");
+		}
 		quant=x;
-		assert(quant>0);
 		initialize();
 	}
 	
@@ -204,6 +208,8 @@ public class BinObject {
 		}
 	}
 	
+	/** Accumulates monomers (ACGT and other), strand-specific dimers, and
+	 * canonical longer k-mers. An undefined base ends the current k-mer window. */
 	public static void countKmersMulti(final byte[] bases, final long[][] counts, int kmax){
 		if(bases==null || bases.length<1){return;}
 		
@@ -212,9 +218,9 @@ public class BinObject {
 		for(int i=0; i<bases.length; i++){
 			byte b=bases[i];
 			int x=AminoAcid.baseToNumberACGTother[b];
-			counts[1][x]++;//monomers user 0,1,2,3 plus 4 for undefined
-			kmer=((kmer<<2)|x);
-			if(x>=0){
+			counts[1][x]++;
+			if(x<4){
+				kmer=((kmer<<2)|x);
 				len++;
 				for(int k=2; k<=kmax && k<=len; k++) {
 					int masked=kmer&masks[k];
@@ -527,8 +533,9 @@ public class BinObject {
 	static boolean depthZeroProxy=true;
 	static int globalTime=0;
 
+	/** Sum of depth times retained contig length for each library in a multi-sample run. */
 	static double[] sampleDepthSum;
-	/** Relative sample size in mapped bases, normalized to 1 for the smallest */
+	/** Multipliers that scale depths to the largest library, with each library total floored at one. */
 	static double[] invSampleDepthSum;
 	static double sampleEntropy=1;
 	static int samplesEquivalent=1;

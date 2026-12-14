@@ -9,12 +9,18 @@ Description:  Renames CAMI benchmark contigs to include tid_ labels.
 Reads a CAMI binning_gs.tsv key file and appends _tid_TAXID to contig
 names in FASTA and/or SAM/BAM files, making them compatible with
 BBTools tools that use tid_ labels (QuickBin, GradeBins, etc.).
+In SAM/BAM, updates sequence dictionary names (SN), alignment references
+(RNAME), and explicit mate references (RNEXT). Optional alignment tags
+are copied as supplied. Output dictionary names must be unique. A name
+collision stops the run before the SAM/BAM output is opened. When both
+output pairs are requested, FASTA is written first.
 
 Usage:  renamecami.sh in=contigs.fa out=renamed.fa key=binning_gs.tsv
 or
 renamecami.sh in=contigs.fa sam=mapped.bam key=binning_gs.tsv out=renamed.fa outsam=renamed.bam
 
 Parameters:
+Supply in= and out= for FASTA, sam= and outsam= for alignments, or both pairs.
 in=<file>       Input FASTA assembly.
 out=<file>      Output renamed FASTA.
 sam=<file>      Input SAM/BAM alignment file.
@@ -22,7 +28,9 @@ outsam=<file>   Output renamed SAM/BAM.
 key=<file>      CAMI binning_gs.tsv file mapping contig names to taxIDs.
                 Format: tab-separated, columns SEQUENCEID BINID TAXID.
                 Lines starting with @ or # are skipped.
-drop=f          Drop contigs/alignments not found in the key file.
+drop=f          Drop FASTA contigs and alignments whose named reference
+                is absent from the key. Alignments with RNAME=* are kept.
+                All sequence dictionary entries are retained.
 
 Java Parameters:
 -Xmx            This will set Java's memory usage, overriding autodetection.

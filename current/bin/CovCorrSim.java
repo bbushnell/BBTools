@@ -6,6 +6,7 @@ import fileIO.ByteFile;
 import fileIO.ByteStreamWriter;
 import parse.LineParser1;
 import parse.LineParserS1;
+import parse.Parse;
 import parse.PreParser;
 import shared.Shared;
 import shared.Timer;
@@ -39,7 +40,7 @@ public class CovCorrSim {
 		}
 		for(int i=0; i<args.length; i++){
 			String arg=args[i];
-			String[] split=arg.split("=");
+			String[] split=Parse.splitOnFirst(arg, '=');
 			String a=split[0].toLowerCase();
 			String b=split.length>1 ? split[1] : null;
 			if(a.equals("in")){in=b;}

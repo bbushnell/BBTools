@@ -1,5 +1,8 @@
 package bin;
 
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.concurrent.locks.ReadWriteLock;
@@ -8,6 +11,7 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 import bin.binmap.BinMap2;
 import bin.binmap.Key;
 import fileIO.ByteStreamWriter;
+import fileIO.FileFormat;
 import fileIO.ReadWrite;
 import map.IntHashMap2;
 import map.IntLongHashMap;
@@ -87,10 +91,15 @@ public class QuickBin extends BinObject implements Accumulator<QuickBin.ProcessT
 		ReadWrite.USE_PIGZ=ReadWrite.USE_UNPIGZ=true;
 		ReadWrite.setZipThreads(Shared.threads());
 		
+		GradeBins.CladeOptions cladeOptions=new GradeBins.CladeOptions();
 		{//Parse the arguments
+			Binner.resetSampleSettings();
+			Oracle.emitTP=Oracle.emitTN=Oracle.emitFP=Oracle.emitFN=true;
 			loader=new DataLoader(outstream);
 			binner=new Binner(outstream);
-			final Parser parser=parse(args);
+			final Parser parser=parse(args, cladeOptions);
+			loader.collectDepthVectors=depthVectorsOut!=null;
+			loader.collectFeatureVectors=vectorOut!=null;
 			Parser.processQuality();
 			
 			overwrite=ReadStats.overwrite=parser.overwrite;
@@ -102,10 +111,8 @@ public class QuickBin extends BinObject implements Accumulator<QuickBin.ProcessT
 
 		printStepwiseCC&=validation;
 		GeneTools.quiet=true;
-		if(GradeBins.runQuickClade<0) {GradeBins.runQuickClade=(report==null ? 0 : 1);}
-		validateParams();
+		loader.checkInput(true);
 		checkFileExistence(); //Ensure files can be read and written
-		loader.checkInput();
 		
 		BinObject.tree=(sketchContigs || sketchClusters || sketchOutput || GradeBins.useTree) ? BinObject.loadTree() : null;
 		final int minSketchSize=(sketchContigs || sketchClusters ? 2000 : 50000);
@@ -114,7 +121,7 @@ public class QuickBin extends BinObject implements Accumulator<QuickBin.ProcessT
 		Sketch.defaultParams.format=DisplayParams.FORMAT_JSON;
 		KmerProb.load();
 		
-		GradeBins.loadStuff();
+		GradeBins.loadStuff(cladeOptions, report!=null);
 	}
 	
 	/*--------------------------------------------------------------*/
@@ -122,7 +129,7 @@ public class QuickBin extends BinObject implements Accumulator<QuickBin.ProcessT
 	/*--------------------------------------------------------------*/
 	
 	/** Parse arguments from the command line */
-	private Parser parse(String[] args){
+	private Parser parse(String[] args, GradeBins.CladeOptions cladeOptions){
 		originalArgs=args.clone();
 		
 		//Create a parser object
@@ -137,7 +144,7 @@ public class QuickBin extends BinObject implements Accumulator<QuickBin.ProcessT
 			String arg=args[i];
 			
 			//Break arguments into their constituent parts, in the form of "a=b"
-			String[] split=arg.split("=");
+			String[] split=Parse.splitOnFirst(arg, '=');
 			String a=split[0].toLowerCase();
 			String b=split.length>1 ? split[1] : null;
 			if(b!=null && b.equalsIgnoreCase("null")){b=null;}
@@ -153,7 +160,7 @@ public class QuickBin extends BinObject implements Accumulator<QuickBin.ProcessT
 			}else if(a.equals("depthvectors") || a.equals("depthvectorsout")){
 				depthVectorsOut=b;
 			}else if(a.equals("dvprob") || a.equals("depthvectorprob")){
-				Oracle.dvProb=Float.parseFloat(b);
+				depthVectorProbability=Float.parseFloat(b);
 			}else if(a.equalsIgnoreCase("emitTP")){
 				Oracle.emitTP=parseEmitFlag(a, b);
 			}else if(a.equalsIgnoreCase("emitTN")){
@@ -179,18 +186,17 @@ public class QuickBin extends BinObject implements Accumulator<QuickBin.ProcessT
 			}else if(a.equalsIgnoreCase("chaffext")){
 				if(b!=null && b.endsWith(".gz")) {
 					b=b.substring(0, b.length()-3);
-					ClusterWriter2.GZIP_CHAFF=ClusterWriter.GZIP_CHAFF=true;
+					BinOutputPaths.gzipChaff=true;
 				}
-				ClusterWriter.chaffExt=ClusterWriter2.chaffExt=b;
+				BinOutputPaths.chaffExt=b;
 			}else if(a.equalsIgnoreCase("writethreads")) {
 				writeThreads=Integer.parseInt(b);
 			}else if(a.equals("gz") || a.equals("gzip")) {
-				ClusterWriter2.GZIP_CLUSTERS=ClusterWriter2.GZIP_CHAFF=
-				ClusterWriter.GZIP_CLUSTERS=ClusterWriter.GZIP_CHAFF=Parse.parseBoolean(b);
+				BinOutputPaths.gzipBins=BinOutputPaths.gzipChaff=Parse.parseBoolean(b);
 			}else if(a.equals("gzipbins") || a.equals("gzipclusters")) {
-				ClusterWriter2.GZIP_CLUSTERS=ClusterWriter.GZIP_CLUSTERS=Parse.parseBoolean(b);
+				BinOutputPaths.gzipBins=Parse.parseBoolean(b);
 			}else if(a.equals("gzipchaff")) {
-				ClusterWriter2.GZIP_CHAFF=ClusterWriter.GZIP_CHAFF=Parse.parseBoolean(b);
+				BinOutputPaths.gzipChaff=Parse.parseBoolean(b);
 			}else if(a.equals("appendcluster") || a.equals("chaffnums")) {
 				APPEND_CLUSTER_NUMBER=Parse.parseBoolean(b);
 			}
@@ -245,14 +251,14 @@ public class QuickBin extends BinObject implements Accumulator<QuickBin.ProcessT
 				if(GeneCaller.useIDAligner) {idaligner.Factory.setType(b);}
 			}
 			
-			else if(a.equalsIgnoreCase("quickclade") | a.equalsIgnoreCase("clade")){
-				GradeBins.runQuickClade=Parse.parseBoolean(b) ? 1 : 0;
+			else if(cladeOptions.parse(a, b)){
+				// Applied after parsing by GradeBins.loadStuff.
 			}else if(a.equalsIgnoreCase("tocladefast")){
 				Bin.TO_CLADE_FAST=Parse.parseBoolean(b);
-			}else if(a.equalsIgnoreCase("spectra")){
-				GradeBins.spectraFile=b;
-			}else if(a.equalsIgnoreCase("server")){
-				GradeBins.cladeServer=Parse.parseBoolean(b);
+			}else if(a.equalsIgnoreCase("taxaware")){
+				taxAware=Parse.parseBoolean(b);
+			}else if(a.equalsIgnoreCase("pgm")){
+				pgmFile=b;
 			}else if(a.equalsIgnoreCase("callgenes")){
 				GradeBins.callGenes=Parse.parseBoolean(b);
 			}else if(a.equalsIgnoreCase("usetree")){
@@ -359,7 +365,7 @@ public class QuickBin extends BinObject implements Accumulator<QuickBin.ProcessT
 			String arg=originalArgs[i];
 			
 			//Break arguments into their constituent parts, in the form of "a=b"
-			String[] split=arg.split("=");
+			String[] split=Parse.splitOnFirst(arg, '=');
 			String a=split[0].toLowerCase();
 			String b=split.length>1 ? split[1] : null;
 			if(b!=null){
@@ -374,17 +380,11 @@ public class QuickBin extends BinObject implements Accumulator<QuickBin.ProcessT
 		binner.printThresholds();
 	}
 	
-	/** Ensure parameter ranges are within bounds and required parameters are set */
-	private boolean validateParams(){
-//		assert(minfoo>0 && minfoo<=maxfoo) : minfoo+", "+maxfoo;
-//		assert(false) : "TODO";
-		return true;
-	}
-	
-	/** Ensure files can be read and written */
+	/** Checks overwrite permission for a combined output file. */
 	private void checkFileExistence(){
 		//Ensure output files can be written
-		String o=(outPattern!=null && outPattern.indexOf('%')<0) ? outPattern : null;
+		BinOutputPaths paths=new BinOutputPaths(outPattern);
+		String o=paths.perBin() ? null : paths.pattern;
 		if(!Tools.testOutputFiles(overwrite, append, false, o)){
 			throw new RuntimeException("\n\noverwrite="+overwrite+"; Can't write to output file "+o+"\n");
 		}
@@ -394,56 +394,8 @@ public class QuickBin extends BinObject implements Accumulator<QuickBin.ProcessT
 	/*----------------         Outer Methods        ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** Create read streams and process all data */
-	void process(Timer t){
-		
-		Timer t2=new Timer();
-		
-		//CLEVER [verified in-file]: a coarse-to-fine gated binning cascade — load -> followEdges1 -> makeBinMap ->
-		//refineBinMap -> followEdges2 -> processResidue(+F/G) -> fuse -> recluster -> purify. Each stage is flag-gated
-		//and brackets binner.fast/slowComparisons with a before-snapshot + (after-before) delta into its own counter,
-		//giving per-phase comparison instrumentation; edge phases use a fresh local Oracle (400,446) so their counts
-		//stay separate from binner's. (process() does ALL work here; the ProcessThread read-loop below is unused.)
-		contigList=loader.loadData();
-		//A load thread that dies takes its whole batch of contigs with it, so a loader error means the
-		//contig list is silently incomplete.  Without this, the run finished with exit code 0.
-		errorState|=loader.errorState;
-		assert(isValid(contigList, false));
-		if(covOut!=null) {DataLoader.writeCov(covOut, contigList, loader.numDepths, outstream);}
-		loader.trimEdges(contigList, Binner.maxEdges, Binner.minEdgeWeight, Binner.reciprocalEdges);
-//		System.err.println("Thresholds:");
-//		binner.printThresholds();
-//		binner.setSamples(loader.numDepths, strictnessMult);
-		binner.setSamples(samplesEquivalent, strictnessMult);
-		Key.setType(DataLoader.flatMode ? 0 : Math.min(loader.numDepths, samplesEquivalent), contigList.size());
-//		System.err.println("Thresholds:");
-//		binner.printThresholds();
-		reprocessArgs();
-//		System.err.println("Thresholds:");
-//		binner.printThresholds();
-//		assert(false);
-		
-		IntLongHashMap sizeMap=loader.sizeMap;
-//		@SuppressWarnings("unchecked")
-//		ArrayList<? extends Bin> bins=(ArrayList<Contig>) contigList.clone();
-//		if(clusterByTaxid) {
-//			bins=binner.clusterByTaxid(bins);
-//		}
-		
-		if(depthVectorsOut!=null) {
-			Oracle.dvWriter=ByteStreamWriter.makeBSW(depthVectorsOut, overwrite, append, true);
-			Oracle.dvHeaderWritten=false;
-		}
-		if(vectorOut!=null) {
-			Oracle.bsw=ByteStreamWriter.makeBSW(vectorOut, overwrite, append, true);
-			//The '#dims' header is written lazily by Oracle.emitVector on the first vector, because the
-			//vector width is not knowable until one exists.  Reset the flag here so a second run in the
-			//same JVM re-emits it.  (Oracle.header() is NOT the header to write here -- it produces stale
-			//column names, not a '#dims' line; see the note above Oracle.header().)
-			Oracle.dimsHeaderWritten=false;
-		}
-		
-		Timer ct=new Timer(outstream);
+	/** Runs the clustering phases that collect training vectors. */
+	private BinMap2 clusterContigs(Timer t2, IntLongHashMap sizeMap){
 		ArrayList<Bin> binList=null;
 		if(followEdge1Passes>0 && loader.makePairGraph) {
 			t2.start();
@@ -593,15 +545,66 @@ public class QuickBin extends BinObject implements Accumulator<QuickBin.ProcessT
 			if(loud) {outstream.println("Clusters: "+binMap.countClusters());}
 		}
 		
-		if(Oracle.dvWriter!=null) {
-			Oracle.dvWriter.poisonAndWait();
-			Oracle.dvWriter=null;
+		return binMap;
+	}
+
+	/** Create read streams and process all data */
+	void process(Timer t){
+
+		Timer t2=new Timer();
+
+		//CLEVER [verified in-file]: a coarse-to-fine gated binning cascade — load -> followEdges1 -> makeBinMap ->
+		//refineBinMap -> followEdges2 -> processResidue(+F/G) -> fuse -> recluster -> purify. Each stage is flag-gated
+		//and brackets binner.fast/slowComparisons with a before-snapshot + (after-before) delta into its own counter,
+		//giving per-phase comparison instrumentation; edge phases use a fresh local Oracle (400,446) so their counts
+		//stay separate from binner's. (the ProcessThread read-loop below is unused.)
+		contigList=loader.loadData();
+		assert(isValid(contigList, false));
+		if(covOut!=null){DataLoader.writeCov(covOut, contigList, loader.numDepths, outstream, overwrite, append);}
+		loader.trimEdges(contigList, Binner.maxEdges, Binner.minEdgeWeight, Binner.reciprocalEdges);
+//		System.err.println("Thresholds:");
+//		binner.printThresholds();
+//		binner.setSamples(loader.numDepths, strictnessMult);
+		binner.setSamples(samplesEquivalent, strictnessMult);
+		Key.setType(DataLoader.flatMode ? 0 : Math.min(loader.numDepths, samplesEquivalent), contigList.size());
+//		System.err.println("Thresholds:");
+//		binner.printThresholds();
+		reprocessArgs();
+//		System.err.println("Thresholds:");
+//		binner.printThresholds();
+//		assert(false);
+
+		IntLongHashMap sizeMap=loader.sizeMap;
+//		@SuppressWarnings("unchecked")
+//		ArrayList<? extends Bin> bins=(ArrayList<Contig>) contigList.clone();
+//		if(clusterByTaxid) {
+//			bins=binner.clusterByTaxid(bins);
+//		}
+
+		Timer ct=new Timer(outstream);
+		BinMap2 binMap;
+		Oracle.dvProb=depthVectorProbability;
+		FileFormat depthFormat=trainingFormat(depthVectorsOut);
+		if(append && depthFormat!=null && depthFormat.name().indexOf('|')>=0){
+			if(!depthFormat.raw()){
+				throw new IllegalArgumentException("Cannot append compressed depth vectors with '|' in the path: "+depthFormat.name());
+			}
+			// Raw output writes this spelling regardless of the name supplied by the caller.
+			depthFormat=trainingFormat(depthFormat.name().replace('|', '_'));
 		}
-		if(Oracle.bsw!=null) {
-			Oracle.bsw.poisonAndWait();
+		Oracle.dvHeaderWritten=append && hasDepthVectorData(depthFormat);
+		Oracle.dimsHeaderWritten=false;
+		try(TrainingOutput depth=new TrainingOutput(depthFormat);
+			TrainingOutput features=new TrainingOutput(trainingFormat(vectorOut))){
+			Oracle.dvWriter=depth.writer;
+			Oracle.bsw=features.writer;
+			binMap=clusterContigs(t2, sizeMap);
+		}finally{
+			Oracle.dvWriter=null;
 			Oracle.bsw=null;
 		}
-		
+
+		long fastComp, slowComp;
 		if(reclusterClusters) {
 			t2.start();
 			outstream.println("Reclustering clusters:");
@@ -694,10 +697,11 @@ public class QuickBin extends BinObject implements Accumulator<QuickBin.ProcessT
 //		}
 		
 		t2.start();
-		ArrayList<BinStats> stats=GradeBins.toBinStats(null, bins, minClusterSize, true, true, true);
+		ArrayList<BinStats> stats=GradeBins.toBinStats(null, bins, minClusterSize, true, true, true,
+				GradeBins.gradingModel(pgmFile), BinObject.tree, taxAware, null);
 		if(loud) {outstream.println("Bins: "+stats.size());}
 		t2.stop("Analyzing bins:");
-		if(report!=null) {GradeBins.printClusterReport(stats, minClusterSize, report, outPattern);}
+		if(report!=null) {GradeBins.printClusterReport(stats, minClusterSize, report, outPattern, minContigsPerCluster, writeChaff);}
 		
 		if(writeThreads<2) {
 			ClusterWriter cw=new ClusterWriter(outstream, writeChaff, loud, overwrite, append);
@@ -806,6 +810,38 @@ public class QuickBin extends BinObject implements Accumulator<QuickBin.ProcessT
 		}
 	}
 	
+	private FileFormat trainingFormat(String path){
+		return FileFormat.testOutput(path, FileFormat.TEXT, 0, 0, true, overwrite, append, false);
+	}
+
+	/** Check the decoded content so appending to an empty gzip member writes a header. */
+	private static boolean hasDepthVectorData(FileFormat format){
+		if(format==null || format.stdio()){return false;}
+		final String path=format.name();
+		File file=new File(path);
+		if(!file.isFile() || file.length()==0){return false;}
+		if(format.raw()){return true;}
+		try(InputStream in=ReadWrite.getInputStream(path, false, false)){
+			return in.read()!=-1;
+		}catch(IOException e){
+			throw new RuntimeException("Could not read depth-vector output before appending: "+path, e);
+		}
+	}
+
+	/** Start an optional training writer and surface buffered write failures on close. */
+	private static final class TrainingOutput implements AutoCloseable {
+		TrainingOutput(FileFormat format){
+			writer=ByteStreamWriter.makeBSW(format);
+		}
+		@Override
+		public void close(){
+			if(writer!=null && writer.poisonAndWait()){
+				throw new RuntimeException("Error writing training vectors to "+writer.fname);
+			}
+		}
+		final ByteStreamWriter writer;
+	}
+
 	/**
 	 * Prints clustering completeness and contamination statistics.
 	 * Converts contigs to bins and calculates quality scores for validation.
@@ -1039,13 +1075,16 @@ public class QuickBin extends BinObject implements Accumulator<QuickBin.ProcessT
 	/** Output file path for coverage data */
 	private String covOut=null;
 	/** Output file path for feature vectors */
-	static String vectorOut=null;
+	private String vectorOut=null;
 	/** Depth-predictor instrumentation output (depthvectors=); corpus for fitting the fused depth sub-oracle */
-	static String depthVectorsOut=null;
+	private String depthVectorsOut=null;
+	private float depthVectorProbability=0.2f;
 	/** Output file path for bin size histogram */
 	private String sizeHist=null;
 	/** Output file path for cluster quality report */
 	private String report=null;
+	private String pgmFile=null;
+	private boolean taxAware=true;
 	
 	/** List of loaded contigs for binning */
 	private ArrayList<Contig> contigList;

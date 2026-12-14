@@ -16,9 +16,8 @@ import bin.Oracle;
 import shared.Tools;
 
 /**
- * Multi-dimensional hash map for organizing genomic bins by GC content and coverage depth.
- * Uses quantized GC and depth levels as keys to efficiently store similar genomic bins.
- * Enables fast nearest-neighbor searches within specified similarity tolerances.
+ * Legacy cluster index with one hash map for all quantized coordinates.
+ * QuickBin uses {@link BinMap2} for its active index.
  *
  * @author Brian Bushnell
  * @date Feb 4, 2025
@@ -29,7 +28,8 @@ public class BinMap extends BinObject implements Iterable<Cluster> {
 	 * @param contigs List of contigs for reference */
 	public BinMap(ArrayList<Contig> contigs) {contigList=contigs;}
 	
-	/** Higher is less stringent; 1.0 is neutral, 0 is exact match */
+	/** Merges into the best eligible cluster, indexes a new cluster if large enough,
+	 * or appends the bin to the residual list and returns null. */
 	public Cluster addOrMerge(Bin a, int minSizeToCompare, int minSizeToMerge, 
 			int minSizeToAdd, Oracle oracle, Key key, int matrixRange) {
 		if(minSizeToMerge>=0 && a.size()>=minSizeToMerge) {
@@ -63,7 +63,7 @@ public class BinMap extends BinObject implements Iterable<Cluster> {
 	
 	/**
 	 * Converts a bin to a cluster and adds it to the appropriate hash bucket.
-	 * Thread-safe operation using synchronized access to bucket lists.
+	 * Appends to the bucket under its lock. Building the index also changes shared bounds.
 	 *
 	 * @param a Bin to convert and add
 	 * @param key Hash key for bucket selection (created if null)
@@ -81,12 +81,12 @@ public class BinMap extends BinObject implements Iterable<Cluster> {
 	/**
 	 * Retrieves or creates the cluster list for the specified key.
 	 * Updates global grid bounds for GC and depth levels when creating new buckets.
-	 * Thread-safe using putIfAbsent for concurrent access.
+	 * Bucket installation is atomic. Updating the grid bounds requires a single builder.
 	 *
 	 * @param key Hash key identifying the bucket
 	 * @return List of clusters for this key
 	 */
-	//TODO: Possible bug [bin/binmap/BinMap#001] - latent: the grid-bounds updates below (minGridGC=Tools.min(...) etc.) are UN-synchronized, while add() synchronizes list.add -> a data race IF add() runs concurrently (lost min/max -> narrowed findBestCluster search -> missed merges; recall, not corruption). LATENT: BinMap is not instantiated anywhere (no 'new BinMap(' call; superseded by BinMap2/BinMapSlice, whose add() IS synchronized). Deletion candidate -> Brian.
+	// BinMap#001: concurrent insertions could lose a bound update and exclude a bucket from later searches.
 	public ArrayList<Cluster> getOrMakeList(Key key){
 		ArrayList<Cluster> list=map.get(key);
 		if(list==null) {
@@ -114,7 +114,7 @@ public class BinMap extends BinObject implements Iterable<Cluster> {
 	/**
 	 * Searches for the best matching cluster within specified GC/depth tolerances.
 	 * Uses oracle similarity scoring with size-adjusted thresholds.
-	 * Explores a 3D grid centered on the bin's quantized GC/depth coordinates.
+	 * The key type determines which of the five coordinate ranges can vary.
 	 *
 	 * @param a Bin seeking a matching cluster
 	 * @param minSizeToCompare Minimum cluster size for comparison

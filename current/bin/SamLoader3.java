@@ -17,7 +17,6 @@ import shared.Tools;
 import stream.SamLine;
 import stream.Streamer;
 import stream.StreamerFactory;
-import stream.Writer;
 import structures.ListNum;
 import template.Accumulator;
 import template.ThreadWaiter;
@@ -75,11 +74,15 @@ public class SamLoader3 implements Accumulator<SamLoader3.Worker> {
 				effectiveSamples+" samples (Modulo Mode) to conserve memory.");
 		}
 		
+		AtomicLongArray[] covlist=new AtomicLongArray[effectiveSamples];
+		for(int i=0; i<effectiveSamples; i++) {covlist[i]=new AtomicLongArray(contigs.size());}
 		if(files > MAX_CONCURRENT_FILES) {
-			loadQueue(fnames, contigMap, contigs, graph, effectiveSamples);
+			loadQueue(fnames, contigMap, contigs, graph, covlist);
 		} else {
-			loadParallel(fnames, contigMap, contigs, graph, effectiveSamples);
+			loadParallel(fnames, contigMap, contigs, graph, covlist);
 		}
+		if(errorState){throw new IllegalStateException("Error loading SAM/BAM coverage from "+fnames);}
+		for(int i=0; i<effectiveSamples; i++) {postprocess(covlist[i], contigs, i);}
 	}
 
 	/**
@@ -87,16 +90,10 @@ public class SamLoader3 implements Accumulator<SamLoader3.Worker> {
 	 * Threads pick the next file from the list, open it, process it, and close it.
 	 */
 	private void loadQueue(ArrayList<String> fnames, HashMap<String, Contig> contigMap, 
-			ArrayList<Contig> contigs, IntHashMap2[] graph, int effectiveSamples) {
+			ArrayList<Contig> contigs, IntHashMap2[] graph, AtomicLongArray[] covlist) {
 		
 		final int files=fnames.size();
 		final int concurrentFiles=Tools.min(files, MAX_CONCURRENT_FILES);
-		
-		//Initialize coverage arrays for effective samples only
-		AtomicLongArray[] covlist=new AtomicLongArray[effectiveSamples];
-		for(int i=0; i<effectiveSamples; i++) {
-			covlist[i]=new AtomicLongArray(contigs.size());
-		}
 		
 		//Determine thread allocation per ACTIVE file
 		final int availableThreads=Tools.max(1, Shared.threads());
@@ -118,16 +115,13 @@ public class SamLoader3 implements Accumulator<SamLoader3.Worker> {
 		//Start and wait
 		boolean success=ThreadWaiter.startAndWait(alpt, this);
 		errorState|=!success;
-		
-		//Post-process the consolidated sample arrays
-		for(int i=0; i<effectiveSamples; i++) {postprocess(covlist[i], contigs, i);}
 	}
 
 	/**
 	 * Original strategy: Opens ALL files at once. Best for small numbers of files.
 	 */
 	private void loadParallel(ArrayList<String> fnames, HashMap<String, Contig> contigMap, 
-			ArrayList<Contig> contigs, IntHashMap2[] graph, int effectiveSamples) {
+			ArrayList<Contig> contigs, IntHashMap2[] graph, AtomicLongArray[] covlist) {
 		
 		final int files=fnames.size();
 		
@@ -145,41 +139,27 @@ public class SamLoader3 implements Accumulator<SamLoader3.Worker> {
 		//Pre-open all Streamers
 		ArrayList<Streamer> sslist=new ArrayList<Streamer>(files);
 		
-		//Allocated condensed coverage arrays
-		AtomicLongArray[] covlist=new AtomicLongArray[effectiveSamples];
-		for(int i=0; i<effectiveSamples; i++) {
-			covlist[i]=new AtomicLongArray(contigs.size());
+		try{
+			for(String fname : fnames){
+				FileFormat ff=FileFormat.testInput(fname, FileFormat.SAM, null, true, false);
+				Streamer ss=StreamerFactory.makeSamOrBamStreamer(ff, streamerThreadsPF, false, false, -1, false);
+				sslist.add(ss);
+				ss.start();
+			}
+
+			final int threads=covThreadsPF*files;
+			assert(threads>=files);
+			ArrayList<Worker> alpt=new ArrayList<Worker>(threads);
+			for(int i=0; i<threads; i++){
+				final int fileIndex=i%files;
+				final int sampleIndex=fileIndex%covlist.length;
+				alpt.add(new ParallelWorker(sslist.get(fileIndex), sampleIndex,
+					contigMap, contigs, graph, covlist[sampleIndex], i));
+			}
+			errorState|=!ThreadWaiter.startAndWait(alpt, this);
+		}finally{
+			for(Streamer st : sslist) {errorState|=ReadWrite.closeStream(st);}
 		}
-		
-		for(int i=0; i<fnames.size(); i++){
-			FileFormat ff=FileFormat.testInput(fnames.get(i), FileFormat.SAM, null, true, false);
-			Streamer ss=StreamerFactory.makeSamOrBamStreamer(ff, streamerThreadsPF, false, false, -1, false);
-			sslist.add(ss);
-			ss.start();
-		}
-		
-		//Fill a list with ParallelWorkers
-		final int threads=covThreadsPF*files;
-		assert(threads>=files);
-		ArrayList<Worker> alpt=new ArrayList<Worker>(threads);
-		for(int i=0; i<threads; i++){
-			final int fileIndex=i%files;
-			final int sampleIndex=fileIndex%effectiveSamples; //Map file to sample bucket
-			final ParallelWorker lt=new ParallelWorker(sslist.get(fileIndex), 
-				sampleIndex, contigMap, contigs, graph, covlist[sampleIndex], i);
-			alpt.add(lt);
-		}
-		
-		//Start and wait
-		boolean success=ThreadWaiter.startAndWait(alpt, this);
-		errorState|=!success;
-		
-		//Close streams
-		for(Streamer st : sslist) {
-			ReadWrite.closeStreams(st, (Writer[])null);
-		}
-		
-		for(int i=0; i<effectiveSamples; i++) {postprocess(covlist[i], contigs, i);}
 	}
 	
 	/**
@@ -415,14 +395,14 @@ public class SamLoader3 implements Accumulator<SamLoader3.Worker> {
 				//Create and start streamer
 				FileFormat ff=FileFormat.testInput(fname, FileFormat.SAM, null, true, false);
 				Streamer ss=StreamerFactory.makeSamOrBamStreamer(ff, streamerThreadsPF, false, false, -1, false);
-				ss.start();
-				
-				//Process - Map file index to sample bucket
-				int sampleBucket = idx % covlist.length;
-				processSam(ss, covlist[sampleBucket]);
-				
-				//Close immediately
-				ReadWrite.closeStreams(ss, (Writer[])null);
+				boolean closeFailed;
+				try{
+					ss.start();
+					processSam(ss, covlist[idx%covlist.length]);
+				}finally{
+					closeFailed=ReadWrite.closeStream(ss);
+				}
+				if(closeFailed){return;}
 				
 				//Next
 				idx=nextFileIndex.getAndIncrement();

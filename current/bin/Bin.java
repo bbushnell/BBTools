@@ -720,8 +720,9 @@ public abstract class Bin extends BinObject implements Sketchable, Iterable<Cont
 	
 	/**
 	 * Converts this bin to a Clade representation.
-	 * Uses existing k-mer counts when available to avoid reprocessing bases.
-	 * Falls back to base-level processing if counts are not present.
+	 * The fast path copies available k-mer counts and any positive bin entropy.
+	 * Pentamers reflect only members for which QuickBin counted them.
+	 * Disabling the fast path or omitting tetramers makes Clade rescan each member.
 	 * @return Clade object containing this bin's k-mer signature
 	 */
 	Clade toClade() {
@@ -729,21 +730,16 @@ public abstract class Bin extends BinObject implements Sketchable, Iterable<Cont
 
 		Timer t=new Timer();
 		
-		if(TO_CLADE_FAST && tetramers != null) {
+		if(TO_CLADE_FAST && tetramers!=null && tetramers.length>0) {
 			// Fast path: use this Bin's accumulated k-mer counts directly
 			if(dimers != null) {addIntToLongArray(clade.counts[2], dimers);}
 			if(trimers != null) {addIntToLongArray(clade.counts[3], trimers);}
 			if(tetramers != null) {addIntToLongArray(clade.counts[4], tetramers);}
 			if(pentamers != null) {addIntToLongArray(clade.counts[5], pentamers);}
 
-			//CLEVER [verified in-file] + NN-SAFE: the fast path APPROXIMATES monomers (splits AT evenly into A=T and
-			//GC evenly into C=G), which is wrong per-base BUT preserves the GC total (C+G==gcSum, A+T==at). Clade.gc is
-			//computed as (C+G)/total from counts[1], so gc comes out EXACT despite the approximation; strandedness/hh/
-			//caga come from counts[2] (dimers, exact-copied) and k3/k4/k5 from counts[3..5] (exact-copied). So every
-			//value the pretrained net consumes (gc + k-mer freqs) is identical between TO_CLADE_FAST and the slow
-			//reprocess-bases path -> the two paths produce NN-equivalent clades, and the default TO_CLADE_FAST=true is
-			//safe under the NN-input constraint. Only the individual A/C/G/T split is approximate, and nothing reads it.
-			// Populate monomers from gcSum (approximate distribution)
+			// The bin stores total length and GC count. Split GC between C/G and
+			// all remaining bases (including ambiguous ones) between A/T. This
+			// makes Clade.gc use total length; rescanning uses defined bases.
 			long at = size() - gcSum;
 			clade.counts[1][0] = at/2;                    // A
 			clade.counts[1][1] = gcSum/2;                 // C

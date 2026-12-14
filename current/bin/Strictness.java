@@ -1,28 +1,31 @@
 package bin;
 
+import java.util.Locale;
+
 import shared.Tools;
 
+/** Resolves QuickBin's named cutoff multipliers and their short command-line forms. */
 public class Strictness{
 	
-	public static float parseStrictness(String arg, String a, String b) {
+	/** Parses a bare preset or a strictness/stringency value. Returns -1 for an unrelated argument. */
+	public static float parseStrictness(String arg, String a, String b){
 		return toStrictness(arg, a, b);
 	}
 	
-	static float toStrictness(String arg, String a, String b) {
-		if(a.equalsIgnoreCase("strictness") || a.equalsIgnoreCase("stringency")) {
+	static float toStrictness(String arg, String a, String b){
+		if(a.equalsIgnoreCase("strictness") || a.equalsIgnoreCase("stringency")){
 			int x=findStrictness(b);
 			return x>=0 ? (float)values[x] : Float.parseFloat(b);
 		}
 		int x=findStrictness(arg);
-//		assert(x>=0) : arg+", "+Arrays.toString(names);
 		return x>=0 ? (float)values[x] : -1;
 	}
 	
-	static int findStrictness(String term) {
-		if(term==null) {return -1;}
-		term=term.toLowerCase();
+	static int findStrictness(String term){
+		if(term==null){return -1;}
+		term=term.toLowerCase(Locale.ROOT);
 		int x=Tools.find(term, shortNames);
-		if(x>=0) {return x;}
+		if(x>=0){return x;}
 		return Tools.find(term, names);
 	}
 
@@ -30,7 +33,7 @@ public class Strictness{
 		"is", "zs", "ys", //inf, zeta, yatta
 		"xs", "hs", "us", "vs", //extra, hyper, ultra, very
 		"s", "n", "l", //strict, normal, loose
-		"vl", "ul", "hl", "xl", 
+		"vl", "ul", "hl", "xl",
 		"yl", "zl", "il"
 	};
 	public static final String[] names;
@@ -44,10 +47,8 @@ public class Strictness{
 	
 	static {
 		names=new String[shortNames.length];
-		//VERIFIED the "Order is important" claim: replace runs s->strict, then l->loose, then n->normal IN THAT ORDER,
-		//and each product is safe from later passes ("strict" has no l/n; "loose"'s 's' was already replaced; "normal"'s
-		//'l' was already replaced) -> names build correctly with no double-replacement. Reordering WOULD corrupt them.
-		for(int i=0; i<shortNames.length; i++) {//Order is important here!
+		// Expand s before generating "loose", and l before generating "normal".
+		for(int i=0; i<shortNames.length; i++){
 			names[i]=shortNames[i].replace("s", "strict").replace("l", "loose").replace("n", "normal");
 		}
 	}

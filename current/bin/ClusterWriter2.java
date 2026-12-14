@@ -6,11 +6,12 @@ import java.util.Collections;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
+import bin.ClusterWriter.FastaWriter;
 import fileIO.ByteStreamWriter;
-import fileIO.ReadWrite;
 import shared.Timer;
 import shared.Tools;
 import structures.ByteBuilder;
+import template.ThreadWaiter;
 
 /**
  * Multithreaded version of ClusterWriter.
@@ -58,71 +59,38 @@ public class ClusterWriter2 {
 			long minBases, int minContigs, Binner binner, DataLoader loader) {
 		Timer t=new Timer();
 
-		if(pattern!=null) {
-			if(pattern.contains(".") && !pattern.contains("%") && pattern.contains("#")) {
-				pattern=Tools.replaceLastInstanceOf(pattern, '#', '%');//A common mistake I make
-				//Maybe prudent to make sure it is in a filename rather than dirname
-			}
-			if(!Tools.looksLikeFileWithExtension(pattern) && !pattern.contains("%")) {
-				if(!pattern.endsWith("/")) {pattern=pattern+"/";}
-				pattern=pattern+"bin_%.fa";
-			}
-			if(GZIP_CLUSTERS && !ReadWrite.isCompressed(pattern)) {pattern+=".gz";}
-			
-			outstream.println("Writing clusters to "+pattern);
-		}
+		final BinOutputPaths paths=new BinOutputPaths(pattern);
+		if(paths.pattern!=null){outstream.println("Writing clusters to "+paths.pattern);}
 		
 		// Reset stats
 		clustersWritten.set(0);
 		contigsWritten.set(0);
 		basesWritten.set(0);
 		
-		if(pattern!=null && pattern.indexOf('%')>=0) {
+		if(paths.perBin()) {
 			// Multithreaded mode for multiple files
 			
-			ByteStreamWriter chaff=null;
-			if(writeChaff) {
-				String chaffname=pattern.replaceFirst("%", "chaff");
-				if(chaffExt!=null) {
-					if(!chaffExt.startsWith(".")) {chaffExt="."+chaffExt;}
-					String prefix=ReadWrite.getPath(chaffname);
-					if(prefix==null) {prefix="";}
-					String suffix=ReadWrite.stripPath(chaffname);
-					suffix=suffix.replace(".fasta", chaffExt);
-					suffix=suffix.replace(".fna", chaffExt);
-					suffix=suffix.replace(".fa", chaffExt);
-					chaffname=prefix+suffix;
-
-//					assert(false) : chaffname+", "+chaffExt+", "+prefix+", "+suffix;
+			try(FastaWriter chaff=writeChaff ? new FastaWriter(paths.directory+paths.chaffName(), overwrite, append, true) : null){
+				final AtomicInteger nextIndex=new AtomicInteger(0);
+				ArrayList<WriteThread> threadList=new ArrayList<WriteThread>(threads);
+				try{
+					for(int i=0; i<threads; i++){
+						WriteThread wt=new WriteThread(nextIndex, clusters, paths, minBases, minContigs, chaff, i);
+						wt.start();
+						threadList.add(wt);
+					}
+				}finally{
+					ThreadWaiter.waitForThreadsToFinish(threadList);
 				}
-				if(GZIP_CHAFF && !ReadWrite.isCompressed(chaffname)) {chaffname+=".gz";}
-				chaff=ByteStreamWriter.makeBSW(chaffname, overwrite, append, true);
-			}
-			
-			final AtomicInteger nextIndex=new AtomicInteger(0);
-			ArrayList<WriteThread> threadList=new ArrayList<WriteThread>(threads);
-			
-			for(int i=0; i<threads; i++){
-				WriteThread wt=new WriteThread(nextIndex, clusters, pattern, minBases, minContigs, chaff, i);
-				threadList.add(wt);
-				wt.start();
-			}
-			
-			// Wait for completion
-			for(WriteThread wt : threadList){
-				try {
-					wt.join();
-				} catch (InterruptedException e) {
-					e.printStackTrace();
+				for(WriteThread wt : threadList){
+					if(wt.failure!=null){throw new IllegalStateException("Bin FASTA writer failed", wt.failure);}
 				}
 			}
-			
-			if(chaff!=null) {chaff.poisonAndWait();}
 			
 		}else {
 			// Single file output - stick to single thread to maintain order and simplicity
 			final ByteBuilder bb=new ByteBuilder(65536);
-			final ByteStreamWriter bsw=ByteStreamWriter.makeBSW(pattern, overwrite, append, true);
+			final ByteStreamWriter bsw=ByteStreamWriter.makeBSW(paths.pattern, overwrite, append, true);
 			for(int i=0; i<clusters.size(); i++) {
 				Bin a=clusters.get(i);
 				printBin(a, bsw, bb, i+1);
@@ -130,7 +98,7 @@ public class ClusterWriter2 {
 				contigsWritten.addAndGet(a.numContigs());
 				basesWritten.addAndGet(a.size());
 			}
-			if(bsw!=null) {bsw.poisonAndWait();}
+			if(bsw!=null && bsw.poisonAndWait()){throw new IllegalStateException("Error writing bin FASTA "+paths.pattern);}
 		}
 		
 		float cpct=contigsWritten.get()*100f/loader.contigsLoaded;
@@ -152,7 +120,7 @@ public class ClusterWriter2 {
 				long size=1L<<i;
 				bsw.print(size).tab().print(binner.goodMergeSize[i]).tab().print(binner.badMergeSize[i]).nl();
 			}
-			bsw.poisonAndWait();
+			if(bsw.poisonAndWait()){throw new IllegalStateException("Error writing bin size histogram "+sizeHist);}
 		}
 		t.stop("Time:");
 	}
@@ -160,15 +128,16 @@ public class ClusterWriter2 {
 	/** Worker thread for processing clusters */
 	private class WriteThread extends Thread {
 		
-		WriteThread(AtomicInteger nextIndex_, ArrayList<? extends Bin> clusters_, String pattern_, 
+		WriteThread(AtomicInteger nextIndex_, ArrayList<? extends Bin> clusters_, BinOutputPaths paths_,
 				long minBases_, int minContigs_, ByteStreamWriter chaff_, int tid_){
 			nextIndex=nextIndex_;
 			clusters=clusters_;
-			pattern=pattern_;
+			paths=paths_;
 			minBases=minBases_;
 			minContigs=minContigs_;
 			chaff=chaff_;
 			tid=tid_;
+			setUncaughtExceptionHandler((thread, cause) -> failure=cause);
 		}
 		
 		@Override
@@ -185,17 +154,12 @@ public class ClusterWriter2 {
 				Bin a=clusters.get(i);
 				if(a.size()>=minBases && a.numContigs()>=minContigs) {
 					// Case 1: Write to individual file
-					String fname=pattern.replaceFirst("%", Integer.toString(i));
-					// Handle variable substitutions
-					if(fname.contains("%contam")) {fname=fname.replaceFirst("%contam", String.format("con%.4f", a.contam));}
-					else if(fname.contains("contam%")) {fname=fname.replaceFirst("contam%", String.format("con%.4f", a.contam));}
-					if(fname.contains("%comp")) {fname=fname.replaceFirst("%comp", String.format("com%.4f", a.completeness));}
-					else if(fname.contains("comp%")) {fname=fname.replaceFirst("comp%", String.format("com%.4f", a.completeness));}
+					String fname=paths.directory+paths.binName(i, a.contam, a.completeness);
 					
 					// Synchronous write for exclusive file
-					final ByteStreamWriter bsw=ByteStreamWriter.makeBSW(fname, overwrite, append, a.size()>=MIN_SIZE_FOR_SUBPROCESS);
-					printBin(a, bsw, binBB, -1); // Uses standard print/clear logic
-					bsw.poisonAndWait();
+					try(FastaWriter bsw=new FastaWriter(fname, overwrite, append, a.size()>=MIN_SIZE_FOR_SUBPROCESS)){
+						printBin(a, bsw, binBB, -1);
+					}
 					
 					clustersWritten.incrementAndGet();
 					contigsWritten.addAndGet(a.numContigs());
@@ -221,11 +185,12 @@ public class ClusterWriter2 {
 		
 		final AtomicInteger nextIndex;
 		final ArrayList<? extends Bin> clusters;
-		final String pattern;
+		final BinOutputPaths paths;
 		final long minBases;
 		final int minContigs;
 		final ByteStreamWriter chaff;
 		final int tid;
+		Throwable failure;
 	}
 	
 	/*--------------------------------------------------------------*/
@@ -308,8 +273,5 @@ public class ClusterWriter2 {
 	final boolean sorted;
 	final int threads;
 	
-	static String chaffExt=".foosta";
 	static int MIN_SIZE_FOR_SUBPROCESS=1000000;
-	static boolean GZIP_CLUSTERS=false;
-	static boolean GZIP_CHAFF=true;
 }

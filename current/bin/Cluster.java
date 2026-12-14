@@ -12,6 +12,7 @@ import stream.Read;
 import tracker.EntropyTracker;
 import tracker.KmerTracker;
 
+/** A bin that owns a set of contigs and maintains their combined sequence and coverage statistics. */
 public class Cluster extends Bin {
 
 	public Cluster(int id_) {id=id_;}
@@ -69,11 +70,17 @@ public class Cluster extends Bin {
 		throw new RuntimeException("Not supported.");
 	}
 	
+	/** Adds a contig or transfers all members of a source cluster into this cluster. */
 	public Cluster add(Bin b) {
 		if(b.getClass()==Cluster.class) {return add((Cluster)b);}
 		else {return add((Contig)b);}
 	}
 	
+	/**
+	 * Transfers every member of a distinct, disjoint cluster into this one.
+	 * The source loses its member list and should be discarded after the merge.
+	 * @return This cluster
+	 */
 	public Cluster add(Cluster clust) {
 		assert(clust!=this) : id();
 		for(Contig c : clust.contigs) {add(c);}
@@ -87,12 +94,14 @@ public class Cluster extends Bin {
 		return b.isCluster() && ((Cluster)b).contigSet.contains(id());
 	}
 	
-	//CLEVER [verified in-file]: incremental cluster merge -- k-mer count arrays accumulate (clone-on-first then
-	//Tools.add), depths combine as a SIZE-WEIGHTED average (cmult=c.size/size2, bmult=size/size2), and the
-	//dimer-derived metrics (strandedness/hh/caga) are recomputed from the merged dimers each add. avgDepthValid is
-	//invalidated and normDepth recomputed, so cached aggregates stay consistent. The first contig seeds tax/lineage;
-	//later contigs grow nonDominantSize (drives pure()). NN-INPUT note: the merged k-mer counts feed Bin.toClade ->
-	//the net; do not alter the accumulation. add(Cluster) CONSUMES its arg (sets clust.contigs=null) -- caller must discard it.
+	/**
+	 * Assigns the contig to this cluster and adds its length, GC count and k-mer counts.
+	 * Each sample's depth is a mean weighted by contig length. Normalized depth and
+	 * dimer statistics are refreshed from the combined values. The first member supplies
+	 * the taxon and lineage. The accumulated k-mer counts are used by Bin.toClade().
+	 * @param c Contig whose ID is not already present in this cluster
+	 * @return This cluster
+	 */
 	public synchronized Cluster add(Contig c) {
 		timestamp=globalTime;
 //		verbose=(id()==52 || id()==3 || id()==3 || c.id()==52 || c.id()==3 || c.id()==3);

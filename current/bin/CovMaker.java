@@ -15,7 +15,7 @@ import structures.FloatList;
 
 /**
  * Utility for converting, condensing, and optimizing coverage data.
- * Performs SIMD-accelerated Similarity Merging and Entropy-based sorting.
+ * Condenses samples by similarity and can reorder coverage columns by summed log depth.
  * @author Brian Bushnell
  * @contributor Amber
  * @date January 21, 2026
@@ -23,7 +23,6 @@ import structures.FloatList;
 public class CovMaker {
 	//REVIEW (Eru 2026-06-19): standalone coverage utility (covmaker.sh) — condense/reorder/convert cov data. NOT
 	//NN-input (its cosine merge clusters SAMPLES, not contigs). Fix #001: condense=f NumberFormatException (parse).
-	//Dead: entropy(ArrayList,int,int) (361). +verified-clever: harmonic inverse-norm O(1) merge update (262).
 
 	public static void main(String[] args){
 		Timer t=new Timer();
@@ -52,7 +51,7 @@ public class CovMaker {
 			final Parser parser=new Parser();
 			for(int i=0; i<args.length; i++){
 				String arg=args[i];
-				String[] split=arg.split("=");
+				String[] split=Parse.splitOnFirst(arg, '=');
 				String a=split[0].toLowerCase();
 				String b=split.length>1 ? split[1] : null;
 				if(b!=null && b.equalsIgnoreCase("null")){b=null;}
@@ -115,7 +114,7 @@ public class CovMaker {
 					parser.in1=b;
 				}else if(a.equals("ref")){
 					outstream.println("Adding ref file "+b);
-					ref=b;
+					loader.ref=b;
 				}else if(a.equals("refout") || a.equals("outref") || a.equals("outr")){
 					outRef=b;
 				}else if(loader.parse(arg, a, b)){
@@ -140,13 +139,17 @@ public class CovMaker {
 			}
 		}
 
-		loader.checkInput();
+		if(condenser.maxContigsToCompare<1){
+			throw new IllegalArgumentException("compare must be positive: "+condenser.maxContigsToCompare);
+		}
+		loader.checkInput(false);
 	}
 
 	void process(Timer t){
 		outstream.println("Loading data...");
 		Timer t2=new Timer(outstream);
 		ArrayList<Contig> contigs=null;
+		final String ref=loader.ref;
 		
 		if(ref!=null && loader.covIn!=null) {
 			contigs=loader.loadContigSubsetFromCov(ref, loader.covIn, loader.minContigToLoad);
@@ -161,12 +164,13 @@ public class CovMaker {
 			contigs=loader.loadDepth(contigs, false, false);
 		}
 
-		if(condense==AUTO){
+		if(condense==AUTO && !contigs.isEmpty()){
 			condense=condenser.chooseTarget(contigs);
 			t.stopAndStart("Chose condense target:");
 		}
 		if(condense>0 && loader.numDepths>condense){
-			condenser.condense(contigs, condense);
+			if(contigs.isEmpty()){loader.numDepths=condense;}
+			else{condenser.condense(contigs, condense);}
 			t.stopAndStart("Condensed samples:");
 		}
 
@@ -176,7 +180,7 @@ public class CovMaker {
 		}
 
 		if(out!=null){
-			DataLoader.writeCov(out, contigs, loader.numDepths, outstream);
+			DataLoader.writeCov(out, contigs, loader.numDepths, outstream, overwrite, append);
 		}
 		t2.stop("Total time:");
 	}
@@ -185,41 +189,24 @@ public class CovMaker {
 	//(2026-09-09) so QuickBin's in-pipeline autocondense shares the exact implementation; this class
 	//now only parses flags into the condenser and delegates in process().
 
-	//DEAD: no callers (reorderSamples has its own inline entropy loop at 388-398). Deletion candidate.
-	private float entropy(ArrayList<Contig> contigs, int sample, int limit) {
-		double entropy=0;
-		int count=0;
-		for(int i=0; i<limit; i++){
-			Contig c=contigs.get(i);
-			if(c.size()>=Binner.minSizeToCompare) {
-				float d=c.depth(sample);
-				if(d>0){
-					entropy+=Math.log(d+1);
-					count++;
-				}
-			}
-		}
-		return (float)entropy;
-	}
-
 	/**
-	 * Sorts samples by Entropy to put high-info samples at indices 0, 1, 2.
-	 * Fixes indexing performance in Binner.
+	 * Orders samples by decreasing sum of log(1 + depth) across qualifying contigs.
+	 * Scores use the first 100,000 contigs and skip those shorter than minseed.
+	 * Ties preserve the input order. The permutation applies to every contig.
 	 */
 	private void reorderSamples(ArrayList<Contig> contigs){
-		outstream.println("Permuting samples by Entropy...");
+		outstream.println("Ordering samples by summed log depth...");
 		int samples=loader.numDepths;
-		double[] entropy=new double[samples];
+		double[] score=new double[samples];
 
-		//Calculate Entropy using Proxy (Top 100k) is sufficient and faster
-		int limit=Math.min(contigs.size(), maxContigsToEntropy);
+		int limit=Math.min(contigs.size(), MAX_CONTIGS_TO_RANK);
 		for(int i=0; i<limit; i++){
 			Contig c=contigs.get(i);
 			if(c.size()>=Binner.minSizeToCompare) {
 				for(int s=0; s<samples; s++){
 					float d=c.depth(s);
 					if(d>0){
-						entropy[s]+=Math.log(d+1);
+						score[s]+=Math.log(d+1);
 					}
 				}
 			}
@@ -227,7 +214,7 @@ public class CovMaker {
 
 		Integer[] idxs=new Integer[samples];
 		for(int i=0; i<samples; i++){idxs[i]=i;}
-		Arrays.sort(idxs, (a, b) -> Double.compare(entropy[b], entropy[a])); //Desc
+		Arrays.sort(idxs, (a, b) -> Double.compare(score[b], score[a]));
 
 		outstream.println("Sample Priority: "+Arrays.toString(idxs));
 
@@ -243,14 +230,13 @@ public class CovMaker {
 
 	private DataLoader loader;
 	private String out=null;
-	private String ref=null;
 	private String outRef=null;
 	private int condense=-1;
 	/** condense=auto sentinel; resolved to a real target by SampleCondenser.chooseTarget. */
 	private static final int AUTO=-2;
 	/** Estimator + merge engine shared with QuickBin's autocondense; parse writes its knobs directly. */
 	private final SampleCondenser condenser;
-	private int maxContigsToEntropy=100000;
+	private static final int MAX_CONTIGS_TO_RANK=100000;
 	private boolean reorder=true;
 	long cardinality=0;
 

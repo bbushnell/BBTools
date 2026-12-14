@@ -1,8 +1,8 @@
 package bin;
 
 import java.io.PrintStream;
-import java.util.ArrayList;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashMap;
 
 import fileIO.ByteFile;
@@ -16,6 +16,7 @@ import shared.Timer;
 import shared.Tools;
 import stream.Read;
 import stream.SamLine;
+import stream.SamReadInputStream;
 import stream.Streamer;
 import stream.StreamerFactory;
 import stream.Writer;
@@ -38,25 +39,27 @@ public class RenameCAMI {
 	public static void main(String[] args) {
 		Timer t=new Timer();
 		RenameCAMI x=new RenameCAMI(args);
-		x.process(t);
-		Shared.closeStream(x.outstream);
+		try{x.process(t);}finally{Shared.closeStream(x.outstream);}
 	}
 
 	public RenameCAMI(String[] args) {
 
-		{
-			PreParser pp=new PreParser(args, getClass(), false);
-			args=pp.args;
-			outstream=pp.outstream;
+		PreParser pp=new PreParser(args, getClass(), false);
+		outstream=pp.outstream;
+		try{parse(pp.args);}catch(RuntimeException | Error e){
+			Shared.closeStream(outstream);
+			throw e;
 		}
+	}
 
+	private void parse(String[] args){
 		ReadWrite.USE_PIGZ=ReadWrite.USE_UNPIGZ=true;
 		ReadWrite.setZipThreads(Shared.threads());
 
 		Parser parser=new Parser();
 		for(int i=0; i<args.length; i++) {
 			String arg=args[i];
-			String[] split=arg.split("=");
+			String[] split=Parse.splitOnFirst(arg, '=');
 			String a=split[0].toLowerCase();
 			String b=split.length>1 ? split[1] : null;
 			if(b!=null && b.equalsIgnoreCase("null")) {b=null;}
@@ -86,9 +89,19 @@ public class RenameCAMI {
 		if(keyFile==null) {
 			throw new RuntimeException("Error - a CAMI key file is required (key=binning_gs.tsv).");
 		}
+		if((in1==null)!=(out1==null)) {
+			throw new IllegalArgumentException("FASTA renaming requires both in= and out=.");
+		}
+		if((samIn==null)!=(samOut==null)) {
+			throw new IllegalArgumentException("SAM/BAM renaming requires both sam= and outsam=.");
+		}
+		if(in1==null && samIn==null) {
+			throw new IllegalArgumentException("Specify at least one input/output pair: in= and out=, or sam= and outsam=.");
+		}
 	}
 
 	void process(Timer t) {
+		checkOutputPaths();
 		keyMap=loadKeyFile(keyFile);
 		outstream.println("Loaded "+keyMap.size()+" contig-to-taxid mappings from "+keyFile);
 
@@ -117,6 +130,16 @@ public class RenameCAMI {
 		outstream.println("Time: "+t);
 	}
 
+	/** Checks both destinations before either writer can modify a file needed by the other pass. */
+	private void checkOutputPaths(){
+		RenamerPaths paths=new RenamerPaths("RenameCAMI", overwrite);
+		paths.addInput(keyFile);
+		paths.addInput(in1);
+		paths.addInput(samIn);
+		paths.checkOutput(out1, false);
+		paths.checkOutput(samOut, false);
+	}
+
 	/**
 	 * Loads a CAMI binning_gs.tsv file.
 	 * Format: lines starting with @ are headers/metadata.
@@ -125,21 +148,21 @@ public class RenameCAMI {
 	private HashMap<String, Integer> loadKeyFile(String fname) {
 		HashMap<String, Integer> map=new HashMap<String, Integer>();
 		ByteFile bf=ByteFile.makeByteFile(fname, false);
-		for(byte[] line=bf.nextLine(); line!=null; line=bf.nextLine()) {
-			if(line.length<1 || line[0]=='@' || line[0]=='#') {continue;}
-			String s=new String(line);
-			String[] tabs=s.split("\t");
-			if(tabs.length<3) {continue;}
-			String contigName=tabs[0].trim();
-			int taxid=-1;
-			try {
-				taxid=Integer.parseInt(tabs[2].trim());
-			} catch(NumberFormatException e) {
-				continue;
+		boolean readError;
+		try{
+			for(byte[] line=bf.nextLine(); line!=null; line=bf.nextLine()) {
+				if(line.length<1 || line[0]=='@' || line[0]=='#') {continue;}
+				String[] tabs=new String(line).split("\t", 4);
+				if(tabs.length<3) {continue;}
+				try{
+					int taxid=Integer.parseInt(tabs[2].trim());
+					if(taxid>0){map.put(tabs[0].trim(), taxid);}
+				}catch(NumberFormatException e){
+					// Rows without a numeric taxID have no mapping.
+				}
 			}
-			if(taxid>0) {map.put(contigName, taxid);}
-		}
-		bf.close();
+		}finally{readError=bf.close();}
+		if(readError){throw new RuntimeException("Error reading CAMI key file "+fname);}
 		return map;
 	}
 
@@ -148,35 +171,33 @@ public class RenameCAMI {
 		FileFormat ffout=FileFormat.testOutput(out1, FileFormat.FASTA, null, true, overwrite, false, true);
 
 		Streamer st=StreamerFactory.makeStreamer(ffin, null, true, -1, false, true, -1);
-		Writer fw=WriterFactory.makeWriter(ffout, null, -1, null, false);
-
-		st.start();
-		fw.start();
-
 		long renamed=0, dropped=0;
-		for(ListNum<Read> ln=st.nextList(); ln!=null; ln=st.nextList()) {
-			ArrayList<Read> list=ln.list;
-			for(int i=0; i<list.size(); i++) {
-				Read r=list.get(i);
-				String name=r.id;
-				String baseName=name.split("\\s+")[0];
-				Integer tid=keyMap.get(baseName);
-				if(tid!=null) {
-					r.id=baseName+"_tid_"+tid;
-					renamed++;
-				} else if(dropUnlabeled) {
-					list.set(i, null);
-					dropped++;
+		boolean writeError;
+		st.start();
+		try{
+			Writer fw=WriterFactory.makeWriter(ffout, null, -1, null, false);
+			fw.start();
+			try{
+				for(ListNum<Read> ln=st.nextList(); ln!=null; ln=st.nextList()) {
+					ArrayList<Read> list=ln.list;
+					for(int i=0; i<list.size(); i++) {
+						Read r=list.get(i);
+						String baseName=r.id.split("\\s+", 2)[0];
+						Integer tid=keyMap.get(baseName);
+						if(tid!=null) {
+							r.id=baseName+"_tid_"+tid;
+							renamed++;
+						} else if(dropUnlabeled) {
+							list.set(i, null);
+							dropped++;
+						}
+					}
+					if(dropUnlabeled){list.removeIf(r -> r==null);}
+					fw.addReads(ln);
 				}
-			}
-			if(dropUnlabeled) {
-				list.removeIf(r -> r==null);
-			}
-			fw.addReads(ln);
-		}
-
-		fw.poisonAndWait();
-		st.close();
+			}finally{writeError=fw.poisonAndWait();}
+		}finally{st.close();}
+		if(writeError || st.errorState()){throw new RuntimeException("Error renaming FASTA from "+in1+" to "+out1);}
 		return new long[] {renamed, dropped};
 	}
 
@@ -187,37 +208,84 @@ public class RenameCAMI {
 		SamLine.SET_FROM_OK=true;
 
 		Streamer st=StreamerFactory.makeStreamer(ffin, null, true, -1, true, false, -1);
-		Writer fw=WriterFactory.makeWriter(ffout, null, -1, null, true);
-
 		st.start();
-		fw.start();
-
 		long renamed=0, dropped=0;
-		for(ListNum<SamLine> ln=st.nextLines(); ln!=null; ln=st.nextLines()) {
-			ArrayList<SamLine> list=ln.list;
-			for(int i=0; i<list.size(); i++) {
-				SamLine sl=list.get(i);
-				String rn=sl.rnameS();
-				if(rn!=null && !rn.equals("*")) {
-					Integer tid=keyMap.get(rn);
-					if(tid!=null) {
-						sl.setRname((rn+"_tid_"+tid).getBytes(StandardCharsets.US_ASCII));
-						renamed++;
-					} else if(dropUnlabeled) {
-						list.set(i, null);
-						dropped++;
+		try {
+			// Both input streamers publish the header before returning records or EOF.
+			ListNum<SamLine> ln=st.nextLines();
+			ArrayList<byte[]> header=renameHeader(SamReadInputStream.getSharedHeader(false));
+			Writer fw=WriterFactory.makeWriter(ffout, null, -1, header, false);
+			fw.start();
+			boolean writeError;
+			try {
+				for(; ln!=null; ln=st.nextLines()) {
+					ArrayList<SamLine> list=ln.list;
+					for(int i=0; i<list.size(); i++) {
+						SamLine sl=list.get(i);
+						String rn=sl.rnameS();
+						String primary=renamedReference(rn);
+						if(primary!=null) {
+							if(SamLine.RNAME_AS_BYTES){sl.setRname(primary.getBytes(StandardCharsets.US_ASCII));}
+							else{sl.setRnameS(primary);}
+							renamed++;
+						}else if(dropUnlabeled && rn!=null && !rn.equals("*")){
+							list.set(i, null);
+							dropped++;
+							continue;
+						}
+						String mate=renamedReference(sl.rnextS());
+						if(mate!=null){sl.setRnext(mate.getBytes(StandardCharsets.US_ASCII));}
+					}
+					if(dropUnlabeled){list.removeIf(sl -> sl==null);}
+					fw.addLines(ln);
+				}
+			}finally{
+				writeError=fw.poisonAndWait();
+			}
+			if(writeError || st.errorState()){throw new RuntimeException("Error renaming alignments from "+samIn+" to "+samOut);}
+		}finally{
+			st.close();
+		}
+		return new long[] {renamed, dropped};
+	}
+
+	/** Returns the mapped reference name, or null when the field should be preserved. */
+	private String renamedReference(String name){
+		if(name==null || name.equals("*") || name.equals("=")){return null;}
+		Integer tid=keyMap.get(name);
+		return tid==null ? null : name+"_tid_"+tid;
+	}
+
+	/** Renames mapped SN fields and checks that each output dictionary name is unique. */
+	private ArrayList<byte[]> renameHeader(ArrayList<byte[]> input){
+		if(input==null){return null;}
+		ArrayList<byte[]> result=new ArrayList<byte[]>(input.size());
+		HashMap<String, String> originalNames=new HashMap<String, String>();
+		for(byte[] line : input){
+			if(Tools.startsWith(line, "@SQ\t")){
+				// A one-byte charset preserves unrelated header bytes on the round trip.
+				String[] fields=new String(line, StandardCharsets.ISO_8859_1).split("\t", -1);
+				for(int i=1; i<fields.length; i++){
+					if(fields[i].startsWith("SN:")){
+						String original=fields[i].substring(3);
+						String name=renamedReference(original);
+						String outputName=(name==null ? original : name);
+						String previous=originalNames.putIfAbsent(outputName, original);
+						if(previous!=null){
+							throw new IllegalArgumentException("References '"+previous+"' and '"+original+
+									"' in "+samIn+" have the same output reference name '"+outputName+"'.");
+						}
+						if(name!=null){
+							fields[i]="SN:"+name;
+							line=String.join("\t", fields).getBytes(StandardCharsets.ISO_8859_1);
+						}
+						break;
 					}
 				}
 			}
-			if(dropUnlabeled) {
-				list.removeIf(sl -> sl==null);
-			}
-			fw.addLines(ln);
+			result.add(line);
 		}
-
-		fw.poisonAndWait();
-		st.close();
-		return new long[] {renamed, dropped};
+		return result;
 	}
 
 	private String in1=null;

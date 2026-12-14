@@ -11,6 +11,8 @@ Designed for metagenome binning evaluation and synthetic read generation.
 Usage:  renamebysketch.sh *.fa
 
 Input may be fasta or fastq, compressed or uncompressed.
+Files are renamed in their original directories with a tid_<TaxID>_ prefix.
+A query with no hits gets tid_-1_. Existing destinations cause an error.
 
 Java Parameters:
 -Xmx            This will set Java's memory usage, overriding autodetection.

@@ -12,6 +12,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.concurrent.locks.ReadWriteLock;
+import java.util.function.Consumer;
 
 import clade.Clade;
 import clade.CladeIndex;
@@ -32,6 +33,7 @@ import parse.Parser;
 import parse.PreParser;
 import prok.CallGenes;
 import prok.GeneCaller;
+import prok.GeneModel;
 import prok.Orf;
 import prok.ProkCC;
 import prok.ProkObject;
@@ -67,11 +69,8 @@ public class GradeBins {
 		//Create an instance of this class
 		GradeBins x=new GradeBins(args);
 		
-		//Run the object
-		x.process(t);
-		
-		//Close the print stream if it was redirected
-		Shared.closeStream(x.outstream);
+		try{x.process(t);}
+		finally{Shared.closeStream(x.outstream);}
 	}
 	
 	/**
@@ -89,20 +88,26 @@ public class GradeBins {
 		}
 		
 		Parser parser=new Parser();
+		String pgmFile=null;
+		boolean requestedTree=false;
+		String explicitTree=null;
+		CladeOptions cladeOptions=new CladeOptions();
 		for(int i=0; i<args.length; i++){
 			String arg=args[i];
-			//TODO: Probable bug - split discards '=' inside filenames; the automatic-report fixture exposed report=a=b.tsv truncating to a.
-			String[] split=arg.split("=");
+			String[] split=Parse.splitOnFirst(arg, '=');
 			String a=split[0].toLowerCase();
 			String b=split.length>1 ? split[1] : null;
 			if(b!=null && b.equalsIgnoreCase("null")){b=null;}
 
-			if(a.equals("parse_flag_goes_here")){
-				//Set a variable here
+			if(a.equals("noref")){
+				allowMissingReference=Parse.parseBoolean(b);
+			}else if(a.equals("taxaware")){
+				taxAware=Parse.parseBoolean(b);
 			}else if(a.equals("in")){
 				Tools.getFileOrFiles(b, in, true, false, false, false);
 			}else if(a.equals("size")){
 				totalSize=Parse.parseKMG(b);
+				explicitSize=(totalSize>0);
 			}else if(a.equals("minsize")){
 				minSize=Parse.parseIntKMG(b);
 			}else if(a.equals("ignoreunknown")){
@@ -130,12 +135,14 @@ public class GradeBins {
 			}else if(a.equals("loadmt")){
 				loadMT=Parse.parseBoolean(b);
 			}else if(a.equals("tree") || a.equals("usetree")){
-				if(b==null || Parse.isBoolean(b)) {useTree=Parse.parseBoolean(b);}
-				else if(new File(b).exists()) {
-					BinObject.treePath=b;
-					useTree=true;
+				if(b==null || Parse.isBoolean(b)){
+					requestedTree=Parse.parseBoolean(b);
+					explicitTree=null;
+				}else if(new File(b).isFile()) {
+					explicitTree=b;
+					requestedTree=true;
 				}else {
-					assert(false) : "Bad argument: "+arg;
+					throw new IllegalArgumentException("Cannot read taxonomy tree: "+b);
 				}
 			}
 			
@@ -157,18 +164,13 @@ public class GradeBins {
 			}else if(a.equalsIgnoreCase("gtdb") || a.equalsIgnoreCase("gtdbtk")){
 				gtdbFile=b;
 			}else if(a.equalsIgnoreCase("pgm")){
-				GeneTools.pgmFile=b;
+				pgmFile=b;
 			}else if(a.equalsIgnoreCase("gff")){
 				gffFile=b;
 			}else if(a.equalsIgnoreCase("imgmap")){
 				imgMapFile=b;
-			}else if(a.equalsIgnoreCase("spectra")){
-				spectraFile=b;
-				cladeServer=(b!=null);
-			}else if(a.equalsIgnoreCase("server")){
-				cladeServer=Parse.parseBoolean(b);
-			}else if(a.equalsIgnoreCase("quickclade") || a.equalsIgnoreCase("clade")){
-				runQuickClade=Parse.parseBoolean(b) ? 1 : 0;
+			}else if(cladeOptions.parse(a, b)){
+				// Applied after parsing so server selection is independent of argument order.
 			}else if(a.equalsIgnoreCase("callgenes")){
 				callGenes=Parse.parseBoolean(b);
 			}else if(a.equalsIgnoreCase("userna") || a.equals("rna") || a.equals("ribo")){
@@ -187,11 +189,11 @@ public class GradeBins {
 				if(ff.fasta()) {
 					in.add(arg);
 				}else if(ff.pgm()) {
-					GeneTools.pgmFile=arg;
+					pgmFile=arg;
 				}else if(ff.gff()) {
 					gffFile=arg;
 				}else if(ff.clade()) {
-					spectraFile=arg;
+					cladeOptions.spectra=arg;
 				}else if(lc.contains("checkm") && checkMFile==null) {
 					checkMFile=arg;
 				}else if(lc.contains("cami") && camiFile==null) {
@@ -230,31 +232,33 @@ public class GradeBins {
 //			out1=parser.out1;
 		}
 		
-		if(runQuickClade<0) {runQuickClade=(report==null ? 0 : 1);}
-		if(callGenes) {
-			GeneTools.loadPGM();
-			CallGenes.callCDS=CallGenes.calltRNA=CallGenes.call16S=
-					CallGenes.call23S=CallGenes.call5S=CallGenes.call18S=true;
+		baseModel=gradingModel(pgmFile);
+		loadGradingResources(cladeOptions, report!=null);
+		if(explicitTree!=null){gradingTree=TaxTree.loadTaxTreeFile(explicitTree);}
+		else if(requestedTree || gtdbFile!=null){
+			gradingTree=(BinObject.tree!=null ? BinObject.tree : TaxTree.loadTaxTree("auto", System.err, false, false));
 		}
-		if(gtdbFile!=null || (cladeIndex!=null && report!=null)) {useTree=true;}
-		loadStuff();
+		else{gradingTree=null;}
+		if(gradingTree!=null){makeLevelMaps();}
 	}
 	
 	/** Initializes global data structures for bin grading.
 	 * Loads GFF annotations, spectra index, coverage data, and taxonomic tree. */
-	static void loadStuff() {
+	static void loadStuff(CladeOptions options, boolean hasReport) {
+		loadGradingResources(options, hasReport);
+		if(useTree && BinObject.tree==null) {BinObject.loadTree();}
+	}
+
+	private static void loadGradingResources(CladeOptions options, boolean hasReport){
 		loadGff();
-		loadSpectra();
+		loadSpectra(options, hasReport);
 		if(runQuickClade==1) {AdjustEntropy.load();}
 		loadCov();
-		makeLevelMaps();
-		if(useTree && BinObject.tree==null) {BinObject.loadTree();}
 	}
 	
 	/** Initializes taxonomic level counting maps for total, medium quality, and high quality bins.
 	 * Creates IntHashMap2 arrays indexed by taxonomic level from domain to species. */
-	static synchronized void makeLevelMaps() {
-		if(levelMaps!=null) {return;}
+	private void makeLevelMaps() {
 		levelMaps=new IntHashMap2[TaxTree.LIFE+1];
 		levelMapsMQ=new IntHashMap2[TaxTree.LIFE+1];
 		levelMapsHQ=new IntHashMap2[TaxTree.LIFE+1];
@@ -317,31 +321,64 @@ public class GradeBins {
 		return map;
 	}
 	
-	/** Loads clade spectra index for taxonomic classification if QuickClade is enabled.
-	 * Uses default reference if spectraFile is null but runQuickClade is true. */
-	static void loadSpectra() {
-		if(cladeServer) {spectraFile=null; return;}
-		if(runQuickClade==1 && spectraFile==null) {spectraFile=CladeSearcher.defaultRef();}
-		if(spectraFile!=null) {runQuickClade=1;}
-		if(spectraFile==null || cladeIndex!=null) {return;}
-		if(!new File(spectraFile).isFile()) {return;}
+	/** QuickClade options for a single GradeBins or QuickBin invocation. */
+	static final class CladeOptions {
+		String spectra;
+		Boolean enabled, server;
+		boolean parse(String a, String b){
+			if(a.equals("spectra")){spectra=b;}
+			else if(a.equals("server")){server=Parse.parseBoolean(b);}
+			else if(a.equals("quickclade") || a.equals("clade")){enabled=Parse.parseBoolean(b);}
+			else{return false;}
+			return true;
+		}
+	}
+
+	private static void loadSpectra(CladeOptions options, boolean hasReport) {
+		runQuickClade=(options.enabled!=null ? options.enabled : hasReport || options.spectra!=null) ? 1 : 0;
+		cladeServer=(options.server!=null ? options.server : options.spectra==null);
+		// Each invocation loads its own reference; a file may have changed at the same path.
+		cladeIndex=null;
+		if(runQuickClade==0 || cladeServer){return;}
+		String path=options.spectra!=null ? options.spectra : CladeSearcher.defaultRef();
+		File file=(path==null ? null : new File(path));
+		if(file==null || !file.isFile() || !file.canRead()){
+			throw new IllegalArgumentException("Local QuickClade classification requires a readable spectra file; "+
+					"use spectra=<file>. Requested: "+path);
+		}
 		Timer t=new Timer();
-//		t.start("Loading "+spectraFile);
-		cladeIndex=CladeIndex.loadIndex(spectraFile);
-		cladeServer=false;
+		CladeIndex index=CladeIndex.loadIndex(path);
+		if(index.size()==0){throw new IllegalArgumentException("No QuickClade references in "+path);}
+		cladeIndex=index;
 		t.stopAndPrint();
 	}
 	
+	/** Prepare the base PGM and restore all grading gene types after an SSU-only pass. */
+	static GeneModel gradingModel(String path){
+		if(!callGenes){return null;}
+		GeneModel model=GeneTools.gradingModel(path);
+		GeneTools.setMode(true, true, true, true, true, true);
+		return model;
+	}
+
 	/**
 	 * Main processing method that performs bin grading analysis.
 	 * Loads reference data, processes bins, and generates comprehensive reports.
 	 * @param t Timer for tracking execution time
 	 */
 	void process(Timer t){
+		final boolean grading=BinObject.grading, fillDepth=BinObject.FILL_NORM_DEPTH;
+		try{
+			BinObject.grading=true;
+			BinObject.FILL_NORM_DEPTH=false;
+			grade(t);
+		}finally{
+			BinObject.grading=grading;
+			BinObject.FILL_NORM_DEPTH=fillDepth;
+		}
+	}
 
-		BinObject.grading=true;
-		BinObject.FILL_NORM_DEPTH=false;
-		
+	private void grade(Timer t){
 		if(tax!=null && taxIn==null && taxOut==null) {
 			boolean taxExists=(tax==null ? false : new File(tax).canRead());
 			if(taxExists && ref==null) {taxIn=tax;}
@@ -349,37 +386,42 @@ public class GradeBins {
 //			assert(false) : taxExists+", "+ref+", "+taxIn;
 		}
 		
-		if(taxIn!=null) {
+		String reference=(taxIn!=null ? taxIn : ref);
+		if(reference==null || (!FileFormat.isStdin(reference) && !new File(reference).exists())){
+			referenceProblem(reference==null ? "No reference assembly or taxin table supplied" : "Reference file does not exist: "+reference, true, true, true);
+			sizeMap=new IntLongHashMap();
+			countMap=new IntHashMap2();
+		}else if(taxIn!=null) {
 			if(ref!=null) {
 				System.err.println("Reading from "+taxIn+" instead of "+ref);
 			}
 			sizeMap=loadTaxIn(taxIn);
-		}else if(ref!=null){
-			sizeMap=makeSizeMap(ref);
 		}else{
-			throw new RuntimeException("Error: ref= flag is required (path to reference assembly).");
+			sizeMap=makeSizeMap(ref);
 		}
+		if(reference!=null && sizeMap.size()==0){referenceProblem("No reference records in "+reference, true, true, true);}
 		System.err.println("Made size map.");
-		if(taxOut!=null) {
-			writeTaxOut(taxOut, sizeMap, countMap);
-		}
 		checkMMap=loadCheckM(checkMFile);
 		prokCCMap=loadProkCCReport();
 		eukCCMap=loadEukCC(eukCCFile);
 		camiMap=loadCami(camiFile);
-		gtdbMap=loadGTDBDir(gtdbFile);
+		gtdbMap=loadGTDBDir(gtdbFile, gradingTree);
 		Timer t2=new Timer(System.err, false);
 		System.err.print("Loading bins: ");
 //		ArrayList<BinStats> bins=(loadMT ? toBinStats(in, null) : loadST(in));
-		ArrayList<BinStats> bins=toBinStats(in, null, 0, true, true, true);
+		ArrayList<BinStats> bins=toBinStats(in, null, 0, true, true, true, baseModel, gradingTree, taxAware, this);
 		t2.stopAndPrint();
-		
+		if(taxOut!=null){writeTaxOut(taxOut, sizeMap, countMap);}
+		// An incomplete assembly total cannot normalize all bins. A caller-supplied
+		// size is independent of the individual taxon lengths used for completeness.
+		if(missingBases && !explicitSize){totalSize=0;}
+		if(missingCounts){totalContigs=0;}
+		if(missingTaxa){taxIDsIn=0;}
 		printResults(bins);
 		
 		t.stop();
 		outstream.println();
 		outstream.println(Tools.timeReadsBasesProcessed(t, readsProcessed, basesProcessed, 8));
-		BinObject.FILL_NORM_DEPTH=true;
 	}
 	
 	/**
@@ -395,9 +437,10 @@ public class GradeBins {
 				bin.lineage=lineage.line;
 			}
 		}
-		int tid=bin.taxid;
-		if(tid<1) {tid=bin.taxid=TaxTree.LIFE_ID;}
-		if(lineage==null) {lineage=new Lineage(tid);}
+		if(lineage==null) {
+			final int tid=(bin.taxid<1 ? TaxTree.LIFE_ID : bin.taxid);
+			lineage=new Lineage(tid, gradingTree);
+		}
 		addTaxLevels(bin, lineage);
 	}
 	
@@ -432,7 +475,7 @@ public class GradeBins {
 			readsProcessed+=bin.contigs;
 			basesProcessed+=bin.size;
 			sizes.add(bin.size);
-			if(useTree) {addTaxLevels(bin);}
+			if(gradingTree!=null) {addTaxLevels(bin);}
 		}
 		
 		if(verbose){outstream.println("Finished.");}
@@ -449,22 +492,14 @@ public class GradeBins {
 		outstream.println();
 		printBinQuality(bins, minSize, useRNA, outstream);
 		
-		if(useTree) {
+		if(gradingTree!=null) {
 			outstream.println();
 			printTaxLevels(bins, outstream);
 		}
 		
-		if(hist!=null) {
-			ChartMaker.makeChartFromBinStats(hist, bins);
-		}
-		if(ccplot!=null) {
-			ChartMaker.writeCCPlot(ccplot, bins);
-		}
-		if(contamHist!=null) {
-			ChartMaker.writeContamHist(contamHist, bins);
-		}
+		ChartMaker.writeCharts(bins, hist, ccplot, contamHist);
 		if(report!=null) {
-			printClusterReport(bins, minSize, report, null);
+			printClusterReport(bins, minSize, report, null, 1, false, gradingTree);
 		}
 	}
 	
@@ -492,9 +527,10 @@ public class GradeBins {
 				tidBins.increment(bin.taxid);
 				labels++;
 			}
-			long contam=Math.round(bin.contam*bin.size);
+			long contam=Math.round((double)bin.contam*bin.size);
 			contamScore+=contam;
-			compltScore+=Math.round(bin.complt*(bin.size-contam));
+			if(Float.isNaN(bin.complt)){compltScore=Double.NaN;}
+			else{compltScore+=Math.round((double)bin.complt*(bin.size-contam));}
 			//per-bin score: completeness penalized 5x by contamination, floored at 0. The printed "Total Score" is the sum of SQUARES (totalScore2, L505); the linear sum totalScore is computed but its print is commented out (L502-503).
 			double score=Math.max(0, bin.complt-5*bin.contam);
 			totalScore+=score;
@@ -510,9 +546,9 @@ public class GradeBins {
 		}
 
 		outstream.println("Sequence Recovery:           \t"+
-				String.format("%.3f", (cleanSize+contamSize)*100.0/totalSize));
+				(totalSize>0 ? String.format("%.3f", (cleanSize+contamSize)*100.0/totalSize) : "NA"));
 		outstream.println("Contig Recovery:             \t"+
-				String.format("%.3f", (cleanContigs+contamContigs)*100.0/totalContigs));
+				(totalContigs>0 ? String.format("%.3f", (cleanContigs+contamContigs)*100.0/totalContigs) : "NA"));
 		outstream.println("Bad Contigs:                 \t"+
 				badContigRate(bins, badContigs, cleanContigs+contamContigs));
 		//Keep report positions stable when an unlabeled reference has no taxon denominator.
@@ -520,13 +556,13 @@ public class GradeBins {
 				(taxIDsIn>0 ? String.format("%.3f", tidBins.size()*100.0/taxIDsIn) : "NA"));
 		if(validation) {
 			outstream.println("Completeness Score:          \t"+
-					String.format("%.3f", 100*compltScore/totalSize));
+					(totalSize>0 && Double.isFinite(compltScore) ? String.format("%.3f", 100*compltScore/totalSize) : "NA"));
 			outstream.println("Contamination Score:         \t"+
-					String.format("%.4f", 100*contamScore/totalSize));
+					(totalSize>0 ? String.format("%.4f", 100*contamScore/totalSize) : "NA"));
 //			outstream.println("Total Score:                 \t"+
 //					String.format("%.2f", totalScore));
 			outstream.println("Total Score:               \t"+
-					String.format("%.2f", totalScore2));
+					(Double.isFinite(totalScore2) ? String.format("%.2f", totalScore2) : "NA"));
 		}
 	}
 	
@@ -541,7 +577,7 @@ public class GradeBins {
 	 */
 	static String toScoreString(ArrayList<? extends Bin> bins, int minSize, IntLongHashMap sizeMap){
 		for(Bin b : bins) {
-			if(b.size()>minSize) {b.calcContam(sizeMap);}
+			if(b.size()>=minSize) {b.calcContam(sizeMap);}
 		}
 		return toScoreString(toBinStats(null, bins, minSize, false, false, false), sizeMap.sum());
 	}
@@ -562,9 +598,9 @@ public class GradeBins {
 			if(bin.taxid>0) {
 				tidBins.increment(bin.taxid);
 			}
-			long contam=Math.round(bin.contam*bin.size);
+			long contam=Math.round((double)bin.contam*bin.size);
 			contamScore+=contam;
-			compltScore+=Math.round(bin.complt*(bin.size-contam));
+			compltScore+=Math.round((double)bin.complt*(bin.size-contam));
 			double score=Math.max(0, bin.complt-5*bin.contam);
 			totalScore2+=score*score;
 		}
@@ -583,7 +619,7 @@ public class GradeBins {
 		long partialCleanSize=0, partialContamSize=0;
 		long badContigs=0;
 		for(BinStats bin : bins) {
-			long contam=Math.round(bin.contam*bin.size);
+			long contam=Math.round((double)bin.contam*bin.size);
 			badContigs+=bin.badContigs;
 			if(contam<1) {
 				cleanBins++;
@@ -633,6 +669,11 @@ public class GradeBins {
 	 */
 	public static ArrayList<BinStats> toBinStats(ArrayList<String> fnames, List<? extends Bin> bins,
 		int minSize, boolean qclade, boolean call, boolean annot){
+		return toBinStats(fnames, bins, minSize, qclade, call, annot, null, BinObject.tree, true, null);
+	}
+
+	static ArrayList<BinStats> toBinStats(ArrayList<String> fnames, List<? extends Bin> bins,
+		int minSize, boolean qclade, boolean call, boolean annot, GeneModel model, TaxTree tree, boolean taxAware, GradeBins grader){
 		
 		if(fnames!=null) {
 			for(int i=0; i<fnames.size(); i++) {
@@ -646,6 +687,14 @@ public class GradeBins {
 		final int count=(fnames==null ? bins.size() : fnames.size());
 		ArrayList<BinStats> binStats=new ArrayList<BinStats>(count);
 		
+		// Model k-mer sizes and offsets are process-wide. An explicit base with
+		// different settings must keep those settings for every grading worker.
+		if(taxAware && call && callGenes && model!=null && model!=GeneTools.pgm){
+			String generic=Data.findPath("?model.pgm", false);
+			try{taxAware=(generic!=null && model.hasSameGeometry(CallGenes.getPhylumPGM(null)));}
+			finally{model.setStatics();}
+			if(!taxAware){outstream.println("Using the supplied PGM for all bins because compatible packaged model settings are unavailable.");}
+		}
 		//Determine how many threads may be used
 		int threads=Shared.threads();
 		if(threads>16) {threads=Tools.mid(16, threads/2, 32);}
@@ -653,26 +702,33 @@ public class GradeBins {
 		//Fill a list with ProcessThreads
 		ArrayList<ProcessThread> alpt=new ArrayList<ProcessThread>(threads);
 		for(int i=0; i<threads; i++){
-			alpt.add(new ProcessThread(fnames, bins, binStats, i, threads, minSize, qclade, call, annot));
+			alpt.add(new ProcessThread(fnames, bins, binStats, i, threads, minSize, qclade, call, annot, model, tree, taxAware, grader));
 		}
 		
 		//Start the threads and wait for them to finish
 		PTAccumulator pta=new PTAccumulator();
 		boolean success=ThreadWaiter.startAndWait(alpt, pta);
 //		assert(false) : alpt.size()+", "+binStats.size();
-		if(!success){throw new IllegalStateException("Bin grading worker failed; refusing to publish partial truth");}
+		if(!success){
+			for(ProcessThread thread : alpt){
+				if(thread.failure!=null){throw new IllegalStateException("Bin grading worker failed: "+thread.failure.getMessage(), thread.failure);}
+			}
+			throw new IllegalStateException("Bin grading worker failed; refusing to publish partial truth");
+		}
 		if(prokCCMap!=null){outstream.println("Gene-calling bins: "+pta.geneCallingBins);}
 		Tools.condenseStrict(binStats);//Not really necessary, perhaps...
 		
 		if(runQuickClade==1 && qclade && binStats.size()>0) {
-			if(cladeIndex==null) { 
+			if(cladeServer && !(taxAware && callGenes && call)) {
 				System.err.print("Assigning taxonomy to "+binStats.size()+" bins with QuickClade:\t");
 				Timer t=new Timer();
 				ArrayList<Clade> clades=new ArrayList<Clade>(binStats.size());
 				for(BinStats bs : binStats) {
 					if(bs.clade!=null) {clades.add(bs.clade);}
 				}
-				runQuickClade(clades);
+				if(!SendClade.sendAndLabel(clades)){
+					throw new IllegalStateException("QuickClade classification failed. Check the server or supply a local spectra file.");
+				}
 				t.stopAndPrint();
 			}
 			for(BinStats bs : binStats) {
@@ -694,61 +750,63 @@ public class GradeBins {
 	 * @return Cluster object containing all contigs from the bin
 	 */
 	static Cluster loadCluster(String fname) {
-		FileFormat ffin=FileFormat.testInput(fname, FileFormat.FASTA, null, true, true);
-		
-		final ConcurrentReadInputStream cris;
-		{
-			cris=ConcurrentReadInputStream.getReadInputStream(maxReads, true, ffin, null);
-			cris.start();
-		}
 		Cluster c=new Cluster(0);
+		// File grading collects bases and GC here. The empty array skips tetramer
+		// accumulation in Cluster.add; a QuickClade query rescans the saved bases.
 		c.tetramers=new int[0];
-		{
-			ListNum<Read> ln=cris.nextList();
-			ArrayList<Read> reads=(ln!=null ? ln.list : null);
-
-			//ln!=null prevents a compiler potential null access warning
-			while(ln!=null && reads!=null && reads.size()>0){
-				if(verbose){outstream.println("Fetched "+reads.size()+" reads.");}
-				
-				for(int idx=0; idx<reads.size(); idx++){
-					final Read r1=reads.get(idx);
-					
-					//  *********  Process reads here  *********
-					Contig a=new Contig(r1.name(), r1.bases, (int)r1.numericID);
-					for(byte b : a.bases) {
-						int x=AminoAcid.baseToNumber[b];
-						a.gcSum+=(x==1 || x==2) ? 1 : 0;
-					}
-					int tid=BinObject.parseTaxID(a.name);
-					a.taxid=a.labelTaxid=tid;
-					String key=ContigRenamer.toShortName(a.name);
-					if(camiMap!=null) {
-						Integer camiTid=camiMap.get(key);
-						a.labelTaxid=(camiTid==null ? 0 : camiTid.intValue());
-					}
-					if(covMap!=null) {
-						FloatList fl=covMap.get(key);
-						if(fl!=null) {
-							for(int i=0; i<fl.size; i++) {a.setDepth(fl.get(i), i);}
-						}
-					}
-					c.add(a);
+		readFasta(fname, r -> {
+			Contig a=new Contig(r.name(), r.bases, (int)r.numericID);
+			for(byte b : a.bases) {
+				int x=AminoAcid.baseToNumber[b];
+				a.gcSum+=(x==1 || x==2) ? 1 : 0;
+			}
+			a.taxid=a.labelTaxid=BinObject.parseTaxID(a.name);
+			String key=ContigRenamer.toShortName(a.name);
+			if(camiMap!=null) {
+				Integer camiTid=camiMap.get(key);
+				a.labelTaxid=(camiTid==null ? 0 : camiTid.intValue());
+			}
+			if(covMap!=null) {
+				FloatList fl=covMap.get(key);
+				if(fl!=null) {
+					for(int i=0; i<fl.size; i++){a.setDepth(fl.get(i), i);}
 				}
-
-				cris.returnList(ln);
-				if(verbose){outstream.println("Returned a list.");}
-				ln=cris.nextList();
-				reads=(ln!=null ? ln.list : null);
 			}
-			if(ln!=null){
-				cris.returnList(ln.id, ln.list==null || ln.list.isEmpty());
-			}
-		}
-		ReadWrite.closeStream(cris);
+			c.add(a);
+		});
 		return c;
 	}
-	
+
+	/** Processes the first read of each record, honoring maxReads, and checks for
+	 * errors detected by the producer or decompressor before accepting the file. */
+	private static void readFasta(String fname, Consumer<Read> consume){
+		FileFormat ff=FileFormat.testInput(fname, FileFormat.FASTA, null, true, true);
+		ConcurrentReadInputStream cris=ConcurrentReadInputStream.getReadInputStream(maxReads, true, ff, null);
+		try{
+			cris.start();
+			for(ListNum<Read> ln=cris.nextList(); ln!=null; ln=cris.nextList()){
+				try{
+					if(ln.isEmpty()){break;}
+					if(verbose){outstream.println("Fetched "+ln.size()+" reads.");}
+					for(Read r : ln){consume.accept(r);}
+				}finally{
+					cris.returnList(ln);
+				}
+				if(verbose){outstream.println("Returned a list.");}
+			}
+		}catch(RuntimeException | Error failure){
+			try{closeFasta(cris, fname);}catch(RuntimeException | Error closing){
+				if(closing!=failure){failure.addSuppressed(closing);}
+			}
+			throw failure;
+		}
+		closeFasta(cris, fname);
+	}
+
+	private static void closeFasta(ConcurrentReadInputStream cris, String fname){
+		if(ReadWrite.closeStream(cris)){throw new IllegalStateException("Error reading FASTA input "+fname);}
+	}
+
 	/**
 	 * Calculates contamination for a cluster using external quality assessment tools.
 	 * Prioritizes imported prokaryote and EukCC estimates over label-based calculation.
@@ -819,7 +877,18 @@ public class GradeBins {
 	 *                   or null if bins were loaded from files (filename taken from b.filename)
 	 */
 	static void printClusterReport(ArrayList<BinStats> bins, int minSize, String fname, String outPattern) {
+		printClusterReport(bins, minSize, fname, outPattern, 1, false);
+	}
+
+	static void printClusterReport(ArrayList<BinStats> bins, int minSize, String fname, String outPattern,
+			int minContigs, boolean writeChaff) {
+		printClusterReport(bins, minSize, fname, outPattern, minContigs, writeChaff, BinObject.tree==null ? null : Clade.tree);
+	}
+
+	private static void printClusterReport(ArrayList<BinStats> bins, int minSize, String fname, String outPattern,
+			int minContigs, boolean writeChaff, TaxTree tree){
 		if(fname==null) {return;}
+		final BinOutputPaths paths=new BinOutputPaths(outPattern);
 		Collections.sort(bins);
 		ByteStreamWriter bsw=new ByteStreamWriter(fname, true, false, false);
 		bsw.start();
@@ -836,10 +905,11 @@ public class GradeBins {
 				if(b.filename!=null) {
 					file=b.filename;
 				} else if(outPattern!=null) {
-					int pct=outPattern.lastIndexOf('%');
-					int sep=Math.max(outPattern.lastIndexOf('/'), outPattern.lastIndexOf('\\'));
-					String generated=pct>sep ? Tools.replaceLastInstanceOf(outPattern, '%', (long)i) : outPattern;
-					file=sep>=0 ? generated.substring(sep+1) : generated;
+					if(paths.perBin() && b.contigs<minContigs){
+						file=writeChaff ? paths.chaffName() : "NA";
+					}else{
+						file=paths.binName(b.outputIndex>=0 ? b.outputIndex : i, b.contam, b.complt);
+					}
 				} else {
 					file=b.name;
 				}
@@ -847,7 +917,8 @@ public class GradeBins {
 				bsw.printt(b.gc, 3).printt(b.depth, 2);
 				bsw.printt(b.minDepth, 2).printt(b.maxDepth, 2);
 				bsw.printt(b.taxid);
-				bsw.printt(b.complt, 5).printt(b.contam, 5).printt(b.type(useRNA));
+				if(Float.isFinite(b.complt)){bsw.printt(b.complt, 5);}else{bsw.printt("NA");}
+				bsw.printt(b.contam, 5).printt(b.type(useRNA));
 				bsw.printt(BinObject.TRUTH_SOURCE[b.truthSource]);
 
 				if(geneCountsAvailable) {
@@ -857,13 +928,13 @@ public class GradeBins {
 					printGeneCount(bsw, b.cdsCount); printGeneCount(bsw, b.cdsLength);
 				}else{bsw.print("NA\tNA\tNA\tNA\tNA\tNA\tNA\t");}
 
-				Object lineage=(b.lineage!=null ? b.lineage : BinObject.tree!=null ? Clade.lineage(b.taxid) : "NA");
+				Object lineage=(b.lineage!=null ? b.lineage : Clade.lineage(b.taxid, tree));
 				bsw.printt(lineage.toString());
 				bsw.println(b.contigName!=null ? b.contigName : b.name);
 				i++;
 			}
 		}
-		bsw.poison();
+		if(bsw.poisonAndWait()){throw new IllegalStateException("Error writing bin report "+fname);}
 	}
 
 	/** A missing imported count is unknown, not evidence that no gene was found. */
@@ -877,7 +948,7 @@ public class GradeBins {
 	 * @param bins List of bin statistics (unused in current implementation)
 	 * @param outstream Output stream for printing results
 	 */
-	static void printTaxLevels(ArrayList<BinStats> bins, PrintStream outstream) {
+	private void printTaxLevels(ArrayList<BinStats> bins, PrintStream outstream) {
 		outstream.println("Unique Taxa Counts:");
 		outstream.println("Level         \tTotal\tMQ\tHQ");
 		for(int i=TaxTree.DOMAIN; i>=TaxTree.SPECIES; i--) {
@@ -920,12 +991,13 @@ public class GradeBins {
 		long mqSize=0;
 		long lqSize=0;
 		long vlqSize=0;
-		long hcnSize=0;
+		long hcnSize=0, unknownSize=0, unknownBins=0;
 		
 		for(BinStats b : bins) {
 			final long size=b.size;
 			final float comp=b.complt, contam=b.contam;
 			final boolean rnaOK=!useRNA || (b.r16Scount>0 && b.r5Scount>0 && b.r23Scount>0 && b.trnaCount>=18);
+			if(size>=minSize && !Float.isFinite(comp)){unknownBins++; unknownSize+=size; continue;}
 			if(size>=minSize) {
 				if(contam<0.05f && comp>0.9f && rnaOK) {
 					hq++;
@@ -981,6 +1053,7 @@ public class GradeBins {
 		outstream.println("LQ\t"+lq+"\t"+lqINC+"\t"+lqCON+"\t"+lqSize);
 		outstream.println("VLQ\t"+vlq+"\t"+vlqINC+"\t"+vlqCON+"\t"+vlqSize);
 		outstream.println("HCN\t"+hcn+"\t"+hcnINC+"\t"+hcnCON+"\t"+hcnSize);
+		if(unknownBins>0){outstream.println("NA\t"+unknownBins+"\tNA\tNA\t"+unknownSize);}
 		String hqm4=""+(hq+mq/4f);
 		if(hqm4.endsWith(".0")) {hqm4=hqm4.substring(0, hqm4.length()-2);}
 		outstream.println("HQ+MQ/4\t"+hqm4+"\t\t\t"+(hqSize+mqSize/4));
@@ -1015,15 +1088,21 @@ public class GradeBins {
 	
 	/**
 	 * Calculates and prints L/N statistics at various percentage thresholds.
-	 * Reports the length (L) and count (N) where cumulative size reaches percentage thresholds.
+	 * Reports the length and count of bins at each percentage reached, in descending size order.
 	 * @param list List of sizes to analyze
 	 * @param basesLoaded Total bases for percentage threshold calculations
 	 */
 	static void printL90(LongList list, long basesLoaded){
 		final int[] pcts={1, 2, 5, 10, 15, 20, 25, 30, 40, 50, 90};
+		if(basesLoaded<=0){
+			for(int pct : pcts){outstream.printf("L%02d: NA\tN%02d: NA%n", pct, pct);}
+			return;
+		}
 		final long[] cuts=new long[pcts.length];
+		// Round up to the first whole base that reaches the percentage, without overflowing the product.
+		final long hundreds=basesLoaded/100, remainder=basesLoaded%100;
 		for(int j=0; j<pcts.length; j++){
-			cuts[j]=(long)(pcts[j]*0.01f*basesLoaded);
+			cuts[j]=hundreds*pcts[j]+(remainder*pcts[j]+99)/100;
 		}
 
 		list.sort();
@@ -1037,7 +1116,6 @@ public class GradeBins {
 			sum2+=size;
 			final int num=i+1;
 			for(int j=0; j<pcts.length; j++){
-				//fires once per threshold: sizes are sorted descending, so the FIRST contig whose cumulative sum2 crosses cut[j] (prev<cut<=sum2) is the Lxx/Nxx contig.
 				if(sum2>=cuts[j] && prev<cuts[j]){
 					final String label=String.format("%02d", pcts[j]);
 					bb.append('L').append(label).append(": ").append(size).tab();
@@ -1065,53 +1143,66 @@ public class GradeBins {
 	 * @return IntLongHashMap mapping taxonomic IDs to total sequence lengths
 	 */
 	IntLongHashMap makeSizeMap(String fname) {
-		FileFormat ffin=FileFormat.testInput(fname, FileFormat.FASTA, null, true, true);
-		
-		final ConcurrentReadInputStream cris;
-		cris=ConcurrentReadInputStream.getReadInputStream(maxReads, true, ffin, null);
-		cris.start();
-		
 		IntLongHashMap map=new IntLongHashMap();
 		countMap=new IntHashMap2();
-		long sizeSum=0, contigSum=0;
-		{
-			ListNum<Read> ln=cris.nextList();
-			ArrayList<Read> reads=(ln!=null ? ln.list : null);
-
-			//ln!=null prevents a compiler potential null access warning
-			while(ln!=null && reads!=null && reads.size()>0){
-				if(verbose){outstream.println("Fetched "+reads.size()+" reads.");}
-				
-				for(int idx=0; idx<reads.size(); idx++){
-					final Read r=reads.get(idx);
-					readsProcessed++;
-					basesProcessed+=r.length();
-					sizeSum+=r.length();
-					contigSum++;
-					
-					//  *********  Process reads here  *********
-					int tid=BinObject.parseTaxID(r.id);
-					//increment returns the NEW running total for tid; that equals the just-added r.length() ONLY on the first contig of that tid (valid lengths>0) -> taxIDsIn counts DISTINCT positive taxids. (Same idiom in loadTaxIn.)
-					long ret=map.increment(tid, r.length());
-					countMap.increment(tid);
-					if(ret==r.length() && tid>0) {taxIDsIn++;}
-				}
-
-				cris.returnList(ln);
-				if(verbose){outstream.println("Returned a list.");}
-				ln=cris.nextList();
-				reads=(ln!=null ? ln.list : null);
-			}
-			if(ln!=null){
-				cris.returnList(ln.id, ln.list==null || ln.list.isEmpty());
-			}
-		}
-		if(totalSize==0) {totalSize=sizeSum;}
-		if(totalContigs==0) {totalContigs=contigSum;}
-		ReadWrite.closeStream(cris);
+		long previousReads=readsProcessed, previousBases=basesProcessed;
+		FileFormat ff=FileFormat.testInput(fname, FileFormat.FASTA, null, true, true);
+		if(ff.fasta()){readReferenceLengths(ff, map);}
+		else{readFasta(fname, r -> addReferenceLength(map, r.id, r.length()));}
+		if(totalSize==0){totalSize=basesProcessed-previousBases;}
+		if(totalContigs==0){totalContigs=readsProcessed-previousReads;}
 		return map;
 	}
-	
+
+	/** The ordinary read stream filters empty FASTA records. Keep their headers
+	 * so an empty sequence cannot disappear inside a nonempty assembly. */
+	private void readReferenceLengths(FileFormat ff, IntLongHashMap map){
+		ByteFile file=ByteFile.makeByteFile(ff);
+		String header=null;
+		long length=0, records=0;
+		try{
+			for(byte[] line=file.nextLine(); line!=null; line=file.nextLine()){
+				if(line.length==0){continue;}
+				if(line[0]=='>'){
+					if(header!=null){addReferenceLength(map, header, length); records++;}
+					if(maxReads>=0 && records>=maxReads){header=null; break;}
+					int stop=line.length;
+					if(Shared.TRIM_READ_DESCRIPTION){
+						for(int i=1; i<stop; i++){if(Character.isWhitespace(line[i])){stop=i; break;}}
+					}
+					header=new String(line, 1, stop-1, java.nio.charset.StandardCharsets.ISO_8859_1);
+					length=0;
+				}else if(header!=null){
+					for(byte base : line){if(base>' '){length++;}}
+				}else if(line[0]!=';'){
+					throw new IllegalArgumentException("Expected a FASTA header in "+ff.name());
+				}
+			}
+			if(header!=null){addReferenceLength(map, header, length);}
+		}finally{
+			if(file.close()){throw new IllegalStateException("Error reading reference "+ff.name());}
+		}
+	}
+
+	private void addReferenceLength(IntLongHashMap map, String name, long length){
+		if(length==0){referenceProblem("Zero-length reference sequence "+name+" in "+ref, true, false, false);}
+		readsProcessed++;
+		basesProcessed+=length;
+		int tid=BinObject.parseTaxID(name);
+		if(tid>0 && !map.contains(tid)){taxIDsIn++;}
+		map.increment(tid, length);
+		countMap.increment(tid);
+	}
+
+	private synchronized void referenceProblem(String detail, boolean basesUnavailable, boolean countsUnavailable, boolean taxaUnavailable){
+		missingBases|=basesUnavailable;
+		missingCounts|=countsUnavailable;
+		missingTaxa|=taxaUnavailable;
+		String message=detail+". Supply a valid ref= or taxin=, or use noref=t to report NA for unavailable scores.";
+		if(!allowMissingReference){throw new IllegalArgumentException(message);}
+		if(!warnedReference){outstream.println("Warning: "+message); warnedReference=true;}
+	}
+
 	/**
 	 * Loads pre-computed taxonomic size mapping from tab-delimited file.
 	 * Expected format: taxID, size, contig_count per line.
@@ -1119,31 +1210,49 @@ public class GradeBins {
 	 * @return IntLongHashMap with taxonomic ID to size mappings
 	 */
 	private IntLongHashMap loadTaxIn(String fname) {
-		ByteFile bf=ByteFile.makeByteFile(fname, true);
 		LineParser1 lp=new LineParser1('\t');
-		
 		IntLongHashMap map=new IntLongHashMap();
-		countMap=new IntHashMap2();
-		long sizeSum=0, contigSum=0;
-		for(ListNum<byte[]> ln=bf.nextList(); ln!=null; ln=bf.nextList()) {
-			for(byte[] line : ln) {
+		IntHashMap2 counts=new IntHashMap2();
+		long sizeSum=0, contigSum=0, taxa=0, lineNumber=0;
+		ByteFile bf=ByteFile.makeByteFile(fname, true);
+		try{
+			for(byte[] line=bf.nextLine(); line!=null; line=bf.nextLine()){
+				lineNumber++;
+				if(line.length==0 || line[0]=='#'){continue;}
 				lp.set(line);
-				if(!lp.startsWith('#')) {
-					int tid=lp.parseInt(0);
-					long size=lp.parseLong(1);
-					int contigs=lp.parseInt(2);
-					long ret=map.increment(tid, size);
-					countMap.increment(tid, contigs);
-					sizeSum+=size;
-					contigSum+=contigs;
-					if(ret==size && tid>0) {taxIDsIn++;}
+				try{
+					if(lp.terms()<3){throw new IllegalArgumentException("Expected taxID, size and contig count");}
+					int tid=Integer.parseInt(lp.parseString(0));
+					long size=Long.parseLong(lp.parseString(1));
+					int contigs=Integer.parseInt(lp.parseString(2));
+					if(size<0 || contigs<0){throw new IllegalArgumentException("Negative size or contig count");}
+					if(size==0 || contigs==0){referenceProblem("Zero reference size or contig count for taxID "+tid+" in "+fname+" at line "+lineNumber, size==0, contigs==0, false);}
+					sizeSum=Math.addExact(sizeSum, size);
+					contigSum=Math.addExact(contigSum, contigs);
+					int previous=counts.get(tid);
+					counts.put(tid, previous<0 ? contigs : Math.addExact(previous, contigs));
+					map.increment(tid, size);
+					if(previous<0 && tid>0){taxa++;}
+				}catch(IllegalArgumentException | ArithmeticException e){
+					throw new IllegalArgumentException("Malformed taxin table "+fname+" at line "+lineNumber+": "+e.getMessage(), e);
 				}
 			}
+		}catch(RuntimeException | Error failure){
+			try{closeTaxIn(bf);}catch(RuntimeException | Error closing){
+				if(closing!=failure){failure.addSuppressed(closing);}
+			}
+			throw failure;
 		}
+		closeTaxIn(bf);
+		countMap=counts;
+		taxIDsIn+=taxa;
 		if(totalSize==0) {totalSize=sizeSum;}
 		if(totalContigs==0) {totalContigs=contigSum;}
-		bf.close();
 		return map;
+	}
+
+	private static void closeTaxIn(ByteFile bf){
+		if(bf.close()){throw new IllegalStateException("Error reading taxin table "+bf.name());}
 	}
 	
 	/**
@@ -1160,7 +1269,7 @@ public class GradeBins {
 		for(int tid : tids) {
 			bsw.print(tid).tab().print(sizeMap.get(tid)).tab().println(countMap.get(tid));
 		}
-		bsw.poison();
+		if(bsw.poisonAndWait()){throw new IllegalStateException("Error writing taxonomic size table "+fname);}
 	}
 	
 	/*--------------------------------------------------------------*/
@@ -1401,6 +1510,10 @@ public class GradeBins {
 	 * @return HashMap mapping genome names to Lineage objects
 	 */
 	public static HashMap<String, Lineage> loadGTDBDir(String fname) {
+		return loadGTDBDir(fname, TaxTree.getTree());
+	}
+
+	private static HashMap<String, Lineage> loadGTDBDir(String fname, TaxTree tree){
 		if(fname==null) {return null;}
 		HashMap<String, Lineage> map=new HashMap<String, Lineage>();
 		File f=new File(fname);
@@ -1409,11 +1522,11 @@ public class GradeBins {
 			String bac=fname+"gtdbtk.bac120.summary.tsv";
 			String ar=fname+"gtdbtk.ar53.summary.tsv";
 			int loaded=0;
-			if(loadGTDBFile(bac, map)) {loaded++;}
-			if(loadGTDBFile(ar, map)) {loaded++;}
-			assert(loaded>0) : "Could not find "+bac+" or "+ar;
-		}else {
-			loadGTDBFile(fname, map);
+			if(loadGTDBFile(bac, map, tree)) {loaded++;}
+			if(loadGTDBFile(ar, map, tree)) {loaded++;}
+			if(loaded==0){throw new IllegalArgumentException("Could not read either GTDB summary: "+bac+" or "+ar);}
+		}else if(!loadGTDBFile(fname, map, tree)){
+			throw new IllegalArgumentException("Could not read GTDB summary: "+fname);
 		}
 		return map;
 	}
@@ -1427,19 +1540,43 @@ public class GradeBins {
 	 * @return true if file was successfully loaded, false otherwise
 	 */
 	public static boolean loadGTDBFile(String fname, HashMap<String, Lineage> map) {
+		return loadGTDBFile(fname, map, TaxTree.getTree());
+	}
+
+	private static boolean loadGTDBFile(String fname, HashMap<String, Lineage> map, TaxTree tree){
 		if(fname==null || !new File(fname).canRead()) {return false;}
 		ByteFile bf=ByteFile.makeByteFile(fname, true);
 		LineParser1 lptab=new LineParser1('\t');
 		LineParser1 lpsemi=new LineParser1(';');
-		for(byte[] line=bf.nextLine(); line!=null; line=bf.nextLine()) {
-			if(line[0]=='u' && Tools.startsWith(line, "user_genome	classification")) {continue;}
-			lptab.set(line);
-			//TODO: Possible bug [bin/GTDBLine#001] - lpsemi is never set() before this -> the GTDBLine ctor's lpsemi.parseString(1) NPEs; the gtdb=/gtdbtk= path crashes on its first data line. Fix couples with the GTDBLine ctor. MEDIUM, gated on reachability; escalated to Brian.
-			GTDBLine gline=new GTDBLine(lptab, lpsemi);
-			if(map.containsKey(gline.name)) {continue;}//Only one taxa per bin
-			map.put(gline.name, new Lineage(gline.classification));
+		long lineNumber=0;
+		boolean readError;
+		try{
+			for(byte[] line=bf.nextLine(); line!=null; line=bf.nextLine()) {
+				lineNumber++;
+				if(line.length==0 || Tools.startsWith(line, "user_genome\tclassification")){continue;}
+				GTDBLine gline=new GTDBLine(lptab.set(line), lpsemi);
+				if(!map.containsKey(gline.name)){
+					map.put(gline.name, gtdbLineage(gline.classification, tree));
+				}
+			}
+		}catch(RuntimeException e){
+			throw new IllegalArgumentException("Error parsing GTDB summary "+fname+" at line "+lineNumber, e);
+		}finally{
+			readError=bf.close();
 		}
+		if(readError){throw new IllegalStateException("Error reading GTDB summary "+fname);}
 		return true;
+	}
+
+	/** Keeps GTDB-Tk's unclassified label in the report and counts only its stated domain, if any. */
+	private static Lineage gtdbLineage(String classification, TaxTree tree){
+		Lineage lineage;
+		if("Unclassified".equals(classification)){lineage=new Lineage(-1, tree);}
+		else if("Unclassified Bacteria".equals(classification)){lineage=new Lineage("d__Bacteria", tree);}
+		else if("Unclassified Archaea".equals(classification)){lineage=new Lineage("d__Archaea", tree);}
+		else{return new Lineage(classification, tree);}
+		lineage.line=classification;
+		return lineage;
 	}
 	
 	
@@ -1470,26 +1607,6 @@ public class GradeBins {
 		/** Flag indicating overall success of all threads */
 		boolean success=true;
 		long geneCallingBins=0;
-	}
-	
-	/**
-	 * Performs taxonomic classification on clades using server or local index.
-	 * Sends clades to remote server or uses local CladeIndex to assign taxonomy.
-	 * @param clades List of Clade objects to classify
-	 */
-	private static void runQuickClade(List<Clade> clades){
-		assert(cladeIndex==null);//Prevents running singlethreaded
-		
-		if(cladeIndex!=null) {
-			for(Clade c : clades) {
-				if(c!=null) {cladeIndex.setFromBest(c);}
-			}
-		}else {
-			boolean success=SendClade.sendAndLabel(clades);
-			if(!success) {
-				synchronized(GradeBins.class) {serverError=true;}
-			}
-		}
 	}
 	
 	/**
@@ -1576,7 +1693,16 @@ public class GradeBins {
 		 */
 		ProcessThread(List<String> fnames_, List<? extends Bin> bins_,
 			ArrayList<BinStats> binStats_, int tid_, int threads_,
-			int minSize_, boolean qclade_, boolean call_, boolean annot_){
+				int minSize_, boolean qclade_, boolean call_, boolean annot_, GeneModel model){
+			this(fnames_, bins_, binStats_, tid_, threads_, minSize_, qclade_, call_, annot_, model, BinObject.tree, true, null);
+		}
+
+		private ProcessThread(List<String> fnames_, List<? extends Bin> bins_, ArrayList<BinStats> binStats_,
+				int tid_, int threads_, int minSize_, boolean qclade_, boolean call_, boolean annot_,
+				GeneModel model, TaxTree tree, boolean taxAware_, GradeBins grader_){
+			gradingTree=tree;
+			taxAware=taxAware_;
+			grader=grader_;
 			fnames=fnames_;
 			bins=bins_;
 			binStats=binStats_;
@@ -1588,55 +1714,83 @@ public class GradeBins {
 			call=call_;
 			annot=annot_;
 			
-			gCallerT=(callGenes ? GeneTools.makeGeneCaller() : null);
+			if(callGenes && model==null){model=GeneTools.gradingModel(null);}
+			baseModelT=model;
+			gCallerT=(callGenes ? CallGenes.makeGeneCaller(baseModelT) : null);
 		}
 		
 		@Override
-		public void run() {
-			if(fnames!=null) {
-				processFiles();
-			}else {
-				processBins();
-			}
-			success=true;
+		public void run(){
+			try{gradeBins(); success=true;}
+			catch(RuntimeException | Error e){failure=e;}
 		}
-		
-		private void processFiles() {
-			//stride partition: thread tid owns indices {tid, tid+threads, ...}; the residue classes are disjoint, so each binStats slot is written by exactly ONE thread -> the synchronized(binStats) block guards only the structural grow+set, never a write race on a shared slot.
-			for(int i=tid; i<fnames.size(); i+=threads) {
-				String fname=fnames.get(i);
-				Cluster clust=loadCluster(fname);
-				BinStats bs=processBin(fname, clust);
-				if(bs!=null) {
-					synchronized(binStats) {
-						while(binStats.size()<=i) {binStats.add(null);}
-						binStats.set(i, bs);
+
+		private void gradeBins(){
+			final int count=(fnames==null ? bins.size() : fnames.size());
+			if(classifyBeforeCalling()){
+				// Keep a bounded batch of bases per worker while the classifier supplies
+				// the phyla. Each bin is loaded and classified once.
+				ArrayList<Bin> batch=new ArrayList<Bin>();
+				int first=tid;
+				long bases=0;
+				for(int i=tid; i<count; i+=threads){
+					Bin b=loadBin(i);
+					batch.add(b);
+					bases+=b.size();
+					if(batch.size()>=32 || bases>=4000000){
+						gradeServerBatch(first, batch);
+						batch.clear();
+						bases=0;
+						first=i+threads;
 					}
 				}
+				if(!batch.isEmpty()){gradeServerBatch(first, batch);}
+			}else{
+				for(int i=tid; i<count; i+=threads){gradeBin(i, loadBin(i));}
 			}
 		}
-		
-		private void processBins() {
-			for(int i=tid; i<bins.size(); i+=threads) {
-				Bin b=bins.get(i);
-				BinStats bs=processBin(null, b);
-				if(bs!=null) {
-					synchronized(binStats) {
-						while(binStats.size()<=i) {binStats.add(null);}
-						binStats.set(i, bs);
-					}
-				}
+
+		private boolean classifyBeforeCalling(){
+			return runQuickClade==1 && qclade && cladeServer && taxAware && callGenes && call;
+		}
+
+		private Bin loadBin(int index){
+			return fnames==null ? bins.get(index) : loadCluster(fnames.get(index));
+		}
+
+		private void gradeServerBatch(int first, ArrayList<Bin> batch){
+			ArrayList<Clade> queries=new ArrayList<Clade>(batch.size());
+			for(Bin b : batch){
+				if(b.size()>=minSize){queries.add(b.toClade());}
+			}
+			if(!queries.isEmpty() && !SendClade.sendAndLabel(queries)){
+				throw new IllegalStateException("QuickClade classification failed. Check the server or supply a local spectra file.");
+			}
+			for(int i=0; i<batch.size(); i++){gradeBin(first+i*threads, batch.get(i));}
+		}
+
+		private void gradeBin(int i, Bin b){
+			BinStats bs=processBin(fnames==null ? null : fnames.get(i), b);
+			if(bs==null){return;}
+			if(fnames==null){bs.outputIndex=i;}
+			synchronized(binStats){
+				while(binStats.size()<=i){binStats.add(null);}
+				binStats.set(i, bs);
 			}
 		}
-		
+
 		private BinStats processBin(String fname, Bin b) {
 			if(fname!=null) {
-				if(b==null) {b=loadCluster(fname);}//Should never happen
 				calcContam(fname, (Cluster)b);
+				if(grader!=null && (b.truthSource==BinObject.LABEL || b.truthSource==BinObject.NONE) && sizeMap.get(b.taxid)<=0){
+					boolean absent=!sizeMap.contains(b.taxid);
+					grader.referenceProblem("No positive reference length for taxID "+b.taxid+" in bin "+fname, true, absent, absent);
+					b.completeness=Float.NaN;
+				}
 			}
 			if(b.size()<minSize) {return null;}
 			processed++;
-			if(runQuickClade==1 && qclade) {
+			if(runQuickClade==1 && qclade && !classifyBeforeCalling()) {
 				b.toClade();
 				if(cladeIndex!=null) {cladeIndex.setFromBest(b.clade);}
 			}
@@ -1649,7 +1803,7 @@ public class GradeBins {
 			final boolean covered=(imported!=null && imported.hasMimagCounts());
 			boolean annotated=false;
 			if(callGenes && call && !covered) {
-				setPhylumPGM(b);
+				setPhylumPGM(b, bs.name);
 				callGenes(b, gCallerT, bs);
 				geneCallingBins++; annotated=true;
 			}
@@ -1665,18 +1819,44 @@ public class GradeBins {
 		/**
 		 * Switches this thread's GeneCaller to the bin's phylum-specific PGM when
 		 * taxonomy is available (clade from QuickClade, or a labeled taxid), for
-		 * more accurate gene calling — especially tRNAs.  Falls back to the current
-		 * PGM when the phylum is unknown; PGMs are loaded once and cached globally.
+		 * more accurate gene calling, especially tRNAs. A bin without a resolved
+		 * taxon uses the base model with which this worker started.
 		 */
-		private void setPhylumPGM(Bin b) {
-			if(gCallerT==null || BinObject.tree==null) {return;}
-			final int tid=(b.clade!=null && b.clade.taxID>0 ? b.clade.taxID : b.taxid);
-			if(tid<1) {return;}
-			tax.TaxNode pn=BinObject.tree.getNodeAtLevel(tid, TaxTree.PHYLUM);
-			String phylum=(pn==null ? null : pn.name);
-			if(phylum==null || phylum.equals(lastPhylum)) {return;}
-			gCallerT.setPGM(prok.CallGenes.getPhylumPGM(phylum));
+		private void setPhylumPGM(Bin b, String binName) {
+			if(!taxAware || gCallerT==null){return;}
+			final int tid=(b.clade!=null && b.clade.taxID>0 ? b.clade.taxID : b.taxid>0 ? b.taxid : b.labelTaxid);
+			TaxNode pn=(tid>0 && gradingTree!=null ? gradingTree.getNodeAtLevel(tid, TaxTree.PHYLUM) : null);
+			String phylum=(pn!=null && pn.level==TaxTree.PHYLUM ? pn.name : null);
+			Lineage lineage=(grader==null || grader.gtdbMap==null ? null : grader.gtdbMap.get(binName));
+			if(b.clade!=null && b.clade.lineage!=null){
+				String name=phylumName(b.clade.lineage);
+				if(name!=null){phylum=name;}
+			}
+			if(lineage!=null){
+				TaxNode node=lineage.nodes[TaxTree.PHYLUM];
+				String name=(node==null ? phylumName(lineage.line) : node.name);
+				if(name!=null){phylum=name;}
+			}
+			if(java.util.Objects.equals(phylum, lastPhylum)){return;}
+			GeneModel selected=baseModelT;
+			String path=(phylum==null ? null : Data.findPath("?pgm_"+phylum+".pgm", false));
+			if(path!=null && new File(path).isFile()){
+				selected=CallGenes.getPhylumPGM(phylum);
+				if(!baseModelT.hasSameGeometry(selected)){
+					throw new IllegalArgumentException("The phylum model and base PGM use different k-mer settings. Use taxaware=f to grade with the base model alone.");
+				}
+			}
+			gCallerT.setPGM(selected);
 			lastPhylum=phylum;
+		}
+
+		private static String phylumName(String lineage){
+			if(lineage==null){return null;}
+			for(String field : lineage.split(";")){
+				field=field.trim();
+				if(field.startsWith("p__") && field.length()>3){return field.substring(3);}
+			}
+			return null;
 		}
 
 		/** Phylum of the PGM currently loaded in gCallerT */
@@ -1694,6 +1874,10 @@ public class GradeBins {
 		private final int threads;
 		/** Thread-local GeneCaller instance for gene annotation */
 		private final GeneCaller gCallerT;
+		private final GeneModel baseModelT;
+		private final boolean taxAware;
+		private final GradeBins grader;
+		private final TaxTree gradingTree;
 		
 		/** Minimum bin size for inclusion */
 		private final int minSize;
@@ -1708,6 +1892,7 @@ public class GradeBins {
 		int processed=0;
 		/** Bin-level calls actually made; imported complete MIMAG counts must bypass this path. */
 		long geneCallingBins=0;
+		Throwable failure;
 		boolean success=false;
 		
 	}
@@ -1776,12 +1961,19 @@ public class GradeBins {
 	private ArrayList<String> in=new ArrayList<String>();
 	/** Path to input taxonomic mapping file */
 	private String taxIn=null;
+	private boolean allowMissingReference=false, warnedReference=false;
+	private boolean explicitSize=false, missingBases=false, missingCounts=false, missingTaxa=false;
+	private boolean taxAware=true;
 	/** Path to output taxonomic mapping file */
 	private String taxOut=null;
 	/** Path to taxonomic data file (input or output) */
 	private String tax=null;
 	/** Path to reference assembly file */
 	private String ref=null;
+	/** Base model for this invocation's gene-calling workers. */
+	private final GeneModel baseModel;
+	/** Tree used by this standalone grading invocation for counts, lineage and worker phylum lookup. */
+	private final TaxTree gradingTree;
 	/** Path for bin size histogram output */
 	private String hist=null;
 	/** Path for contamination histogram output */
@@ -1810,8 +2002,6 @@ public class GradeBins {
 	private static String imgMapFile=null;
 	/** Whether to use clade server for taxonomic classification */
 	static boolean cladeServer=true;
-	/** Path to clade spectra file for taxonomic classification */
-	static String spectraFile=null;
 	/** Map from contig names to GFF annotation lines */
 	private static HashMap<String, ArrayList<GffLine>> gffMap;
 	/** Map from contig names to coverage values */
@@ -1848,14 +2038,14 @@ public class GradeBins {
 	private static HashMap<String, Integer> camiMap;
 //	private static HashMap<String, GTDBLine> gtdbMap;
 	/** Map from genome names to GTDB taxonomic lineages */
-	private static HashMap<String, Lineage> gtdbMap;
+	private HashMap<String, Lineage> gtdbMap;
 
 	/** Arrays of maps counting taxa at each taxonomic level */
-	private static IntHashMap2[] levelMaps;
+	private IntHashMap2[] levelMaps;
 	/** Arrays of maps counting high-quality taxa at each taxonomic level */
-	private static IntHashMap2[] levelMapsHQ;
+	private IntHashMap2[] levelMapsHQ;
 	/** Arrays of maps counting medium-quality taxa at each taxonomic level */
-	private static IntHashMap2[] levelMapsMQ;
+	private IntHashMap2[] levelMapsMQ;
 
 	/** Whether to perform taxonomic classification using clade analysis
 	 * 1=true, 0=false, -1=unset */
@@ -1864,8 +2054,6 @@ public class GradeBins {
 	private static CladeIndex cladeIndex=null;
 	/** Whether to use taxonomic tree for lineage analysis */
 	static boolean useTree=false;
-	/** Whether a server error occurred during clade classification */
-	static boolean serverError=false;
 	
 	/** Whether to perform gene calling on bin sequences */
 	static boolean callGenes=false;

@@ -37,8 +37,8 @@ public class SampleCondenser {
 	 * Estimates the number of LOGICAL samples for condense=auto: Pearson correlation
 	 * of log-depths over the proxy set, single-linkage merge distances (d=1-r), and
 	 * the largest relative jump (elbow) between within-group and between-group merges.
-	 * Guard band: pairs with r>alwaysMergeR always condense; pairs with r<neverMergeR
-	 * never do. Validated 32/32 on ground-truth grids (group structures x jitter<=0.3
+	 * The correlation thresholds bound the estimated number of merges. The subsequent
+	 * condensation step selects which samples to group. Validated 32/32 on ground-truth grids (group structures x jitter<=0.3
 	 * x zeros<=90%) plus real correlated arms (qbwb_bench 2026-09-09); spectral
 	 * alternatives (PR/erank) rejected — they underestimate uneven group structures.
 	 * @return Target sample count in [1, numDepths]; numDepths means no condensation.
@@ -48,7 +48,7 @@ public class SampleCondenser {
 		if(n<2){return n;}
 		final int proxyCount=Math.min(contigs.size(), maxContigsToCompare);
 		ArrayList<Contig> proxy=(contigs.size()>proxyCount ?
-			(ArrayList<Contig>)contigs.clone() : contigs);
+			new ArrayList<Contig>(contigs) : contigs);
 		if(contigs.size()>proxyCount){Collections.sort(proxy);}
 
 		//Log-depth matrix over the proxy set; presence tracks depth>0 because rows
@@ -68,7 +68,7 @@ public class SampleCondenser {
 			}
 		}
 		//Pairwise Pearson r on co-informative rows; single-linkage edges (distance, i, j).
-		final double[][] edges=new double[n*(n-1)/2][3];
+		final double[][] edges=new double[n*(n-1)/2][];
 		int e=0;
 		for(int i=0; i<n; i++){
 			for(int j=i+1; j<n; j++){
@@ -125,9 +125,9 @@ public class SampleCondenser {
 	}
 
 	/**
-	 * Merges samples down to target using Log-Normalized Cosine Similarity on a
-	 * proxy set, then replays the merges (column SUMS) on the full contig data.
-	 * Optimized to pre-calculate logs and update normalization dynamically.
+	 * Merges the lowest-cost pair until the target column count is reached, then
+	 * sums the grouped columns for every contig. By default the cost uses cosine
+	 * distance on raw depths and the combined magnitude of the two samples.
 	 * Requires BinObject.invSampleDepthSum (fill via loader.calcDepthSum first);
 	 * re-runs calcDepthSum on the condensed columns before returning.
 	 */
@@ -135,21 +135,22 @@ public class SampleCondenser {
 		final int current=loader.numDepths;
 		if(current<=target){return;}
 
-		outstream.println("Condensing "+current+" samples to "+target+" using Log-Weighted Metrics.");
+		outstream.println("Condensing "+current+" samples to "+target+".");
 		shared.Timer t=new shared.Timer();
 
 		//1. Build Proxy Matrix (Linear)
 		final int proxyCount=Math.min(contigs.size(), maxContigsToCompare);
 		ArrayList<Contig> proxyContigs=(contigs.size()>proxyCount ?
-			(ArrayList<Contig>)contigs.clone() : contigs);
+			new ArrayList<Contig>(contigs) : contigs);
 		if(contigs.size()>proxyCount){Collections.sort(proxyContigs);}
 
 		float[][] proxyMatrix=new float[current][proxyCount];
 		float[] magnitudes=new float[current];
 		float[] entropy=new float[current];
 
-		//Track dynamic normalization factors
-		double[] currentInvNorms=Arrays.copyOf(BinObject.invSampleDepthSum, current);
+		// Keep the initial library scale as groups merge. Only the merged group's total changes.
+		final double[] groupDepthSums=logNormCosine ? BinObject.sampleDepthSum.clone() : null;
+		final double libraryScale=logNormCosine ? Math.max(1, Tools.max(groupDepthSums)) : 1;
 
 		for(int sIdx=0; sIdx<current; sIdx++){
 			for(int cIdx=0; cIdx<proxyCount; cIdx++){
@@ -164,7 +165,7 @@ public class SampleCondenser {
 		float[][] logProxyMatrix=new float[current][];
 		if(logNormCosine){
 			for(int i=0; i<current; i++){
-				logProxyMatrix[i]=transformToLog(proxyMatrix[i], currentInvNorms[i]);
+				logProxyMatrix[i]=transformToLog(proxyMatrix[i], BinObject.invSampleDepthSum[i]);
 			}
 		}
 		t.stopAndStart("Built proxy matrix:");
@@ -218,15 +219,11 @@ public class SampleCondenser {
 			magnitudes[bestI]+=magnitudes[bestJ];
 			entropy[bestI]=calcSampleEntropy(proxyMatrix[bestI]);
 
-			//C. Update Normalization Factor (Harmonic sum logic for inverse)
-			//NewInv = (InvI * InvJ) / (InvI + InvJ) which equals 1/(SumI+SumJ)
-			double invI=currentInvNorms[bestI];
-			double invJ=currentInvNorms[bestJ];
-			currentInvNorms[bestI]=(invI*invJ)/(invI+invJ);
-
-			//D. Update Log-Proxy Matrix for the NEW merged row only
+			// Floor the denominator after adding the actual totals, including zero-depth libraries.
 			if(logNormCosine){
-				logProxyMatrix[bestI]=transformToLog(proxyMatrix[bestI], currentInvNorms[bestI]);
+				groupDepthSums[bestI]+=groupDepthSums[bestJ];
+				double normalization=libraryScale/Math.max(1, groupDepthSums[bestI]);
+				logProxyMatrix[bestI]=transformToLog(proxyMatrix[bestI], normalization);
 			}
 
 			//E. Update Groups
@@ -325,9 +322,9 @@ public class SampleCondenser {
 		return (float)ent/proxyDepths.length;
 	}
 
-	/** Stop merging when the next merge distance exceeds gapRatio x the previous. */
+	/** Minimum relative jump in merge distance for the automatic target estimator. */
 	public float gapRatio=3.0f;
-	/** Pairs correlated above this always condense, below neverMergeR never do. */
+	/** Correlation thresholds that bound the estimated merge count. */
 	public float alwaysMergeR=0.95f, neverMergeR=0.70f;
 	public int maxContigsToCompare=100000;
 	public boolean useCosine=true;

@@ -476,6 +476,11 @@ public class Clade extends CladeObject implements Comparable<Clade>{
 	}
 	
 	public static CharSequence lineage(int tid) {
+		return lineage(tid, tree);
+	}
+
+	/** Formats canonical ranks and the optional strain suffix using the specified tree. */
+	public static CharSequence lineage(int tid, TaxTree tree){
 		if(tree==null || tid<1) {return "NA";}
 		TaxNode tn=tree.getNode(tid);
 		if(tn==null) {return "NA";}

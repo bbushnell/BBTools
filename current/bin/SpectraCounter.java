@@ -24,8 +24,8 @@ import tracker.KmerTracker;
 public class SpectraCounter extends BinObject implements Accumulator<SpectraCounter.LoadThread> {
 	//REVIEW (Eru 2026-06-19): computes per-contig k-mer spectra (trimers/tetramers/pentamers/dimers) + entropy +
 	//strandedness — the NN-input SOURCE (-> Oracle vector). Those computations are DOCUMENT-only/untouched. Fix #001:
-	//accumulate/success() inverted vs the Accumulator convention (same family as SamLoader3#002; latent — DataLoader's
-	//errorState is unconsumed). Dead: processContigSlow (199).
+	//accumulate/success() inverted vs the Accumulator convention (same family as SamLoader3#002).
+	//QuickBin checks the loader error state. Dead: processContigSlow (199).
 	
 	public SpectraCounter(PrintStream outstream_, boolean parseDepth_, 
 			boolean parseTID_, IntLongHashMap sizeMap_) {
@@ -47,6 +47,8 @@ public class SpectraCounter extends BinObject implements Accumulator<SpectraCoun
 		//Do anything necessary prior to processing
 //		sizeMap=(parseTax ? new IntLongHashMap(1021) : null);
 		
+		// The initial model load enables both rRNA modes. Apply this run's selection afterward.
+		if(call16S || call18S){GeneTools.loadPGM();}
 		GeneTools.setMode(call16S, call18S, false, false, false, false);
 		//Determine how many threads may be used
 		int threads=Tools.mid(1, cris==null ? contigs.size()/4 : 128, Shared.threads());
@@ -88,8 +90,7 @@ public class SpectraCounter extends BinObject implements Accumulator<SpectraCoun
 	@Override
 	public synchronized void accumulate(LoadThread t) {
 		synchronized(t) {
-			//FIX [bin/SpectraCounter#001]: was `errorState|=(t.success)` (inverted, sets error on SUCCESS). Convention:
-			//error if NOT success (cf. QuickBin:819, BinSketcher:137, Binner:1209). Latent (DataLoader.errorState unread).
+			//A failed worker leaves its batch incomplete; DataLoader collects this status.
 			errorState|=(!t.success);
 			contigsLoaded+=t.contigsLoadedT;
 			basesLoaded+=t.basesLoadedT;

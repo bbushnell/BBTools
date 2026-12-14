@@ -19,7 +19,7 @@ public class SketchRecord extends BinObject {
 	 * Extracts and sets all sketch metadata fields from the JSON object.
 	 * @param hit JsonObject containing sketch hit data with keys: Matches, ANI, Complt, Contam, TaxID, taxName
 	 */
-	public SketchRecord(JsonObject hit) {
+	public SketchRecord(JsonObject hit){
 		setFrom(hit);
 	}
 	
@@ -29,15 +29,17 @@ public class SketchRecord extends BinObject {
 	 * Sets genus taxonomy ID to -1 as placeholder for future tree-based lookup.
 	 * @param hit JsonObject containing sketch metadata
 	 */
-	public void setFrom(JsonObject hit) {
+	public void setFrom(JsonObject hit){
 		matches=hit.getLong("Matches").intValue();
 		ani=hit.getDouble("ANI").floatValue();
 		completeness=hit.getDouble("Complt").floatValue();
 		contam=hit.getDouble("Contam").floatValue();
-		taxid=hit.getLong("TaxID").intValue();
+		Long id=hit.getLong("TaxID");
+		if(id==null || id<Integer.MIN_VALUE || id>Integer.MAX_VALUE){
+			throw new IllegalArgumentException("Missing or out-of-range sketch TaxID: "+id);
+		}
+		taxid=id.intValue();
 		taxName=hit.getString("taxName");
-		//Comprehension: value type for a server sketch hit; setFrom trusts the JSON keys (Matches/ANI/Complt/Contam/
-		//TaxID/taxName -- generated, not user input). genusTaxid is a -1 placeholder (TODO tree lookup). Clean.
 		genusTaxid=-1;//TODO, get from tree
 	}
 	
@@ -46,7 +48,7 @@ public class SketchRecord extends BinObject {
 	 * Creates a new ByteBuilder and appends all sketch metadata to it.
 	 * @return ByteBuilder containing formatted sketch record data
 	 */
-	public ByteBuilder toBytes() {
+	public ByteBuilder toBytes(){
 		ByteBuilder bb=new ByteBuilder();
 		return appendTo(bb);
 	}
@@ -54,12 +56,12 @@ public class SketchRecord extends BinObject {
 	/**
 	 * Appends this sketch record's data to an existing ByteBuilder.
 	 * Formats all metadata fields with tab separation and 2 decimal places for float values.
-	 * Applies name shrinking to taxonomic names longer than 40 characters.
+	 * Attempts to shorten taxonomic names of 40 characters or more.
 	 *
 	 * @param bb ByteBuilder to append data to
 	 * @return The same ByteBuilder with appended sketch data
 	 */
-	public ByteBuilder appendTo(ByteBuilder bb) {
+	public ByteBuilder appendTo(ByteBuilder bb){
 		bb.append("ANI: ").append(ani, 2);
 		bb.tab().append("Complt: ").append(completeness, 2);
 		bb.tab().append("Contam: ").append(contam, 2);
@@ -70,23 +72,23 @@ public class SketchRecord extends BinObject {
 	}
 	
 	/**
-	 * Shortens taxonomic names longer than 40 characters to improve readability.
+	 * Shortens taxonomic names of 40 characters or more when doing so saves space.
 	 * Takes first 4 space-separated words and appends "..." if more words exist.
 	 * Returns original name if shortened version is not actually shorter.
 	 *
 	 * @param n Taxonomic name to potentially shorten
 	 * @return Shortened name or original if shortening provides no benefit
 	 */
-	private static String shrink(String n) {
-		if(n==null || n.length()<40) {return n;}
+	private static String shrink(String n){
+		if(n==null || n.length()<40){return n;}
 		ByteBuilder bb=new ByteBuilder();
 		LineParserS2 lp=new LineParserS2(' ');
 		lp.set(n);
-		for(int i=0; i<4 && lp.hasMore(); i++) {
-			if(bb.length>0) {bb.space();}
+		for(int i=0; i<4 && lp.hasMore(); i++){
+			if(bb.length>0){bb.space();}
 			bb.append(lp.parseString());
 		}
-		if(lp.hasMore()) {bb.append("...");}
+		if(lp.hasMore()){bb.append("...");}
 		return (bb.length()<n.length() ? bb.toString() : n);
 	}
 

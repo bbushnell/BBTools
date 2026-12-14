@@ -20,7 +20,7 @@ import tax.TaxTree;
 public class Oracle extends BinObject implements Cloneable {
 	//REVIEW (Eru 2026-06-19): the live bin-comparison engine. similarity() (151) is a staged early-exit cascade;
 	//toVector() (441) builds the CellNet feature vector (NN-FROZEN). Findings: #001 pentamers inverted (NN-frozen,
-	//flag-only), #002 emitTN non-functional in canEmitVector (training-only), #003 stale dead header().
+	//flag-only), #003 stale dead header().
 
 	/**
 	 * Constructs Oracle with explicit similarity threshold parameters.
@@ -56,7 +56,8 @@ public class Oracle extends BinObject implements Cloneable {
 	/**
 	 * Constructs Oracle using stringency-based parameter scaling.
 	 * Derives similarity thresholds by scaling default Binner parameters with stringency factor.
-	 * @param stringency Scaling factor for similarity thresholds (higher = more restrictive)
+	 * @param stringency Scaling factor for the base difference tolerances.
+	 * Larger values allow larger differences.
 	 * @param minEdgeWeight_ Minimum edge weight threshold for connections
 	 */
 	public Oracle(float stringency, int minEdgeWeight_) {
@@ -237,7 +238,7 @@ public class Oracle extends BinObject implements Cloneable {
 		//never reach here; generate fitting corpora in a non-legacy mode so the ratio
 		//early-exit is inactive and the full depth space arrives.
 		if(dvWriter!=null && a.labelTaxid>0 && b.labelTaxid>0 && Math.random()<dvProb){
-			emitDepthVector(a, b, depthRatio, covariance, covLR, minEdges, mult);
+			emitDepthVector(a, b, depthRatio, covariance, needLR ? covLR : CovLR.lrCov(a, b), minEdges, mult);
 		}
 
 		if(dLegacy && (depthRatio>maxDepthRatio*mult*Binner.cutoffMultD ||
@@ -731,11 +732,7 @@ public class Oracle extends BinObject implements Cloneable {
 		boolean merge=(result>0);
 		final boolean ret;
 		if(merge) {ret=(sameTID ? emitTP : emitFP);}
-		//TODO: Possible bug [bin/Oracle#002] - true-negative case (!merge && !sameTID) gates on emitFP, not emitTN,
-		//so the user flag Oracle.emitTN (QuickBin:145) is non-functional and TN emission follows emitFP. Training-vector
-		//emission only (bsw!=null); does NOT touch inference or the pretrained net's input. Default-harmless (both true).
-		//Trivial fix (": emitFP" -> ": emitTN") deferred to Brian (owns the training pipeline; needs a smoke-test).
-		else{ret=(sameTID ? (emitFN && !makingBinMap) : emitFP);}
+		else{ret=(sameTID ? (emitFN && !makingBinMap) : emitTN);}
 //		assert(!ret) : result+", "+merge+", "+sameTID+", "+minSize;
 		return ret;
 	}
@@ -793,7 +790,8 @@ public class Oracle extends BinObject implements Cloneable {
 	
 	/**
 	 * Emits one depth-predictor training row (depthvectors= flag): the raw scalars the
-	 * depth sub-oracle decides on, plus the ground-truth label, BEFORE any depth veto -
+	 * depth sub-oracle decides on, plus the ground-truth label, before the final depth veto.
+	 * Pairs rejected by an earlier filter do not reach this sampler. The rows form
 	 * the corpus for fitting CovLR.depthScore's calibration curves and weights offline
 	 * (ml.RegressionTrainer).  Columns:
 	 * numDepths  minSize  depthRatio  covariance  covLR  minEdges  mult  stringency  sameTax

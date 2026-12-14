@@ -45,13 +45,18 @@ public class ConservationModel {
      * @param randy Random number generator
      * @param minPeriod Minimum period length in base pairs
      * @param maxPeriod Maximum period length in base pairs
+     * @throws IllegalArgumentException if the periods are nonpositive or unordered, or
+     *         the wave count is negative or exceeds the number of distinct periods
      */
     public ConservationModel(float baseMutationRate, int numWaves, float maxAmplitude, 
                            Random randy, int minPeriod, int maxPeriod) {
-        //TODO: Possible bug [bin/ConservationModel#001] - FIX APPLIED (guard): without this, numWaves > unique periods available in [minPeriod,maxPeriod] makes the unique-period do-while loop spin forever (hang). Reachable via uncapped waves=/sinewaves= user args (MutateGenome:108, TestAlignerSuite:61). Guard converts the hang into a loud AssertionError.
-        assert(numWaves <= maxPeriod - minPeriod + 1) : "numWaves=" + numWaves +
-            " exceeds the " + (maxPeriod - minPeriod + 1) + " unique periods available in [" +
-            minPeriod + ", " + maxPeriod + "]; the unique-period loop would never terminate.";
+        if(minPeriod<1 || maxPeriod<minPeriod){
+            throw new IllegalArgumentException("Expected positive, ordered periods; got ["+minPeriod+", "+maxPeriod+"]");
+        }
+        final int periodCount=maxPeriod-minPeriod+1;
+        if(numWaves<0 || numWaves>periodCount){
+            throw new IllegalArgumentException("Expected 0 to "+periodCount+" waves; got "+numWaves);
+        }
         this.baseMutationRate = baseMutationRate;
         amplitudes = new float[numWaves];
         inversePeriods = new float[numWaves];
@@ -66,10 +71,9 @@ public class ConservationModel {
             amplitudes[i] = maxAmplitude / numWaves;
             
             // Pick unique period in range
-            //claim: terminates - the #001 guard ensures numWaves <= available unique periods; period uniform in [minPeriod, maxPeriod] inclusive. Worst case (numWaves==available) is coupon-collector slow but finite.
             int period;
             do {
-                period = minPeriod + randy.nextInt(maxPeriod - minPeriod + 1);
+                period = minPeriod + randy.nextInt(periodCount);
             } while(usedPeriods.contains(period));
             usedPeriods.add(period);
             

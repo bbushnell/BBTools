@@ -17,9 +17,14 @@ or
 covmaker.sh cov.txt out=cov7.txt condense=7 reorder
 
 File parameters:
+ref=<file>      Assembly FASTA. A positional FASTA also supplies the assembly.
+covstats=<files>  BBMap coverage statistics tables, one per sample. Supply
+                the assembly or a SAM/BAM reference header for contig lengths.
 in=<file>       Input.  Properly named files (*.sam, etc) do not need 'in='.
                 Sam, bam, and cov files are supported as input;
 		bam uses the most memory, and cov the least.
+out=<file>      Write one coverage profile. With overwrite=f or append=t,
+                use a new filename. Each profile has its own contig IDs.
 out=<file>      Output coverage file.
 
 Other parameters
@@ -30,17 +35,19 @@ condense=auto   Estimate the number of logical samples from depth
                 Useful when many libraries are highly correlated, which
                 inflates evidence and harms binning; groups are chosen
                 by depth similarity.
-gapratio=3.0    For condense=auto: stop merging when the next merge
-                distance exceeds this ratio times the previous one.
-alwaysmerge=0.95  For condense=auto: samples correlated above this
-                always condense together.
-nevermerge=0.70   For condense=auto: samples correlated below this
-                never condense.
-reorder=t       Reorder samples by decreasing entropy to improve indexing.
+gapratio=3.0    For condense=auto, use the largest relative jump in merge
+                distance exceeding this ratio to estimate the target count.
+alwaysmerge=0.95  Count correlation links at or above this threshold toward
+                the minimum number of estimated merges.
+nevermerge=0.70   Only links above this correlation count toward the maximum.
+                A separate merge cost determines which columns are summed.
+reorder=t       Order sample columns by decreasing sum of log(1 + depth).
+                Score the first 100,000 contigs that are read, skipping those
+                shorter than minseed. Tied samples keep their input order.
 mincontig=100   Ignore contigs shorter than this.  Saves memory.
 readthreads=4   Load up to this many sam/bam files concurrently.
                 Lower uses less memory (when there are more samples).
-minseed=2.5k    Don't calculate depth entropy from contigs shorter than this.
+minseed=2.5k    Minimum contig length used to rank samples for reorder.
 magnitude=t     Use magnitude (total sample volume) in merge decisions -
                 prioritize low-volume samples.
 cosine=t        Use cosine similarity in merge decisions - 
@@ -50,8 +57,8 @@ entropy=f       Use depth entropy in merge decisions -
 negcos=f        Invert the cosine function to prioritize dissimilar samples.
 magpower=1.0    Raise sample volume to this power to alter its strength.
 entpower=0.25   Raise entropy to this power.
-compare=100k    Only compare this many largest contigs when calculating 
-                pairwise depth similarity.
+compare=100k    Maximum number of the largest contigs to use for pairwise
+                depth comparisons. Must be positive.
 lognorm=f       Use logs of normalized depth, instead of raw depth,
                 for pairwise similarity.
 

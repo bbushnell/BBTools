@@ -40,6 +40,20 @@ public class Binner extends BinObject implements Accumulator<Binner.CompareThrea
 	 * @param outstream_ Stream for progress and diagnostic output */
 	Binner(PrintStream outstream_){outstream=outstream_;}
 
+	/** Set starting values for sample-dependent cutoffs that setSamples does not
+	 * overwrite unconditionally. QuickBin applies this run's arguments afterward. */
+	static void resetSampleSettings(){
+		overrideSetSamples=-1;
+		maxCovariance2=0.0042f;
+		minKmerProb2=0.82f;
+		purifyStringency=3f;
+		fuseStringency=1.6f;
+		smallMult=2.0f;
+		hugeMult=0.375f;
+		mult4to3=0.625f;
+		mult4to5=1.75f;
+	}
+
 	/**
 	 * Parses command-line arguments to configure binning parameters.
 	 * Handles stringency controls, size thresholds, and clustering behavior settings.
@@ -294,7 +308,7 @@ public class Binner extends BinObject implements Accumulator<Binner.CompareThrea
 
 	/**
 	 * Follows edges between bins to merge highly connected components.
-	 * Uses pairwise alignment scores and edge weights to identify merge candidates.
+	 * Uses reciprocal edge weights and Oracle similarity scores to choose merge destinations.
 	 *
 	 * @param contigs List of all contigs for edge resolution
 	 * @param input Bins to process for edge-based merging
@@ -808,7 +822,8 @@ public class Binner extends BinObject implements Accumulator<Binner.CompareThrea
 	}
 
 	/**
-	 * Removes outlier contigs from a single cluster.
+	 * Detaches marked outliers and recomputes the original cluster from its retained members.
+	 * Each detached contig becomes a singleton when the bin map is rebuilt.
 	 * @param clust Target cluster to purify
 	 * @return Number of contigs removed
 	 */
@@ -840,8 +855,8 @@ public class Binner extends BinObject implements Accumulator<Binner.CompareThrea
 	}
 
 	/**
-	 * Attempts to assign unclustered residual contigs to existing clusters.
-	 * Uses relaxed similarity thresholds to incorporate sequences missed in main clustering.
+	 * Assigns residual bins by similarity, falling back to reciprocal contig links.
+	 * Bins without a destination stay in the residual list.
 	 *
 	 * @param map Bin map with residual sequences to process
 	 * @param stringency Similarity threshold multiplier
@@ -849,12 +864,12 @@ public class Binner extends BinObject implements Accumulator<Binner.CompareThrea
 	 * @param allowNoTaxID Whether to merge bins without taxonomic IDs (unused)
 	 * @param allowHalfTaxID Whether to merge partially classified bins (unused)
 	 * @param range Search range for target clusters
-	 * @return Number of residual contigs successfully assigned to clusters
+	 * @return Number of residual bins merged into target clusters
 	 */
 	public int processResidue(BinMap2 map, float stringency, 
 			int taxlevel, boolean allowNoTaxID, boolean allowHalfTaxID, int range) {
 		//		assert(map.isValid());
-		System.err.println("Processing "+map.residual.size()+" residual contigs.");
+		System.err.println("Processing "+map.residual.size()+" residual entries.");
 		Timer t=new Timer(outstream, true);
 		if(map.residual.isEmpty()) {return 0;}
 
@@ -887,11 +902,7 @@ public class Binner extends BinObject implements Accumulator<Binner.CompareThrea
 		if(merged<1) {return 0;}
 		for(int i=0; i<map.residual.size(); i++) {
 			Bin a=map.residual.get(i);
-			//FIX [bin/Binner#001]: was `if(a.dest>0)` -- off-by-one vs the count loop above (835 uses dest>=0) and the
-			//dest>=0 convention everywhere else (mergeWithDest:288, refineBinMapPass:596, purifyCluster:773). residue()
-			//sets a.dest=b.id where b.id can be 0 (contig 0 = largest, a common cluster representative), so a residual
-			//best-matched to cluster-0 was COUNTED as merged but never applied. Changed to >=0. UNTESTED -- changes core
-			//residual-assignment output; needs Brian's binning regression.
+			//Zero is a valid representative ID; only a negative destination means no match.
 			if(a.dest>=0) {
 				Cluster b=map.contigList.get(a.dest).cluster;
 				assert(a!=b) : "\n"+a.id()+"\n"+b.id()+"\n"+a.dest+"\n"+
@@ -918,7 +929,7 @@ public class Binner extends BinObject implements Accumulator<Binner.CompareThrea
 		}
 		assert(map.isValid());
 
-		t.stop("Merged "+merged+" contigs into clusters.");
+		t.stop("Merged "+Tools.plural("residual bin", merged)+" into clusters.");
 		return merged;
 	}
 
@@ -1245,9 +1256,9 @@ public class Binner extends BinObject implements Accumulator<Binner.CompareThrea
 		}
 
 		//Start the threads and wait for them to finish
-		boolean success=ThreadWaiter.startAndWait(alpt, this);
-		assert(success);
-		//Do anything necessary after processing
+		if(!ThreadWaiter.startAndWait(alpt, this)){
+			throw new IllegalStateException("QuickBin comparison worker failed. Stopping the binning pass.");
+		}
 
 		return threadMerges;
 	}
@@ -1424,7 +1435,8 @@ public class Binner extends BinObject implements Accumulator<Binner.CompareThrea
 		}
 
 		/**
-		 * Purifies single cluster by reassigning poorly fitting contigs.
+		 * Marks poorly fitting contigs for removal, including those that score
+		 * at least 12.5% better against another cluster.
 		 * @param clust Cluster to purify
 		 * @return Number of contigs reassigned
 		 */
@@ -1452,7 +1464,7 @@ public class Binner extends BinObject implements Accumulator<Binner.CompareThrea
 			for(Contig a : contigs) {
 				if(a.id()!=clust.id()) {
 					Cluster b=map.findBestCluster(a, minSize, key, range, oracle);
-					if(b!=null && b!=clust && oracle.score>=1.125f*a.score) {
+					if(b!=null && b!=clust && oracle.topScore>=1.125f*a.score) {
 						synchronized(a) {
 							if(a.dest<0) {changes++;}
 							a.dest=b.id();
@@ -1707,9 +1719,9 @@ public class Binner extends BinObject implements Accumulator<Binner.CompareThrea
 	/** Maximum size for bins eligible to accept fusion */
 	static int fuseUpperLimit2=9000000;
 	/** Similarity stringency multiplier for fusion decisions */
-	static float fuseStringency=1.6f;
+	static float fuseStringency;
 	/** Similarity stringency multiplier for purification decisions */
-	static float purifyStringency=3f;
+	static float purifyStringency;
 
 	/** Similarity stringency multiplier for residual assignment */
 	static float residueStringency=0.65f;
@@ -1733,11 +1745,11 @@ public class Binner extends BinObject implements Accumulator<Binner.CompareThrea
 	static float goodTransEdgeMult=1.25f;
 
 	static int hugeThresh=1200000;
-	static float hugeMult=0.375f;
+	static float hugeMult;
 	static int bigThresh=100000;
 	static float bigMult=0.725f;
 	static int smallThresh=8000;
-	static float smallMult=2.0f;
+	static float smallMult;
 	static int tinyThresh=1000;
 	static float tinyMult=0.72f;
 
@@ -1747,7 +1759,7 @@ public class Binner extends BinObject implements Accumulator<Binner.CompareThrea
 	static int minSizeToCompare=2500;
 	/** Size of the smaller one being compared */
 	static int minSizeToMerge=2500;
-	/** Minimum size for residual contigs to be assigned */
+	/** Minimum residual bin size for similarity lookup. Link-based assignment also considers smaller bins. */
 	static int minSizeResidue=200;
 	static int minNetSize=200;
 	static int midNetSize=3000;
@@ -1765,7 +1777,7 @@ public class Binner extends BinObject implements Accumulator<Binner.CompareThrea
 	static float cutoffMultC=1.6f;
 	static float cutoffMultD=1.2f;
 
-	static int overrideSetSamples=-1;
+	static int overrideSetSamples;
 	static int compareThreadsOverride=-1;
 
 	/** Coverage likelihood-ratio triage veto in Oracle (covlr flag, default off; math in CovLR) */
@@ -1818,11 +1830,13 @@ public class Binner extends BinObject implements Accumulator<Binner.CompareThrea
 	/** Maximum GC content difference for cluster merging */
 	static float maxGCDif2=0.032f;
 	/** Maximum coverage covariance for cluster merging */
-	static float maxCovariance2=0.0042f;//<.35 decreases CAMI contam, but <0.5 decreases synth3 completeness 
+	static float maxCovariance2;//<.35 decreases CAMI contam, but <0.5 decreases synth3 completeness
 	/** Minimum k-mer probability threshold for cluster merging */
-	static float minKmerProb2=0.82f;
+	static float minKmerProb2;
 	
-	static float mult4to3=0.625f;
-	static float mult4to5=1.75f;
+	static float mult4to3;
+	static float mult4to5;
+
+	static {resetSampleSettings();}
 
 }

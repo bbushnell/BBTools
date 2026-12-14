@@ -10,7 +10,8 @@ Appends coverage and optionally taxID from parsing sam line headers.
 For taxID renaming, read headers should contain a term like 'tid_1234';
 output will be named as 'original tid_1234 cov_45.67' with potentially
 multiple coverage entries (if there are multiple sam files) but
-only one tid entry based on the highest-coverage sam file.
+only one tid entry from the highest-coverage sample that
+assigned a positive taxID.
 Designed for metagenome binning evaluation and synthetic read generation.
 
 Usage:  renamebymapping.sh in=contigs.fa out=renamed.fa *.sam
@@ -19,12 +20,27 @@ Parameters:
 in=<file>        Assembly to rename.
 out=<file>       Renamed assembly.
 sam=<file>       This can be a file, directory, or comma-delimited list.
+                 All mapping file reference dictionaries must contain the
+                 same names and lengths; order may differ. Assembly
+                 lengths are checked as contigs are read. A late mismatch
+                 can leave earlier contigs in the output.
                  Unrecognized arguments that are existing files will also
                  be treated as sam files.  Bam is acceptable too.
 delimiter=space  Delimiter between appended fields.
-wipe=f           Replace the original header with contig_#.
+cami=<file>      Alternative to SAM/BAM input. Use the CAMI key to append
+                 a taxID to each contig. Blank lines, @ metadata, and #
+                 comments are skipped. A # name with a numeric TAXID in a
+                 data row is treated as a contig.
+wipe=f           Replace the original header, including its taxID, with
+                 contig_# before adding the requested annotations.
 depth=t          Add a depth field.
-tid=t            Add a tid field (if not already present).
+tid=t            Add the taxID from the mapping or CAMI key when available.
+                 An existing taxID is kept when wipe=f. Set tid=f to skip
+                 adding a taxID.
+                 A contig missing from the dictionary or CAMI key causes
+                 an error by default. With -da, it is retained without a
+                 new taxID. If depth=t, each mapping file contributes a
+                 cov_0 field for that contig. CAMI adds no depth fields.
 
 Java Parameters:
 -Xmx            This will set Java's memory usage, overriding autodetection.

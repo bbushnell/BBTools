@@ -2,6 +2,7 @@ package bin;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -105,8 +106,7 @@ public final class GradeBinsProkCCTest {
 		checkScore(dir+"/euk-zero-out.tsv", "EukCC", 0, .02f);
 		compareGradeCore(dir+"/prokcc-out.tsv", dir+"/checkm-out.tsv", true);
 		compareGradeCore(dir+"/missing-out.tsv", dir+"/missing-checkm-out.tsv", false);
-		require(report(dir+"/checkm-out.tsv").equals(report(dir+"/baseline-checkm-out.tsv")),
-			"CheckM-only output changed from the pre-edit baseline");
+		checkCheckMBaseline(dir+"/checkm-out.tsv", dir+"/baseline-checkm-out.tsv");
 	}
 
 	/** ProkCC adds optional count fields, but the existing report fields must remain identical. */
@@ -178,10 +178,23 @@ public final class GradeBinsProkCCTest {
 		require(lp.parseFloat(c)==comp && lp.parseFloat(t)==contam && lp.termEquals(source, s), "Wrong imported score/source: "+path);
 	}
 
-	private static String report(String path){
-		final StringBuilder text=new StringBuilder();
-		for(byte[] line : ByteFile.toLines(path)){text.append(new String(line, java.nio.charset.StandardCharsets.UTF_8)).append('\n');}
-		return text.toString();
+	/** The original CheckM fixture predates the seven fixed gene-count columns before Lineage. */
+	private static void checkCheckMBaseline(String actualPath, String baselinePath){
+		final ArrayList<byte[]> actual=ByteFile.toLines(actualPath), baseline=ByteFile.toLines(baselinePath);
+		require(actual.size()==2 && baseline.size()==2, "Expected one CheckM bin plus header");
+		final String[] geneColumns={"16S", "18S", "23S", "5S", "tRNA", "CDS", "CDSLen"};
+		for(int row=0; row<2; row++){
+			final String[] fields=new String(actual.get(row), java.nio.charset.StandardCharsets.UTF_8).split("\t", -1);
+			final String[] original=new String(baseline.get(row), java.nio.charset.StandardCharsets.UTF_8).split("\t", -1);
+			require(fields.length==22, "Expected the fixed 22-column CheckM report");
+			for(int i=0; i<geneColumns.length; i++){
+				require(fields[13+i].equals(row==0 ? geneColumns[i] : "NA"),
+					"Missing or unexpected CheckM gene-count field: "+geneColumns[i]);
+			}
+			final ArrayList<String> comparable=new ArrayList<String>(Arrays.asList(fields));
+			if(original.length==15){comparable.subList(13, 20).clear();}
+			require(comparable.equals(Arrays.asList(original)), "CheckM-only output changed from the baseline at row "+(row+1));
+		}
 	}
 
 	private static void write(String path, String text){

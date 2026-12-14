@@ -3,11 +3,8 @@ package bin;
 import java.util.ArrayList;
 import java.util.Collections;
 
-import map.AbstractIntHashMap;
-import map.IntHashMap;
 import map.IntHashMapInterface;
 
-//Sorts by B descending then A ascending
 /**
  * Key-value pair container with custom sorting: value descending, then key ascending.
  * Used for converting IntHashMap entries into a sortable list representation.
@@ -50,12 +47,13 @@ class KeyValue implements Comparable<KeyValue> {
 	 */
 	@Override
 	public int compareTo(KeyValue o) {
-		//obvious: value DESCending, then key ASCending; key-o.key is int-safe (keys are small contig ids).
 		if(value!=o.value) {return value>o.value ? -1 : 1;}
-		return key-o.key;
+		return Integer.compare(key, o.key);
 	}
 	
-	/** Value component used for primary descending sorting. */
-	int key, value;
+	/** Contig ID used to break ties in ascending order. */
+	final int key;
+	/** Edge weight used for the primary descending sort. */
+	final int value;
 	
 }

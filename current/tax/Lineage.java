@@ -6,10 +6,11 @@ import java.util.List;
 import parse.LineParserS1;
 
 /**
- * Mutable, rank-indexed view of nodes resolved through TaxTree's shared instance.
+ * Mutable, rank-indexed view of nodes resolved through an explicit or shared taxonomy tree.
  * TaxID construction walks canonical ancestors; string parsing looks up names
  * independently and retains the last uniquely resolved field at each normal rank.
- * The shared tree must already be loaded; string lookup builds name indexes lazily.
+ * Constructors without a tree use the previously loaded shared tree.
+ * String lookup builds name indexes lazily.
  * Node references are borrowed, and this view is not safe for concurrent mutation.
  * @author Brian Bushnell
  */
@@ -33,6 +34,16 @@ public class Lineage{
 	public Lineage(int tid_){
 		set(tid_);
 	}
+
+	/** Resolves the supplied ID using the caller's tree. */
+	public Lineage(int tid_, TaxTree tree){
+		set(tid_, tree);
+	}
+
+	/** Resolves the supplied lineage names using the caller's tree. */
+	public Lineage(String line_, TaxTree tree){
+		parse(line_, tree);
+	}
 	
 	/*--------------------------------------------------------------*/
 	/*----------------          Population          ----------------*/
@@ -44,9 +55,12 @@ public class Lineage{
 	 * node. An unresolved ID leaves the node array empty but is retained in tid.
 	 * @param tid_ TaxID resolved by the shared tree's getNode method */
 	public void set(int tid_){
+		set(tid_, TaxTree.getTree());
+	}
+
+	private void set(int tid_, TaxTree tree){
 		clear();
 		tid=tid_;
-		TaxTree tree=TaxTree.getTree();
 		TaxNode tn=tree.getNode(tid);
 		if(tn!=null){level=tn.level;}
 		for(; tn!=null; tn=tree.getNode(tn.pid)){
@@ -69,9 +83,12 @@ public class Lineage{
 	 * @return TaxID of the last uniquely resolved field, or -1 if none resolves
 	 */
 	public int parse(String line_){
+		return parse(line_, TaxTree.getTree());
+	}
+
+	private int parse(String line_, TaxTree tree){
 		clear();
 		line=line_;
-		TaxTree tree=TaxTree.getTree();
 
 		LineParserS1 lp=new LineParserS1(';');
 		LineParserS1 lp_=new LineParserS1('_');

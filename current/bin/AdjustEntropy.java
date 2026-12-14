@@ -56,9 +56,8 @@ public class AdjustEntropy {
 		}
 		
 		String fname=args.length<6 ? null : args[5];
-		entropyArray=fl.toArray();
 		if(fname!=null) {
-			processFile(fname, et);
+			processFile(fname, et, fl.toArray());
 		}
 	}
 	
@@ -67,27 +66,28 @@ public class AdjustEntropy {
 	 * metrics for each sequence read.
 	 * @param fname Input FASTA filename to process
 	 * @param et EntropyTracker configured with appropriate k-mer parameters
+	 * @param reference GC calibration values generated for this run
 	 */
-	static void processFile(String fname, EntropyTracker et) {
+	private static void processFile(String fname, EntropyTracker et, float[] reference) {
 		ArrayList<Read> reads=ReadInputStream.toReads(fname, FileFormat.FASTA, 2000);
 		System.out.println("#GC\tgcCompEntropy\tstrandedness");
 		int[] counts=new int[1<<(2*et.k())];
 		for(Read r : reads) {
 			float gc=r.gc();
 			float entropy=et.averageEntropy(r.bases, false);
-			float comp=compensate(gc, entropy);
+			float comp=compensate(gc, entropy, reference);
 			float strandedness=EntropyTracker.strandedness(r.bases, counts, et.k());
 			System.out.println(String.format("%.4f\t%.6f\t%6f", gc, comp, strandedness));
 		}
 	}
 	
 	/**
-	 * Calculates maximum expected entropy for a given GC content using linear
-	 * interpolation between adjacent values in the reference entropy array.
+	 * Interpolates the GC-matched reference between adjacent table entries.
+	 * At an exact bin index the trained feature uses a reference of zero.
 	 *
 	 * @param gc GC content fraction (0.0 to 1.0)
 	 * @param array Reference entropy values indexed by GC content steps
-	 * @return Interpolated maximum entropy value for the specified GC content
+	 * @return Reference used by the trained entropy feature
 	 */
 	//⚠️ NN-INPUT (compensate→SpectraCounter:223/Clade:255→CellNet) - DOCUMENT+FLAG ONLY, do NOT patch.
 	//TODO: Possible bug [bin/AdjustEntropy#001] - NN-FROZEN: at an exact GC bin boundary (gc*steps integer → lowBin==highBin) both interpolation fractions are 0, so max=(0*lowE+0*highE)*steps=0 instead of array[lowBin]. ALWAYS for gc=0 and gc=1; also interior boundaries (e.g. gc=0.5 when steps is even) → compensate then returns min(1,1+entropy)=1. Wrong NN input for boundary-GC contigs. Fix (retrain only): if(lowBin==highBin) return array[lowBin]. See report.
@@ -128,45 +128,44 @@ public class AdjustEntropy {
 	 */
 	private static synchronized void setEntropyFile(String fname) {
 		assert(fname!=null);
-		if(fnameLoaded==null || !fnameLoaded.equals(fname)) {
-			entropyArray=loadEntropyFile(fname);
-		}
-	}
-	
-	/**
-	 * Parses entropy reference file containing GC-entropy mapping data.
-	 * Extracts k-mer and window parameters from header lines and entropy
-	 * values from data lines.
-	 *
-	 * @param fname Path to entropy reference file
-	 * @return Array of entropy values indexed by GC content steps
-	 */
-	private static float[] loadEntropyFile(String fname) {
+		if(fname.equals(fnameLoaded)){return;}
 		ArrayList<byte[]> lines=ByteFile.toLines(fname);
 		FloatList floats=new FloatList(lines.size());
 		LineParser1 lp=new LineParser1('\t');
+		int k=0, window=0;
 		for(byte[] line : lines) {
 			lp.set(line);
 			if(lp.startsWith('#')){
 				if(lp.startsWith("#K\t")) {
-					kLoaded=lp.parseInt(1);
+					k=lp.parseInt(1);
 				}else if(lp.startsWith("#Window\t")) {
-					wLoaded=lp.parseInt(1);
+					window=lp.parseInt(1);
 				}
 			}else {
 				//TODO: Possible bug [bin/AdjustEntropy#002] - QUESTION (NN-frozen, don't patch): loads column 1 = AvgEnt (main() writes a tab-separated #GC/AvgEnt/MaxEnt header = cols 0,1,2), yet maxEntropy()/its local call the loaded array "max"; the real MaxEnt is column 2. Either intentional (compensate vs avg-random, misleading name) or a column off-by-one. Float to Brian - changing the column changes NN input. See report.
 				floats.add(lp.parseFloat(1));
 			}
 		}
-		return floats.toArray();
+		if(floats.size()<2){
+			throw new IllegalArgumentException("Entropy calibration needs at least two GC rows: "+fname);
+		}
+		entropyArray=floats.toArray();
+		kLoaded=k;
+		wLoaded=window;
+		fnameLoaded=fname;
 	}
 	
-	/** Returns entropy as a fraction of random entropy for this GC level */
+	/** Adds the observed entropy to one minus the GC-matched AvgEnt reference,
+	 * capped at one. Call load before using the installed calibration. */
 	//⚠️ NN-INPUT (feeds c.entropy → Oracle vector via SpectraCounter; gcCompEntropy in clade/Clade) - DOCUMENT ONLY, do NOT patch the formula (the net trained on it).
 	//claim: returns 1-(max-entropy) clamped to <=1 - how close the contig entropy is to the GC-matched random reference; entropy>=max clamps to 1. Requires entropyArray pre-loaded (callers call load() first, else NPE in maxEntropy).
 	public static float compensate(float gc, float entropy) {
-		float max=maxEntropy(gc, entropyArray);
-		return Tools.min(1, 1-(max-entropy));//entropy/max;
+		return compensate(gc, entropy, entropyArray);
+	}
+
+	private static float compensate(float gc, float entropy, float[] reference) {
+		float max=maxEntropy(gc, reference);
+		return Tools.min(1, 1-(max-entropy));
 	}
 	
 	/**
@@ -267,9 +266,9 @@ public class AdjustEntropy {
 	/** Filename of currently loaded entropy reference file, null if none loaded */
 	private static String fnameLoaded=null;
 	/** K-mer length parameter from loaded entropy reference file */
-	public static int kLoaded=0;
+	public static volatile int kLoaded=0;
 	/** Window size parameter from loaded entropy reference file */
-	public static int wLoaded=0;
+	public static volatile int wLoaded=0;
 	/**
 	 * Array of entropy values indexed by GC content steps for compensation calculations
 	 */

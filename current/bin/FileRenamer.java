@@ -1,9 +1,14 @@
 package bin;
 
-import java.io.File;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.HashSet;
 
-import fileIO.ReadWrite;
 import json.JsonObject;
 import parse.PreParser;
 import sketch.DisplayParams;
@@ -23,46 +28,57 @@ import sketch.SketchTool;
  */
 public class FileRenamer {
 
-	public static void main(String[] args) {
+	public static void main(String[] args){
 		PreParser pp=new PreParser(args, null, false);
 		args=pp.args;
 		DisplayParams params=new DisplayParams();
 		params.format=DisplayParams.FORMAT_JSON;
+		ArrayList<Sketch> inSketches=loadFileSketches(args, params);
+		ArrayList<JsonObject> results=SendSketch.sendSketches(inSketches, "refseq", params);
+		renameFiles(args, results);
+	}
+
+	/** Restores argument order after parallel loading using the per-file sketch IDs. */
+	static ArrayList<Sketch> loadFileSketches(String[] args, DisplayParams params){
+		if(args.length==0){throw new IllegalArgumentException("Supply at least one input sequence file.");}
 		SketchObject.postParse();
 		SketchTool tool=new SketchTool(10000, params);
-		ArrayList<Sketch> inSketches=tool.loadSketches_MT(params, args);
-		assert(inSketches.size()==args.length) : inSketches.size()+" != "+args.length;
-		final int numLoaded=(inSketches.size());
-		if(numLoaded>1 && params.mode==Sketch.PER_FILE){
-			inSketches.sort(SketchIdComparator.comparator);//Otherwise they come out disordered
+		ArrayList<Sketch> inSketches=tool.loadSketches_MT(Sketch.PER_FILE, params.samplerate, params.maxReads,
+				params.minEntropy, params.minProb, params.minQual, args);
+		if(inSketches==null || inSketches.size()!=args.length || inSketches.contains(null)){
+			throw new IllegalArgumentException("Expected one sketch per input file for "+args.length+" files.");
 		}
-		
-		ArrayList<JsonObject> results=SendSketch.sendSketches(inSketches, "refseq", params);
-		assert(results.size()==inSketches.size()) : inSketches.size()+" != "+results.size();
-		for(int i=0; i<args.length; i++) {
-			String fname=args[i];
+		inSketches.sort(SketchIdComparator.comparator);
+		return inSketches;
+	}
+
+	/** Checks the complete result set and all paths before moving the first file. */
+	static void renameFiles(String[] args, ArrayList<JsonObject> results){
+		if(results==null || results.size()!=args.length){
+			throw new IllegalStateException("Expected one sketch result per input file for "+args.length+" files.");
+		}
+		Path[] sources=new Path[args.length], targets=new Path[args.length];
+		HashSet<Path> seen=new HashSet<Path>();
+		for(int i=0; i<args.length; i++){
 			JsonObject result=results.get(i);
-			
-			JsonObject top=null;
-			if(result!=null && result.jmapSize()>0) {
-				for(String key : result.jmap.keySet()){
-					top=result.jmap.get(key);
-					break;
-				}
+			if(result==null){
+				throw new IllegalStateException("Missing sketch result for "+args[i]);
 			}
+			JsonObject top=(result.jmapSize()==0 ? null : result.jmap.values().iterator().next());
 			SketchRecord topHit=(top==null ? null : new SketchRecord(top));
 			int taxid=(topHit==null ? -1 : topHit.taxid);
 			
-			File f=new File(fname);
-			//[bin/FileRenamer#001 FIXED 2026-06-20]: prepend tid to the BASENAME, not the whole path. Was "tid_X_"+fname,
-			//which for a path arg (e.g. data/x.fa) produced "tid_X_data/x.fa" (a bogus leading dir) -> renameTo silently failed.
-			String dir=ReadWrite.getPath(fname);
-			String fname2=(dir==null ? "" : dir)+"tid_"+taxid+"_"+ReadWrite.stripPath(fname);
-			File f2=new File(fname2);
-			assert(f.exists());
-			assert(!f2.exists());
-			boolean renamed=f.renameTo(f2);//[bin/FileRenamer#001] was: return value ignored -> silent failure; crash-loud now
-			assert(renamed) : "Failed to rename "+fname+" -> "+fname2;
+			Path source=Paths.get(args[i]);
+			Path target=source.resolveSibling("tid_"+taxid+"_"+source.getFileName());
+			if(!Files.isRegularFile(source)){throw new IllegalArgumentException("Missing input file: "+source);}
+			if(!seen.add(source.toAbsolutePath().normalize())){throw new IllegalArgumentException("Duplicate input file: "+source);}
+			if(Files.exists(target, LinkOption.NOFOLLOW_LINKS)){throw new IllegalStateException("Destination already exists: "+target);}
+			sources[i]=source;
+			targets[i]=target;
+		}
+		for(int i=0; i<sources.length; i++){
+			try{Files.move(sources[i], targets[i]);}
+			catch(IOException e){throw new UncheckedIOException("Failed to rename "+sources[i]+" to "+targets[i], e);}
 		}
 	}
 	

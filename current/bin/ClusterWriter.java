@@ -5,8 +5,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 
 import fileIO.ByteStreamWriter;
-import fileIO.FileFormat;
-import fileIO.ReadWrite;
 import shared.Timer;
 import shared.Tools;
 import structures.ByteBuilder;
@@ -44,64 +42,30 @@ public class ClusterWriter{
 			long minBases, int minContigs, Binner binner, DataLoader loader) {
 		Timer t=new Timer();
 		
-		if(pattern!=null) {
-			String name=ReadWrite.stripPath(pattern);
-			final boolean isFile=FileFormat.hasFastaOrFastqExtension(name) || 
-				name.contains("%") || name.contains("#");
-			if(isFile && !name.contains("%") && name.contains("#")) {
-				pattern=Tools.replaceLastInstanceOf(pattern, '#', '%');//A common mistake I make
-				//Maybe prudent to make sure it is in a filename rather than dirname
-			}
-			if(!isFile) {
-				if(!pattern.endsWith("/")) {pattern=pattern+"/";}
-				pattern=pattern+"bin_%.fa";
-			}
-			if(GZIP_CLUSTERS && !ReadWrite.isCompressed(pattern)) {pattern+=".gz";}
+		final BinOutputPaths paths=new BinOutputPaths(pattern);
+		if(paths.pattern!=null){outstream.println("Writing clusters to "+paths.pattern);}
+		if(paths.perBin()) {
 			
-			outstream.println("Writing clusters to "+pattern);
-		}
-		if(pattern!=null && pattern.indexOf('%')>=0) {
-			
-			ByteStreamWriter chaff=null;
-			if(writeChaff) {
-				String chaffname=pattern.replaceFirst("%", "chaff");
-				if(chaffExt!=null) {
-					if(!chaffExt.startsWith(".")) {chaffExt="."+chaffExt;}
-					String prefix=ReadWrite.getPath(chaffname);
-					if(prefix==null) {prefix="";}
-					String suffix=ReadWrite.stripPath(chaffname);
-					suffix=suffix.replace(".fasta", chaffExt);
-					suffix=suffix.replace(".fna", chaffExt);
-					suffix=suffix.replace(".fa", chaffExt);
-					chaffname=prefix+suffix;
-				}
-				if(GZIP_CHAFF && !ReadWrite.isCompressed(chaffname)) {chaffname+=".gz";}
-				chaff=ByteStreamWriter.makeBSW(chaffname, overwrite, append, true);
-			}
-			
-			final ByteBuilder bb=new ByteBuilder(32768);
-			for(int i=0; i<clusters.size(); i++) {
-				Bin a=clusters.get(i);
-				if(a.size()>=minBases && a.numContigs()>=minContigs) {
-					String fname=pattern.replaceFirst("%", Integer.toString(i));
-					if(fname.contains("%contam")) {fname=fname.replaceFirst("%contam", String.format("con%.4f", a.contam));}
-					else if(fname.contains("contam%")) {fname=fname.replaceFirst("contam%", String.format("con%.4f", a.contam));}
-					if(fname.contains("%comp")) {fname=fname.replaceFirst("%comp", String.format("com%.4f", a.completeness));}
-					else if(fname.contains("comp%")) {fname=fname.replaceFirst("comp%", String.format("com%.4f", a.completeness));}
-					final ByteStreamWriter bsw=ByteStreamWriter.makeBSW(fname, overwrite, append, a.size()>=MIN_SIZE_FOR_SUBPROCESS);
-					printBin(a, bsw, bb, -1);
-					bsw.poison();
-					clustersWritten++;
-					contigsWritten+=a.numContigs();
-					basesWritten+=a.size();
-				}else {
-					printBin(a, chaff, bb, i+1);
+			try(FastaWriter chaff=writeChaff ? new FastaWriter(paths.directory+paths.chaffName(), overwrite, append, true) : null){
+				final ByteBuilder bb=new ByteBuilder(32768);
+				for(int i=0; i<clusters.size(); i++) {
+					Bin a=clusters.get(i);
+					if(a.size()>=minBases && a.numContigs()>=minContigs) {
+						String fname=paths.directory+paths.binName(i, a.contam, a.completeness);
+						try(FastaWriter bsw=new FastaWriter(fname, overwrite, append, a.size()>=MIN_SIZE_FOR_SUBPROCESS)){
+							printBin(a, bsw, bb, -1);
+						}
+						clustersWritten++;
+						contigsWritten+=a.numContigs();
+						basesWritten+=a.size();
+					}else {
+						printBin(a, chaff, bb, i+1);
+					}
 				}
 			}
-			if(chaff!=null) {chaff.poisonAndWait();}
 		}else {
 			final ByteBuilder bb=new ByteBuilder(32768);
-			final ByteStreamWriter bsw=ByteStreamWriter.makeBSW(pattern, overwrite, append, true);
+			final ByteStreamWriter bsw=ByteStreamWriter.makeBSW(paths.pattern, overwrite, append, true);
 			for(int i=0; i<clusters.size(); i++) {
 				Bin a=clusters.get(i);
 				printBin(a, bsw, bb, i+1);
@@ -109,7 +73,7 @@ public class ClusterWriter{
 				contigsWritten+=a.numContigs();
 				basesWritten+=a.size();
 			}
-			if(bsw!=null) {bsw.poisonAndWait();}
+			if(bsw!=null && bsw.poisonAndWait()){throw new IllegalStateException("Error writing bin FASTA "+paths.pattern);}
 		}
 		float cpct=contigsWritten*100f/loader.contigsLoaded;
 		float bpct=basesWritten*100f/loader.basesLoaded;
@@ -128,7 +92,7 @@ public class ClusterWriter{
 				long size=1L<<i;
 				bsw.print(size).tab().print(binner.goodMergeSize[i]).tab().print(binner.badMergeSize[i]).nl();
 			}
-			bsw.poisonAndWait();
+			if(bsw.poisonAndWait()){throw new IllegalStateException("Error writing bin size histogram "+sizeHist);}
 		}
 		t.stop("Time:");
 	}
@@ -194,9 +158,19 @@ public class ClusterWriter{
 	final boolean writeChaff;
 	final boolean loud;
 
-	static String chaffExt=".foosta";
+	/** Owns a bin or chaff file until its final flush has been checked. */
+	static final class FastaWriter extends ByteStreamWriter implements AutoCloseable {
+		FastaWriter(String path, boolean overwrite, boolean append, boolean allowSubprocess){
+			super(path, overwrite, append, allowSubprocess);
+			start();
+		}
+
+		@Override
+		public void close(){
+			if(poisonAndWait()){throw new IllegalStateException("Error writing bin FASTA "+fname);}
+		}
+	}
+
 	static int MIN_SIZE_FOR_SUBPROCESS=1000000;
-	static boolean GZIP_CLUSTERS=false;
-	static boolean GZIP_CHAFF=true;
 	
 }
