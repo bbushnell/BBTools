@@ -1,13 +1,13 @@
 package fun;
 
 import java.io.File;
-import java.io.FileNotFoundException;
+import java.io.IOException;
 import java.util.Scanner;
 
 /**
  * File size aggregation utility for processing file metadata from a
  * pipe-delimited input file. Calculates total size of files matching
- * specific criteria and converts the result to terabytes.
+ * specific criteria and reports the result in bytes and whole tebibytes.
  * Filters files containing 'F' in the 7th column of the metadata.
  *
  * @author Brian Bushnell
@@ -19,14 +19,13 @@ public class Crunch {
 	 * total size of files matching filtering criteria.
 	 * Reads file metadata from pipe-delimited text file, filters files
 	 * containing 'F' in the 7th column, aggregates total file size across
-	 * matching files, and converts final size to terabytes.
+	 * matching files, and reports the total.
 	 *
 	 * @param args Command-line arguments where args[0] is the input file path
 	 */
-	public static void main(String[] args) {
-		try {
-			Scanner scanner = new Scanner(new File(args[0]));
-			long total_size = 0;
+	public static void main(String[] args) throws IOException {
+		long total=0;
+		try(Scanner scanner=new Scanner(new File(args[0]))){
 
 			while (scanner.hasNextLine()) {
 				String line = scanner.nextLine();
@@ -34,20 +33,11 @@ public class Crunch {
 				if(!splitLine[6].contains("F")) {
 					continue;
 				}
-				long size = Long.parseLong(splitLine[3]);
-				//TODO: Possible bug [fun/Crunch#001] (LOW) - atime/mtime are parsed but never used (dead
-				//locals); only size is aggregated. Remove, or use them. Scratch tool.
-				long atime = Long.parseLong(splitLine[11]);
-				long mtime = Long.parseLong(splitLine[12]);
-
-				total_size+=size;
+				total+=Long.parseLong(splitLine[3]);
 			}
-
-			System.out.printf("Total Size: %d TB = " +total_size, (total_size / 1024 / 1024 / 1024 / 1024));
-			scanner.close();
-		} catch (FileNotFoundException e) {
-			e.printStackTrace();
+			if(scanner.ioException()!=null){throw scanner.ioException();}
 		}
+		System.out.printf("Total Size: %d TiB = %d bytes%n", total/(1L<<40), total);
 	}
 
 }

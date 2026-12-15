@@ -1,7 +1,5 @@
 package fun;
 
-import java.lang.invoke.MethodHandles;
-import java.lang.invoke.VarHandle;
 import java.nio.charset.StandardCharsets;
 import shared.Random;
 
@@ -10,36 +8,10 @@ import simd.Vector;
 import structures.ByteBuilder;
 
 /**
- * Benchmark different String append strategies for ByteBuilder.
+ * Compares charAt, Latin-1 getBytes and Vector.append on generated ASCII data.
  * @author Isla & Brian
  */
 public class BenchStringAppend2 {
-	
-	private static final VarHandle STRING_VALUE_HANDLE;
-	private static final VarHandle STRING_CODER_HANDLE;
-	private static final boolean USE_VARHANDLES;
-
-	static {
-
-		// Try VarHandles (Java 9+)
-		VarHandle tempValueHandle = null;
-		VarHandle tempCoderHandle = null;
-		boolean successVarHandles = false;
-
-		try {
-			MethodHandles.Lookup lookup = MethodHandles.privateLookupIn(String.class, MethodHandles.lookup());
-			tempValueHandle = lookup.findVarHandle(String.class, "value", byte[].class);
-			tempCoderHandle = lookup.findVarHandle(String.class, "coder", byte.class);
-			System.out.println("VarHandles available: true");
-			successVarHandles = true;
-		} catch (Exception e) {
-			System.out.println("VarHandles available: false");
-		}
-
-		STRING_VALUE_HANDLE = tempValueHandle;
-		STRING_CODER_HANDLE = tempCoderHandle;
-		USE_VARHANDLES = successVarHandles;
-	}
 
 	public static void main(String[] args){
 		int iterations = 100000;
@@ -106,14 +78,14 @@ public class BenchStringAppend2 {
 		}
 		t2.stop();
 
-		// Test 4: VarHandles
+		// Test 3: Vector.append
 		Timer t4 = new Timer();
 		{
 			ByteBuilder bb = new ByteBuilder(1000);
 			for(int iter = 0; iter < iterations; iter++){
 				bb.clear();
 				for(String s : strings){
-					appendVarHandles(bb, s);
+					Vector.append(bb, s);
 				}
 			}
 		}
@@ -147,14 +119,14 @@ public class BenchStringAppend2 {
 		}
 		t2.stop();
 
-		// Test 4: VarHandles
+		// Test 3: Vector.append
 		t4.start();
 		{
 			ByteBuilder bb = new ByteBuilder(1000);
 			for(int iter = 0; iter < iterations; iter++){
 				bb.clear();
 				for(String s : strings){
-					appendVarHandles(bb, s);
+					Vector.append(bb, s);
 				}
 			}
 		}
@@ -163,18 +135,19 @@ public class BenchStringAppend2 {
 		// Results
 		System.out.println("Original (charAt):  " + t1 + String.format(" (%.2fx)", t1.elapsed / (double)t1.elapsed));
 		System.out.println("getBytes():         " + t2 + String.format(" (%.2fx)", t1.elapsed / (double)t2.elapsed));
-		System.out.println("VarHandles:         " + t4 + String.format(" (%.2fx)", t1.elapsed / (double)t4.elapsed));
+		System.out.println("Vector.append:      " + t4 + String.format(" (%.2fx)", t1.elapsed / (double)t4.elapsed));
 
 		// Verify correctness
-		System.out.println("\nVerifying correctness (first 3 strings):");
-		for(int i = 0; i < 3; i++){
+		final int samples = Math.min(3, strings.length);
+		System.out.println("\nVerifying correctness (first " + samples + " strings):");
+		for(int i = 0; i < samples; i++){
 			ByteBuilder bb1 = new ByteBuilder();
 			ByteBuilder bb2 = new ByteBuilder();
 			ByteBuilder bb4 = new ByteBuilder();
 
 			appendOriginal(bb1, strings[i]);
 			appendGetBytes(bb2, strings[i]);
-			appendVarHandles(bb4, strings[i]);
+			Vector.append(bb4, strings[i]);
 
 			String s1 = bb1.toString();
 			String s2 = bb2.toString();
@@ -205,31 +178,4 @@ public class BenchStringAppend2 {
 //		bb.append(s);
 	}
 
-	// VarHandles (Java 9+)
-	static void appendVarHandles(ByteBuilder bb, String x){
-		//TODO: Possible bug [fun/BenchStringAppend2#001] (LOW) - mislabeled: this "VarHandles" test actually
-		//calls Vector.append (the VarHandle body is commented out), so the reported "VarHandles" timing is for
-		//Vector.append, and the STRING_*_HANDLE fields + USE_VARHANDLES are dead. Rename or restore the body.
-		Vector.append(bb, x);
-//		if(x == null) return;
-//
-//		if(!USE_VARHANDLES){
-//			appendOriginal(bb, x);
-//			return;
-//		}
-//
-//		byte[] value = (byte[]) STRING_VALUE_HANDLE.get(x);
-//		byte coder = (byte) STRING_CODER_HANDLE.get(x);
-//
-//		if(coder == 0){ // LATIN1
-//			bb.expand(value.length);
-//			System.arraycopy(value, 0, bb.array, bb.length, value.length);
-//			bb.length += value.length;
-//		} else { // UTF-16 fallback
-//			bb.expand(x.length());
-//			for(int i = 0; i < x.length(); i++){
-//				bb.array[bb.length++] = (byte)x.charAt(i);
-//			}
-//		}
-	}
 }

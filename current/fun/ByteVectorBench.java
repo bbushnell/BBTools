@@ -10,7 +10,8 @@ import parse.Parse;
 import shared.Timer;
 
 /**
- * Benchmark quality offset application with different SIMD widths.
+ * Benchmarks quality offsets on synthetic A, C, G, T and N bases.
+ * The generated scores and offsets fit in signed byte lanes.
  * @author Isla&Brian
  */
 public class ByteVectorBench {
@@ -31,10 +32,8 @@ public class ByteVectorBench {
 		int delta=33;
 		if(args.length>0) {iterations=Parse.parseIntKMG(args[0]);}
 		if(args.length>1) {numArrays=Parse.parseIntKMG(args[1]);}
-		//TODO: Possible bug [fun/ByteVectorBench#001] (LOW) - copy-paste guard not updated: these test
-		//args.length>1 but read args[2]/args[3] -> ArrayIndexOutOfBounds with exactly 2 args. Should be >2/>3.
-		if(args.length>1) {minlen=Parse.parseIntKMG(args[2]);}
-		if(args.length>1) {maxlen=Parse.parseIntKMG(args[3]);}
+		if(args.length>2) {minlen=Parse.parseIntKMG(args[2]);}
+		if(args.length>3) {maxlen=Parse.parseIntKMG(args[3]);}
 		
 		
 		System.out.println("Generating test data...");
@@ -173,11 +172,12 @@ public class ByteVectorBench {
 		System.out.println("Smart dispatch3:    "+t6+String.format(" (%.2fx)", t1.elapsed/(double)t6.elapsed));
 		
 		// Verify correctness
-		System.out.println("\nVerifying correctness (first 3 arrays):");
-		for(int i=0; i<3; i++){
+		final int samples=Math.min(3, numArrays);
+		System.out.println("\nVerifying correctness (first "+samples+" arrays):");
+		for(int i=0; i<samples; i++){
 			boolean match=true;
 			byte[] reference=qualsCopies[0][i];
-			for(int test=1; test<6; test++){
+			for(int test=1; test<qualsCopies.length; test++){
 				if(!java.util.Arrays.equals(reference, qualsCopies[test][i])){
 					match=false;
 					System.out.println("Array "+i+" test "+test+" MISMATCH!");

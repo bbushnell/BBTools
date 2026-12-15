@@ -288,16 +288,14 @@ public class Foo7 {
 		list.sort();
 		t.stop("sorting2: ");
 		t.start();
-		//TODO: Possible bug [fun/Foo7#001] (LOW) - mean divides by list.size and median indexes it; both crash
-		//when no 'F'-type line matched (empty list). Scratch tool.
-		long mean=sum/list.size;
-		long median=list.get((int)(list.size*0.5));
+		long mean=(list.size<1 ? 0 : sum/list.size);
+		long median=(list.size<1 ? 0 : list.get((int)(list.size*0.5)));
 		System.out.println("total size: \t"+(sum/tera)+" TB \t("+sum+")"+"\t"+"("+((sum/tebi))+" tebibytes)");
 		System.out.println("mean size:  \t"+mean+" bytes");
 		System.out.println("P50 size:   \t"+median+" bytes");
-		System.out.println("P80 size:   \t"+list.get((int)(list.size*0.8))+" bytes");
-		System.out.println("P90 size:   \t"+list.get((int)(list.size*0.9))+" bytes");
-		System.out.println("P95 size:   \t"+list.get((int)(list.size*0.95))+" bytes");
+		System.out.println("P80 size:   \t"+(list.size<1 ? 0 : list.get((int)(list.size*0.8)))+" bytes");
+		System.out.println("P90 size:   \t"+(list.size<1 ? 0 : list.get((int)(list.size*0.9)))+" bytes");
+		System.out.println("P95 size:   \t"+(list.size<1 ? 0 : list.get((int)(list.size*0.95)))+" bytes");
 		t.stop("stats2: ");
 		t.start();
 	}

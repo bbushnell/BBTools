@@ -41,6 +41,9 @@ public class ProbShared2 {
 	 * @return Probability of k-mer overlap as a double between 0.0 and 1.0
 	 */
 	static double simulate(int k, int len1, int len2, int rounds){
+		if(k<1 || k>32){throw new IllegalArgumentException("k must be between 1 and 32.");}
+		if(len1<0 || len2<0){throw new IllegalArgumentException("Sequence lengths must be nonnegative.");}
+		if(rounds<1){throw new IllegalArgumentException("Number of simulation rounds must be positive.");}
 		int successes=0;
 		final HashSet<Long> set=new HashSet<Long>();
 		for(int i=0; i<rounds; i++){
@@ -81,10 +84,8 @@ public class ProbShared2 {
 		}
 		
 		bases=randomSequence(len1);
-
-		//TODO: Possible bug [fun/ProbShared2#001] (LOW) - kmer and len are NOT reset before this second loop,
-		//so the first k-1 kmers checked are chimeric (seq2-tail bits + seq1-head bits) rather than pure seq1
-		//kmers -> small false-match bias in the Monte Carlo estimate. Reset kmer=0; len=0; before the loop.
+		kmer=0;
+		len=0;
 		for(int i=0; i<bases.length; i++){
 			byte b=bases[i];
 			long x=baseToNumber[b];

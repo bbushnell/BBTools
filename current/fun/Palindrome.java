@@ -3,6 +3,8 @@ package fun;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileReader;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 
@@ -30,15 +32,12 @@ public class Palindrome {
 		for(String s : args) {
 			if(s.equalsIgnoreCase("rcomp") || s.equalsIgnoreCase("rc")) {
 				rcomp=true;
-			}else if(Character.isDigit(s.charAt(0))) {
+			}else if(!s.isEmpty() && Character.isDigit(s.charAt(0)) && s.chars().allMatch(Character::isDigit)) {
 				maxMismatches=Integer.parseInt(s);
-			}else if(s.startsWith("loop")) {
-				maxLoop=Integer.parseInt(s.split("=")[1]);
-			}else if(new File(args[0]).exists()) {
-				//TODO: Possible bug [fun/Palindrome#001] (LOW) - wrong variable: checks/loads args[0] instead
-				//of s, so a filename only works as the sole args[0]; with multiple args this reloads args[0]
-				//per non-flag arg and ignores the actual arg s. Should be new File(s).exists()/getSequence(s).
-				sequences.addAll(getSequence(args[0]));
+			}else if(s.startsWith("loop=")) {
+				maxLoop=Integer.parseInt(s.substring(5));
+			}else if(new File(s).exists()) {
+				sequences.addAll(getSequence(s));
 			}else {
 				sequences.add(s);
 			}
@@ -63,12 +62,12 @@ public class Palindrome {
 	 * Reads sequences from a FASTA-formatted file, parsing sequence headers
 	 * and concatenating sequence lines into complete sequences.
 	 * @param fname Path to input file containing sequences
-	 * @return List of sequences extracted from the file, empty list on error
+	 * @return List of nonempty sequences in file order
+	 * @throws UncheckedIOException if the file cannot be read
 	 */
 	public static ArrayList<String> getSequence(String fname){
 		ArrayList<String> list=new ArrayList<String>();
-		try {
-			final BufferedReader reader=new BufferedReader(new FileReader(fname));
+		try(BufferedReader reader=new BufferedReader(new FileReader(fname))){
 
 			StringBuilder sb=new StringBuilder();
 			for(String line=reader.readLine(); line!=null; line=reader.readLine()) {
@@ -84,9 +83,8 @@ public class Palindrome {
 				}
 			}
 			if(sb.length()>0) {list.add(sb.toString());}
-			reader.close();
-		}catch(Exception e){
-			
+		}catch(IOException e){
+			throw new UncheckedIOException("Could not read "+fname, e);
 		}
 		return list;
 	}
@@ -129,11 +127,12 @@ public class Palindrome {
 	 * @return Longest palindrome found with allowed loop tolerance
 	 */
 	public static String longestPalindrome(String s, int maxloop){
+		if(s.length()<2){return longestPalindrome(s);}
 		int longestLength=0;
 		int longestStart=0;
 		String p="";
-		for(int loop=0; loop<=maxloop; loop++) {
-			for(int i=0; i<s.length(); i++){
+		for(int loop=0; loop<=maxloop && loop<s.length(); loop++) {
+			for(int i=0; i<s.length()-loop; i++){
 				if((loop&1)==1) {//odd
 					int lenOdd=palindromeLengthOdd(s, i, i+loop+1);
 					if(lenOdd>longestLength){

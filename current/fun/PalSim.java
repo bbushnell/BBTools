@@ -17,26 +17,29 @@ public class PalSim {
 	/**
 	 * Executes Monte Carlo simulation to analyze product placement statistics.
 	 *
+	 * If any input exceeds 0.3, scales all three by 0.3 before comparison.
+	 *
 	 * Takes three float parameters representing multipliers (a0, b0, c0) and
 	 * optionally the number of simulations to run. Calculates four different
 	 * placement metrics: simulation-based probability, raw product placement,
 	 * cubic root placement, and linear placement.
 	 *
 	 * @param args Command line arguments:
-	 * [0] a0 - First multiplier (auto-scaled if >0.3)
-	 * [1] b0 - Second multiplier (auto-scaled if >0.3)
-	 * [2] c0 - Third multiplier (auto-scaled if >0.3)
+	 * [0] a0 - First multiplier
+	 * [1] b0 - Second multiplier
+	 * [2] c0 - Third multiplier
 	 * [3] sims - Number of simulations (optional, default 1000000)
 	 */
 	public static void main(String[] args) {
 		float a0=Float.parseFloat(args[0]);
 		float b0=Float.parseFloat(args[1]);
 		float c0=Float.parseFloat(args[2]);
-		if(a0>.3 || b0>.3 || c0>.3) {a0*=0.3; b0*=0.3; c0*=0.3;}
-		assert(a0>=0 && a0<=.3);
-		assert(b0>=0 && b0<=.3);
-		assert(c0>=0 && c0<=.3);
+		if(a0>0.3f || b0>0.3f || c0>0.3f) {a0*=0.3f; b0*=0.3f; c0*=0.3f;}
+		assert(a0>=0 && a0<=0.3f);
+		assert(b0>=0 && b0<=0.3f);
+		assert(c0>=0 && c0<=0.3f);
 		final long sims=(args.length>3 ? Long.parseLong(args[3]) : 1000000);
+		if(sims<1){throw new IllegalArgumentException("Number of simulations must be positive.");}
 		final Random randy=shared.Shared.random();
 		final float product0=(1+a0)*(1+b0)*(1+c0);
 		final float maxProduct=1.3f*1.3f*1.3f;

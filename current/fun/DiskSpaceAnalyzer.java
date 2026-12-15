@@ -3,7 +3,6 @@ package fun;
 import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
-import java.text.DecimalFormat;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -40,7 +39,7 @@ public class DiskSpaceAnalyzer {
 		File root = new File(rootPath);
 		List<DirSize> dirSizes = new ArrayList<>();
 
-		analyzeDirRecursive(root, dirSizes);
+		long totalSize=analyzeDirRecursive(root, dirSizes);
 
 		// Sort by size, descending
 		Collections.sort(dirSizes, new Comparator<DirSize>() {
@@ -50,7 +49,7 @@ public class DiskSpaceAnalyzer {
 			}
 		});
 
-		generateHTMLReport(dirSizes, rootPath);
+		generateHTMLReport(dirSizes, rootPath, totalSize);
 	}
 
 	private static long analyzeDirRecursive(File dir, List<DirSize> results) {
@@ -73,33 +72,25 @@ public class DiskSpaceAnalyzer {
 		return total;
 	}
 
-	private static void generateHTMLReport(List<DirSize> dirSizes, String rootPath) throws IOException {
-		DecimalFormat df = new DecimalFormat("#.##");
-
+	private static void generateHTMLReport(List<DirSize> dirSizes, String rootPath, long totalSize) throws IOException {
 		try (FileWriter writer = new FileWriter("disk_usage.html")) {
 			writer.write("<!DOCTYPE html>\n<html>\n<head>\n");
 			writer.write("<title>Disk Usage Report</title>\n");
 			writer.write("<style>body { font-family: Arial; }</style>\n");
 			writer.write("</head>\n<body>\n");
-			writer.write("<h1>Disk Usage Report for " + rootPath + "</h1>\n");
+			writer.write("<h1>Disk Usage Report for " + escape(rootPath) + "</h1>\n");
 			writer.write("<table border='1'>\n");
 			writer.write("<tr><th>Path</th><th>Size (MB)</th><th>Percentage</th></tr>\n");
 
 			Collections.sort(dirSizes, SIZE_COMPARATOR);
-			//TODO: Possible bug [fun/DiskSpaceAnalyzer#001] (LOW) - totalSize sums EVERY DirSize, but each
-			//directory's bytes already include its subdirectories' bytes (which are also separate entries),
-			//so nested dirs are counted multiple times -> totalSize inflated -> percentages understated/wrong
-			//(and they won't sum to 100%). Also percentage=bytes*100/totalSize is NaN when totalSize==0 (empty).
-			long totalSize=0;
-			for (DirSize dir : dirSizes) {totalSize+=dir.bytes;}
 
 			for (DirSize dir : dirSizes) {
 				double sizeInMB = dir.bytes / (1024.0 * 1024.0);
-				double percentage = (dir.bytes * 100.0) / totalSize;
+				double percentage = totalSize<1 ? 0 : (dir.bytes * 100.0) / totalSize;
 
 				writer.write(String.format(
 						"<tr><td>%s</td><td>%.2f</td><td>%.2f%%</td></tr>\n", 
-						dir.path, sizeInMB, percentage
+						escape(dir.path), sizeInMB, percentage
 						));
 			}
 
@@ -107,6 +98,10 @@ public class DiskSpaceAnalyzer {
 		}
 
 		System.out.println("Disk usage report generated: disk_usage.html");
+	}
+	
+	private static String escape(String s) {
+		return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
 	}
 
 	public static void main(String[] args) throws IOException {

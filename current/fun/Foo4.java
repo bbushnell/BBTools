@@ -242,10 +242,8 @@ public class Foo4 {
 		
 		long total=sizes.sumLong();
 		long mode=sizes.mode();
-		//TODO: Possible bug [fun/Foo4#001] (LOW) - mean divides by sizes.size and median indexes it; both
-		//crash (ArithmeticException / OOB) when no 'F'-type line matched (empty filtered set). Scratch tool.
-		long mean=sizes.sumLong()/sizes.size;
-		long median=sizes.get((int)(sizes.size*0.5));
+		long mean=(sizes.size<1 ? 0 : sizes.sumLong()/sizes.size);
+		long median=(sizes.size<1 ? 0 : sizes.get((int)(sizes.size*0.5)));
 		
 		Shared.sort(list);
 		final long tebi=1024L*1024L*1024L*1024L;
@@ -271,9 +269,9 @@ public class Foo4 {
 		System.out.println("total size: \t"+(total/tera)+" TB \t("+total+")"+"\t"+"("+((total/tebi))+" tebibytes)");
 		System.out.println("mean size:  \t"+mean+" bytes");
 		System.out.println("P50 size:   \t"+median+" bytes");
-		System.out.println("P80 size:   \t"+sizes.get((int)(sizes.size*0.8))+" bytes");
-		System.out.println("P90 size:   \t"+sizes.get((int)(sizes.size*0.9))+" bytes");
-		System.out.println("P95 size:   \t"+sizes.get((int)(sizes.size*0.95))+" bytes");
+		System.out.println("P80 size:   \t"+(sizes.size<1 ? 0 : sizes.get((int)(sizes.size*0.8)))+" bytes");
+		System.out.println("P90 size:   \t"+(sizes.size<1 ? 0 : sizes.get((int)(sizes.size*0.9)))+" bytes");
+		System.out.println("P95 size:   \t"+(sizes.size<1 ? 0 : sizes.get((int)(sizes.size*0.95)))+" bytes");
 	}
 
 	static final byte delimiter=(byte)'|';

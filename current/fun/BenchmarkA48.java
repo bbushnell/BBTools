@@ -12,8 +12,9 @@ import structures.ByteBuilder;
 public class BenchmarkA48 {
 	
 	public static void main(String[] args){
-		int iterations=1000000;
-		int arraySize=1000;
+		int iterations=(args.length>0 ? Integer.parseInt(args[0]) : 1000000);
+		int arraySize=(args.length>1 ? Integer.parseInt(args[1]) : 1000);
+		if(iterations<1 || arraySize<1){throw new IllegalArgumentException("Iteration and value counts must be positive");}
 		
 		// Generate test data: random positive integers with bias toward smaller values
 		Random rand=shared.Shared.random(12345);
@@ -72,7 +73,8 @@ public class BenchmarkA48 {
 		
 		// Verify correctness
 		System.out.println("\nVerifying correctness on sample values:");
-		long[] samples={0, 1, 63, 64, 4095, 4096, Integer.MAX_VALUE, (long)Integer.MAX_VALUE+1};
+		long[] samples={0, 1, 63, 64, 4095, 4096, Integer.MAX_VALUE, (long)Integer.MAX_VALUE+1,
+				Long.MAX_VALUE, Long.MIN_VALUE, -1};
 		for(long v : samples){
 			ByteBuilder bb1=new ByteBuilder();
 			ByteBuilder bb2=new ByteBuilder();
@@ -85,21 +87,21 @@ public class BenchmarkA48 {
 		}
 	}
 	
-	// Original: build reversed, then flip
+	// Collect digits low first, then append them high first.
 	static void appendA48Reverse(ByteBuilder bb, long value, byte[] temp){
+		final long original=value;
 		int i=0;
 		while(value!=0){
 			byte b=(byte)(value&0x3F);
 			temp[i]=b;
-			//TODO: Possible bug [fun/BenchmarkA48#001] (LOW) - signed >>6 on a NEGATIVE value sign-extends and
-			//never reaches 0 -> infinite loop (and temp[] overflow). The forward variant handles negatives;
-			//this is positive-only. Use >>>6 for unsigned shift if negative input is possible.
-			value=value>>6;
+			value=value>>>6;
 			i++;
 		}
 		if(i==0){
 			bb.append((byte)'0');
 		}else{
+			// Match ByteBuilder's sign extension in the leading digit of negative values.
+			if(original<0){temp[i-1]=(byte)((original>>60)&0x3F);}
 			bb.expand(i);
 			final byte[] array=bb.array;
 			for(int j=bb.length, k=i-1, lim=bb.length+i; j<lim; j++, k--){

@@ -332,19 +332,17 @@ public class Foo {
 		
 		long total=sizes.sumLong();
 		long mode=sizes.mode();
-		//TODO: Possible bug [fun/Foo#001] (LOW) - mean divides by sizes.size and median indexes it; both
-		//crash (ArithmeticException / OOB) when no 'F'-type line matched (empty filtered set). Scratch tool.
-		long mean=sizes.sumLong()/sizes.size;
-		long median=sizes.get((int)(sizes.size*0.5));
+		long mean=(sizes.size<1 ? 0 : sizes.sumLong()/sizes.size);
+		long median=(sizes.size<1 ? 0 : sizes.get((int)(sizes.size*0.5)));
 		System.out.println("total lines:\t"+Tools.padKMB(linesProcessed, 0)+"\t("+linesProcessed+")");
 		System.out.println("total size: \t"+Tools.padKMB(total, 0)+"\t("+total+")"+"\t"+"("+((total/(1024L*1024L*1024L*1024L)))+" tebibytes)");
 		System.out.println("median size:\t"+median);
 		System.out.println("mean size:  \t"+mean);
 		System.out.println("mode size:  \t"+mode);
-		System.out.println("P80 size:   \t"+sizes.get((int)(sizes.size*0.8)));
-		System.out.println("P90 size:   \t"+sizes.get((int)(sizes.size*0.9)));
-		System.out.println("P95 size:   \t"+sizes.get((int)(sizes.size*0.95)));
-		System.out.println("P99 size:   \t"+sizes.get((int)(sizes.size*0.99)));
+		System.out.println("P80 size:   \t"+(sizes.size<1 ? 0 : sizes.get((int)(sizes.size*0.8))));
+		System.out.println("P90 size:   \t"+(sizes.size<1 ? 0 : sizes.get((int)(sizes.size*0.9))));
+		System.out.println("P95 size:   \t"+(sizes.size<1 ? 0 : sizes.get((int)(sizes.size*0.95))));
+		System.out.println("P99 size:   \t"+(sizes.size<1 ? 0 : sizes.get((int)(sizes.size*0.99))));
 	}
 	
 	private static ByteStreamWriter makeBSW(FileFormat ff){

@@ -1,8 +1,6 @@
 package fun;
 
-import java.io.BufferedReader;
 import java.io.File;
-import java.io.FileReader;
 import java.util.ArrayList;
 import java.util.Arrays;
 
@@ -31,14 +29,12 @@ public class Palindrome2 {
 		for(String s : args) {
 			if(s.equalsIgnoreCase("rcomp") || s.equalsIgnoreCase("rc")) {
 				rcomp=true;
-			}else if(Character.isDigit(s.charAt(0))) {
+			}else if(!s.isEmpty() && Character.isDigit(s.charAt(0)) && s.chars().allMatch(Character::isDigit)) {
 				maxMismatches=Integer.parseInt(s);
-			}else if(s.startsWith("loop")) {
-				maxLoop=Integer.parseInt(s.split("=")[1]);
-			}else if(new File(args[0]).exists()) {
-				//TODO: Possible bug [fun/Palindrome2#001] (LOW) - wrong variable (same as Palindrome#001):
-				//checks/loads args[0] instead of s. Should be new File(s).exists()/getSequence(s).
-				sequences.addAll(getSequence(args[0]));
+			}else if(s.startsWith("loop=")) {
+				maxLoop=Integer.parseInt(s.substring(5));
+			}else if(new File(s).exists()) {
+				sequences.addAll(getSequence(s));
 			}else {
 				sequences.add(s);
 			}
@@ -68,29 +64,7 @@ public class Palindrome2 {
 	 * @return List of sequence strings extracted from the file
 	 */
 	public static ArrayList<String> getSequence(String fname){
-		ArrayList<String> list=new ArrayList<String>();
-		try {
-			final BufferedReader reader=new BufferedReader(new FileReader(fname));
-
-			StringBuilder sb=new StringBuilder();
-			for(String line=reader.readLine(); line!=null; line=reader.readLine()) {
-				if(line.length()>0) {
-					if(line.charAt(0)=='>'){
-						if(sb.length()>0) {
-							list.add(sb.toString());
-							sb.setLength(0);
-						}
-					}else{
-						sb.append(line);
-					}
-				}
-			}
-			if(sb.length()>0) {list.add(sb.toString());}
-			reader.close();
-		}catch(Exception e){
-			
-		}
-		return list;
+		return Palindrome.getSequence(fname);
 	}
 	
 	/**
@@ -134,11 +108,12 @@ public class Palindrome2 {
 	 * @return The longest palindromic substring found with loop support
 	 */
 	public static String longestPalindrome(String s, int maxloop){
+		if(s.length()<2){return longestPalindrome(s);}
 		int longestLength=0;
 		int longestStart=0;
 		String p="";
-		for(int loop=0; loop<=maxloop; loop++) {
-			for(int i=0; i<s.length(); i++){
+		for(int loop=0; loop<=maxloop && loop<s.length(); loop++) {
+			for(int i=0; i<s.length()-loop; i++){
 				if((loop&1)==1) {//odd
 					int lenOdd=palindromeLengthOdd(s, i, i+loop);
 					if(lenOdd>longestLength){

@@ -10,7 +10,7 @@ import shared.Timer;
 import structures.ByteBuilder;
 
 /**
- * Benchmark different String append strategies for ByteBuilder.
+ * Benchmarks String append strategies for ByteBuilder on generated ASCII data.
  * @author Isla & Brian
  */
 public class BenchStringAppend {
@@ -174,12 +174,13 @@ public class BenchStringAppend {
 		// Results
 		System.out.println("Original (charAt):  " + t1 + String.format(" (%.2fx)", t1.elapsed / (double)t1.elapsed));
 		System.out.println("getBytes():         " + t2 + String.format(" (%.2fx)", t1.elapsed / (double)t2.elapsed));
-		System.out.println("Unsafe:             " + t3 + String.format(" (%.2fx)", t1.elapsed / (double)t3.elapsed));
-		System.out.println("VarHandles:         " + t4 + String.format(" (%.2fx)", t1.elapsed / (double)t4.elapsed));
+		System.out.println((USE_UNSAFE ? "Unsafe: " : "Unsafe (charAt fallback): ") + t3 + String.format(" (%.2fx)", t1.elapsed / (double)t3.elapsed));
+		System.out.println((USE_VARHANDLES ? "VarHandles: " : "VarHandles (charAt fallback): ") + t4 + String.format(" (%.2fx)", t1.elapsed / (double)t4.elapsed));
 
 		// Verify correctness
-		System.out.println("\nVerifying correctness (first 3 strings):");
-		for(int i = 0; i < 3; i++){
+		final int samples = Math.min(3, strings.length);
+		System.out.println("\nVerifying correctness (first " + samples + " strings):");
+		for(int i = 0; i < samples; i++){
 			ByteBuilder bb1 = new ByteBuilder();
 			ByteBuilder bb2 = new ByteBuilder();
 			ByteBuilder bb3 = new ByteBuilder();

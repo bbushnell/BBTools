@@ -96,8 +96,9 @@ public class BenchIntAppend2{
 		System.out.println("Binary search:          "+t4+String.format(" (%.2fx)", t1.elapsed/(double)t4.elapsed));
 		
 		// Verify correctness (first 5 values)
-		System.out.println("\nVerifying correctness (first 5 values):");
-		for(int i=0; i<5; i++){
+		final int samples=Math.min(5, testValues.length);
+		System.out.println("\nVerifying correctness (first "+samples+" values):");
+		for(int i=0; i<samples; i++){
 			int v=testValues[i];
 			ByteBuilder bb1=new ByteBuilder();
 			ByteBuilder bb2=new ByteBuilder();

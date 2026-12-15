@@ -74,8 +74,11 @@ public class MakeAdjacencyList {
 	public static int[][] genMatrix(){
 		
 		final Random randy=Shared.threadLocalRandom(seed);
+		if(minlen<0 || minlen>maxlen){
+			throw new IllegalArgumentException("Edge weights require 0 <= minlen <= maxlen.");
+		}
 		final int[][] matrix=new int[nodes][nodes];
-		final int range=maxlen-minlen+1;
+		final long range=(long)maxlen-minlen+1;
 		for(int[] array : matrix){
 			Arrays.fill(array, -1);
 		}
@@ -83,7 +86,7 @@ public class MakeAdjacencyList {
 		for(int i=0; i<nodes; i++){
 			for(int j=i+1; j<nodes; j++){
 				if(randy.nextFloat()<prob){
-					int dist=minlen+(range<1 ? 0 : randy.nextInt(range));
+					int dist=(range>Integer.MAX_VALUE ? randy.nextInt()&Integer.MAX_VALUE : minlen+randy.nextInt((int)range));
 					matrix[i][j]=matrix[j][i]=dist;
 				}
 			}
@@ -108,7 +111,7 @@ public class MakeAdjacencyList {
 				}
 			}
 		}
-		tsw.poisonAndWait();
+		if(tsw.poisonAndWait()){throw new RuntimeException("Error writing graph to "+out);}
 	}
 	
 	/**

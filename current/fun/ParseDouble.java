@@ -1,10 +1,11 @@
 package fun;
 
+import java.nio.charset.StandardCharsets;
+
 /**
- * High-performance double parser optimized for numeric strings without exponents.
- * Provides custom parsing implementations that outperform Java's built-in parser
- * for simple decimal numbers by avoiding unnecessary overhead and string allocation.
- * Falls back to standard Java parsing for complex cases like scientific notation.
+ * Benchmarks experimental byte-array parsers for simple ASCII decimals.
+ * The decimal fast path accumulates each digit sequence in a long and may
+ * round differently from Double.parseDouble.
  *
  * @author Brian Bushnell
  */
@@ -18,19 +19,6 @@ public class ParseDouble {
         }
     }
 
-    // For special value checking
-    /**
-     * ASCII lookup table marking numeric characters and special values for fast validation
-     */
-    private static final boolean[] NUMERIC_MAP = new boolean[128];
-    static {
-        for(int i='0'; i<='9'; i++) {
-            NUMERIC_MAP[i] = true;
-        }
-        NUMERIC_MAP['-'] = true;
-        NUMERIC_MAP['.'] = true;
-    }
-
     /**
      * Benchmarks custom parsers against Java's Double.parseDouble().
      * Tests performance with warmup cycles and validates results for correctness.
@@ -38,7 +26,7 @@ public class ParseDouble {
      */
     public static void main(String[] args) {
         if(args.length<2) {
-            System.out.println("Usage: DoubleParseTest <number> <iterations>");
+            System.out.println("Usage: ParseDouble <number> <iterations>");
             return;
         }
         
@@ -52,6 +40,7 @@ public class ParseDouble {
         System.out.println("Warming up...");
         for(int i=0; i<5; i++) {
             testCustomParser(valueStr, iterations/10);
+            testCustomParser2(valueStr, iterations/10);
             testJavaParser(valueStr, iterations/10);
         }
         
@@ -79,6 +68,7 @@ public class ParseDouble {
         
         System.out.println("\nValidation sums:");
         System.out.println("Custom parser sum: " + customSum);
+        System.out.println("Custom parser 2 sum: " + customSum2);
         System.out.println("Java parser sum: " + javaSum);
         System.out.println("Difference: " + Math.abs(customSum - javaSum));
     }
@@ -135,10 +125,9 @@ public class ParseDouble {
     
     // Custom parseDouble implementation
     /**
-     * Custom double parser optimized for simple decimal numbers without special values.
-     * Parses numeric strings directly from byte arrays avoiding string allocation.
-     * Handles negative numbers and decimal places but delegates to Java parser for
-     * scientific notation. Uses precomputed lookup table for decimal place conversion.
+     * Parses an ASCII decimal with an optional minus sign and decimal point.
+     * An exponent delegates to Java's parser. The decimal path assumes valid
+     * input with integer and fractional digit sequences that fit in longs.
      *
      * @param array Byte array containing numeric string
      * @param a0 Starting index in array
@@ -187,10 +176,9 @@ public class ParseDouble {
     
     // Custom parseDouble implementation
     /**
-     * Enhanced double parser with special value recognition (NaN, Infinity).
-     * Similar to parseDouble() but includes fast detection of non-numeric special
-     * values using ASCII lookup table. Provides complete IEEE 754 compliance
-     * while maintaining performance advantages for normal numeric inputs.
+     * Uses the decimal fast path for digit or decimal-point starts after an
+     * optional minus sign. Java's parser handles other starts, including NaN
+     * and Infinity with optional signs, and scientific notation.
      *
      * @param array Byte array containing numeric string
      * @param a0 Starting index in array
@@ -198,20 +186,9 @@ public class ParseDouble {
      * @return Parsed double value including special values
      */
     public static double parseDouble2(final byte[] array, final int a0, final int b) {
-        //TODO: Possible bug [fun/ParseDouble#001] (LOW/DOC) - javadoc claims "complete IEEE 754 compliance",
-        //but this special-value check only fires for length 2-4, so "Infinity" (8 chars) falls through to
-        //numeric parsing and mis-parses; and any 2-4 char string starting with non-numeric N/I loosely returns
-        //NaN/Inf. Fix the doc or broaden the check. (Benchmark; positive test inputs only.)
-        // Check for special values
-        if(b-a0>1 && b-a0<5) {
-            final byte x=array[a0];
-            if(!NUMERIC_MAP[x&0x7F]) {
-                if(x=='N') {return Double.NaN;}
-                if(x=='I') {return Double.POSITIVE_INFINITY;}
-            }
-            if(x=='-' && array[a0+1]=='I') {
-                return Double.NEGATIVE_INFINITY;
-            }
+        final int start=(a0<b && array[a0]=='-' ? a0+1 : a0);
+        if(start>=b || (array[start]!='.' && (array[start]<'0' || array[start]>'9'))) {
+            return Double.parseDouble(new String(array, a0, b-a0, StandardCharsets.US_ASCII));
         }
         
         int a=a0;

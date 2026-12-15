@@ -42,6 +42,9 @@ public class ProbShared3 {
 	 * @return Probability estimate as double between 0.0 and 1.0
 	 */
 	static double simulate(int k, int len1, int len2, int rounds){
+		if(k<1 || k>32){throw new IllegalArgumentException("k must be between 1 and 32.");}
+		if(len1<0 || len2<0){throw new IllegalArgumentException("Sequence lengths must be nonnegative.");}
+		if(rounds<1){throw new IllegalArgumentException("Number of simulation rounds must be positive.");}
 		int successes=0;
 		final HashSet<Long> set=new HashSet<Long>();
 		for(int i=0; i<rounds; i++){
@@ -63,10 +66,10 @@ public class ProbShared3 {
 	 */
 	static int simulateOnePair(int k, int len1, int len2, HashSet<Long> set){
 		fillRandomSet(k, len2, set);
-		final long space=(long)Math.pow(4, k);
+		final long mask=-1L >>> (64-2*k);
 		final int kmers=len1-k+1;
 		for(int i=0; i<kmers; i++){
-			long kmer=(randy.nextLong()&Long.MAX_VALUE)%space;
+			long kmer=randy.nextLong()&mask;
 			if(set.contains(kmer)){return 1;}
 		}
 		return 0;
@@ -83,10 +86,10 @@ public class ProbShared3 {
 	 */
 	static void fillRandomSet(int k, int len, HashSet<Long> set){
 		set.clear();
-		final long space=(long)Math.pow(4, k);
+		final long mask=-1L >>> (64-2*k);
 		final int kmers=len-k+1;
 		for(int i=0; i<kmers; i++){
-			set.add((randy.nextLong()&Long.MAX_VALUE)%space);
+			set.add(randy.nextLong()&mask);
 		}
 	}
 	

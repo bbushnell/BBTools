@@ -36,6 +36,7 @@ public class Chance {
 			throw new RuntimeException();
 		}
 		
+		if(rounds<1){throw new IllegalArgumentException("Number of rounds must be positive.");}
 		Random randy=Shared.threadLocalRandom();
 		
 		long passes=0;
@@ -61,7 +62,7 @@ public class Chance {
 	private static int runOneRound(Random randy, int draws, int minSuccess, float prob) {
 		int success=0;
 		for(int i=0; i<draws && success<minSuccess; i++){
-			if(randy.nextFloat()<=prob){success++;}
+			if(randy.nextFloat()<prob){success++;}
 		}
 		return (success>=minSuccess ? 1 : 0);
 	}

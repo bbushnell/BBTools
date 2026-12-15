@@ -18,7 +18,7 @@ public class Merced {
 	 */
 	public static void main(String[] args) {
 		
-		//Create a new Map, mapping Integers to Strings
+		//Create a new Map, mapping String keys to Integer values
 		HashMap<String, Integer> map=new HashMap<String, Integer>();
 		//Associate value 21 with key "Age"
 //		map.put("Age", 21);

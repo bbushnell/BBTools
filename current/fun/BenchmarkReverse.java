@@ -20,6 +20,7 @@ public class BenchmarkReverse{
 		
 		if(args.length>0){iterations=Integer.parseInt(args[0]);}
 		if(args.length>1){arraySize=Integer.parseInt(args[1]);}
+		if(arraySize<1){throw new IllegalArgumentException("Array count must be positive");}
 		
 		System.out.println("Validating correctness across different array sizes...\n");
 		
@@ -46,10 +47,7 @@ public class BenchmarkReverse{
 		byte[][] testArraysReverse=new byte[arraySize][];
 		byte[][] testArraysRevComp=new byte[arraySize][];
 		
-		//TODO: Possible bug [fun/BenchmarkReverse#001] (LOW) - hardcoded 1000 but arrays are sized arraySize
-		//(args[1]); for arraySize>1000 the rest stay null -> Vector.reverseInPlace(null) NPE in the benchmark.
-		//Should loop i<arraySize (and warmup below also indexes %1000).
-		for(int i=0; i<1000; i++){
+		for(int i=0; i<arraySize; i++){
 			int len=1+Math.min(rand.nextInt(1000), rand.nextInt(1000));
 			testArraysReverse[i]=randomBytes(rand, len);
 			testArraysRevComp[i]=randomBases(rand, len);
@@ -57,7 +55,7 @@ public class BenchmarkReverse{
 		
 		//Warmup
 		for(int i=0; i<10000; i++){
-			byte[] temp=testArraysRevComp[i%1000];
+			byte[] temp=testArraysRevComp[i%arraySize];
 			assert(Tools.min(temp)>0);
 			reverseScalar(temp);
 			assert(Tools.min(temp)>0);
@@ -119,6 +117,7 @@ public class BenchmarkReverse{
 		System.out.println("  SIMD:     "+t2+String.format(" (%.2fx)", t1.elapsed/(double)t2.elapsed));
 		System.out.println();
 		System.out.println("Reverse-complement:");
+		System.out.println("  Both Vector entry points use the fast implementation.");
 		System.out.println("  Scalar:   "+t3+String.format(" (%.2fx)", t3.elapsed/(double)t3.elapsed));
 		System.out.println("  SIMD:     "+t4+String.format(" (%.2fx)", t3.elapsed/(double)t4.elapsed));
 		System.out.println("  SIMDFast: "+t5+String.format(" (%.2fx)", t3.elapsed/(double)t5.elapsed));

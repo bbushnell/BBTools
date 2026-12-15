@@ -8,9 +8,7 @@ import fileIO.TextFile;
 import shared.Timer;
 
 /**
- * Graph pathfinding utility that finds shortest paths between nodes using
- * Dijkstra's algorithm. Reads weighted edges from tab-delimited files and
- * constructs bidirectional graphs for optimal path computation.
+ * Finds shortest paths in an undirected graph with nonnegative integer weights.
  *
  * Input format: source_node TAB target_node TAB weight
  *
@@ -43,18 +41,15 @@ public class FindPath {
 	}
 	
 	/**
-	 * Implements Dijkstra's algorithm to find shortest path between two nodes.
-	 * Uses breadth-first expansion with distance tracking to guarantee optimal paths.
-	 * Maintains path mapping and processes nodes in distance-sorted order.
+	 * Revisits neighbors of each node whose best known distance improved in
+	 * the previous pass. Stops when a pass finds no shorter paths.
 	 *
 	 * @param start Starting node for pathfinding
 	 * @param stop Target destination node
 	 * @return Path object containing node sequence and total distance, null if unreachable
 	 */
-	//DOC note [fun/FindPath#001]: the javadoc calls this "Dijkstra's algorithm", but it is actually a
-	//label-correcting / Bellman-Ford-style relaxation (BFS waves, no priority queue). The result is correct
-	//for non-negative weights; only the name is wrong.
 	private static Path findPath(Node start, Node stop) {
+		if(start==null || stop==null){return null;}
 		HashMap<Node, Path> pmap=new HashMap<Node, Path>();
 		pmap.put(start, new Path(start));
 		LinkedHashSet<Node> seen=new LinkedHashSet<Node>();
@@ -106,15 +101,20 @@ public class FindPath {
 	static void makeGraph(String fname){
 		map=new HashMap<String, Node>();
 		TextFile tf=new TextFile(fname);
-		String line=tf.nextLine();
-		while(line!=null){
-			String[] split=line.split("\t");
-			Node a=fetch(split[0]), b=fetch(split[1]);
-			int dist=Integer.parseInt(split[2]);
-			a.edges.add(new Edge(a, b, dist));
-			b.edges.add(new Edge(b, a, dist));
-			line=tf.nextLine();
+		boolean error;
+		try{
+			for(String line=tf.nextLine(); line!=null; line=tf.nextLine()){
+				String[] split=line.split("\t");
+				int dist=Integer.parseInt(split[2]);
+				if(dist<0){throw new IllegalArgumentException("Negative edge weight in "+fname+": "+line);}
+				Node a=fetch(split[0]), b=fetch(split[1]);
+				a.edges.add(new Edge(a, b, dist));
+				b.edges.add(new Edge(b, a, dist));
+			}
+		}finally{
+			error=tf.close();
 		}
+		if(error){throw new RuntimeException("Error reading graph file "+fname);}
 	}
 	
 	/**
@@ -199,7 +199,7 @@ public class FindPath {
 		/** Ordered sequence of nodes forming the path */
 		public ArrayList<Node> list=new ArrayList<Node>();
 		/** Cumulative distance/cost for traversing entire path */
-		public int dist=0;
+		public long dist=0;
 	}
 	
 }

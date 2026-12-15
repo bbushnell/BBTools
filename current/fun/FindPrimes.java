@@ -1,20 +1,11 @@
 package fun;
 
 import java.util.Arrays;
-import java.util.PriorityQueue;
 
 /**
- * Finds all primes up to a given number using rolling wheel bitmasks and a heap.
- *
- * Commander's algorithm:
- * - Odd-only: position i = number 2*i + 3
- * - For each prime p, a "wheel" of p longs. The pattern of p's multiples in
- *   64-position chunks repeats every p longs. Apply via AND — one op per long.
- * - Small primes combined into product wheels (3*5*7*11 = 1155, 13*17 = 221)
- * - Medium primes get individual wheels (19..61, p longs each)
- * - Large primes tracked via min-heap: entry = (next_odd_composite, prime)
- *   Only relevant starting at prime^2. Checked per-candidate in surviving bits.
- * - Primes under sqrt(max) NOT stored in the sieve data structure.
+ * Counts primes using a segmented odd-only sieve. Repeating bit masks remove
+ * multiples of primes through 61. For each larger sieving prime, an array
+ * tracks the next multiple to clear as the sieve advances between segments.
  */
 public class FindPrimes {
 
@@ -68,6 +59,7 @@ public class FindPrimes {
     }
 
     static long sieve(long max) {
+        if (max >= (1L << 62)) throw new IllegalArgumentException("Prime limit must be below 2^62.");
         if (max < 2) return 0;
         if (max < 3) return 1;
 
@@ -86,7 +78,7 @@ public class FindPrimes {
 
         // Small sieve to find primes 67..sqrt(max) for direct marking
         int sqrtMax = (int) Math.sqrt((double) max);
-        while ((long)(sqrtMax + 1) * (sqrtMax + 1) <= max) sqrtMax++;
+        while ((sqrtMax + 1L) * (sqrtMax + 1L) <= max) sqrtMax++;
 
         int sLimit = Math.max((sqrtMax - 3) / 2, 0);
         byte[] sc = new byte[sLimit + 1];
@@ -159,16 +151,16 @@ public class FindPrimes {
                 long idx = nextHit[pi];
                 if (idx > top) continue;
                 int p = bigPrimes[pi];
-                int local;
+                long local;
                 if (idx >= base) {
-                    local = (int)(idx - base);
+                    local = idx - base;
                 } else {
                     long diff = base - idx;
                     long steps = (diff + p - 1) / p;
-                    local = (int)(idx + steps * (long)p - base);
+                    local = idx + steps * p - base;
                 }
                 while (local < len) {
-                    seg[local >>> 6] &= ~(1L << (local & 63));
+                    seg[(int)(local >>> 6)] &= ~(1L << (local & 63));
                     local += p;
                 }
                 nextHit[pi] = base + local;

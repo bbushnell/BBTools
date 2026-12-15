@@ -74,8 +74,6 @@ public class DiskBench {
 				if(path==null){path="";}
 				else if(!path.endsWith("/")){path=path+"/";}
 			}else if(a.equals("lines")){
-				//TODO: Possible bug [fun/DiskBench#003] (LOW) - maxLines is parsed and stored but never read
-				//by any read loop (runBf/runQf/runTf/runBis*); the lines= cap is a dead flag.
 				maxLines=Long.parseLong(b);
 				if(maxLines<0){maxLines=Long.MAX_VALUE;}
 			}else if(a.equals("data") || a.equals("size")){
@@ -85,9 +83,7 @@ public class DiskBench {
 			}else if(a.equals("verbose")){
 				verbose=Parse.parseBoolean(b);
 			}else if(a.equals("gzip")){
-				//TODO: Possible bug [fun/DiskBench#002] (LOW) - the gzip flag assigns to verbose (copy-paste
-				//of the verbose branch above), so gzip=t does nothing gzip-related. Wire it or remove it.
-				verbose=Parse.parseBoolean(b);
+				gzip=Parse.parseBoolean(b);
 			}else if(a.equals("mode")){
 				assert(b!=null) : "Bad parameter: "+arg;
 				if(Tools.isDigit(b.charAt(0))){mode=Integer.parseInt(b);}
@@ -154,7 +150,12 @@ public class DiskBench {
 		}
 
 		File pfile=new File(path);
-		if(!pfile.exists()){pfile.mkdirs();}
+		if(!pfile.exists() && !pfile.mkdirs()){
+			throw new RuntimeException("Could not make output directory "+path);
+		}
+		if(!pfile.isDirectory()){
+			throw new RuntimeException("Output path is not a directory: "+path);
+		}
 	}
 	
 	class WriteThread extends Thread{
@@ -166,14 +167,19 @@ public class DiskBench {
 		
 		@Override
 		public void run(){
-			t=new Timer();
-			written=writeRandomData(fname, size, t, overwrite);
+			try {
+				t=new Timer();
+				written=writeRandomData(fname, size, t, overwrite);
+			} catch (Throwable e) {
+				error=e;
+			}
 		}
 		
 		String fname;
 		long size;
 		long written=0;
 		Timer t;
+		Throwable error;
 		
 	}
 	
@@ -193,11 +199,7 @@ public class DiskBench {
 			for(int i=0; i<1000; i+=shiftsPerRand){
 				int x=randy.nextInt();
 				for(int j=0; j<shiftsPerRand; j++){
-					//TODO: Possible bug [fun/DiskBench#001] (LOW) - operator precedence: 33+x&63 parses as
-					//(33+x)&63 (additive binds tighter than &) -> byte in [0,63], embedding \n/control chars
-					//into the "lines". The correct twin at the tail loop below is 33+(x&63) -> [33,96]. The
-					//embedded newlines fragment lines and skew the line-based read benchmarks. Fix: 33+(x&63).
-					byte b=(byte)(33+x&63);
+					byte b=(byte)(33+(x&63));
 					bb.append(b);
 					x>>=shift;
 				}
@@ -205,7 +207,7 @@ public class DiskBench {
 //			for(int i=0; i<1000; i+=shiftsPerRand){
 //				long x=randy.nextLong();
 //				for(int j=0; j<shiftsPerRand; j++){
-//					byte b=(byte)(33+x&63);
+//					byte b=(byte)(33+(x&63));
 //					bb.append(b);
 //					x>>=shift;
 //				}
@@ -223,10 +225,9 @@ public class DiskBench {
 		written+=bb.length;
 		bsw.print(bb);
 		bb.clear();
-		//TODO: Possible bug [fun/DiskBench#004] (LOW) - poisonAndWait()'s errorState return is discarded, and
-		//the field 'errorState' is never set true anywhere, so the crash-loud check in process() is dead. A
-		//write failure during the benchmark is swallowed. Capture: errorState|=bsw.poisonAndWait().
-		bsw.poisonAndWait();
+		if(bsw.poisonAndWait()){
+			throw new RuntimeException("Error writing random data to "+fname);
+		}
 		File f=new File(fname);
 		long diskSize=(f.length());
 		if(t!=null){t.stop();}
@@ -244,47 +245,54 @@ public class DiskBench {
 		 * Records elapsed time and bytes written for throughput calculation. */
 		@Override
 		public void run(){
-			t=new Timer();
-			FileFormat ffin=FileFormat.testInput(fname, FileFormat.TEXT, null, false, false, false);
-			
-			if(method==BYTEFILE){
-				runBf(ffin);
-			}else if(method==QUICKFILE){
-				runQf(ffin);
-			}else if(method==TEXTFILE){
-				runTf(ffin);
-			}else if(method==BUFFEREDINPUTSTREAM){
-				runBis(ffin, true);
-			}else if(method==FILEINPUTSTREAM){
-				runBis(ffin, false);
-			}else if(method==BUFFEREDINPUTSTREAM2){
-				runBis2(ffin, true);
-			}else if(method==FILEINPUTSTREAM2){
-				runBis2(ffin, false);
+			try {
+				t=new Timer();
+				FileFormat ffin=FileFormat.testInput(fname, FileFormat.TEXT, null, false, false, false);
+				
+				if(method==BYTEFILE){
+					runBf(ffin);
+				}else if(method==QUICKFILE){
+					runQf(ffin);
+				}else if(method==TEXTFILE){
+					runTf(ffin);
+				}else if(method==BUFFEREDINPUTSTREAM){
+					runBis(ffin, true);
+				}else if(method==FILEINPUTSTREAM){
+					runBis(ffin, false);
+				}else if(method==BUFFEREDINPUTSTREAM2){
+					runBis2(ffin, true);
+				}else if(method==FILEINPUTSTREAM2){
+					runBis2(ffin, false);
+				}
+				if(printTid){System.err.print(tid+",");}
+				t.stop();
+			} catch (Throwable e) {
+				error=e;
 			}
-			if(printTid){System.err.print(tid+",");}
-			t.stop();
 		}
 		
 		private void runBf(FileFormat ffin){
 			ByteFile bf=ByteFile.makeByteFile(ffin);
-			for(byte[] line=bf.nextLine(); line!=null; line=bf.nextLine()){
+			for(byte[] line=bf.nextLine(); line!=null && lines<maxLines; line=bf.nextLine(), lines++){
 				read+=line.length+1;
 			}
+			errorState|=bf.close();
 		}
 		
 		private void runQf(FileFormat ffin){
 			QuickFile qf=new QuickFile(ffin);
-			for(byte[] line=qf.nextLine(); line!=null; line=qf.nextLine()){
+			for(byte[] line=qf.nextLine(); line!=null && lines<maxLines; line=qf.nextLine(), lines++){
 				read+=line.length+1;
 			}
+			errorState|=qf.close();
 		}
 		
 		private void runTf(FileFormat ffin){
 			TextFile tf=new TextFile(ffin);
-			for(String line=tf.nextLine(); line!=null; line=tf.nextLine()){
+			for(String line=tf.nextLine(); line!=null && lines<maxLines; line=tf.nextLine(), lines++){
 				read+=line.length()+1;
 			}
+			errorState|=tf.close();
 		}
 		
 		private void runBis(FileFormat ffin, boolean bufferedStream){
@@ -292,33 +300,30 @@ public class DiskBench {
 			final byte[] buffer=new byte[bufferlen];
 			InputStream is=ReadWrite.getInputStream(ffin.name(), bufferedStream, false, false);
 			
-			for(int r=1; r>0; ){
-				r=0;
-				try {
-					r=is.read(buffer);
-					if(r>0){read+=r;}
-					
-					if(processBis){
-						int last=0;
-						for(int i=1; i<r; i++){
-							byte b=buffer[i];
-							if(b=='\n'){
-								cache=Arrays.copyOfRange(buffer, last, i);
-								last=i+1;
-							}
-						}
+			if(maxLines==Long.MAX_VALUE){
+				for(int r=1; r>0; ){
+					r=read(is, buffer);
+					if(r>0){
+						read+=r;
+						if(processBis){processBis(buffer, r);}
 					}
-					
-				} catch (IOException e) {
-					e.printStackTrace();
+				}
+			}else{
+				for(int r=1; r>0 && lines<maxLines; ){
+					r=read(is, buffer);
+					if(r>0){
+						final int valid=countToMaxLines(buffer, r, maxLines-lines);
+						read+=valid;
+						lines+=countLines(buffer, valid, maxLines-lines);
+						if(processBis){processBis(buffer, valid);}
+					}
 				}
 			}
 			
 			try {
 				is.close();
 			} catch (IOException e) {
-				// TODO Auto-generated catch block
-				e.printStackTrace();
+				throw new RuntimeException(e);
 			}
 		}
 		
@@ -328,37 +333,64 @@ public class DiskBench {
 			InputStream is=ReadWrite.getInputStream(ffin.name(), bufferedStream, false, false);
 			
 			list=new ArrayList<byte[]>(800);
-			for(int r=1; r>0; ){
-				r=0;
-				try {
-					r=is.read(buffer);
-					if(r>0){read+=r;}
-					
-					if(processBis){
-						int last=0;
-						for(int i=1; i<r; i++){
-							byte b=buffer[i];
-							if(b=='\n'){
-								byte[] line=Arrays.copyOfRange(buffer, last, i);
-								list.add(line);
-								if(list.size()>=800){
-									list=new ArrayList<byte[]>(800);
-								}
-								last=i+1;
-							}
-						}
+			if(maxLines==Long.MAX_VALUE){
+				for(int r=1; r>0; ){
+					r=read(is, buffer);
+					if(r>0){
+						read+=r;
+						if(processBis){processBis2(buffer, r);}
 					}
-					
-				} catch (IOException e) {
-					e.printStackTrace();
+				}
+			}else{
+				for(int r=1; r>0 && lines<maxLines; ){
+					r=read(is, buffer);
+					if(r>0){
+						final int valid=countToMaxLines(buffer, r, maxLines-lines);
+						read+=valid;
+						lines+=countLines(buffer, valid, maxLines-lines);
+						if(processBis){processBis2(buffer, valid);}
+					}
 				}
 			}
 			
 			try {
 				is.close();
 			} catch (IOException e) {
-				// TODO Auto-generated catch block
-				e.printStackTrace();
+				throw new RuntimeException(e);
+			}
+		}
+		
+		private int read(InputStream is, byte[] buffer){
+			try {
+				return is.read(buffer);
+			} catch (IOException e) {
+				throw new RuntimeException(e);
+			}
+		}
+		
+		private void processBis(byte[] buffer, int len){
+			int last=0;
+			for(int i=1; i<len; i++){
+				byte b=buffer[i];
+				if(b=='\n'){
+					cache=Arrays.copyOfRange(buffer, last, i);
+					last=i+1;
+				}
+			}
+		}
+		
+		private void processBis2(byte[] buffer, int len){
+			int last=0;
+			for(int i=1; i<len; i++){
+				byte b=buffer[i];
+				if(b=='\n'){
+					byte[] line=Arrays.copyOfRange(buffer, last, i);
+					list.add(line);
+					if(list.size()>=800){
+						list=new ArrayList<byte[]>(800);
+					}
+					last=i+1;
+				}
 			}
 		}
 
@@ -368,6 +400,8 @@ public class DiskBench {
 		long read=0;
 		long lines=0;
 		Timer t;
+		Throwable error;
+		boolean errorState=false;
 		final int tid;
 		
 	}
@@ -376,7 +410,7 @@ public class DiskBench {
 		String[] fnames=new String[threads];
 		Random randy=shared.Shared.random();
 		for(int i=0; i<threads; i++){
-			fnames[i]=path+pass+"_"+i+"_"+(System.nanoTime()&0xFFFF)+"_"+randy.nextInt(4096);
+			fnames[i]=path+pass+"_"+i+"_"+(System.nanoTime()&0xFFFF)+"_"+randy.nextInt(4096)+(gzip ? ".gz" : "");
 		}
 		return fnames;
 	}
@@ -402,26 +436,17 @@ public class DiskBench {
 		}
 		
 		for(int i=0; i<threads; i++){
-			while(wta[i].getState()!=Thread.State.TERMINATED){
-				try {
-					wta[i].join();
-				} catch (InterruptedException e) {
-					// TODO Auto-generated catch block
-					e.printStackTrace();
-				}
-			}
+			join(wta[i]);
 		}
 		
+		long written=0;
+		for(WriteThread wt : wta){written+=wt.written;}
+		long read=0;
 		for(int i=0; i<threads; i++){
-			while(rta[i].getState()!=Thread.State.TERMINATED){
-				try {
-					rta[i].join();
-				} catch (InterruptedException e) {
-					// TODO Auto-generated catch block
-					e.printStackTrace();
-				}
-			}
+			join(rta[i]);
+			read+=rta[i].read;
 		}
+		lastBytes=Math.max(written, read);
 		
 		t.stop();
 		return t;
@@ -438,15 +463,11 @@ public class DiskBench {
 			wta[i].start();
 		}
 		for(int i=0; i<threads; i++){
-			while(wta[i].getState()!=Thread.State.TERMINATED){
-				try {
-					wta[i].join();
-				} catch (InterruptedException e) {
-					// TODO Auto-generated catch block
-					e.printStackTrace();
-				}
-			}
+			join(wta[i]);
 		}
+		long bytes=0;
+		for(WriteThread wt : wta){bytes+=wt.written;}
+		lastBytes=bytes;
 		t.stop();
 		return t;
 	}
@@ -454,18 +475,13 @@ public class DiskBench {
 	Timer read(String[] fnames){
 		
 		Timer t=new Timer();
+		lastBytes=0;
 		
 		if(preRead){
 			ReadThread rt=new ReadThread(fnames[0], 0);
 			rt.start();
-			while(rt.getState()!=Thread.State.TERMINATED){
-				try {
-					rt.join();
-				} catch (InterruptedException e) {
-					// TODO Auto-generated catch block
-					e.printStackTrace();
-				}
-			}
+			join(rt);
+			lastBytes=rt.read;
 		}
 		
 		ReadThread[] rta=new ReadThread[threads];
@@ -476,25 +492,60 @@ public class DiskBench {
 			rta[i].start();
 		}
 		for(int i=0; i<threads; i++){
-			while(rta[i].getState()!=Thread.State.TERMINATED){
-				try {
-					rta[i].join();
-				} catch (InterruptedException e) {
-					// TODO Auto-generated catch block
-					e.printStackTrace();
-				}
-			}
+			join(rta[i]);
+			lastBytes+=rta[i].read;
 			linesInternal+=(rta[i].list==null ? 0 : rta[i].list.size());
 		}
 		t.stop();
 		return t;
 	}
 	
+	private static int countToMaxLines(final byte[] buffer, final int len, final long max){
+		long count=0;
+		for(int i=0; i<len; i++){
+			if(buffer[i]=='\n' && ++count>=max){return i+1;}
+		}
+		return len;
+	}
+	
+	private static long countLines(final byte[] buffer, final int len, final long max){
+		long count=0;
+		for(int i=0; i<len && count<max; i++){
+			if(buffer[i]=='\n'){count++;}
+		}
+		return count;
+	}
+	
+	private static void join(final WriteThread wt){
+		while(wt.getState()!=Thread.State.TERMINATED){
+			try {
+				wt.join();
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+				throw new RuntimeException(e);
+			}
+		}
+		if(wt.error!=null){throw new RuntimeException(wt.error);}
+	}
+	
+	private void join(final ReadThread rt){
+		while(rt.getState()!=Thread.State.TERMINATED){
+			try {
+				rt.join();
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+				throw new RuntimeException(e);
+			}
+		}
+		if(rt.error!=null){throw new RuntimeException(rt.error);}
+		errorState|=rt.errorState;
+	}
+
 	void delete(String[] fnames){
 		for(String s : fnames){
 			File f=new File(s);
 			if(f.exists()){
-				f.delete();
+				if(!f.delete()){errorState=true;}
 			}
 		}
 	}
@@ -510,7 +561,8 @@ public class DiskBench {
 		
 		final long initialWriteElapsed=t.elapsed;
 		
-		System.err.println("Initial write:   \t"+t.toString()+"  \t"+Tools.format("%.3f MB/s", (1000.0*data)/t.elapsed));
+		System.err.println("Initial write:   \t"+t.toString()+"  \t"+Tools.format("%.3f MB/s", (1000.0*lastBytes)/t.elapsed));
+		long totalTimedBytes=0;
 		
 		for(int pass=0; pass<passes; pass++){
 			if(mode==READWRITE){
@@ -528,12 +580,13 @@ public class DiskBench {
 				fnamesR=fnamesW;
 				fnamesW=null;
 			}
-			System.err.println("Pass        "+pass+":   \t"+t.toString()+"  \t"+Tools.format("%.3f MB/s", (1000.0*data)/t.elapsed));
+			totalTimedBytes+=lastBytes;
+			System.err.println("Pass        "+pass+":   \t"+t.toString()+"  \t"+Tools.format("%.3f MB/s", (1000.0*lastBytes)/t.elapsed));
 		}
 		delete(fnamesR);
 		
 		t0.stop();
-		System.err.println("Overall:         \t"+t0.toString()+"  \t"+Tools.format("%.3f MB/s", (1000.0*(data*passes))/(t0.elapsed-initialWriteElapsed)));
+		System.err.println("Overall:         \t"+t0.toString()+"  \t"+Tools.format("%.3f MB/s", (1000.0*totalTimedBytes)/(t0.elapsed-initialWriteElapsed)));
 		
 		if(errorState){
 			throw new RuntimeException(getClass().getName()+" terminated in an error state; the output may be corrupt.");
@@ -558,6 +611,7 @@ public class DiskBench {
 	private int threads;
 	
 	private long maxLines=Long.MAX_VALUE;
+	private long lastBytes=0;
 	
 	int mode=READWRITE;
 	/** Mode constant for write-only benchmarking */
@@ -567,6 +621,7 @@ public class DiskBench {
 	boolean printTid=false;
 	boolean processBis=false;
 	boolean preRead=false;
+	boolean gzip=false;
 	
 	int method=BYTEFILE;
 	static final int BYTEFILE=1;

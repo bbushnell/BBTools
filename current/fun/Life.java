@@ -15,11 +15,11 @@ public class Life {
 	
 	/**
 	 * Program entry point for Conway's Game of Life simulation.
-	 * Expects 4 command-line arguments: width, height, rounds, and initial
+	 * Expects 4 command-line arguments: rows, columns, rounds, and initial
 	 * live cell probability.
 	 *
-	 * @param args [xdim, ydim, rounds, prob] where xdim=grid width,
-	 * ydim=grid height, rounds=max generations, prob=initial
+	 * @param args [xdim, ydim, rounds, prob] where xdim=display rows,
+	 * ydim=display columns, rounds=max generations, prob=initial
 	 * probability of live cells (0.0-1.0)
 	 */
 	public static void main(String[] args){
@@ -29,7 +29,7 @@ public class Life {
 	/**
 	 * Constructs a Life simulation with parameters from command line arguments.
 	 * Parses grid dimensions, maximum rounds, and initial cell probability.
-	 * @param args Array containing [xdim, ydim, rounds, prob] as strings
+	 * @param args Array containing [rows, columns, rounds, prob] as strings
 	 */
 	public Life(String[] args){
 		xdim=Integer.parseInt(args[0]);
@@ -203,10 +203,12 @@ public class Life {
 	
 	/** Current state grid where each cell is 0 (dead) or 1 (alive) */
 	int[][] grid;
+	/** Number of rows in the displayed grid */
+	int xdim;
+	/** Number of columns in the displayed grid */
+	int ydim;
 	/** Maximum number of generations to simulate */
-	/** Height of the simulation grid (number of rows) */
-	/** Width of the simulation grid (number of columns) */
-	int xdim, ydim, rounds;
+	int rounds;
 	/** Initial probability of a cell being alive during initialization */
 	float prob;
 	
