@@ -5,6 +5,8 @@ import parse.LineParser2;
 import structures.ByteBuilder;
 
 /**
+ * Versioned exact A48 helpers for R4 B global tables.
+ * Raw64 double columns retain every original bit and are opt-in by marker.
  * Reads and writes marker-versioned A48 fields in the R4 B global tables.
  * Family totals v1 encode counters in A48 and keep the delta sum as decimal.
  * Version 2 preserves the delta sum's double bits, and version 3 uses unsigned
@@ -143,12 +145,12 @@ public final class R4BGlobalTablesA48 {
 			.tab().append(ambiguous).nl();
 	}
 
-	/** Reads a counter using the encoding selected by the table marker. */
+	/** Parse an exact nonnegative int using the encoding selected by the table marker. */
 	public static int parseInt(final LineParser1 parser, final int term, final boolean a48){
 		return a48 ? parseIntA48(parser, term) : parser.parseInt(term);
 	}
 
-	/** Reads a wide counter using the encoding selected by the table marker. */
+	/** Parse an exact nonnegative long using the encoding selected by the table marker. */
 	public static long parseLong(final LineParser1 parser, final int term, final boolean a48){
 		return a48 ? parseLongA48(parser, term) : parser.parseLong(term);
 	}
@@ -160,13 +162,13 @@ public final class R4BGlobalTablesA48 {
 		return value;
 	}
 
-	/** Converts the one-based A48 ordinal to a zero-based ordinal, with zero decoded as {@code -1}. */
+	/** Parse an A48 ordinal+1 field, restoring the 0 sentinel to the runtime -1 sentinel. */
 	public static int parseOrdinalPlusOne(final LineParser1 parser, final int term){
 		final int encoded=parseIntA48(parser, term);
 		return encoded-1;
 	}
 
-	/** Decodes a finite double from the 11-symbol raw64 payload. */
+	/** Parse a fixed-width raw64 double emitted by appendRaw64, finite in 11 A48 symbols. */
 	public static double parseRaw64(final LineParser1 parser, final int term){
 		final int length=parser.setBounds(term);
 		final byte[] line=parser.line();
@@ -200,7 +202,7 @@ public final class R4BGlobalTablesA48 {
 		return exact;
 	}
 
-	/** Returns the marked encoding version, or zero for an unmarked decimal table. */
+	/** Return 0 for legacy family_totals rows, 1 for count-only A48, 2 for raw64 A48, 3 for signed24 A48. */
 	public static int familyTotalsVersion(final byte[] line){
 		if(matches(line, FAMILY_TOTALS_MARKER)){return 1;}
 		if(matches(line, FAMILY_TOTALS_RAW64_MARKER)){return 2;}

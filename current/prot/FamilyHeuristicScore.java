@@ -22,7 +22,9 @@ public final class FamilyHeuristicScore{
 			MemberLengthRange.LEGACY_CAPACITY);
 	}
 
-	/** Binds live-order arrays and independent inclusive bounds for queries and retained members. */
+	/** Explicit intervals for retained/in-memory packages; compact callers keep the old overload.
+	 * Binds live-order arrays and independent inclusive query/member bounds.
+	 */
 	public FamilyHeuristicScore(FamilyTailCascade.LoadedClassifier base,double[] medians_,
 			double[] hydrophobicities_,int minAa,int maxAa,String armName_,MemberLengthRange memberRange){
 		require(base!=null && medians_!=null && armName_!=null,
@@ -48,7 +50,9 @@ public final class FamilyHeuristicScore{
 			verificationMode,MemberLengthRange.LEGACY_CAPACITY);
 	}
 
-	/** Binds retained metadata files and independent inclusive bounds for queries and retained members. */
+	/** Retained packages bind query filtering and original-member metadata bounds independently.
+	 * File bindings carry independent inclusive query and retained-member bounds.
+	 */
 	public FamilyHeuristicScore(FamilyTailCascade.LoadedClassifier base,Path medians_,String medianPin_,
 			Path familyHydro_,String hydroPin_,int minAa,int maxAa,String armName_,
 			FamilyCalibration.VerificationMode verificationMode,MemberLengthRange memberRange){
@@ -93,7 +97,7 @@ public final class FamilyHeuristicScore{
 		return FamilyHeuristicRanking.score(arm,hits,cosine,queryLength,metadata.median(ordinal),similarity);
 	}
 
-	/** Scores a prepared candidate using weighted hits and computes hydrophobicity only for arms that use it. */
+	/** Weighted caller evidence uses this distinct double overload without narrowing; hydrophobicity is computed only for arms that use it. */
 	public double score(int queryLength,int ordinal,double hits,double cosine,double queryMean){
 		validateQueryLength(queryLength);
 		require(ordinal>=0 && ordinal<config.families.length,"Heuristic score needs a live family ordinal");
@@ -154,7 +158,7 @@ public final class FamilyHeuristicScore{
 		throw new IllegalArgumentException("Unknown heuristic arm: "+name);
 	}
 
-	/** Checks the inclusive 1 to 200 query-length interval of the legacy constructors. */
+	/** Existing compact/short callers do not silently acquire whole-gene query support; cap remains 1..200. */
 	private static int legacyMaximum(int minimum,int maximum){
 		require(minimum>=1 && maximum>=minimum && maximum<=200,"Legacy heuristic query interval must remain within1..200");
 		return maximum;

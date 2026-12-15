@@ -20,7 +20,8 @@ import structures.IntHashMap;
  */
 public final class FamilyHeuristicMetadata{
 
-	/** Copies measured metadata from the full roster into live-family order.
+	/** Copies measured metadata from the complete physical roster into live-family order.
+	 * Returned arrays own their values and keep rank gaps stable per run.
 	 * Empty families leave gaps in the physical ranks. The caller keeps the source roster
 	 * stable during the copy and retains the parser policy used to prepare ranking KD values.
 	 */
@@ -59,7 +60,7 @@ public final class FamilyHeuristicMetadata{
 		return new FamilyHeuristicMetadata(ids,ranks,members,medians,hydro,range);
 	}
 
-	/** Returns the exact middle-pair median or the nearest-rank 10th or 90th percentile. */
+	/** Native census quantile: exact middle-pair median and nearest-rank 10th or 90th percentile. */
 	public static double lengthQuantile(final int[] histogram,final int count,final int percent,final MemberLengthRange range){
 		require(range!=null && histogram!=null && histogram.length>range.max && count>0 && (percent==10 || percent==50 || percent==90),
 			"Quantiles require a populated declared-range histogram and a requested10/50/90 percentile");
@@ -75,8 +76,9 @@ public final class FamilyHeuristicMetadata{
 		return atRank(histogram,((long)count*percent+99)/100,range);
 	}
 
-	/** Converts a measured mean through the hydro table's twelve-decimal formatter and native byte parser.
-	 * The caller supplies scratch and selects the parser policy. Statistics export uses its own Java-parser path.
+	/** Preserve the hydro table's twelve-decimal formatter AND its selected native byte parser.
+	 * Converts a measured mean with caller-owned scratch without changing outer policy.
+	 * Statistics export uses its own Java-parser path, which must remain unchanged.
 	 */
 	public static double rankingHydrophobicity(final double mean,final ByteBuilder scratch){
 		require(Double.isFinite(mean) && mean>=-4.5 && mean<=4.5 && scratch!=null,
@@ -326,8 +328,10 @@ public final class FamilyHeuristicMetadata{
 		require(count==ids.length, "Member KD table is incomplete; no consensus fallback"); return values;
 	}
 
-	/** Decodes one A48 sidecar row per live family in roster order, checking its physical rank and count.
-	 * The caller closes the input after a successful read or a malformed record.
+	/** Reads the explicit live-roster sidecar using the existing A48 integer decoder.
+	 * Decodes one A48 sidecar row per live family in roster order, checking its physical rank and count.
+	 * Physical rank gaps remain legal; omitted, duplicated or reordered live rows do not.
+	 * The owner closes the ByteFile, including on a malformed record.
 	 */
 	private double[] readPortable(final ByteFile input,final boolean hydro,final double[] values){
 		require(Arrays.equals(input.nextLine(),PORTABLE_COLUMNS),"Portable member columns must declare rank, ID, count and float32 value");

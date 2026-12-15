@@ -48,7 +48,8 @@ public final class FamilyInverseRarityScore{
 			hydrophobicitySimilarity(queryMean, ordinal));
 	}
 
-	/** Scores one admitted family with weighted hits in linear mode. */
+	/** Weighted evidence keeps its fractional value through the double overload.
+	 * Scores one admitted family in linear mode. */
 	public double score(final int queryLength, final int ordinal, final double hits, final double rarity,
 			final double cosine, final double queryMean){
 		require(mode==Mode.LINEAR, "Sort-grid modes need a complete admitted pool, not one-at-a-time scoring");
@@ -102,9 +103,9 @@ public final class FamilyInverseRarityScore{
 		return score;
 	}
 
-	/** Scores an admitted family using weighted hits and coordinates prepared for this query.
-	 * The median arm takes the median rarity ratio from the whole admitted candidate pool.
-	 */
+	/** Fractional scoring is separate from the legacy integer descriptor.
+	 * Scores weighted hits and coordinates prepared for this query. The median arm uses the
+	 * median rarity ratio from the whole admitted candidate pool. */
 	public double scorePrepared(final double hits, final double rarity, final double lengthFactor,
 			final double cosine, final double similarity, final double queryMedian){
 		if(mode==Mode.LINEAR){
@@ -171,7 +172,9 @@ public final class FamilyInverseRarityScore{
 		return scorePrepared(weighted, lengthFactor, cosine, similarity);
 	}
 
-	/** Combines weighted hits up to 2048 with inverse rarity before applying the ranking factors. */
+	/** Weighted grid inputs keep the qualified fractional domain and arithmetic.
+	 * The grid accepts finite weighted hits in (0, 2048] and evaluates {@code x*hits+y*rarity}
+	 * before applying the ranking factors. */
 	public static double scorePrepared(final double x, final double y, final double hits, final double rarity,
 			final double lengthFactor, final double cosine, final double similarity){
 		validateCoefficients(x, y);

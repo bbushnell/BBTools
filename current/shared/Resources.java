@@ -27,6 +27,13 @@ public class Resources {
 		return null;
 	}
 
+	/** Gives the HBM archive URL and resource-root extraction instructions for AnnotateGenes. */
+	public static String annotateGenesDownloadInstructions(){
+		return "Download "+ANNOTATEGENES_ARCHIVE+" from:\n  "+ANNOTATEGENES_DOWNLOAD+
+			"\nFrom the BBTools/resources/ directory, run:\n  tar -xzf "+ANNOTATEGENES_ARCHIVE+
+			"\nThis creates bbgap/models/, bbgap/labels/ and bbgap/evidence/; then try again.\n";
+	}
+
 	/** ProkCC's config, models and tables are installed together from one manual download. */
 	public static String prokccDownloadInstructions(){
 		return prokccDownloadInstructions(PROKCC_ARCHIVE);
@@ -226,6 +233,8 @@ public class Resources {
 	private static final String GITHUB_V4007="https://github.com/bbushnell/BBTools/releases/download/v40.07/";
 	private static final String NERSC_URL="https://portal.nersc.gov/cfs/bbtools/";
 	private static final String SOURCEFORGE_URL="https://sourceforge.net/projects/bbmap/files/Resources/";
+	private static final String ANNOTATEGENES_ARCHIVE="BBGAP_models_v1_20261016.tar.gz";
+	private static final String ANNOTATEGENES_DOWNLOAD=SOURCEFORGE_URL+ANNOTATEGENES_ARCHIVE+"/download";
 	/** One archive contains the matching ProkCC release config, model files and tables. */
 	private static final String PROKCC_ARCHIVE=GITHUB_V4007+"prokcc_v1.9.3.tar";
 	private static final String PROKCC_V188_ARCHIVE=SOURCEFORGE_URL+"prokcc_v1.8.8.tar";
@@ -282,6 +291,7 @@ public class Resources {
 		RESOURCE_URLS.put("riboKmers20fused.fa.gz", NERSC_URL);
 
 		RESOURCE_URLS.put("ssuSketchDDL.tsv.gz", SOURCEFORGE_URL);
+		RESOURCE_URLS.put(ANNOTATEGENES_ARCHIVE, ANNOTATEGENES_DOWNLOAD);
 	}
 
 }

@@ -11,11 +11,13 @@ import fileIO.ByteFile;
 import parse.LineParser1;
 import structures.ByteBuilder;
 
-/** Reads PODSUM55 scores in eighth-bit units. Supported formats include the full
- * 400-dimer table, paired row reductions and affinity/uniformity reference matrices.
- * Reduced files map every original dimer to a class before listing the score table.
- * The matrix file omits the gap cost. A worker uses the default of {@value #DEFAULT_GAP}
- * eighth-bits or the cost supplied to {@link #newWorker(int)}.
+/** Strict reader for full400 version1 and paired reduced version2 PODSUM55 matrices in eighth-bit units.
+ * The file deliberately leaves gap choice to the aligner. No production defaults
+ * or residue-only matrix readers are modified by loading this separate format.
+ * The reader also accepts affinity/uniformity reference matrices. Reduced files
+ * map every original dimer to a class before listing the score table.
+ * A worker uses the default gap cost of {@value #DEFAULT_GAP} eighth-bits
+ * or the cost supplied to {@link #newWorker(int)}.
  * @author Qiqi
  */
 public final class DimerSubstitutionMatrix{

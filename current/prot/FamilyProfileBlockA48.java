@@ -27,12 +27,16 @@ import stream.bam.BgzfOutputStream;
 import structures.ByteBuilder;
 import structures.LongList;
 
-/** Stores nonempty family profiles of a common register width in indexed BGZF blocks.
- * Version 2 retains occupancy and the difference between occupancy and support.
+/** Exact family-major profile blocks with optional full-width occupancy and occupancy-support.
+ * Only nonempty profiles with one register width share this representation.
+ * Stores profiles in indexed BGZF blocks.
+ * Version 2 retains full-width occupancy and the difference between occupancy and support.
  * Version 3 stores family IDs and keys, with the namespace supplied by the summary.
- * Each logical block starts at a BGZF member boundary. The terminal index binds
- * first-row ordinals to observed compressed offsets. A reader requires the
- * {@code #end} record and physical EOF. The writer also emits an empty BGZF member.
+ * Each logical block starts at a BGZF member boundary. The compressed terminal
+ * index binds every first-row ordinal to its actual physical compressed offset.
+ * A reader permits empty BGZF
+ * members and an omitted optional terminator, but requires the {@code #end} record
+ * and physical EOF. The writer also emits an empty BGZF member.
  * @author Brian Bushnell, Fischl, Yelan
  */
 public final class FamilyProfileBlockA48{
@@ -144,7 +148,9 @@ public final class FamilyProfileBlockA48{
 		return new Census(count,width,digits(maxOccupancy),digits(maxDifference));
 	}
 
-	/** Flushes each logical block so its successor starts at a known compressed offset. */
+	/** Flush synchronously at logical boundaries; the native writer owns one reusable deflater.
+	 * Each flush fixes the successor block's compressed offset.
+	 */
 	private static void write(final Path input,final Path output,final Census census,final Layout layout)throws Exception{
 		final Row[] rows=new Row[BLOCK];
 		for(int i=0;i<BLOCK;i++){rows[i]=new Row();}
@@ -250,7 +256,9 @@ public final class FamilyProfileBlockA48{
 			}catch(IOException|RuntimeException|Error failure){input.close();throw failure;}
 		}
 
-		/** Returns the next borrowed row after decoding its block, or null after checking the index and EOF. */
+		/** Decode the next block before exposing it; null requires a checked index and physical EOF.
+		 * Returns borrowed rows from the active block.
+		 */
 		public Row next()throws IOException{
 			require(!closed,"Cannot read a closed block profile");
 			if(at<count){return rows[at++];}

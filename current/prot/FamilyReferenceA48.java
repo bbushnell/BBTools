@@ -18,10 +18,11 @@ import parse.Parse;
 import shared.Shared;
 import structures.ByteBuilder;
 
-/** Portable A48 rows for direct fixed-length family references.
- * The magic line precedes the five-line {@link FamilyReferenceCodec} header.
- * Each physical family has one row. Live rows encode gates and scalar bounds
- * as raw floating-point bits. Empty rows use literal {@code NA} for the payload.
+/** Row-oriented portable A48 carrier for direct fixed-length family references.
+ * The five legacy header lines are retained verbatim after the magic line, so
+ * header/schema validation stays in FamilyReferenceCodec. Each physical family
+ * has one row. Live rows encode gates and scalar bounds as raw floating-point bits.
+ * Empty rows use literal {@code NA} for the payload.
  * @author Yelan
  */
 public final class FamilyReferenceA48{
@@ -114,7 +115,9 @@ public final class FamilyReferenceA48{
 		}
 	}
 
-	/** Writes the complete physical roster with the supplied header and returns the uncompressed byte count. */
+	/** Writes a complete physical roster with the supplied header and no sidecar state.
+	 * Returns the uncompressed byte count.
+	 */
 	public static long write(final Path out, final FamilyReferenceCodec.Header header,
 			final FamilyReference[] records, final long maxBytes){
 		require(out!=null && !Files.exists(out, LinkOption.NOFOLLOW_LINKS), "Portable reference output must be fresh");

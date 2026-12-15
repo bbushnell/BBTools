@@ -14,10 +14,12 @@ import parse.LineParser1;
 import parse.Parse;
 import structures.ByteBuilder;
 
-/** Reads and writes versioned GC policies as ordered files or compact classifier metadata.
+/**
+ * Versioned policy serialization with embedded variance tables or explicit SD factor files.
  * Construction, preparation, evaluation and callers can read the same immutable
  * value instead of independently rebuilding a partial coefficient tuple. Factor
  * paths are loaded and tracked; in-memory policy equality also compares all values.
+ * Reads and writes GC policies as ordered files or compact classifier metadata.
  * @author Brian Bushnell, Fischl
  */
 public final class FamilyGcPolicyCodec{
@@ -31,7 +33,10 @@ public final class FamilyGcPolicyCodec{
 		return read(path, new StructuralInputs());
 	}
 
-	/** Tracks the policy and any external factor files, then verifies them before returning. */
+	/**
+	 * Phase owners retain this existing tracker for their final input-stability check.
+	 * Tracks the policy and any external factor files, then verifies them before returning.
+	 */
 	public static FamilyGcPolicy read(final Path path, final StructuralInputs tracked)throws IOException{
 		require(tracked!=null, "GC policy loading requires an explicit stability tracker");
 		final FamilyGcPolicy policy=readFile(tracked.track(path), tracked);
@@ -92,7 +97,10 @@ public final class FamilyGcPolicyCodec{
 		tracked.verify(); return prior;
 	}
 
-	/** Reads the declared length/variance knots and requires end of input after the last knot. */
+	/**
+	 * Shared table section is identical standalone and embedded inside a complete policy.
+	 * Reads the declared length/variance knots and requires end of input after the last knot.
+	 */
 	private static FamilyGcVariancePrior readPrior(final ByteFile input, final LineParser1 parser){
 		require(Arrays.equals(input.nextLine(), PRIOR_HEADER_BYTES), "Unsupported GC variance prior format/version");
 		final String id=text(input, parser, "prior_id"), derivation=text(input, parser, "prior_derivation");
@@ -110,7 +118,10 @@ public final class FamilyGcPolicyCodec{
 		return new FamilyGcVariancePrior(id, derivation, priorMin, priorMax, lengths, variances);
 	}
 
-	/** Advances to the next required two-column field and checks its name and nonempty value. */
+	/**
+	 * Ordered unique fields make missing, repeated and reordered policy parts visible.
+	 * Advances to the next required two-column field and checks its name and nonempty value.
+	 */
 	private static void field(final ByteFile input, final LineParser1 parser, final String key){
 		final byte[] line=input.nextLine(); require(line!=null, "GC policy is missing field: "+key);
 		parser.set(line);
@@ -209,7 +220,10 @@ public final class FamilyGcPolicyCodec{
 	/*----------------       Embedded policy        ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** Encodes penalty-only policies or pooled policies with inline knots as gc_policy_ fields. */
+	/**
+	 * Complete compact metadata stores actual table values, never a label standing in for a table.
+	 * Encodes penalty-only policies or pooled policies with inline knots as gc_policy_ fields.
+	 */
 	public static LinkedHashMap<String, String> fields(final FamilyGcPolicy policy){
 		requireCorrected(policy);
 		require(policy.prior==null || policy.prior.surface==null,

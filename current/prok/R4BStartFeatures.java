@@ -4,9 +4,14 @@ import java.util.ArrayList;
 import java.util.Arrays;
 
 /**
- * Packs first-stage B features for candidate starts sharing one stop.
- * The scalar and full-slot layouts retain all 39 extension fields and use
- * benchmark priors. The clean slot layout retains the first 36 extension fields.
+ * B-only113/2917 stage-one feature packing.
+ * Uses fixed633 arithmetic and the accepted corrected39 extension. It performs
+ * no inference, annotation lookup, population filtering or stage-two normalization.
+ * Introduced under UMP45's provisional Option1.
+ *
+ * Packs candidate starts sharing one stop. The scalar and full-slot layouts retain
+ * all 39 extension fields and use benchmark priors. The clean slot layout retains
+ * the first 36 extension fields.
  *
  * <p>Each worker owns an instance and reuses its scratch arrays across groups.
  * Call {@link #begin} with a complete group before reading candidate features.
@@ -16,7 +21,7 @@ import java.util.Arrays;
 public final class R4BStartFeatures {
 
 	/**
-	 * Creates a packer with reusable worker-local scratch.
+	 * Allocate reusable worker scratch; immutable resources may be shared across workers.
 	 * @param resources_ Immutable normalization moments and family priors
 	 */
 	public R4BStartFeatures(final R4BStartResources resources_){
@@ -25,7 +30,8 @@ public final class R4BStartFeatures {
 	}
 
 	/**
-	 * Binds one complete same-stop group and builds coding and native-score ranks.
+	 * Bind all native-ordinal candidates at one physical stop, without annotation admission.
+	 * Builds coding and native-score ranks for the complete same-stop group.
 	 * @param events_ Candidates in native ordinal order, retained until the next call
 	 * @param context_ Resource context for this group and strand
 	 * @param actualGenomeGc ACGT GC fraction of the input genome
@@ -71,7 +77,7 @@ public final class R4BStartFeatures {
 	}
 
 	/**
-	 * Maps a coding-order slot back to the original candidate.
+	 * Return the native ordinal belonging to a coding slot; outputs never silently change row identity.
 	 * @param codingSlot Slot in the current group, starting at zero
 	 * @return Native ordinal of the candidate at that slot
 	 */
@@ -81,8 +87,8 @@ public final class R4BStartFeatures {
 	}
 
 	/**
-	 * Packs a benchmark candidate with the original B moments, omitting scalar
-	 * fields 42 and 43 and retaining all 39 extension fields.
+	 * Pack old115[0..41,44..114] with original B moments, preserving all39 extensions.
+	 * The benchmark candidate omits scalar fields 42 and 43.
 	 * @param ordinal Native ordinal of the candidate
 	 * @param output Destination with {@link #SCALAR_WIDTH} entries
 	 */
@@ -100,6 +106,7 @@ public final class R4BStartFeatures {
 	}
 
 	/**
+	 * Pack36*(valid+41+39)+GC; false requests the existing whole-group overflow fallback.
 	 * Packs up to 36 benchmark candidates in coding order. Each slot contains a
 	 * validity flag, 41 base fields, and 39 extension fields. Genome GC comes last.
 	 * @param output Destination with {@link #SLOT_WIDTH} entries
@@ -124,6 +131,7 @@ public final class R4BStartFeatures {
 	}
 
 	/**
+	 * Pack36*(valid+41+36)+GC matching FrozenB2809Kernel; false requests whole-group fallback.
 	 * Packs the clean 36-slot layout in coding order and appends normalized genome GC.
 	 * Unused feature slots stay zero and unused ordinal entries stay at {@code -1}.
 	 * @param output Destination with {@link #CLEAN_INPUTS} entries
@@ -229,7 +237,10 @@ public final class R4BStartFeatures {
 		}
 	}
 
-	/** Marks which base fields were measured so a measured zero remains usable. */
+	/**
+	 * Base masks follow fixed633; a missing measurement is not a measured zero.
+	 * Marks which base fields were measured so a measured zero remains usable.
+	 */
 	private static long baseMask(final float[] x){
 		assert(x.length==33) : "Base mask indices refer to the original33-field schema";
 		long mask=(1L<<33)-1;
@@ -246,7 +257,11 @@ public final class R4BStartFeatures {
 	/*----------------      Corrected extension     ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** Fills corrected extension values and presence flags in the captured schema order. */
+	/**
+	 * Exact SOURCE/mask/count order of Capture4NumericExtensionV1, without per-row strings.
+	 * Fills corrected extension values and presence flags without constructing row text.
+	 * The rare exact-FP32-midpoint conversion in capturedFloat may still use decimal strings.
+	 */
 	private void fillExtension(final GeneCaller.HeadStartCandidateEvent e){
 		assert(extension.length==39) : "The corrected extension retains all39 fields";
 		Arrays.fill(extensionPresent, true);
@@ -291,7 +306,10 @@ public final class R4BStartFeatures {
 		extension[field]=Math.log1p((float)value);
 	}
 
-	/** Reproduces decimal-to-float conversion at exact midpoints between adjacent floats. */
+	/**
+	 * Most double text parses equal a direct cast; only exact FP32 midpoints need decimal tie resolution.
+	 * The midpoint lies between adjacent floats.
+	 */
 	static float capturedFloat(final double value){
 		require(Double.isFinite(value), "Nonfinite captured double diagnostic");
 		final float rounded=(float)value;

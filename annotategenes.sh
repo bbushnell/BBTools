@@ -8,8 +8,12 @@ Usage: annotategenes.sh genome.fna calls.gff out=annotated.gff
 
 Annotates contiguous CDS calls using installed compatible HBM family packs.
 Reads nucleotide FASTA and GFF with BBTools readers; threads perform alignments.
-Install the BBGAP reference tar by extracting it into BBTools/resources/.
-It creates resources/bbgap/ with models, labels, evidence and usage instructions.
+Download BBGAP_models_v1_20261016.tar.gz from SourceForge.
+  https://sourceforge.net/projects/bbmap/files/Resources/BBGAP_models_v1_20261016.tar.gz/download
+Extract it into the installed BBTools resources directory.
+  tar -xzf BBGAP_models_v1_20261016.tar.gz -C /path/to/BBTools/resources/
+The archive installs models, labels and evidence under resources/bbgap/.
+The SHORT, TAILS and HEADS archives supply the separate CallGenes classifiers.
 FASTA and GFF positional inputs are recognized by extension, in either order;
 compressed extensions are supported. Each input may be specified only once.
 
@@ -73,4 +77,9 @@ for arg in "$@"; do
 done
 parseJavaArgs --xmx=8g --xms=256m --mode=fixed "${JVM_ARGS[@]}"
 setEnvironment
-exec java $EA $EOOM $SIMD $XMX $XMS $PROXY -cp "$DIR/current" prok.AnnotateGenes "${ARGS[@]}"
+if [[ -f "$DIR/bbtools.jar" ]]; then
+	CP="$DIR/bbtools.jar"
+else
+	CP="$DIR/current/"
+fi
+exec java $EA $EOOM $SIMD $XMX $XMS $PROXY -cp "$CP" prok.AnnotateGenes "${ARGS[@]}"

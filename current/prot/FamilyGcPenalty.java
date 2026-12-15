@@ -44,8 +44,9 @@ public final class FamilyGcPenalty{
 		this(stableIds_, ranks_, ids_, members_, available_, means_, sampleSd_, null, policy_);
 	}
 
-	/** Pooled filtering uses each family's mean observed member length to evaluate the variance prior.
-	 * Effective SD is computed once and retained with this immutable roster snapshot. */
+	/** Pooled filtering needs measured mean member lengths, never a consensus/median proxy.
+	 * Effective SD is computed once and retained with this immutable roster snapshot.
+	 * The variance prior is evaluated at each family's mean observed member length. */
 	public FamilyGcPenalty(int[] stableIds_, int[] ranks_, String[] ids_, long[] members_,
 			boolean[] available_, double[] means_, double[] sampleSd_, double[] meanLengths_, FamilyGcPolicy policy_){
 		require(policy_!=null && policy_.enabled() && policy_.complete(),
@@ -185,7 +186,8 @@ public final class FamilyGcPenalty{
 	}
 	/** Raw observed SD remains available for reporting; singleton zero is unavailable storage. */
 	public double sampleSdAt(int ordinal){requireOrdinal(ordinal);return sampleSd[ordinal];}
-	/** Returns the cached window SD, pooled when the bound policy requests it. */
+	/** The immutable effective SD is the same value used by direct and shared assignment.
+	 * The snapshot caches the pooled SD when the bound policy requests pooling. */
 	public double effectiveSdAt(int ordinal){requireOrdinal(ordinal); return effectiveSd[ordinal];}
 	/** Mean length is absent in historical bindings rather than silently replaced with a proxy. */
 	public boolean hasMeanLengths(){return meanLengths!=null;}

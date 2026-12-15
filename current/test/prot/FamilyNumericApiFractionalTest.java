@@ -72,7 +72,8 @@ public final class FamilyNumericApiFractionalTest{
 		System.out.println("FAMILY_NUMERIC_API_FRACTIONAL_PASS");
 	}
 
-	/** Checks that each explicit cosine state survives decoding and that the codec rejects both before calling a v1 sink. */
+	/** Explicit v2 state must never disappear through an old v1-only sink.
+	 * Checks that each explicit cosine state survives decoding and that the codec rejects both before calling a v1 sink. */
 	private static void compactStateBridge(){
 		final FamilyCompactCodec.Record v1=PublicNumericApiConsumer.compactRecord();
 		final PublicNumericApiConsumer.LegacySink legacy=new PublicNumericApiConsumer.LegacySink();

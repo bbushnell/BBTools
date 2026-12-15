@@ -93,14 +93,16 @@ public final class FamilyHeuristicRanking{
 	/** The new coefficient comparison shares production raw-hit admission; old diagnostics stay reproducible. */
 	public static boolean isPivotMode(String mode){return "pivotcompare".equals(mode);}
 	public boolean usesRawAdmission(){return rawAdmission;}
-	/** Returns the admission threshold when it is exactly representable as an int. */
+	/** Legacy register-count API cannot silently narrow a fractional threshold.
+	 * Returns the threshold as an integer and throws if it cannot be represented exactly. */
 	public int minimumHits(){
 		final double value=minimumWeightedHits();
 		require(value==Math.rint(value) && value>=Integer.MIN_VALUE && value<=Integer.MAX_VALUE,
 			"minimumHits preserves integer register counts; use minimumWeightedHits for a fractional threshold: "+value);
 		return (int)value;
 	}
-	/** Returns the configured admission floor in pivot mode, or one otherwise. */
+	/** Weighted admission retains the exact threshold without rounding or truncation.
+	 * Returns the configured admission floor in pivot mode, or one otherwise. */
 	public double minimumWeightedHits(){
 		return rawAdmission ? original.ddlReject : 1;
 	}
@@ -154,7 +156,8 @@ public final class FamilyHeuristicRanking{
 		}
 	}
 
-	/** Scores an integer register count in the legacy inclusive range 1 to 1024. */
+	/** Public register-count overload retains its original1..1024 domain.
+	 * Both endpoints are inclusive. */
 	public static double score(int arm,int hits,double cosine,int queryLength,double familyMedian){
 		require(arm>=0 && arm<8 && hits>0 && hits<=1024 && Double.isFinite(cosine) && cosine>=0 && cosine<=1 &&
 			queryLength>0 && Double.isFinite(familyMedian) && familyMedian>0,
@@ -162,7 +165,8 @@ public final class FamilyHeuristicRanking{
 		return score(arm,(double)hits,cosine,queryLength,familyMedian);
 	}
 
-	/** Scores an integer register count with the arm's cosine and hydrophobicity coefficients. */
+	/** Public hydrophobicity overload keeps integer validation and operation order.
+	 * Scores an integer register count with the arm's cosine and hydrophobicity coefficients. */
 	public static double score(int arm,int hits,double cosine,int queryLength,double familyMedian,double hydroSimilarity){
 		if(arm<8){return score(arm,hits,cosine,queryLength,familyMedian);}
 		require(arm<ALL_ARMS && Double.isFinite(hydroSimilarity) && hydroSimilarity>=0 && hydroSimilarity<=1,
@@ -175,7 +179,9 @@ public final class FamilyHeuristicRanking{
 		return score(6,hits,cosine,queryLength,familyMedian)+HYDRO_WEIGHTS[arm-8]*hydroSimilarity;
 	}
 
-	/** Scores finite positive weighted hits and a measured combined25 cosine in [0, 1]. */
+	/** Fractional combined25 contribution is additive in weighted-hit units on arms that include it.
+	 * The raw-hits arm returns hits alone. This overload accepts finite positive weighted hits
+	 * and a measured combined25 cosine in [0, 1]. */
 	public static double score(int arm,double hits,double cosine,int queryLength,double familyMedian){
 		// FamilyAssignment weights member/consensus hits; profile width is not a bound on that sum.
 		if(!(arm>=0 && arm<8 && Double.isFinite(hits) && hits>0 &&

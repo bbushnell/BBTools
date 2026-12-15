@@ -115,9 +115,14 @@ public final class AnnotateGenesPackInputTest {
 	private static void missing(final CheckedAction action) throws Exception{
 		try{action.run();}
 		catch(Resources.MissingResourceException e){
-			check(e.getMessage().contains("Required AnnotateGenes HBM reference pack not found:") &&
-				e.getMessage().contains("The AnnotateGenes HBM reference pack is not distributed yet."),
-				"Missing installation must identify the unavailable HBM pack: "+e);
+			final String archive="BBGAP_models_v1_20261016.tar.gz";
+			final String url="https://sourceforge.net/projects/bbmap/files/Resources/"+archive+"/download";
+			check(url.equals(Resources.downloadURL(archive)), "The HBM archive must resolve to its published download: "+archive);
+			final String message=e.getMessage();
+			check(message.contains("Required AnnotateGenes HBM reference pack not found:") &&
+				message.contains(url) &&
+				message.contains("BBTools/resources/") && message.contains("tar -"),
+				"Missing HBM data must identify the published download and how to install it: "+e);
 			return;
 		}
 		throw new AssertionError("Expected missing HBM installation guidance");

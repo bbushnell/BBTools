@@ -12,7 +12,7 @@ public final class FamilyReference implements FamilyAssignment.ModelVersion{
 		return new FamilyReference(id,rank,0,0,0,null,null,null,0,0,0,0,0,0);
 	}
 
-	/** Availability of the fitted cosine accept gate for a live family. */
+	/** Explicitly records whether a live family has a measured cosine accept gate. */
 	public enum CosineCalibration{
 		ENABLED("cosine_enabled"),
 		UNAVAILABLE("cosine_unavailable");

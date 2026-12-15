@@ -3,10 +3,14 @@ package prot;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 
-/** Versioned identities of a decoded immutable reference model and its live numbering.
+/**
+ * Versioned identities of a decoded immutable reference model and its live numbering.
+ * This is not a file checksum, training-membership proof or runtime-policy identity.
+ * No paths, caller overrides or supplementary member-statistics tables enter either token.
+ * Arrays are borrowed only during construction; the result retains two immutable strings.
+ *
  * The snapshot identity covers the typed header, physical records and live-to-physical map.
- * The roster identity covers only the ordered live family IDs. Both are independent of file paths,
- * caller overrides and supplementary member-statistics tables. The result retains only the identities.
+ * The roster identity covers only the ordered live family IDs.
  * @author Fischl
  */
 public final class FamilyReferenceSnapshot{
@@ -69,7 +73,10 @@ public final class FamilyReferenceSnapshot{
 		return new FamilyReferenceSnapshot(SNAPSHOT_DOMAIN+":"+model.finish(), ROSTER_DOMAIN+":"+roster.finish());
 	}
 
-	/** Writes the fixed V1 header field order using big-endian integers and raw IEEE bits.
+	/**
+	 * V1 field order is fixed here. Numeric values use big-endian integers/raw IEEE bits.
+	 * Header schema/formula/encoding, geometry, census, scalar policy and calibrated score identity
+	 * are semantic loaded-model fields. Effective SearchConfig policy is deliberately absent.
 	 * The calibrated scoring definition comes from the decoded header before any caller overrides.
 	 */
 	private static void writeHeader(final Encoder out, final FamilyReferenceCodec.Header h){

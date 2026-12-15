@@ -20,10 +20,14 @@ import parse.PreParser;
 import shared.Shared;
 import structures.ByteBuilder;
 
-/** Reads ordinary and portable profile rows and dispatches indexed block profiles.
- * The A48 row format preserves all ten ordinary fields, including the exact support
- * and occupancy counts. The block reader handles the distinct count-bearing and
- * key-only layouts. Position-coordinate and consensus-bound schemas have separate readers.
+/**
+ * Metadata-preserving profile I/O using the existing A48 register and integer codecs.
+ * One row retains all ten ordinary profile fields, including exact support and occupancy.
+ * This row format does not replace member information with consensus or quantize counts.
+ * Position-coordinate and consensus-bound schemas remain on their existing readers.
+ *
+ * Reads ordinary and portable profile rows and dispatches indexed block profiles.
+ * The block reader handles the distinct count-bearing and key-only layouts.
  * @author Brian Bushnell, Fischl
  */
 public final class FamilyProfileA48{
@@ -58,9 +62,11 @@ public final class FamilyProfileA48{
 		}finally{Shared.closeStream(pre.outstream);}
 	}
 
-	/** Exports a profile and its unchanged summary through the external BGZF level-9 writer.
-	 * The return value counts physical rows, including distinct widths or modes for one family.
-	 * Publication follows successful stream closure and input verification. A failed export
+	/**
+	 * Retains the original summary bytes and all numeric values; publishes only after clean I/O.
+	 * Returns physical rows, not unique families: each family may have several widths/modes.
+	 * Uses the established external BGZF9 writer. A failed unpublished directory is preserved.
+	 * Publication follows successful stream closure and input verification; a failed export
 	 * leaves its staging directory for inspection.
 	 */
 	public static long export(final Path source,final Path destination)throws Exception{
@@ -109,7 +115,11 @@ public final class FamilyProfileA48{
 	/*----------------         Reused row I/O        ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** Selects the row or block decoder from an exact supported header. */
+	/**
+	 * Identify supported ten-field row schemas and supported block schemas;
+	 * unknown A48 layouts never become decimal.
+	 * Selects the row or block decoder from an exact supported header.
+	 */
 	public static String format(final byte[] header){
 		if(Arrays.equals(header,DDLFamilyProfiles.HEADER16.getBytes(StandardCharsets.US_ASCII))){return "family_profile_tsv_v1";}
 		if(Arrays.equals(header,MAGIC.getBytes(StandardCharsets.US_ASCII))){return "family_profile_a48_v1";}

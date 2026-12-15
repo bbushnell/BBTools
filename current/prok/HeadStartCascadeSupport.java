@@ -17,9 +17,10 @@ import prot.cluster.TailAlignmentGate;
 import stream.Read;
 
 /**
- * Provides fixed-length HEADS assignments with one cache per contig.
+ * Shared classifier and per-contig fixed-length start evidence.
  * The cache keys decisions by genomic start and strand. Optional alignment
  * diagnostics can enrich a cached winner while retaining its assignment.
+ * Each ordinary biological start is classified at most once per contig.
  * Classifier workers and diagnostic scorers are local to each thread.
  *
  * @author Yelan
@@ -89,7 +90,7 @@ public final class HeadStartCascadeSupport{
 
 	public int queryLength(){return queryLength;}
 
-	/** Copies the contig and creates an empty HEADS assignment cache. */
+	/** Prepare a replayable private contig with no precomputed starts. */
 	public Replay prepareReplay(final Read input, final GeneticCode code){
 		if(input==null || input.bases==null || input.id==null || code==null){
 			throw new IllegalArgumentException("HEADS replay requires a named nucleotide contig and explicit code");
@@ -141,7 +142,7 @@ public final class HeadStartCascadeSupport{
 		}
 	}
 
-	/** Packs the leftmost genomic coordinate of the start codon with its strand. */
+	/** Start identity in forward-genomic coordinates; packs the leftmost genomic coordinate with its strand. */
 	static long startKey(final int startLeft, final int strand){return ((long)startLeft<<1)|strand;}
 
 	private final FamilyTailCascade.LoadedClassifier classifier;
@@ -150,7 +151,7 @@ public final class HeadStartCascadeSupport{
 	/*----------------         Inner Classes        ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** Holds a copied contig and its assignment cache for sequential caller replays. */
+	/** A single copied contig and its lazily filled start decisions, reused sequentially. */
 	public static final class Replay{
 		private Replay(final HeadStartCascadeSupport owner_, final Read input_,
 				final ContigEvidence evidence_, final StopTailCascadeSupport.Replay tailSource_){
@@ -203,7 +204,7 @@ public final class HeadStartCascadeSupport{
 				final double gc, final boolean measureLeftFree){
 			return atStart(startLeft, strand, query, gc, measureLeftFree, false);
 		}
-		/** Classifies a new start or enriches its cached winner with requested diagnostics. */
+		/** Classifies a new start or enriches only its cached pinned winner; observers never reclassify a start. */
 		synchronized Assignment atStart(final int startLeft, final int strand, final byte[] query,
 				final double gc, final boolean measureLeftFree, final boolean measureFreeEnd){
 			return atStart(startLeft, strand, query, gc, measureLeftFree, measureFreeEnd, null);

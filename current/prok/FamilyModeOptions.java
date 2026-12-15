@@ -18,11 +18,11 @@ import parse.Parse;
 import shared.Resources;
 import shared.Tools;
 
-/** Expands family-mode defaults between config expansion and ordinary caller parsing.
- * OFF needs no family resources. Omitted modes with legacy annotation retain their
- * original arguments. Explicit arguments keep their order and suppress matching
- * defaults, including aliases recognized by the caller.
- * Release constants follow the accepted full-rescue002 and LOG400 recipes.
+/** Expands mode defaults after config expansion, before ordinary caller parsing.
+ * Native off needs no family resources; omitted modes with legacy annotation retain their original argv.
+ * Release constants follow the accepted full-rescue002 recipe and LOG400 chooser recipe;
+ * explicit arguments retain their original order and are never duplicated by defaults.
+ * Explicit arguments suppress matching defaults, including aliases recognized by the caller.
  * The public expansion API accepts prospective package locations; the caller's
  * overload additionally checks the directories needed by the selected mode.
  * @author Brian Bushnell, Keqing, Ayaka
@@ -44,7 +44,8 @@ public final class FamilyModeOptions{
 	/*----------------      Argument expansion      ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** Expands defaults without requiring installed package directories.
+	/** Accepts PreParser's already expanded arguments; does not expand config files again.
+	 * Expands defaults without requiring installed package directories.
 	 * @param expanded arguments already expanded by PreParser
 	 * @return selected mode, expanded arguments and resource-route metadata
 	 */
@@ -52,7 +53,8 @@ public final class FamilyModeOptions{
 		return prepare(expanded, false);
 	}
 
-	/** Expands once, checking only non-overridden package roles when installation is required.
+	/** The caller checks installed directories; expansion alone also supports prospective installs.
+	 * Expands once, checking only non-overridden package roles when installation is required.
 	 * Config files have already been expanded; ordinary caller parsing still follows.
 	 */
 	static Selection prepare(final String[] expanded, final boolean requireInstalled){
@@ -160,7 +162,7 @@ public final class FamilyModeOptions{
 		return result.toArray(new String[result.size()]);
 	}
 
-	/** Independent blocks preserve W9/028 OFF and W9/030 family scoring constants.
+	/** Independent mode blocks preserve W9/028 off and W9/030 family scoring.
 	 * CDS-only overlap flags leave RNA edge limits at 80/110. An explicit generic overlap
 	 * keeps its historical CDS fallback unless the user also supplied a CDS-specific override.
 	 */
@@ -303,8 +305,8 @@ public final class FamilyModeOptions{
 	/*----------------       Package locations      ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** Reads three relative roots beneath the real locator directory.
-	 * Package-local formats retain the scientific metadata. All roles must be
+	/** The tiny locator names only three roots; package-local formats retain all scientific metadata.
+	 * Reads three relative roots beneath the real locator directory. All roles must be
 	 * declared, but installed-directory checks cover only the required roles.
 	 */
 	private static PackageRoots readRoots(final String name, final Mode mode,
@@ -389,7 +391,7 @@ public final class FamilyModeOptions{
 	/*----------------        Selected preset       ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** Resolved arguments and policy selection; this object opens no classifier.
+	/** Resolved argv and explicit policy selection; no classifier has been opened by this object.
 	 * The argument array is private and callers receive a defensive copy.
 	 */
 	public static final class Selection{
@@ -408,8 +410,8 @@ public final class FamilyModeOptions{
 		public boolean rowScan(){return rowScan;}
 		/** The released LOG preset uses global priors; explicit older arms retain their existing contract. */
 		public boolean deploymentPriors(){return deployment;}
-		/** Rejects outputs that name the locator, including existing filesystem aliases.
-		 * Package inputs are protected separately by their loaders.
+		/** Protect the locator itself as well as the package inputs protected by existing loaders.
+		 * Rejects outputs that name the locator, including existing filesystem aliases.
 		 * @param outputs prospective output filenames; null means no outputs to check
 		 */
 		public void protectOutputs(final String[] outputs){

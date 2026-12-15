@@ -341,7 +341,8 @@ public final class FamilyPortableThresholds{
 		}
 	}
 
-	/** Recognizes the portable threshold header prefix. The reader checks the format version. */
+	/** Dispatches only the new format family; unsupported versions must fail in its reader.
+	 * Recognizes the portable threshold header prefix. */
 	static boolean recognizes(byte[] first){
 		return first!=null && new String(first, StandardCharsets.US_ASCII).startsWith("#family_portable_thresholds\t");
 	}
@@ -353,7 +354,9 @@ public final class FamilyPortableThresholds{
 		return parent.withNegativePercentileGates(Float.intBitsToFloat(gates.identityFloor), gates.values(2), gates.values(0), gates.values(1));
 	}
 
-	/** Checks the classifier binding, resource declarations, effective policy and family rows before returning gates. */
+	/** Validate actual resources and effective policy before accepting any terminal thresholds.
+	 * Checks the classifier binding, resource declarations against actual file headers and sizes,
+	 * and family rows before returning gates. */
 	private static Gates readPortable(Path file, FamilyTailCascade.LoadedClassifier parent,
 			HashMap<String, String> selected)throws Exception{
 		rejectOtherPolicies(file, selected);

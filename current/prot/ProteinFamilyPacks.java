@@ -139,11 +139,9 @@ public final class ProteinFamilyPacks {
 	public static Resources.MissingResourceException missingReference(final String requested){
 		return new Resources.MissingResourceException(
 			"\nERROR: Required AnnotateGenes HBM reference pack not found: "+requested+"\n"+
-			"The AnnotateGenes HBM reference pack is not distributed yet.\n"+
-			"It will appear at https://github.com/bbushnell/BBTools/releases/\n"+
-			"When available, install its models and labels under BBTools/resources/bbgap/ (models/ and labels/,\n"+
-			"or a complete released pack under packs/ID/), or specify reference=DIR or models=DIR.\n"+
-			"Compact SHORT/TAILS archives do not supply these annotation HBM packs.\n");
+			Resources.annotateGenesDownloadInstructions()+
+			"For an existing HBM installation, specify reference=DIR or models=DIR.\n"+
+			"The SHORT, TAILS and HEADS downloads supply the CallGenes classifiers.\n");
 	}
 
 	private static Pack read(final Path root){

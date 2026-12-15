@@ -28,10 +28,11 @@ import shared.Shared;
 import dna.Data;
 import structures.ByteBuilder;
 
-/** Measures assigned members against the consensus of their own family.
- * Each family uses one alignment pass and one sort per metric to calculate five
- * cutoffs. A failed alignment counts toward the rejection quota and contributes
- * no score to the sorted measurements.
+/**
+ * Measures assigned members against their own frozen consensus, without negative queries.
+ * Five exact lower-tail statistics share one alignment pass and one sort per metric.
+ * Failed alignments count against the full assigned-population rejection quota; they
+ * are never inserted into the score arrays as artificial zeros or other scores.
  * @author Brian Bushnell, Fischl
  */
 public final class FamilyMemberRetention{
@@ -64,7 +65,8 @@ public final class FamilyMemberRetention{
 		}finally{Shared.closeStream(pre.outstream);}
 	}
 
-	/** Measures members using the completed parent's scorer and consensus roster.
+	/**
+	 * Runs only member measurement; the completed parent supplies the exact scorer and consensus roster.
 	 * The preparation recipe supplies the original members and their input bindings.
 	 * Output goes into a new directory outside the parent package.
 	 */
@@ -218,9 +220,10 @@ public final class FamilyMemberRetention{
 		final FamilyAlignmentMetric.Observation observation=new FamilyAlignmentMetric.Observation();
 	}
 
-	/** Sorts the measured prefix of each input array in place.
-	 * Cutoffs retain ties and reduce the assigned-population rejection quota by
-	 * the failed alignments before choosing a rank from the measured values.
+	/**
+	 * Sorts each measured prefix once. Exact integer rejection quotas include failed members.
+	 * Sorting is in place. Cutoffs retain ties and reduce the assigned-population rejection
+	 * quota by the failed alignments before choosing a rank from the measured values.
 	 */
 	public static Summary summarize(double[] identity, double[] score, int measured, int assigned){
 		require(assigned>=0 && measured>=0 && measured<=assigned && identity!=null && score!=null &&
@@ -422,9 +425,10 @@ public final class FamilyMemberRetention{
 	/*----------------        Small-file I/O        ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** Constructs a stream with external BGZF compression at level 9.
-	 * The native fallback caps compression at level 5. This method temporarily changes
-	 * process defaults during construction and restores them before returning the stream.
+	/**
+	 * Select level9 external BGZF only while constructing this new durable output stream.
+	 * ReadWrite's native fallback caps the level at5, so it cannot satisfy this output contract.
+	 * The returned stream has captured its codec; old process defaults are restored before use.
 	 */
 	static ByteStreamWriter bgzfWriter(Path path){
 		require(Data.BGZIP() && Data.BGZIP_VERSION_levelFlag,

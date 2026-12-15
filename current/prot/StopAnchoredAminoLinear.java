@@ -139,8 +139,9 @@ public final class StopAnchoredAminoLinear{
 			maxMagnitude=bound;
 		}
 
-		/** Aligns two dimer intervals with the full 400-symbol alphabet. Start and end
-		 * indices in the result are inclusive and relative to each interval's first dimer. */
+		/** The encoded interval's arrays are borrowed read-only; result coordinates are SYMBOLS.
+		 * Both intervals use the full 400-symbol alphabet. Start and end indices are inclusive
+		 * and relative to the first dimer of each interval. */
 		public SymbolAlignment align(OverlappingDimerSequence query, OverlappingDimerSequence reference, boolean recordPath){
 			require(query!=null && reference!=null && alphabetSize==400, "Dimer intervals require a400-symbol worker");
 			return align(query.symbols, reference.symbols, recordPath);
@@ -155,9 +156,9 @@ public final class StopAnchoredAminoLinear{
 			return alignSymbols(query, query.length, reference, reference.length, recordPath);
 		}
 
-		/** Reads each packed byte as an unsigned symbol index in the worker's alphabet.
-		 * With 256 classes, every byte value is a valid index. The worker reuses its
-		 * widening buffers across calls.
+		/** Unsigned packed classes. Widen once into reused scratch, then use the identical kernel.
+		 * No residue interpretation or sentinel codes; all 256 byte values can be symbols
+		 * when the matrix has 256 classes. The char-array overload uses the same kernel.
 		 */
 		public SymbolAlignment align(byte[] query, byte[] reference, boolean recordPath){
 			require(alphabetSize<=256 && query!=null && reference!=null, "Byte alignment needs explicit arrays and at most256 classes");
@@ -270,8 +271,9 @@ public final class StopAnchoredAminoLinear{
 			gap=gap_;alphabetSize=alphabet_;path=path_;
 		}
 		public boolean normalizationAvailable(){return state==State.ALIGNED && querySelfScore>0;}
-		/** Divides the signed raw score by the self score of the consumed query suffix.
-		 * The ratio may exceed one.
+		/** Signed, unclamped ratio; arbitrary substitution tables can produce ratios greater than 1.
+		 * The denominator is the self score of the consumed query suffix. A substitution
+		 * against another symbol can score higher than a self match.
 		 * @throws IllegalStateException if there is no alignment or the self score is nonpositive */
 		public double scoreRatio(){
 			if(!normalizationAvailable()){throw new IllegalStateException("Positive consumed-query self score required for normalization");}

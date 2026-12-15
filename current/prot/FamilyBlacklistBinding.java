@@ -67,8 +67,9 @@ public final class FamilyBlacklistBinding{
 		require(options!=null && verification!=null,"Blacklist options require an explicit verification policy");
 		validateOptions(options, verification, options.containsKey("blacklist"), true);
 	}
-	/** Validate metadata without loading a filter or measuring its digest.
-	 * enabled comes from the path or resident-object presence; fileBacked additionally requires a path value. */
+	/** Checks metadata without loading a filter or measuring its digest. File-backed callers
+	 * derive enabled from the blacklist option and need a nonempty path only when enabled.
+	 * Preloaded callers derive enabled from the presence of a resident filter. */
 	private static void validateOptions(final Map<String, String> options, final FamilyCalibration.VerificationMode verification,
 			final boolean enabled, final boolean fileBacked){
 		require(options!=null && verification!=null,"Blacklist options require an explicit verification policy");
@@ -141,7 +142,8 @@ public final class FamilyBlacklistBinding{
 		verifyFilter(options, filter, verification, false);
 	}
 
-	/** Check a borrowed resident filter without path lookup, file I/O or digest computation.
+	/** No path lookup, digest, reload or metadata-only promotion of a monomer official filter.
+	 * Check a borrowed resident filter without path lookup, file I/O or digest computation.
 	 * Official monomer filters must already be the cached resolved object; metadata alone cannot promote one.
 	 * Neither input is modified or retained. The caller must keep options stable throughout the check.
 	 * @param options Recipe metadata with no blacklist path; includes the identity/policy of an enabled filter.
@@ -157,8 +159,10 @@ public final class FamilyBlacklistBinding{
 		verifyFilter(options, filter, verification, true);
 	}
 
-	/** Compare an object with previously validated recipe metadata.
-	 * File-backed callers may resolve an official resource; preloaded callers must have resolved it already. */
+	/** Checks the supplied filter against validated recipe metadata. File-backed verification
+	 * may resolve an official resource. A preloaded official monomer must already be a cached
+	 * official object. DIMER120 accepts a supplied filter meeting its descriptor. Structural
+	 * verification of explicit reduced dimers checks the declared geometry directly. */
 	private static void verifyFilter(final Map<String, String> options, final DDLPentamerBlacklist filter,
 			final FamilyCalibration.VerificationMode verification, final boolean preloaded){
 		if(filter==null){return;}

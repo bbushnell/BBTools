@@ -276,7 +276,11 @@ public final class FamilyGcVariancePrior{
 			lengthShape=lengthShape_; shortLevel=shortLevel_; tailLevel=tailLevel_; floor=floor_;
 		}
 
-		/** For lengths 40 through 99, multiplies the length and GC factors. Length 100 uses its own GC curve. */
+		/**
+		 * SHORT is continuous40..99; no interpolation bridges to the distinct length100 model.
+		 * Multiplies the length and GC factors over SHORT support. Length 100 uses its own
+		 * GC curve; lengths strictly between 99 and 100 are rejected.
+		 */
 		public double sd(final double length, final double meanGc){
 			require(Double.isFinite(length) && (length>=40 && length<=99 || length==100),
 				"Surface length must be within SHORT40..99 or exactly100 for the tail curve");

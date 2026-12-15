@@ -1,10 +1,12 @@
 package prot;
 
-/** Immutable policy for scoring and filtering protein families by coding-sequence GC fraction.
+/**
+ * Immutable GC arithmetic and interpretation shared by assignment adapters.
  * Historical constructors remain explicitly legacy; they cannot silently acquire
  * corrected filtering. Corrected windows bind one immutable length-conditioned
  * variance table and explicit shrinkage/endpoint parameters. No family-size
  * exemption or candidate-time population scan is part of that policy.
+ * Scores and filters protein families by coding-sequence GC fraction.
  * @author Brian Bushnell, Fischl
  */
 public final class FamilyGcPolicy{
@@ -36,7 +38,10 @@ public final class FamilyGcPolicy{
 		return new FamilyGcPolicy(Mode.CORRECTED_PENALTY, lambda, exponent, 0, 0, minimumAa, maximumAa);
 	}
 
-	/** Uses the supplied variance prior, default shrinkage and clamped endpoints. */
+	/**
+	 * Binds a supplied pooled variance table with the first implementation defaults.
+	 * Uses default shrinkage and clamped endpoints; the explicit overload allows configuration.
+	 */
 	public static FamilyGcPolicy pooled(final double lambda, final double exponent,
 			final double z, final int minimumAa, final int maximumAa, final FamilyGcVariancePrior prior){
 		return pooled(lambda, exponent, z, minimumAa, maximumAa, prior,
@@ -199,7 +204,10 @@ public final class FamilyGcPolicy{
 		return Math.sqrt(variance);
 	}
 
-	/** Returns the weight of the sample variance. A singleton uses the prior alone. */
+	/**
+	 * The first default gives no own variance at n1, mixed at n30 and nearly own at n1000.
+	 * Returns the weight of the sample variance. A singleton uses the prior alone.
+	 */
 	public double ownWeight(final long members){
 		require(mode==Mode.CORRECTED_POOLED_VARIANCE && members>0,
 			"Member-count shrinkage belongs to a pooled policy and a positive-count family");

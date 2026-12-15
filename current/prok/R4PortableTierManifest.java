@@ -25,9 +25,10 @@ import ml.CellNetParser;
 import shared.Tools;
 
 /**
- * Reads and exports portable v2 manifests for the six LOG chooser tiers.
- * Each row binds a model beneath the chooser directory to its tier, byte
- * length, and model ID. The loader accepts standard BBNet v1 model files.
+ * Reads and exports the portable six-tier LOG chooser manifest.
+ * Each row of the v2 manifest binds a model beneath the chooser directory to
+ * its tier, byte length, and model ID. The loader accepts standard BBNet v1
+ * model files.
  */
 public final class R4PortableTierManifest {
 
@@ -38,8 +39,9 @@ public final class R4PortableTierManifest {
 	}
 
 	/**
-	 * Validates the six ordered manifest rows. With output paths supplied, checks
-	 * for file collisions and leaves the returned array unpopulated.
+	 * Reads ordered v2 tiers, or checks their paths and aliases before outputs open.
+	 * Both paths validate all six manifest rows. The preflight leaves the returned
+	 * model array unpopulated.
 	 */
 	static CellNet[] read(final R4StartChooser.Arm arm, final String path, final byte[] header,
 			final ByteFile reader, final String[] outputs) throws IOException{
@@ -101,8 +103,9 @@ public final class R4PortableTierManifest {
 	}
 
 	/**
-	 * Checks the BBNet v1 header and model ID before parsing the loaded rows.
-	 * Validates the parsed dimensions, parameters, and declared edge count.
+	 * Checks the raw schema and ID, then validates the parsed network from those same rows.
+	 * The raw header must be BBNet v1. The parsed checks cover dimensions,
+	 * parameters, and the declared edge count.
 	 */
 	private static CellNet loadModel(final Path model, final BasicFileAttributes before,
 			final String id, final int slots) throws IOException{
@@ -190,7 +193,9 @@ public final class R4PortableTierManifest {
 		return attrs;
 	}
 
-	/** Compares the size, modification time, and file key before and after reading. */
+	/** Checks that the file was not replaced or modified while its rows were in use.
+	 * Compares the size, modification time, and file key with those recorded before reading.
+	 */
 	private static void requireStable(final Path model, final BasicFileAttributes before) throws IOException{
 		final BasicFileAttributes after=attributes(model);
 		if(before.size()!=after.size() || !before.lastModifiedTime().equals(after.lastModifiedTime()) ||
@@ -247,11 +252,13 @@ public final class R4PortableTierManifest {
 	}
 
 	/**
-	 * Exports six models into a new chooser directory. The default copies model
-	 * parameter rows. An explicit {@code a48weightbits} value reserializes the
-	 * models at that precision and writes BGZF output.
+	 * Export standard BBNet v1 models beside optional LOG moments into a new chooser directory.
+	 * Without an explicit precision change, preserve model rows rather than reserializing parameters.
+	 * Use a new artifact revision when the exported models change.
+	 * Exports all six tiers. An explicit {@code a48weightbits} value reserializes
+	 * each model at that precision and writes BGZF output.
 	 * If supplied, LOG moments are exported in a separate BGZF file.
-	 * The manifest is published after each exported model has been reloaded.
+	 * The manifest is published once all exported models have been reloaded.
 	 * @param args Output directory, model set, revision, and six tier paths as
 	 *     {@code name=value} arguments, with optional weight precision and LOG moments
 	 * @throws IOException if a source, model, or output cannot be read or written
@@ -306,6 +313,7 @@ public final class R4PortableTierManifest {
 	}
 
 	/**
+	 * Leaves training command and checkpoint provenance in the original model.
 	 * Adds the portable model ID and removes training-command, exporter, and
 	 * checkpoint metadata from the rows copied to the chooser.
 	 */

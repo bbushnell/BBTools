@@ -22,8 +22,9 @@ public final class FamilyAlignmentScoring{
 			AmbiguityPolicy.RESIDUE_X_ALLOWED);
 	}
 
-	/** Returns the identity unit for this matrix. Reduced matrices compare reduced
-	 * dimer symbols, and full-alphabet matrices compare original dimer symbols. */
+	/** Production identity uses the symbols actually scored by the alignment matrix.
+	 * Reduced matrices compare reduced dimer symbols, and full-alphabet matrices
+	 * compare original dimer symbols. */
 	public static IdentityUnit alignmentIdentity(DimerSubstitutionMatrix matrix){
 		require(matrix!=null,"Alignment identity requires a dimer matrix and its symbol mapping");
 		return matrix.reduced() ? IdentityUnit.REDUCED_DIMER_EXACT : IdentityUnit.ORIGINAL_DIMER_EXACT;
@@ -55,7 +56,8 @@ public final class FamilyAlignmentScoring{
 		return new FamilyAlignmentScoring(Kind.PODSUM,null,matrix,gap,identityUnit,spanUnit,ambiguityPolicy);
 	}
 
-	/** Restores the serialized scoring policy when loading a package. PODSUM bindings
+	/** Parses an exact package-scale binding; callers must not invoke this per candidate.
+	 * Restores the serialized scoring policy when loading a package. PODSUM bindings
 	 * store the gap cost, identity unit, span unit and ambiguity policy before the
 	 * matrix binding. The matrix parser consumes the entire remaining suffix. */
 	public static FamilyAlignmentScoring parseBinding(String binding){
@@ -84,7 +86,8 @@ public final class FamilyAlignmentScoring{
 		return kind==Kind.RESIDUE20 ? residueMatrix.same(other.residueMatrix) : dimerMatrix.same(other.dimerMatrix);
 	}
 
-	/** Returns the serialized policy accepted by {@link #parseBinding(String)}.
+	/** Portable package-scale policy identity.
+	 * Returns the serialized policy accepted by {@link #parseBinding(String)}.
 	 * The serialized binding is computed lazily and cached. */
 	public String binding(){
 		String value=binding;

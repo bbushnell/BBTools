@@ -100,7 +100,8 @@ public final class FamilyCompactCodec{
 				scalarMask_,alignmentCalibration_,scalarBounds_,lengthMedian_,kdMean_,measured_,meanGc_,
 				sampleSd_,consensusRaw_,ddl_,monomers_);
 		}
-		/** Retains the supplied cosine availability and borrowed arrays without validation.
+		/** Stores metadata and array references without copying, normalization or validation.
+		 * Retains the supplied cosine availability.
 		 * The writer selects whether to emit the explicit v2 state field.
 		 */
 		public Record(String familyId_,int rank_,int stableId_,long members_,long residues_,long validWords_,
@@ -145,9 +146,9 @@ public final class FamilyCompactCodec{
 				float identityUpper,float blosumFinal,int scalarMask,AlignmentCalibration alignmentCalibration,double[] scalarBounds,
 				double lengthMedian,double kdMean,long measured,double meanGc,double sampleSd,
 				byte[] consensusRaw,char[] ddl,float[] monomers);
-		/** Delegates only implicit, enabled v1 state to the original callback.
-		 * Every explicit v2 record, including ENABLED, requires an override so its
-		 * availability and provenance survive. Rejection occurs before delegation.
+		/** Old sinks retain the original v1 callback for implicit enabled cosine state.
+		 * Explicit v2 state requires a state-aware override so availability and
+		 * provenance are not lost. Rejection occurs before delegation.
 		 */
 		default T live(String familyId,int rank,int stableId,long members,long residues,long validWords,
 				float cosineLower,float identityLower,float blosumLower,float cosineAccept,

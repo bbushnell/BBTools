@@ -84,7 +84,7 @@ public final class DDLDimerDiagonal{
 		return size;
 	}
 
-	/** Fills the valid prefix of {@code work.longEntries} with sorted key/position pairs.
+	/** Fills {@code work.longEntries[0..size)} with sorted packed dense-key/position pairs.
 	 * The return value is the prefix length; unused scratch entries are not cleared.
 	 */
 	public static int fillRowLong(final byte[] sequence, final ProteinKmerGeometry geometry,

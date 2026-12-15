@@ -160,7 +160,8 @@ public final class FamilyAssignmentOptions{
 	/*----------------       Derived Bindings       ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** Change only the historical best-aligned selection flag; return this when unchanged. */
+	/** Explicit shared selection mode for historical best-aligned compatibility runs.
+	 * Change only the historical best-aligned selection flag; return this when unchanged. */
 	public FamilyAssignmentOptions withBestAlignedCompatibility(final boolean enabled){
 		return enabled==bestAlignedCompatibility ? this :
 			new FamilyAssignmentOptions(memberWeightA, consensusWeightB, diagonalWeightC, hitFloor, shortlist,
@@ -203,8 +204,9 @@ public final class FamilyAssignmentOptions{
 				diagonalFilterHits, diagonalFilterSpan, true, hits, pseudoRank, pseudoWeight);
 	}
 
-	/** Return a new binding with the selected ranking key and unchanged admission/final gates.
-	 * Only ADDITIVE accepts nonzero weight; any enabled mode requires PODSUM and zero diagonal weight. */
+	/** Select the shared ranking key without changing admission, shortlist or final gates.
+	 * Returns a new binding. Only ADDITIVE accepts nonzero weight;
+	 * any enabled mode requires PODSUM and zero diagonal weight. */
 	public FamilyAssignmentOptions withPseudoRanking(final PseudoRank mode, final double weight){
 		return new FamilyAssignmentOptions(memberWeightA, consensusWeightB, diagonalWeightC, hitFloor, shortlist,
 			bestAlignedCompatibility, scalarGates, gcPolicy, scalarBounds, alignmentMetric, hydroWeight,

@@ -13,7 +13,10 @@ public final class FamilySumAdmission{
 	/*----------------          Construction        ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** Counts occupied member and consensus registers and caches the required hits for each family. */
+	/**
+	 * Bind immutable derived floors before discarding the temporary index rows.
+	 * Counts occupied member and consensus registers and caches the required hits for each family.
+	 */
 	public static FamilySumAdmission fromRows(final Policy policy, final char[][] member,
 			final char[][] consensus){
 		require(policy!=null && policy!=Policy.OFF,
@@ -52,7 +55,10 @@ public final class FamilySumAdmission{
 	/*----------------            Access            ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** Returns the required hit count for a zero-based family ordinal in the live roster. */
+	/**
+	 * The cache contains only the public occupancy formula, never fitted thresholds.
+	 * Returns the required hit count for a zero-based family ordinal in the live roster.
+	 */
 	public int floorAt(final int family){
 		require(family>=0 && family<floors.length,"Summed admission needs a live-family ordinal");
 		return floors[family];

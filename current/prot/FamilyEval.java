@@ -1238,13 +1238,19 @@ public final class FamilyEval{
 		}
 		/** Reuse for callers that provably do not load an experimental family package. */
 		public static TestingMode disabled(){return DISABLED;}
-		/** Binds these recorded warnings to the current thread while publishing output. */
+		/**
+		 * Use the already-recorded warning state for output publication on the current thread.
+		 * Binds these recorded warnings to the current thread while publishing output.
+		 */
 		public TestingMode enterOutputScope(){
 			require(enabled() && ACTIVE_TESTING.get()==null,"Experimental output scopes cannot be nested");
 			ACTIVE_TESTING.set(this);
 			return this;
 		}
-		/** Copies the recorded differences and overrides for publication after the loader scope closes. */
+		/**
+		 * Snapshot retains warnings after the loader ThreadLocal has been cleared.
+		 * Copies the recorded differences and overrides for publication after the loader scope closes.
+		 */
 		public TestingMode snapshot(){
 			if(!enabled()){return this;}
 			final TestingMode copy=new TestingMode();

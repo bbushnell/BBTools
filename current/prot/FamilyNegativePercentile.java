@@ -453,7 +453,9 @@ public final class FamilyNegativePercentile{
 		return Float.parseFloat(lp.parseString(column));
 	}
 
-	/** Validates the optional pair of blend weights in the classifier recipe.
+	/** Optional derived policy belongs to the classifier recipe, never the original sidecar.
+	 * Absence is a separate mode: no weight pair reproduces N for every ordering of L and N.
+	 * Validates the optional pair of blend weights in the classifier recipe.
 	 * Omitting both weights keeps the original gates. Supplying both requires a negative-threshold sidecar.
 	 */
 	static void validateBlendOptions(HashMap<String, String> options){

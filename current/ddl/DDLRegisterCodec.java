@@ -4,7 +4,7 @@ import java.io.IOException;
 
 import structures.ByteBuilder;
 
-/** Shared serialization for dense unsigned 16-bit DDL register rows.
+/** Shared bounded serialization for dense unsigned 16-bit DDL register rows.
  * Binary formats are little-endian; packed A48 text is most-significant-bit first.
  * Methods retain no buffers. Callers own the input, register row and output builder
  * and must prevent concurrent mutation while a call is in progress.
@@ -22,13 +22,13 @@ public final class DDLRegisterCodec{
 	/*----------------           Decoding           ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** Decodes {@code input[0..length)} into the caller-owned unsigned 16-bit row. */
+	/** Decodes a complete compact register payload slice into a caller-owned uint16 row. */
 	public static void decode(byte[] input, int length, String encoding, char[] row) throws IOException{
 		decode(input, 0, length, encoding, row);
 	}
 
-	/** Decodes exactly one payload slice into a nonempty register row.
-	 * Variable A48 integers have TAB separators; fixed formats have none. The
+	/** Strict decoder for one compact payload slice into a nonempty register row.
+	 * Variable A48 has TAB separators and fixed formats have none. The
 	 * payload must fill the row exactly, with zero padding and no trailing bytes.
 	 * A rejected payload may have already changed part of the destination row.
 	 * @param offset first input byte, inclusive
@@ -94,10 +94,11 @@ public final class DDLRegisterCodec{
 	/*----------------           Encoding           ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** Appends one register row without clearing the caller's builder.
-	 * A48 triplets pad each 16-bit key to 18 bits; stream16 packs before A48 encoding.
-	 * The stream is MSB-first, padded only at its final 6-bit character. Binary formats
-	 * remain little-endian. An empty row appends no payload bytes.
+	/** A48 triplets pad each16-bit key to18bits; stream16 packs BEFORE A48 encoding.
+	 * The stream is MSB-first, padded only at its final6-bit character. Binary baselines
+	 * remain little endian and are explicitly distinct from the requested A48 formats.
+	 * Appends one register row without clearing the caller's builder. An empty row
+	 * appends no payload bytes.
 	 */
 	public static void encode(char[] row, String encoding, ByteBuilder buffer){
 		assert(row!=null && buffer!=null) : "Serialization requires complete register values and an output buffer";

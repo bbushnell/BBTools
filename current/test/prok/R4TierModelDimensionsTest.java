@@ -26,15 +26,17 @@ import shared.Tools;
 import structures.ByteBuilder;
 
 /**
- * Exercises both chooser manifest formats with the original K4 network and an
- * exported child with narrower hidden layers. The other tiers use sparse
- * fixtures. Malformed inputs check dimension and BBNet header rejection.
+ * Checks original, physically narrowed and wrong-input models through both tier loaders.
+ * The K4 parent and child are actual exported artifacts; other tiers are sparse fixtures.
+ * Both chooser manifest formats are exercised; the exported child has narrower hidden layers.
+ * Malformed inputs check dimension and BBNet header rejection.
  *
  * @author Brian Bushnell, Fischl
  */
 public final class R4TierModelDimensionsTest {
 
 	/**
+	 * The childdims argument is bound to the completed native fold receipt by the run recipe.
 	 * Loads the K4 parent and folded child and runs the manifest cases.
 	 * @param args {@code original}, {@code child}, {@code childdims} from the fold receipt,
 	 *     and a new {@code out} directory. Optional {@code logmoments} enables the package checks.
@@ -92,7 +94,7 @@ public final class R4TierModelDimensionsTest {
 	/*--------------------------------------------------------------*/
 
 	/**
-	 * Uses the same model inputs for direct v1 and portable v2 manifests.
+	 * Exercise actual v1 loading, v2 export/reload and v2 rejection with the same model inputs.
 	 * The malformed case advertises the valid K4 width and checks that both
 	 * loaders reject the model's smaller input layer.
 	 */
@@ -142,7 +144,10 @@ public final class R4TierModelDimensionsTest {
 		if(moments!=null){checkStandardPackages(root, models, directNets, args, moments);}
 	}
 
-	/** Checks that the portable loader rejects unsupported BBNet versions and metadata headers before parsing. */
+	/**
+	 * The actual portable loader must reject unsupported versions before invoking CellNetParser.
+	 * Checks unsupported BBNet versions and metadata headers before parsing.
+	 */
 	private static void checkUnsupportedVersions(final Path root, final Path accepted) throws Exception{
 		final ArrayList<byte[]> rows=ByteFile.toLines(accepted.toString());
 		final Method method=R4PortableTierManifest.class.getDeclaredMethod("loadModel",
@@ -168,7 +173,9 @@ public final class R4TierModelDimensionsTest {
 		System.out.println("R4_STANDARD_V1_VERSION_GUARD_PASS rejected=4");
 	}
 
-	/** Checks row-preserving and explicit float32 export with the same LOG moments. */
+	/**
+	 * Exercise unchanged-row and explicit float32 exports with the same accepted LOG moments.
+	 */
 	private static void checkStandardPackages(final Path root, final Path[] sources, final CellNet[] sourceNets,
 			final List<String> originalArgs, final String moments) throws Exception{
 		check(sources.length==TIERS.length && sourceNets.length==TIERS.length,
@@ -280,7 +287,11 @@ public final class R4TierModelDimensionsTest {
 		}
 	}
 
-	/** Compares topology, affine parameters, and each node, then checks for finite inference output. */
+	/**
+	 * Compare topology, every affine/parameter/activation word, then exercise inference scratch.
+	 * Activation words are function-type identifiers, not transient inference activations.
+	 * Also checks for finite inference output.
+	 */
 	private static void compare(final CellNet source, final CellNet loaded){
 		check(source.dense==loaded.dense && Arrays.equals(source.dims, loaded.dims)
 			&& source.countEdges()==loaded.countEdges(), "Tier loading changed shape or connectivity");

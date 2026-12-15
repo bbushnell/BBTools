@@ -15,9 +15,11 @@ import prot.FamilyMatchInformation;
 import shared.Tools;
 
 /**
- * Loads expected HEADS assignments for exact-100 LONG-TAILS families.
- * The decimal sidecar has one row per TAILS family. Family IDs validate the
- * stored ordinals against both loaded rosters before any lookup.
+ * Validated expected HEADS family for each observed exact-100 LONG-TAILS family.
+ * The file stores live ordinals for speed and string IDs for staleness checks.
+ * A copied table from another package must fail before the observer emits rows.
+ * The decimal sidecar has one row per TAILS family and validates stored ordinals
+ * against both loaded rosters before lookup.
  *
  * @author Yelan
  */

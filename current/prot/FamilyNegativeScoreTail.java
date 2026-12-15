@@ -46,7 +46,10 @@ public final class FamilyNegativeScoreTail{
 	/*----------------           Methods            ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** Counts one finite observation. Equal scores from distinct observations retain their multiplicity. */
+	/**
+	 * Counts one unique observation of a finite measured score, retaining it only when it belongs in the top K.
+	 * Equal scores from distinct observations retain their multiplicity.
+	 */
 	public void add(final float value){
 		require(Float.isFinite(value),"An unmeasured or nonfinite alignment cannot enter a negative-score percentile");
 		final long next=Math.addExact(measured, 1);
@@ -70,7 +73,8 @@ public final class FamilyNegativeScoreTail{
 			"Merging retained tails must preserve complete support for the destination's top K";
 	}
 
-	/** Returns the score at ascending rank ceil(p*M), where M is the full measured count.
+	/** Returns the exact score at ascending rank ceil(p*M) for decimal fraction {@code 0<p<=1},
+	 * where M is the full measured count.
 	 * Acceptance uses score>cutoff, so ties can only reduce the number above it.
 	 * A requested rank outside the retained tail fails rather than approximating.
 	 */

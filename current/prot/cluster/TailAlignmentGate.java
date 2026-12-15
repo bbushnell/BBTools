@@ -185,11 +185,12 @@ public final class TailAlignmentGate {
 		return evaluateTrace(query,representative,alignment,mode,null,true);
 	}
 
-	/** Aligns two encoded residue sequences as overlapping dimer tokens. Placement
-	 * skips the similarity acceptance cutoffs.
+	/** Signed dimer placement is separate from similarity acceptance and ignores its cutoffs.
+	 * Aligns two encoded residue sequences as overlapping dimer tokens.
 	 * Left-pinned mode anchors both starts. Right-pinned mode anchors both ends.
+	 * In right-pinned mode, free-left token coordinates remain distinct from residue bounds.
 	 * A placement requires at least one paired token and may have a negative score.
-	 * Reset the worker to the supplied representative before calling.
+	 * The caller owns a private, already-reset token worker. Reset it to the supplied representative.
 	 */
 	public TailAlignmentDecision placeTokens(final byte[] query,final byte[] representative,final Worker worker){
 		if(scoring.kind!=FamilyAlignmentScoring.Kind.PODSUM ||
@@ -230,9 +231,10 @@ public final class TailAlignmentGate {
 			symbol=residue==null ? new HbmPositionModel.SymbolConsensusScorer(scoring.dimerMatrix,scoring.gap) : null;
 		}
 
-		/** Prepares the worker for this representative. A PODSUM worker copies new representative
-		 * residues. When the length and contents match the stored copy, reset returns
-		 * without re-encoding the residues or rebuilding the profile. */
+		/** Replaces the active borrowed model through the existing copied residue profile when using residue scoring.
+		 * The residue scorer resets that worker-owned profile in place and copies the representative.
+		 * A PODSUM worker copies new representative residues. When the length and contents match
+		 * the stored copy, reset returns without re-encoding the residues or rebuilding the profile. */
 		public Worker resetConsensus(final byte[] representative){
 			if(residue!=null){residue.resetConsensus(representative);return this;}
 			if(referenceLength>0 && matchesReference(representative)){return this;}

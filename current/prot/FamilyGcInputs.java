@@ -25,7 +25,9 @@ public final class FamilyGcInputs{
 			FamilyGcPolicy.legacy(coefficient, 1, filter, z, 30));
 	}
 
-	/** For a corrected policy, mean length is the family residue count divided by its member count. */
+	/** Complete policies reuse stored residue/member means; singleton SD remains unavailable zero storage.
+	 * For a corrected policy, mean member length is the stored family residue count
+	 * divided by its member count. */
 	public static FamilyGcPenalty fromCompact(FamilyReference[] families, int[] stable, long[] measured,
 			double[] means, double[] sampleSd, FamilyGcPolicy policy){
 		require(policy!=null && policy.enabled() && policy.complete(), "Compact GC requires one complete enabled policy");
@@ -65,7 +67,8 @@ public final class FamilyGcInputs{
 			FamilyGcPolicy.legacy(coefficient, 1, filter, z, 30), tracked);
 	}
 
-	/** Joins the report and map in rank order and binds their measured lengths to the supplied policy. */
+	/** Explicit policy route retains the same actual residue/member means used to build the prior.
+	 * Joins the report and map in rank order and binds the supplied policy. */
 	public static FamilyGcPenalty loadTailStats(Path report, Path familyMap, int expectedFamilies, long expectedMembers,
 			int minAa, int maxAa, FamilyGcPolicy policy, StructuralInputs tracked)throws IOException{
 		require(policy!=null && policy.enabled() && policy.complete(), "GC inputs require one complete enabled policy");

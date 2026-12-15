@@ -15,7 +15,8 @@ import structures.ByteBuilder;
  */
 public final class FamilyBonusFormula{
 
-	/** Freeze validated builder or rebinding state and derive ratio bounds once, outside candidate scoring.
+	/** Freeze the selected formula and derive ratio bounds once, outside candidate scoring.
+	 * Builder and rebinding state are already validated.
 	 * Decimal endpoint construction preserves the declared triangle support without per-candidate allocation. */
 	private FamilyBonusFormula(Form form_,Signal signal_,LengthMode lengthMode_,
 			double a_,double b_,double x_,double y_,double z_,double scale_,double cap_,double outer_,
@@ -179,10 +180,10 @@ public final class FamilyBonusFormula{
 		return (float)value;
 	}
 
-	/** Apply the positive-part length multiplier or the separate zero floor.
+	/** Apply the released positive-part length multiplier or the separate zero floor.
 	 * The length is the full translated candidate, never an aligned span or DP overlap.
-	 * With both adjustments off, the original float is returned. Enabled boost with multiplier one
-	 * also returns it without arithmetic; zero-floor mode is a separate adjustment.
+	 * Disabled boost returns the original float unless zero-floor mode is enabled.
+	 * Enabled boost with multiplier one also returns it without arithmetic.
 	 * @param base Finite original caller contribution, which may be negative.
 	 * @param candidateAaLength Full amino-acid length; must be positive when boosting is enabled.
 	 * @return Adjusted caller contribution; this overload rejects enabled SHORT rescue.
@@ -204,7 +205,8 @@ public final class FamilyBonusFormula{
 
 	/** Add the selected SHORT-only rescue after the original float bonus boundary.
 	 * The optional floor affects every matched SHORT base, including zero-weight ratios.
-	 * Enabled rescue leaves LONG contributions unchanged. Disabled rescue delegates to the boost/zero-floor route.
+	 * LONG contributions preserve the original float by delegating to the boost/zero-floor route.
+	 * Disabled rescue delegates to that same boost/zero-floor route.
 	 * @param base Finite original caller contribution.
 	 * @param candidateAaLength Full translated candidate length, not its aligned span.
 	 * @param view Actual winning family set when rescue is enabled.

@@ -69,7 +69,9 @@ public final class FamilyReferenceCodec{
 			this(schema,k,width,seed,totalFamilies,liveFamilies,emptyFamilies,formulaVersion,spectrumEncoding,
 				scalarZ,alignmentMetric,null);
 		}
-		/** Checks the schema's metric, scoring, geometry and scale metadata as one binding. */
+		/** Checks the schema's metric, scoring, geometry and scale metadata as one binding.
+		 * A metric-bound schema requires an explicit pinned metric with a positive minimum span.
+		 */
 		private Header(String schema,int k,int width,long seed,int totalFamilies,int liveFamilies,int emptyFamilies,
 				String formulaVersion,String spectrumEncoding,double scalarZ,FamilyAlignmentMetric alignmentMetric,
 				ScaleSet scaleSet){
@@ -245,7 +247,8 @@ public final class FamilyReferenceCodec{
 	}
 	private static boolean scaled24Schema(String schema){return SCALED24_SCHEMA.equals(schema);}
 
-	/** Builds the scaled monomer header from the fields active across the supplied roster.
+	/** Builds a scaled 24-bit monomer header from the actual finite values the writer will emit.
+	 * Scale construction uses the active fields across the supplied roster.
 	 * Lower gates and scalar minima round down, upper gates and scalar maxima round up,
 	 * and spectrum values round to nearest.
 	 */
@@ -768,7 +771,7 @@ public final class FamilyReferenceCodec{
 	}
 	private static int nextHigherHigh24(final int bits){return (bits&0x800000)==0 ? bits+1 : bits-1;}
 	private static int nextLowerHigh24(final int bits){return (bits&0x800000)==0 ? bits-1 : bits+1;}
-	/** Restores the omitted low eight bits of the scale's float representation. */
+	/** Decodes the stored high 24 bits as a float with the low eight bits set to zero. */
 	private static float decodeHigh24(final int bits){return Float.intBitsToFloat(bits<<8);}
 	private static int parseHigh24(String text,int start,int end){
 		require(end>start && end-start<=4,"A 24-bit A48 scale token needs one to four symbols");
