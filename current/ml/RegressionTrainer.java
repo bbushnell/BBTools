@@ -1,6 +1,13 @@
 package ml;
 
+import java.io.File;
+import java.io.IOException;
 import java.io.PrintStream;
+import java.math.BigDecimal;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -46,6 +53,23 @@ import structures.DoubleList;
  *          [epochs=60] [startepoch=0] [printevery=0] [batch=8192] [lr=0.003] [wd=1e-4] [seed=1]
  *          [vfraction=0.1] [valin=&lt;heldout.tsv&gt;] [simd=t] [threads=1] [vsimd=f]
  *          [final=rslog|linear|sigmoid] [netin=&lt;start.bbnet&gt;] [hidden=tanh,swish,...]
+ *          [lrfloorfraction=0] [validatenative=f] [initialcandidate=f] [outmetrics=&lt;history.tsv&gt;]
+ *          [preservenative=f]
+ *
+ * Recovery options are independent and off by default. A positive lrfloorfraction
+ * reaches that fraction of lr at the last absolute epoch; zero preserves the old
+ * cosine expression. validatenative selects checkpoints by the exported dense
+ * FP32 CellNet on every validation row, and requires lossless 32-bit A48 output.
+ * It is mutually exclusive with vsimd. initialcandidate admits the unchanged
+ * model at effective start epoch minus one; exact ties keep the earlier model.
+ * outmetrics records full-precision losses at every candidate. These validation
+ * options require a nonempty validation population. A new recovery budget should
+ * explicitly set startepoch=1 rather than inherit the parent's epoch header.
+ * preservenative requires netin and restores every saved hidden/output function,
+ * structural edge (including live zeros), and explicit input normalization/clip.
+ * It writes a full-precision sparse checkpoint, does not fold normalization again,
+ * and rejects hidden/final overrides, padding and weight normalization. It checks
+ * every supplied row against the untouched source before any optimizer update.
  *
  * threads=N&gt;1 (requires simd=t) parallelizes validate() across the same worker pool used for
  * gradient computation (2026-08-31 fix for a validate() that used to be single-threaded
@@ -131,12 +155,20 @@ public class RegressionTrainer{
 		ReadWrite.setZipThreads(Shared.threads());
 
 		parse(args);
+		in=filePath(in);
+		valIn=filePath(valIn);
+		netIn=filePath(netIn);
+		out=outputPath(out);
+		metricsOut=outputPath(metricsOut);
 		validateParams();
 		checkFileExistence();
 
 		ffin=FileFormat.testInput(in, FileFormat.TXT, null, true, true);
 		ffval=(valIn==null ? null : FileFormat.testInput(valIn, FileFormat.TXT, null, true, true));
-		ffout=FileFormat.testOutput(out, FileFormat.TXT, null, true, overwrite, false, false);
+		//process() atomically claims regular outputs when ow=f, before any writer.
+		//Only then may improvements replace this run's own checkpoint.
+		ffout=FileFormat.testOutput(out, FileFormat.TXT, null, true, true, false, false);
+		ffmetrics=metricsOut==null ? null : FileFormat.testOutput(metricsOut, FileFormat.TXT, null, true, true, false, false);
 	}
 
 	/*--------------------------------------------------------------*/
@@ -160,6 +192,8 @@ public class RegressionTrainer{
 				valIn=b;
 			}else if(a.equals("out") || a.equals("output")){
 				out=b;
+			}else if(a.equals("outmetrics")){
+				metricsOut=Tools.isNullFileName(b) ? null : b;
 			}else if(a.equals("dims")){
 				dims=Parse.parseIntArray(b, ",", "x");
 			}else if(a.equals("epochs")){
@@ -172,6 +206,14 @@ public class RegressionTrainer{
 				batch=Integer.parseInt(b);
 			}else if(a.equals("lr") || a.equals("alpha")){
 				lr=Double.parseDouble(b);
+			}else if(a.equals("lrfloorfraction")){
+				lrFloorFraction=Double.parseDouble(b);
+			}else if(a.equals("validatenative") || a.equals("vnative")){
+				nativeValidation=(b==null || Parse.parseBoolean(b));
+			}else if(a.equals("initialcandidate")){
+				initialCandidate=(b==null || Parse.parseBoolean(b));
+			}else if(a.equals("preservenative")){
+				preserveNative=(b==null || Parse.parseBoolean(b));
 			}else if(a.equals("wd")){
 				wd=Double.parseDouble(b);
 			}else if(a.equals("seed")){
@@ -181,8 +223,13 @@ public class RegressionTrainer{
 				vfractionSet=true;
 			}else if(a.equals("final")){
 				finalType=parseFinalType(b);
+				finalTypeSet=true;
 			}else if(a.equals("hidden") || a.equals("hiddenfunctions")){
 				hiddenSpec=b;
+				hiddenSpecSet=true;
+			}else if(a.equals("bungeelambda")){
+				bungeeLambda=Double.parseDouble(b);
+				bungeeLambdaSet=true;
 			}else if(a.equals("netin") || a.equals("innet")){
 				netIn=b;
 			}else if(a.equals("sparse")){
@@ -243,6 +290,9 @@ public class RegressionTrainer{
 
 	/** Validates parameter ranges and required arguments. */
 	private void validateParams(){
+		if(preserveNative && (netIn==null || hiddenSpecSet || finalTypeSet || padLayers || edgeBlockSize!=1 || normalize)){
+			throw new IllegalArgumentException("preservenative requires netin, block size one, no hidden/final override, no padding and no weight normalization");
+		}
 		if(in==null || out==null){
 			throw new IllegalArgumentException("required: in=, out=");
 		}
@@ -263,6 +313,13 @@ public class RegressionTrainer{
 			throw new IllegalArgumentException("vsimd=t requires simd=t (weightsF/biasF are only "
 				+"populated when useSimd=true).");
 		}
+		if(nativeValidation && vsimd){
+			throw new IllegalArgumentException("validatenative and vsimd select different validation paths; choose only one");
+		}
+		if(!Double.isFinite(lr) || lr<0){throw new IllegalArgumentException("lr must be finite and nonnegative: "+lr);}
+		if(!Double.isFinite(lrFloorFraction) || lrFloorFraction<0 || lrFloorFraction>1){
+			throw new IllegalArgumentException("lrfloorfraction must be finite and in [0,1]: "+lrFloorFraction);
+		}
 		//netin may supply dimensions later; scalar settings still require validation now.
 		if(dims!=null && dims.length<2){
 			throw new IllegalArgumentException("dims needs at least an input and output layer");
@@ -273,6 +330,9 @@ public class RegressionTrainer{
 		if(printEvery<0){throw new IllegalArgumentException("printevery must be >=0 (0 means "
 			+"auto: min(5, max(1, epochs/20))): "+printEvery);}
 		if(batch<1){throw new IllegalArgumentException("batch must be positive: "+batch);}
+		if(!Double.isFinite(bungeeLambda) || bungeeLambda<0){
+			throw new IllegalArgumentException("bungeelambda must be finite and nonnegative: "+bungeeLambda);
+		}
 		if(padLayers && dims!=null){
 			//Round hidden layers up to whole SIMD lanes so the vector kernels have no scalar
 			//tail.  Input and output widths are fixed by the data and are left alone; the
@@ -299,15 +359,107 @@ public class RegressionTrainer{
 
 	/** Ensures input is readable and output is writable. */
 	private void checkFileExistence(){
-		if(!Tools.testOutputFiles(overwrite, false, false, out)){
+		// Diagnose normalized duplicate names before assertion-dependent overwrite checks.
+		if(!Tools.testForDuplicateFiles(true, in, valIn, out, metricsOut)){
+			throw new RuntimeException("\nSome file names were specified multiple times.\n");
+		}
+		if((preserveNative || nativeValidation || initialCandidate || metricsOut!=null) && netIn!=null){
+			Tools.testForDuplicateFiles(true, netIn, out, metricsOut);
+		}
+		if(!Tools.testOutputFiles(overwrite, false, false, out, metricsOut)){
 			throw new RuntimeException("\n\noverwrite="+overwrite+"; Can't write to output file "+out+"\n");
 		}
 		if(!Tools.testInputFiles(false, true, in, valIn)){
 			throw new RuntimeException("\nCan't read an input file.\n");
 		}
-		if(!Tools.testForDuplicateFiles(true, in, valIn, out)){
-			throw new RuntimeException("\nSome file names were specified multiple times.\n");
+		checkOutputAliases();
+	}
+
+	/** Resolve relative paths, symbolic links and existing hard links before opening outputs. */
+	private void checkOutputAliases(){
+		final String[] inputs={in, valIn};
+		for(final String input:inputs){
+			rejectAlias(input, out);
+			rejectAlias(input, metricsOut);
 		}
+		rejectAlias(netIn, metricsOut);
+		if(preserveNative || nativeValidation || initialCandidate || metricsOut!=null){rejectAlias(netIn, out);}
+		rejectAlias(out, metricsOut);
+	}
+
+	/** FileFormat trims names and normalizes separators; the raw writer maps pipes to underscores.
+	 * Pass that same spelling to validation, reservation, writing and checkpoint readback. */
+	private static String outputPath(final String name){
+		final String path=filePath(name);
+		return path==null ? null : path.replace('|', '_');
+	}
+
+	/** Same spelling used by FileFormat before opening an input. */
+	private static String filePath(final String name){
+		return name==null ? null : name.trim().replace('\\', '/');
+	}
+
+	private static void rejectAlias(final String first, final String second){
+		if(first==null || second==null || Tools.isNullFileName(first) || Tools.isNullFileName(second)){return;}
+		try{
+			final File a=new File(first).getCanonicalFile();
+			final File b=new File(second).getCanonicalFile();
+			final boolean sameExisting=Files.exists(a.toPath()) && Files.exists(b.toPath())
+				&& Files.isSameFile(a.toPath(), b.toPath());
+			if(a.equals(b) || sameExisting){
+				throw new IllegalArgumentException("Output aliases an input or another output: "+first+" and "+second);
+			}
+		}catch(IOException e){throw new IllegalArgumentException("Cannot resolve output aliases", e);}
+	}
+
+	/** CREATE_NEW closes the interval between argument checking and the first checkpoint.
+	 * Once claimed, later writes may replace this run's own output. Explicit ow=t
+	 * retains its requested replacement semantics. No writer runs before this succeeds. */
+	private void claimOutputs(){
+		if(outputsClaimed){throw new IllegalStateException("Output ownership was already established for this trainer");}
+		checkOutputAliases();
+		if(!overwrite){
+			OutputClaim checkpoint=null;
+			try{
+				checkpoint=claimOutput(ffout);
+				if(ffmetrics!=null){claimOutput(ffmetrics);}
+			}catch(RuntimeException failure){
+				if(checkpoint!=null){checkpoint.rollback(failure);}
+				throw failure;
+			}
+		}
+		outputsClaimed=true;
+	}
+
+	private static OutputClaim claimOutput(final FileFormat format){
+		if(format.stdio() || format.devnull()){return null;}
+		final Path path=new File(format.name()).toPath();
+		try{
+			final Path parent=path.toAbsolutePath().getParent();
+			if(parent!=null){Files.createDirectories(parent);}
+			Files.createFile(path);
+			return new OutputClaim(path);
+		}
+		catch(IOException e){throw new IllegalStateException("Cannot claim fresh output: "+path, e);}
+	}
+
+	/** Roll back only this run's still-empty reservation if the other output cannot be claimed. */
+	private static final class OutputClaim{
+		OutputClaim(final Path path_) throws IOException{
+			path=path_;
+			key=Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS).fileKey();
+		}
+		void rollback(final RuntimeException failure){
+			try{
+				final BasicFileAttributes now=Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+				if(key==null || !key.equals(now.fileKey()) || !now.isRegularFile() || now.size()!=0){
+					throw new IOException("Reservation changed; refusing to remove it: "+path);
+				}
+				Files.delete(path);
+			}catch(IOException e){failure.addSuppressed(e);}
+		}
+		private final Path path;
+		private final Object key;
 	}
 
 	/*--------------------------------------------------------------*/
@@ -324,7 +476,17 @@ public class RegressionTrainer{
 		standardize();
 		shuffleAndSplit();
 		allocateModel();
+		if(preserveNative && useSimd){setupFloat();}
 		if(netIn!=null){verifyLoadedNet();}
+		if((preserveNative || nativeValidation || initialCandidate || metricsOut!=null) && numValid<1){
+			throw new IllegalArgumentException("Native validation, initial candidates and metric output require nonempty validation data");
+		}
+		if(nativeValidation && (net.weightBits()!=32 || !CellNet.codingA48Out
+			|| (!preserveNative && (!net.dense || CellNet.OUT_SPARSE)))){
+			throw new IllegalArgumentException("Native checkpoint selection requires lossless 32-bit A48 output and dense rows unless preservenative is enabled");
+		}
+		effectiveStartEpoch(); //Reject an exhausted schedule before creating an output.
+		claimOutputs();
 		train();
 		exportNet();
 		roundTripCheck();
@@ -579,7 +741,11 @@ public class RegressionTrainer{
 				for(int i=0, p=0; i<rows; i++, p+=cols){
 					bias[l][i]=layer[i].bias();
 					final float[] w=layer[i].weights;
-					for(int j=0; j<cols; j++){weights[l][p+j]=w[j];}
+					if(preserveNative){
+						for(int j=0; j<w.length; j++){weights[l][p+layer[i].inputs[j]]=w[j];}
+					}else{
+						for(int j=0; j<cols; j++){weights[l][p+j]=w[j];}
+					}
 				}
 			}else{
 				final double scale=1.0/Math.sqrt(cols);
@@ -601,6 +767,9 @@ public class RegressionTrainer{
 		scratchB=new double[maxDim()];
 
 		assignHiddenFunctions();
+		if(bungeeLambda>0 && bungeeNodes==0){
+			throw new IllegalArgumentException("Positive bungeelambda requires BSIG/BTANH hidden neurons");
+		}
 		buildNetAndMask();
 	}
 
@@ -613,11 +782,20 @@ public class RegressionTrainer{
 		if(n.equals("sig") || n.equals("sigmoid")){return Function.SIG;}
 		if(n.equals("rslog")){return Function.RSLOG;}
 		if(n.equals("msig")){return Function.MSIG;}
-		if(n.equals("swish")){return Function.SWISH;}
+		if(n.equals("swish") || n.equals("silu")){return Function.SWISH;}
+		if(n.equals("relu")){return Function.RELU;}
+		if(n.equals("leaky_relu") || n.equals("leakyrelu")){return Function.LEAKYRELU;}
+		if(n.equals("gelu")){return Function.GELU;}
+		if(n.equals("gelu_tanh") || n.equals("gelutanh")){return Function.GELUTANH;}
+		if(n.equals("elu")){return Function.ELU;}
+		if(n.equals("mish")){return Function.MISH;}
+		if(n.equals("softplus")){return Function.SOFTPLUS;}
 		if(n.equals("esig")){return Function.ESIG;}
 		if(n.equals("emsig")){return Function.EMSIG;}
 		if(n.equals("bell")){return Function.BELL;}
 		if(n.equals("linear")){return Function.LINEAR;}
+		if(n.equals("bsig")){return Function.BSIG;}
+		if(n.equals("btanh")){return Function.BTANH;}
 		throw new IllegalArgumentException("Unknown hidden activation: "+name);
 	}
 
@@ -631,6 +809,16 @@ public class RegressionTrainer{
 	 * Output-layer activation is NOT touched here; it stays under final=.
 	 */
 	private void assignHiddenFunctions(){
+		if(preserveNative){
+			restoreNativeFunctions();
+			return;
+		}
+		// New bungee continuations must preserve the saved per-node function map;
+		// redrawing the same proportions is not restoration of the same network.
+		if(netIn!=null && restoreBungeeFunctions()){return;}
+		//TODO: Probable bug - the legacy non-bungee netin path still draws from
+		//hiddenSpec instead of restoring saved mixed functions. verifyLoadedNet
+		//may reject that mismatch; unchanged here to keep the legacy task scoped.
 		final String[] names=hiddenSpec.split(",");
 		final int[] types=new int[names.length];
 		for(int i=0; i<names.length; i++){types[i]=functionType(names[i]);}
@@ -639,7 +827,7 @@ public class RegressionTrainer{
 
 		hiddenFunc=new Function[dims.length][];
 		hiddenType=new int[dims.length][];
-		final int[] counts=new int[Function.LINEAR+1];
+		final int[] counts=new int[Function.TYPES.length];
 		for(int l=1; l<layers; l++){//hidden activation layers only
 			hiddenFunc[l]=new Function[dims[l]];
 			hiddenType[l]=new int[dims[l]];
@@ -648,6 +836,7 @@ public class RegressionTrainer{
 				hiddenType[l][i]=t;
 				hiddenFunc[l][i]=Function.getFunction(t);
 				counts[t]++;
+				if(t==Function.BSIG || t==Function.BTANH){bungeeNodes++;}
 			}
 		}
 		final StringBuilder sb=new StringBuilder("hidden activations:");
@@ -658,6 +847,121 @@ public class RegressionTrainer{
 		outstream.println(sb);
 	}
 
+	/** Restore each saved function, including distinct output heads, without drawing a new map. */
+	private void restoreNativeFunctions(){
+		assert(netIn!=null && !net.dense) : "Native continuation owns an explicit sparse training copy";
+		hiddenFunc=new Function[dims.length][];
+		hiddenType=new int[dims.length][];
+		for(int l=1; l<layers; l++){
+			hiddenFunc[l]=new Function[dims[l]];
+			hiddenType[l]=new int[dims[l]];
+			for(int row=0; row<dims[l]; row++){
+				final Function function=net.net[l][row].function;
+				if(function instanceof BungeeFormula){
+					throw new IllegalArgumentException("Formula continuation requires its formula-aware trainer");
+				}
+				hiddenFunc[l][row]=function;
+				hiddenType[l][row]=function.type();
+				if(function.type()==Function.BSIG || function.type()==Function.BTANH){bungeeNodes++;}
+			}
+		}
+		if(bungeeNodes>0){
+			if(!bungeeLambdaSet){throw new IllegalArgumentException("Bungee continuation requires explicit bungeelambda");}
+			validateBungeeMetadata(net);
+		}
+		nativeOutputFunctions=new Function[numOutputs];
+		for(int head=0; head<numOutputs; head++){
+			final Function function=net.net[layers][head].function;
+			if(function instanceof BungeeFormula || function.type()==Function.BSIG || function.type()==Function.BTANH){
+				throw new IllegalArgumentException("Bungee functions are supported only on hidden nodes during native continuation");
+			}
+			nativeOutputFunctions[head]=function;
+		}
+	}
+
+	/** Identical float subtract, multiply and clip operations to CellNet.normalizeInput.
+	 * Returning a float also preserves native preprocessing on the scalar-double trainer. */
+	private float nativeInput(final float value, final int column){
+		if(nativeMean==null){return value;}
+		float result=value-nativeMean[column];
+		result*=nativeInverseStd[column];
+		if(!Float.isFinite(result)){throw new IllegalArgumentException("Nonfinite normalized input at column "+column);}
+		if(nativeClip>0){result=result>nativeClip ? nativeClip : result< -nativeClip ? -nativeClip : result;}
+		return result;
+	}
+
+	/** Legacy output arithmetic is unchanged unless native preservation is selected. */
+	private double outputActivation(final double value, final int head){
+		return preserveNative ? nativeOutputFunctions[head].activate(value) : fin(value, finalType);
+	}
+
+	private double outputDerivative(final double value, final double output, final int head){
+		return preserveNative ? nativeOutputFunctions[head].derivativeXFX(value, output) : finDeriv(output, finalType);
+	}
+
+	/** Restores only the new bungee lineage; legacy admission stays unchanged. */
+	private boolean restoreBungeeFunctions(){
+		assert(netIn!=null && net!=null) : "Bungee restoration requires the already loaded source network";
+		for(int l=1; l<layers; l++){
+			for(Cell cell : net.net[l]){
+				final int type=cell.function.type();
+				if(type==Function.BSIG || type==Function.BTANH){bungeeNodes++;}
+			}
+		}
+		if(bungeeNodes==0){return false;}
+		if(hiddenSpecSet || !bungeeLambdaSet){
+			throw new IllegalArgumentException("Bungee netin preserves its saved hidden functions; omit hidden= and specify bungeelambda= explicitly");
+		}
+		validateBungeeMetadata(net);
+		hiddenFunc=new Function[dims.length][];
+		hiddenType=new int[dims.length][];
+		for(int l=1; l<layers; l++){
+			hiddenFunc[l]=new Function[dims[l]];
+			hiddenType[l]=new int[dims[l]];
+			for(int i=0; i<dims[l]; i++){
+				hiddenFunc[l][i]=net.net[l][i].function;
+				hiddenType[l][i]=hiddenFunc[l][i].type();
+			}
+		}
+		return true;
+	}
+
+	/** Bungee is a new lineage: missing or incompatible metadata is not legacy
+	 * compatibility. An explicit CLI lambda may change strength, but the source
+	 * must still identify its own valid strength and the same reduction/epsilon. */
+	public static void validateBungeeMetadata(final CellNet source){
+		if(source==null){throw new IllegalArgumentException("Bungee continuation requires a source network");}
+		for(final Cell[] layer:source.net){
+			for(final Cell cell:layer){
+				if(cell.function instanceof BungeeFormula){
+					throw new IllegalArgumentException("Formula networks support native inference; use the formula-aware GPU trainer for continuation");
+				}
+			}
+		}
+		assert(source.tags!=null) : "CellNetParser and CellNet.header require a nonnull custom-metadata map";
+		final String epsilon=source.tags.get("bungee_epsilon");
+		final String lambda=source.tags.get("bungee_lambda");
+		final String reduction=source.tags.get("bungee_reduction");
+		if(epsilon==null || lambda==null || !BUNGEE_REDUCTION.equals(reduction)){
+			throw new IllegalArgumentException("Bungee continuation requires epsilon, lambda and compatible reduction metadata");
+		}
+		final double savedEpsilon=Double.parseDouble(epsilon), savedLambda=Double.parseDouble(lambda);
+		if(savedEpsilon!=BTanh.EPSILON || !Double.isFinite(savedLambda) || savedLambda<0){
+			throw new IllegalArgumentException("Invalid or incompatible bungee metadata: epsilon="+epsilon+", lambda="+lambda);
+		}
+	}
+
+	/** Adds the per-row restoring gradient; batch reduction later divides by
+	 * weight mass. One neuron denominator spans all bungee hidden layers. */
+	private double addRestoringGradient(final double taskGradient, final Function function,
+			final double preactivation, final double rowWeight){
+		assert(Double.isFinite(rowWeight) && rowWeight>0) : "Restoring and task gradients must share validated row weights";
+		final double unit=function.restoringGradient(preactivation);
+		if(unit==0 || bungeeLambda==0){return taskGradient;}
+		assert(bungeeNodes>0) : "Only registered bungee neurons contribute restoring force; denominator must count them";
+		return taskGradient+(bungeeLambda/bungeeNodes)*rowWeight*unit;
+	}
+
 	/**
 	 * Loads an existing net to continue training from, instead of random initialization.
 	 * Supplies dims if they were not given and validates them if they were.
@@ -665,6 +969,17 @@ public class RegressionTrainer{
 	private void loadInitialNet(){
 		net=CellNetParser.load(netIn);
 		if(net==null){throw new RuntimeException("Could not load a net from "+netIn);}
+		if(preserveNative){
+			ShrinkNNPruner.validate(net);
+			if(CellNet.OUT_DENSE || !CellNet.codingA48Out){
+				throw new IllegalArgumentException("preservenative requires explicit sparse A48 output to retain live zero edges");
+			}
+			nativeParent=net;
+			net=net.copySparseForTraining();
+			nativeMean=net.inputMeanCopy();
+			nativeInverseStd=net.inputInverseStdCopy();
+			nativeClip=net.inputClip();
+		}
 		if(padLayers){
 			throw new IllegalArgumentException("pad8 cannot be combined with netin: padding "
 				+"would change the architecture away from the loaded net");
@@ -678,7 +993,8 @@ public class RegressionTrainer{
 				+" does not match the net in "+netIn+" "+Arrays.toString(netDims));
 		}
 		outstream.println("netin: continuing from "+netIn+" "+Arrays.toString(dims)
-			+"; training in RAW input space, no re-standardization");
+			+(preserveNative ? "; preserving saved functions, topology and input preprocessing"
+			: "; training in RAW input space, no re-standardization"));
 	}
 
 	/**
@@ -692,6 +1008,13 @@ public class RegressionTrainer{
 	 * INDEPENDENT implementation -- CellNet's own feedForward.
 	 */
 	private void verifyLoadedNet(){
+		if(preserveNative){
+			verifyNativeExtraction(trainingData);
+			if(validationData!=null){verifyNativeExtraction(validationData);}
+			outstream.println("Native continuation: preserved topology and checked every supplied input against the source before updates");
+			nativeParent=null;
+			return;
+		}
 		final int n=Math.min(1000, numSamples);
 		double maxDiff=0;
 		for(int s=0; s<n; s++){
@@ -704,12 +1027,64 @@ public class RegressionTrainer{
 			}
 		}
 		final boolean ok=(maxDiff<1e-3);
-		outstream.println(String.format(
-			"netin load check vs source net: maxDiff=%.2e over %d samples %s",
-			maxDiff, n, (ok ? "(OK)" : "(FAILED - weights were not extracted correctly)")));
+		if(nativeValidation || initialCandidate || metricsOut!=null){
+			outstream.println("netin load check vs source net: maxDiff="+plain(maxDiff)+" over "+n
+				+" samples "+(ok ? "(OK)" : "(FAILED - weights were not extracted correctly)"));
+		}else{
+			outstream.println(String.format(
+				"netin load check vs source net: maxDiff=%.2e over %d samples %s",
+				maxDiff, n, (ok ? "(OK)" : "(FAILED - weights were not extracted correctly)")));
+		}
 		if(!ok){
 			throw new RuntimeException("netin verification failed; refusing to train from a "
 				+"model that does not reproduce the net it was loaded from.");
+		}
+	}
+
+	/** Check representation conversion separately from the selected training backend.
+	 * The fixed FP32 bound matches node-fold parity; no optimizer update may hide a miss. */
+	private void verifyNativeExtraction(final RegressionData data){
+		assert(nativeParent!=null && preserveNative) : "Extraction compares against the untouched source network";
+		for(int row=0; row<data.size(); row++){
+			final float[] input=data.inputs[row];
+			nativeParent.applyInput(input).feedForward();
+			net.applyInput(input).feedForward();
+			final float[] trainedFloat=useSimd ? predictF(input,actF) : null;
+			final double[] trainedDouble=useSimd ? null : predict(input,weights,bias);
+			for(int head=0; head<numOutputs; head++){
+				final double original=nativeParent.getOutput(head);
+				final double copied=net.getOutput(head);
+				final double trained=useSimd ? trainedFloat[head] : trainedDouble[head];
+				final double tolerance=1e-5+2e-5*Math.abs(original);
+				if(!Double.isFinite(original) || !Double.isFinite(copied) || !Double.isFinite(trained)){
+					throw new IllegalStateException("Nonfinite native continuation prediction at row "+row+", output "+head);
+				}
+				if(Math.abs(original-copied)>tolerance || Math.abs(original-trained)>tolerance){
+					throw new IllegalStateException("Native continuation extraction differs at row "+row+", output "+head
+						+"; source="+plain(original)+", copied="+plain(copied)+", trainer="+plain(trained));
+				}
+			}
+		}
+	}
+
+	/** Exact full-precision checkpoint structure and preprocessing, independent of predictions. */
+	public static void verifyNativeRoundTrip(final CellNet expected, final CellNet actual){
+		if(expected==null || actual==null || actual.dense || actual.weightBits()!=32 || !Arrays.equals(expected.dims, actual.dims)
+			|| !Arrays.equals(expected.inputMeanCopy(), actual.inputMeanCopy())
+			|| !Arrays.equals(expected.inputInverseStdCopy(), actual.inputInverseStdCopy())
+			|| Float.floatToIntBits(expected.inputClip())!=Float.floatToIntBits(actual.inputClip())){
+			throw new IllegalStateException("Native checkpoint changed representation, dimensions or input preprocessing");
+		}
+		for(int l=1; l<expected.layers; l++){
+			for(int row=0; row<expected.dims[l]; row++){
+				final Cell before=expected.net[l][row];
+				final Cell after=actual.net[l][row];
+				if(!before.function.name().equals(after.function.name()) || !Arrays.equals(before.inputs,after.inputs)
+					|| !Arrays.equals(before.weights,after.weights)
+					|| Float.floatToIntBits(before.bias())!=Float.floatToIntBits(after.bias())){
+					throw new IllegalStateException("Native checkpoint changed function, edge mask or parameter at layer "+l+", row "+row);
+				}
+			}
 		}
 	}
 
@@ -721,6 +1096,17 @@ public class RegressionTrainer{
 	 * Masked-out weights are zeroed here and never updated afterward.
 	 */
 	private void buildNetAndMask(){
+		if(preserveNative){
+			edgeMask=new boolean[layers][];
+			for(int l=0; l<layers; l++){
+				final int cols=dims[l];
+				edgeMask[l]=new boolean[weights[l].length];
+				for(int row=0; row<dims[l+1]; row++){
+					for(final int source:net.net[l+1][row].inputs){edgeMask[l][row*cols+source]=true;}
+				}
+			}
+			return;
+		}
 		if(netIn==null){
 			//Export assigns each cell's function explicitly. Initialize only topology
 			//and weights so another trainer's global activation rates remain untouched.
@@ -779,7 +1165,7 @@ public class RegressionTrainer{
 		}
 
 		if(useSimd){
-			setupFloat();
+			if(!preserveNative){setupFloat();} //Native preflight already initialized this exact backend once.
 			setupGradientWorkers();
 			outstream.println("simd=t: training in float (Shared.SIMD="+shared.Shared.SIMD
 				+"); results will be close to but not identical to the scalar path");
@@ -795,19 +1181,33 @@ public class RegressionTrainer{
 		//loaded net's own #epochs header fixes the schedule; it does not restore Adam's
 		//moments, which are not persisted in the .bbnet format -- a resumed run still takes a
 		//smaller, LR-scaled kick at its first step for that reason.
-		final int effStart=(startEpoch>0) ? startEpoch
-			: (netIn!=null && net.epochsTrained>0) ? (int)net.epochsTrained+1 : 1;
-		if(effStart>epochs){
-			throw new IllegalArgumentException("startEpoch="+effStart+" exceeds epochs="+epochs
-				+"; nothing left to train (net.epochsTrained="+net.epochsTrained+")");
-		}
+		final int effStart=effectiveStartEpoch();
 		if(effStart>1){
 			outstream.println("resuming: net.epochsTrained="+net.epochsTrained
 				+", continuing schedule at epoch "+effStart+" of "+epochs);
 		}
 		final int effPrintEvery=(printEvery>0) ? printEvery : Math.min(5, Math.max(1, epochs/20));
-
+		ByteStreamWriter metrics=null;
+		final ByteBuilder metricRow=ffmetrics==null ? null : new ByteBuilder();
 		try{
+			if(ffmetrics!=null){
+				metrics=new ByteStreamWriter(ffmetrics);
+				metrics.start();
+				metrics.println("#validation_path="+(nativeValidation ? "native_fp32" : vsimd ? "trainer_float" : "trainer_double"));
+				metrics.println("#simd_enabled="+Shared.SIMD+" global_batched_simd="+Shared.SIMD_FEED_FORWARD
+					+" global_dot_simd="+Shared.SIMD_FMA+" network_batched_simd="+net.simdFF);
+				metrics.println("epoch\toptimizer_updates\tlearning_rate\tonline_train_mse\tvalidation_mse\tbest_validation_mse\tselected");
+			}
+			if(initialCandidate){
+				if(useSimd){syncFloatToDouble();}
+				bestValid=validate();
+				if(!Double.isFinite(bestValid)){throw new IllegalStateException("Initial validation loss is not finite");}
+				bestWeights=deepCopy(weights);
+				bestBias=deepCopy(bias);
+				net.epochsTrained=effStart-1;
+				exportNet();
+				writeMetrics(metrics, metricRow, effStart-1, 0, 0, 0, bestValid, true, true);
+			}
 			for(int ep=effStart; ep<=epochs; ep++){
 				final int active=(sortSamples ? prioritize(order, ep) : numTrain);
 				if(!sortSamples){
@@ -816,7 +1216,7 @@ public class RegressionTrainer{
 						final int t=order[i]; order[i]=order[j]; order[j]=t;
 					}
 				}
-				final double lrNow=lr*0.5*(1+Math.cos(Math.PI*(ep-1)/epochs));
+				final double lrNow=learningRate(lr, ep, epochs, lrFloorFraction);
 				double trainMse=0;
 				final double epochMass=trainingWeightMass(order, 0, active);
 
@@ -847,7 +1247,8 @@ public class RegressionTrainer{
 
 				if(useSimd){syncFloatToDouble();}
 				final double validMse=validate();
-				if(validMse<bestValid){
+				final boolean improved=validMse<bestValid;
+				if(improved){
 					bestValid=validMse;
 					bestWeights=deepCopy(weights);
 					bestBias=deepCopy(bias);
@@ -861,6 +1262,7 @@ public class RegressionTrainer{
 					net.epochsTrained=ep;
 					exportNet();
 				}
+				writeMetrics(metrics, metricRow, ep, step, lrNow, trainMse/epochMass, validMse, improved, false);
 				if(ep%effPrintEvery==0 || ep==effStart || ep==epochs){
 					outstream.println(String.format(
 						"epoch %d lr=%.5f trainMSE=%.6f valMSE=%.6f best=%.6f",
@@ -868,10 +1270,43 @@ public class RegressionTrainer{
 				}
 			}
 		}finally{
-			shutdownGradientWorkers();
+			try{shutdownGradientWorkers();}
+			finally{if(metrics!=null){errorState|=metrics.poisonAndWait();}}
 		}
 
 		if(bestWeights!=null){weights=bestWeights; bias=bestBias;}
+	}
+
+	/** Validate the absolute schedule before output ownership or training resources are acquired. */
+	private int effectiveStartEpoch(){
+		final long candidate=startEpoch>0 ? startEpoch
+			: netIn!=null && net.epochsTrained>0 ? net.epochsTrained+1L : 1L;
+		if(candidate<1 || candidate>epochs){
+			throw new IllegalArgumentException("startEpoch="+candidate+" exceeds epochs="+epochs
+				+"; nothing left to train (net.epochsTrained="+net.epochsTrained+")");
+		}
+		return (int)candidate;
+	}
+
+	/** Writes only measured values; the zero-update row has no learning rate or training-pass loss. */
+	private void writeMetrics(final ByteStreamWriter writer, final ByteBuilder row, final int epoch,
+			final long updates, final double rate, final double trainMse, final double validMse,
+			final boolean selected, final boolean initial){
+		if(writer==null){return;}
+		assert(row!=null && epoch>=0 && updates>=0) : "Epoch metrics describe an existing candidate and its completed optimizer updates";
+		if(!Double.isFinite(validMse) || !Double.isFinite(bestValid) || (!initial && !Double.isFinite(trainMse))){
+			throw new IllegalStateException("Cannot record nonfinite measured losses");
+		}
+		row.clear().append(epoch).tab().append(updates).tab();
+		if(initial){row.append("NA\tNA");}
+		else{row.append(plain(rate)).tab().append(plain(trainMse));}
+		writer.print(row.tab().append(plain(validMse)).tab().append(plain(bestValid)).tab().append(selected).nl());
+	}
+
+	/** Round-trip decimal metadata; exponent notation is not admitted in new recovery outputs. */
+	private static String plain(final double value){
+		if(!Double.isFinite(value)){throw new IllegalStateException("Cannot format a nonfinite recovery measurement");}
+		return BigDecimal.valueOf(value).toPlainString();
 	}
 
 	/**
@@ -1075,7 +1510,7 @@ public class RegressionTrainer{
 		final float[] vector=trainingData.inputs[sample];
 		final float[] target=trainingData.targets[sample];
 		final float[] a0=actLocal[0];
-		for(int i=0; i<numInputs; i++){a0[i]=(float)((vector[i]-mean[i])/sd[i]);}
+		for(int i=0; i<numInputs; i++){a0[i]=preserveNative ? nativeInput(vector[i],i) : (float)((vector[i]-mean[i])/sd[i]);}
 
 		for(int l=0; l<layers; l++){
 			final int rows=dims[l+1];
@@ -1085,7 +1520,7 @@ public class RegressionTrainer{
 				for(int i=0; i<rows; i++){
 					final float z=b[i]+simd.Vector.fma(prev, w[i]);
 					if(hiddenFunc!=null){preActLocal[l+1][i]=z;}
-					next[i]=(l==layers-1) ? (float)fin(z, finalType)
+					next[i]=(l==layers-1) ? (float)outputActivation(z, i)
 						: (float)(hiddenFunc==null ? Math.tanh(z) : hiddenFunc[l+1][i].activate(z));
 				}
 			}else{//gather only the live edges instead of multiplying through the pruned zeros
@@ -1095,7 +1530,7 @@ public class RegressionTrainer{
 					final float z=b[i]+(swi.length==prev.length ? simd.Vector.fma(swi, prev) :
 						simd.Vector.fma(swi, prev, si[i], edgeBlockSize, true));
 					if(hiddenFunc!=null){preActLocal[l+1][i]=z;}
-					next[i]=(l==layers-1) ? (float)fin(z, finalType)
+					next[i]=(l==layers-1) ? (float)outputActivation(z, i)
 						: (float)(hiddenFunc==null ? Math.tanh(z) : hiddenFunc[l+1][i].activate(z));
 				}
 			}
@@ -1109,7 +1544,7 @@ public class RegressionTrainer{
 			final double err=outv-target[k];
 			sqErr+=err*err;
 			absErr+=Math.abs(err);
-			deltaLocal[layers][k]=(float)(2*err*finDeriv(outv, finalType));
+			deltaLocal[layers][k]=(float)(2*err*outputDerivative(preActLocal[layers][k], outv, k));
 			if(trainingData.rowWeights!=null){deltaLocal[layers][k]=(float)(deltaLocal[layers][k]*rowWeight);}
 		}
 		if(sampleError!=null){sampleError[sample]=(float)(absErr/numOutputs);}
@@ -1128,18 +1563,22 @@ public class RegressionTrainer{
 				if(spT==null){
 					final float[][] t=wT[l];
 					for(int j=0; j<cols; j++){
-						dCur[j]=(float)(simd.Vector.fma(dNext, t[j])*(hiddenFunc==null
+						final double taskGradient=simd.Vector.fma(dNext, t[j])*(hiddenFunc==null
 							? (1-prev[j]*prev[j])
-							: hiddenFunc[l][j].derivativeXFX(preActLocal[l][j], prev[j])));
+							: hiddenFunc[l][j].derivativeXFX(preActLocal[l][j], prev[j]));
+						dCur[j]=(float)addRestoringGradient(taskGradient, hiddenFunc==null ? Tanh.instance : hiddenFunc[l][j],
+							preActLocal[l][j], rowWeight);
 					}
 				}else{
 					final float[][] st=spT[l]; final int[][] si=spTIdx[l];
 					for(int j=0; j<cols; j++){
 						final float[] stj=st[j];
-						dCur[j]=(float)((stj.length==dNext.length ? simd.Vector.fma(stj, dNext) :
+						final double taskGradient=(stj.length==dNext.length ? simd.Vector.fma(stj, dNext) :
 							simd.Vector.fma(stj, dNext, si[j], edgeBlockSize, true))
 							*(hiddenFunc==null ? (1-prev[j]*prev[j])
-								: hiddenFunc[l][j].derivativeXFX(preActLocal[l][j], prev[j])));
+								: hiddenFunc[l][j].derivativeXFX(preActLocal[l][j], prev[j]));
+						dCur[j]=(float)addRestoringGradient(taskGradient, hiddenFunc==null ? Tanh.instance : hiddenFunc[l][j],
+							preActLocal[l][j], rowWeight);
 					}
 				}
 			}
@@ -1340,7 +1779,7 @@ public class RegressionTrainer{
 		final float[] vector=trainingData.inputs[sample];
 		final float[] target=trainingData.targets[sample];
 		final double[] a0=act[0];
-		for(int i=0; i<numInputs; i++){a0[i]=(vector[i]-mean[i])/sd[i];}
+		for(int i=0; i<numInputs; i++){a0[i]=preserveNative ? nativeInput(vector[i],i) : (vector[i]-mean[i])/sd[i];}
 
 		for(int l=0; l<layers; l++){
 			final int rows=dims[l+1], cols=dims[l];
@@ -1349,7 +1788,7 @@ public class RegressionTrainer{
 				double z=b[i];
 				for(int j=0; j<cols; j++){z+=w[p+j]*prev[j];}
 				if(hiddenFunc!=null){preAct[l+1][i]=z;}
-				next[i]=(l==layers-1) ? fin(z, finalType)
+				next[i]=(l==layers-1) ? outputActivation(z, i)
 					: (hiddenFunc==null ? Math.tanh(z) : hiddenFunc[l+1][i].activate(z));
 			}
 		}
@@ -1362,7 +1801,7 @@ public class RegressionTrainer{
 			final double err=outv-target[k];
 			sqErr+=err*err;
 			absErr+=Math.abs(err);
-			delta[layers][k]=2*err*finDeriv(outv, finalType);
+			delta[layers][k]=2*err*outputDerivative(preAct[layers][k], outv, k);
 			if(trainingData.rowWeights!=null){delta[layers][k]*=rowWeight;}
 		}
 		if(sampleError!=null){sampleError[sample]=(float)(absErr/numOutputs);}
@@ -1381,8 +1820,10 @@ public class RegressionTrainer{
 				for(int j=0; j<cols; j++){
 					double sum=0;
 					for(int i=0; i<rows; i++){sum+=dNext[i]*w[i*cols+j];}
-					dCur[j]=sum*(hiddenFunc==null ? (1-prev[j]*prev[j])
+					final double taskGradient=sum*(hiddenFunc==null ? (1-prev[j]*prev[j])
 						: hiddenFunc[l][j].derivativeXFX(preAct[l][j], prev[j]));
+					dCur[j]=addRestoringGradient(taskGradient, hiddenFunc==null ? Tanh.instance : hiddenFunc[l][j],
+						preAct[l][j], rowWeight);
 				}
 			}
 		}
@@ -1433,7 +1874,13 @@ public class RegressionTrainer{
 	 * path preserves the original's exact behavior and numerics, though the source itself was
 	 * refactored into a separate method and is no longer byte-for-byte the same source text. */
 	private double validate(){
+		//TODO: Probable bug - the legacy no-validation path's sentinel can reach exportNet's
+		//human-readable valMSE log. Recovery/metric modes reject empty validation in process().
 		if(numValid<1){return Double.MAX_VALUE;}
+		if(nativeValidation){
+			updateExportWeights();
+			return nativeValidationLoss(net, null);
+		}
 		final double sum;
 		if(gradientPool!=null && gradientThreadCount>1){
 			sum=validateParallel();
@@ -1442,6 +1889,35 @@ public class RegressionTrainer{
 		}else{
 			sum=sumSquaredErrorRange(0, numValid, scratchA, scratchB);
 		}
+		return sum/validationWeightMass();
+	}
+
+	/** Uses raw stored rows and double error accumulation over native FP32 predictions.
+	 * When expected is supplied, every reloaded prediction must match bit-for-bit. */
+	private double nativeValidationLoss(final CellNet model, final CellNet expected){
+		assert(numValid>0) : "Native checkpoint selection requires the fixed nonempty validation population";
+		if((!preserveNative && !model.dense) || !Arrays.equals(model.dims, dims)){
+			throw new IllegalStateException("Native validation model does not match the training dimensions and representation");
+		}
+		final RegressionData data=validationData==null ? trainingData : validationData;
+		double sum=0;
+		for(int i=0; i<numValid; i++){
+			final int sample=validationData==null ? perm[numTrain+i] : i;
+			final float[] input=data.inputs[sample];
+			final float[] target=data.targets[sample];
+			final double weight=data.rowWeights==null ? 1 : data.rowWeights[sample];
+			if(expected!=null){expected.applyInput(input).feedForward();}
+			model.applyInput(input).feedForward();
+			for(int k=0; k<numOutputs; k++){
+				final float prediction=model.getOutput(k);
+				if(expected!=null && Float.floatToIntBits(prediction)!=Float.floatToIntBits(expected.getOutput(k))){
+					throw new IllegalStateException("Reloaded native prediction differs at validation row "+i+", output "+k);
+				}
+				final double error=prediction-(double)target[k];
+				sum+=error*error*weight;
+			}
+		}
+		if(!Double.isFinite(sum)){throw new IllegalStateException("Native validation produced a nonfinite squared-error sum");}
 		return sum/validationWeightMass();
 	}
 
@@ -1479,7 +1955,7 @@ public class RegressionTrainer{
 	 * layer to layer. actBuf must have length dims.length, mirroring actLocal in GradWorker. */
 	private float[] predictF(final float[] vector, final float[][] actBuf){
 		final float[] a0=actBuf[0];
-		for(int i=0; i<numInputs; i++){a0[i]=(float)((vector[i]-mean[i])/sd[i]);}
+		for(int i=0; i<numInputs; i++){a0[i]=preserveNative ? nativeInput(vector[i],i) : (float)((vector[i]-mean[i])/sd[i]);}
 		for(int l=0; l<layers; l++){
 			final int rows=dims[l+1];
 			final float[][] w=weightsF[l];
@@ -1487,7 +1963,7 @@ public class RegressionTrainer{
 			if(spW==null){
 				for(int i=0; i<rows; i++){
 					final float z=b[i]+simd.Vector.fma(prev, w[i]);
-					next[i]=(l==layers-1) ? (float)fin(z, finalType)
+					next[i]=(l==layers-1) ? (float)outputActivation(z, i)
 						: (float)(hiddenFunc==null ? Math.tanh(z) : hiddenFunc[l+1][i].activate(z));
 				}
 			}else{
@@ -1496,7 +1972,7 @@ public class RegressionTrainer{
 					final float[] swi=sw[i];
 					final float z=b[i]+(swi.length==prev.length ? simd.Vector.fma(swi, prev) :
 						simd.Vector.fma(swi, prev, si[i], edgeBlockSize, true));
-					next[i]=(l==layers-1) ? (float)fin(z, finalType)
+					next[i]=(l==layers-1) ? (float)outputActivation(z, i)
 						: (float)(hiddenFunc==null ? Math.tanh(z) : hiddenFunc[l+1][i].activate(z));
 				}
 			}
@@ -1624,14 +2100,14 @@ public class RegressionTrainer{
 	private double[] predict(final float[] vector, final double[][] w, final double[][] b,
 			final double[] scratchA_, final double[] scratchB_){
 		double[] cur=scratchA_, next=scratchB_;
-		for(int i=0; i<numInputs; i++){cur[i]=(vector[i]-mean[i])/sd[i];}
+		for(int i=0; i<numInputs; i++){cur[i]=preserveNative ? nativeInput(vector[i],i) : (vector[i]-mean[i])/sd[i];}
 		for(int l=0; l<layers; l++){
 			final int rows=dims[l+1], cols=dims[l];
 			final double[] wl=w[l], bl=b[l];
 			for(int i=0, p=0; i<rows; i++, p+=cols){
 				double z=bl[i];
 				for(int j=0; j<cols; j++){z+=wl[p+j]*cur[j];}
-				next[i]=(l==layers-1) ? fin(z, finalType)
+				next[i]=(l==layers-1) ? outputActivation(z, i)
 					: (hiddenFunc==null ? Math.tanh(z) : hiddenFunc[l+1][i].activate(z));
 			}
 			final double[] t=cur; cur=next; next=t;
@@ -1640,11 +2116,27 @@ public class RegressionTrainer{
 	}
 
 	/**
-	 * Mutates the existing export CellNet from the trained weights and writes it in BBNet format,
+	 * Updates the existing export CellNet from the trained weights,
 	 * folding input standardization into the first layer so the saved net takes
 	 * raw inputs.
 	 */
-	private void exportNet(){
+	private void updateExportWeights(){
+		if(preserveNative){
+			for(int l=0; l<layers; l++){
+				final int cols=dims[l];
+				for(int row=0; row<dims[l+1]; row++){
+					final Cell cell=net.net[l+1][row];
+					for(int edge=0; edge<cell.inputs.length; edge++){
+						cell.weights[edge]=(float)weights[l][row*cols+cell.inputs[edge]];
+						if(!Float.isFinite(cell.weights[edge])){throw new IllegalStateException("Nonfinite native checkpoint weight");}
+					}
+					final float value=(float)bias[l][row];
+					if(!Float.isFinite(value)){throw new IllegalStateException("Nonfinite native checkpoint bias");}
+					cell.setBias(value, true);
+				}
+			}
+			return;
+		}
 		//net and its topology were built in buildNetAndMask(); only the values change here,
 		//so a pruned edge trained as 0 is written into a slot the topology already agrees is 0.
 		for(int l=0; l<layers; l++){
@@ -1668,6 +2160,12 @@ public class RegressionTrainer{
 			}
 		}
 
+	}
+
+	/** Writes the current native parameters; validation may update those parameters without writing. */
+	private void exportNet(){
+		if(!outputsClaimed){throw new IllegalStateException("Cannot write a checkpoint before claiming its output");}
+		updateExportWeights();
 		//Record the training command in the header as a #CL line, matching train.sh nets so the
 		//saved .bbnet is self-documenting; CellNetParser reads #CL back into commands, and a netin=
 		//continuation appends its command below the source net's, preserving the full history.
@@ -1676,6 +2174,11 @@ public class RegressionTrainer{
 		if(!cmdLineRecorded){
 			net.commands.add("#CL "+Shared.fullCommandline(false, true));
 			cmdLineRecorded=true;
+		}
+		if(bungeeNodes>0){
+			net.tags.put("bungee_epsilon", Double.toString(BTanh.EPSILON));
+			net.tags.put("bungee_lambda", Double.toString(bungeeLambda));
+			net.tags.put("bungee_reduction", BUNGEE_REDUCTION);
 		}
 
 		final ByteBuilder bb=net.toBytes();
@@ -1700,6 +2203,15 @@ public class RegressionTrainer{
 	 */
 	private void roundTripCheck(){
 		final CellNet check=CellNetParser.load(out);
+		if(preserveNative){verifyNativeRoundTrip(net,check);}
+		if(nativeValidation){
+			final double loadedLoss=nativeValidationLoss(check, net);
+			if(Double.doubleToLongBits(loadedLoss)!=Double.doubleToLongBits(bestValid)){
+				throw new IllegalStateException("Reloaded full-monitor loss differs from the selected native checkpoint: "+plain(loadedLoss)+" vs "+plain(bestValid));
+			}
+			outstream.println("round-trip native validation: "+numValid+" rows, MSE="+plain(loadedLoss)+" (OK)");
+			return;
+		}
 		final int n=Math.min(1000, numSamples);
 		double maxDiff=0;
 		for(int s=0; s<n; s++){
@@ -1712,15 +2224,33 @@ public class RegressionTrainer{
 			}
 		}
 		final boolean ok=(maxDiff<1e-3);
-		outstream.println(String.format(
-			"round-trip check vs in-memory model: maxDiff=%.2e over %d samples %s",
-			maxDiff, n, (ok ? "(OK)" : "(SUSPICIOUS!)")));
+		if(initialCandidate || metricsOut!=null){
+			outstream.println("round-trip check vs in-memory model: maxDiff="+plain(maxDiff)+" over "+n
+				+" samples "+(ok ? "(OK)" : "(SUSPICIOUS!)"));
+		}else{
+			outstream.println(String.format(
+				"round-trip check vs in-memory model: maxDiff=%.2e over %d samples %s",
+				maxDiff, n, (ok ? "(OK)" : "(SUSPICIOUS!)")));
+		}
 		errorState|=!ok;
 	}
 
 	/*--------------------------------------------------------------*/
 	/*----------------        Static Methods        ----------------*/
 	/*--------------------------------------------------------------*/
+
+	/** Cosine rate for a 1-based absolute epoch. A zero floor retains the exact legacy expression. */
+	public static double learningRate(final double initial, final int epoch, final int lastEpoch, final double floorFraction){
+		if(!Double.isFinite(initial) || initial<0 || !Double.isFinite(floorFraction)
+			|| floorFraction<0 || floorFraction>1 || lastEpoch<1 || epoch<1 || epoch>lastEpoch){
+			throw new IllegalArgumentException("Invalid cosine learning-rate parameters");
+		}
+		assert(epoch<=lastEpoch) : "The learning-rate schedule must include this optimizer epoch";
+		if(floorFraction==0){return initial*0.5*(1+Math.cos(Math.PI*(epoch-1)/lastEpoch));}
+		if(lastEpoch==1){return initial;}
+		final double cosine=0.5*(1+Math.cos(Math.PI*(epoch-1)/(lastEpoch-1)));
+		return initial*(floorFraction+(1-floorFraction)*cosine);
+	}
 
 	/**
 	 * Output-layer activation.
@@ -1867,10 +2397,24 @@ public class RegressionTrainer{
 	private String valIn=null;
 	/** Destination .bbnet path */
 	private String out=null;
+	/** Optional full-precision epoch metrics; never used as training input. */
+	private String metricsOut=null;
+	/** Set only after output alias checks and any required atomic fresh-file claims succeed. */
+	private boolean outputsClaimed=false;
 	/** Existing .bbnet to continue training from, instead of random initialization */
 	private String netIn=null;
 	/** Comma-separated hidden activations; one name is uniform, several are drawn per cell */
 	private String hiddenSpec="tanh";
+	/** Distinguishes an explicit function override from the fresh-training default. */
+	private boolean hiddenSpecSet=false;
+	/** Per-network restoring strength; never stored in a shared Function singleton. */
+	private double bungeeLambda=0;
+	/** Continuation must state its restoring strength rather than silently reset it. */
+	private boolean bungeeLambdaSet=false;
+	/** Count across every bungee hidden neuron, not one denominator per layer. */
+	private long bungeeNodes=0;
+	/** Serialized normalization contract; changing it changes the meaning of lambda. */
+	public static final String BUNGEE_REDUCTION="row_weighted_mean_of_all_bungee_hidden_neurons";
 	/** Per-cell hidden activation, indexed [activationLayer][cell]; null means default tanh */
 	private Function[][] hiddenFunc;
 	/** Type code per cell, parallel to hiddenFunc, for export */
@@ -1900,6 +2444,18 @@ public class RegressionTrainer{
 	private int batch=8192;
 	/** Initial learning rate before cosine decay */
 	private double lr=0.003;
+	/** Zero preserves the legacy schedule exactly; positive fractions reach this floor at the final epoch. */
+	private double lrFloorFraction=0;
+	/** Select checkpoints with the exported model's native FP32 forward path. */
+	private boolean nativeValidation=false;
+	/** Opt-in continuation preserving saved functions, explicit edges and preprocessing. */
+	private boolean preserveNative=false;
+	private CellNet nativeParent;
+	private float[] nativeMean, nativeInverseStd;
+	private float nativeClip;
+	private Function[] nativeOutputFunctions;
+	/** Admit the unchanged starting model at effective start epoch minus one. */
+	private boolean initialCandidate=false;
 	/** Coupled L2 weight-decay term added to weight gradients before Adam moments */
 	private double wd=1e-4;
 	/** Random seed for row shuffling, initialization, topology, and hidden-function assignment */
@@ -1910,6 +2466,7 @@ public class RegressionTrainer{
 	private boolean vfractionSet=false;
 	/** Output activation selector: FINAL_RSLOG, FINAL_LINEAR, or FINAL_SIGMOID */
 	private int finalType=FINAL_RSLOG;
+	private boolean finalTypeSet=false;
 	/** Allow an existing out= file to be overwritten */
 	private boolean overwrite=true;
 	/** Fraction of hidden-layer edges to keep; 1 is fully connected. The output layer is always dense. */
@@ -2030,6 +2587,8 @@ public class RegressionTrainer{
 	private final FileFormat ffval;
 	/** Parsed output format */
 	private final FileFormat ffout;
+	/** Optional epoch-metric output. */
+	private final FileFormat ffmetrics;
 
 	/*--------------------------------------------------------------*/
 	/*----------------        Common Fields         ----------------*/

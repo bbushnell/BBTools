@@ -1733,6 +1733,80 @@ public class CellNet implements Cloneable, Comparable<CellNet>{
 	}
 
 	/**
+	 * Copies a stable block-size-one network into explicit sparse training rows.
+	 * Every indexed source edge remains live, including either signed zero.
+	 * Dense zeros are omitted only when this network declares zeroAbsent=true.
+	 * Functions, preprocessing and header metadata are preserved; mutable arrays
+	 * and command history are independent. Training scratch starts empty, and
+	 * transpose() is required before native hidden-layer backpropagation.
+	 * This is a representation change, not a promise of identical FP32 reduction
+	 * order. Use the caller's prediction-parity check before recovery updates.
+	 */
+	public CellNet copySparseForTraining(){
+		if(edgeBlockSize!=1){throw new IllegalArgumentException("Explicit training copy requires edgeblocksize=1");}
+		final CellNet copy=new CellNet(dims, seed, density, density1, 1,
+			commands==null ? new ArrayList<String>() : new ArrayList<String>(commands), false);
+		for(int layer=0; layer<layers; layer++){
+			for(int row=0; row<dims[layer]; row++){
+				final Cell source=net[layer][row];
+				final Cell target=copy.net[layer][row];
+				target.function=source.function;
+				if(layer==0){continue;}
+				if(source.function==null || source.weights==null || !Float.isFinite(source.bias())
+					|| (dense ? source.inputs!=null || source.weights.length!=dims[layer-1]
+						: source.inputs==null || source.inputs.length!=source.weights.length)){
+					throw new IllegalArgumentException("Malformed native row at layer "+layer+", row "+row);
+				}
+				int count=0;
+				int previous=-1;
+				for(int edge=0; edge<source.weights.length; edge++){
+					final int column=dense ? edge : source.inputs[edge];
+					final float weight=source.weights[edge];
+					if(column<=previous || column>=dims[layer-1] || !Float.isFinite(weight)){
+						throw new IllegalArgumentException("Invalid source index or weight at layer "+layer+", row "+row);
+					}
+					previous=column;
+					if(!dense || !zeroAbsent || weight!=0){count++;}
+				}
+				target.bias=source.bias();
+				target.inputs=new int[count];
+				target.weights=new float[count];
+				target.deltas=new float[count];
+				int retained=0;
+				for(int edge=0; edge<source.weights.length; edge++){
+					if(dense && zeroAbsent && source.weights[edge]==0){continue;}
+					target.inputs[retained]=dense ? edge : source.inputs[edge];
+					target.weights[retained]=source.weights[edge];
+					retained++;
+				}
+				assert(retained==count) : "Sparse training copy must retain every structural source edge exactly once";
+			}
+		}
+		makeOutputSets(copy.net);
+		copy.makeWeightMatrices();
+		copy.errorRate=errorRate;
+		copy.weightedErrorRate=weightedErrorRate;
+		copy.fpRate=fpRate;
+		copy.fnRate=fnRate;
+		copy.tpRate=tpRate;
+		copy.tnRate=tnRate;
+		copy.cutoff=cutoff;
+		copy.copyTagsFrom(this);
+		copy.fname=fname;
+		copy.setInputNormalization(inputMean, inputInverseStd, inputClip);
+		copy.weightBits=32; //Recovery handoffs retain all decoded FP32 parameter bits.
+		copy.zeroAbsent=false; //Sparse indices, not numeric values, declare connectivity.
+		copy.alpha=alpha;
+		copy.annealStrength=annealStrength;
+		copy.epoch=epoch;
+		copy.epochsTrained=epochsTrained;
+		copy.lastStats=lastStats;
+		copy.samplesTrained=samplesTrained;
+		copy.simdFF=simdFF;
+		return copy;
+	}
+
+	/**
 	 * Copies only inference state into a new dense network without changing the source mode.
 	 * Sparse serialized edges are placed at their original input indices; absent
 	 * edges receive zero weight. Biases and activation functions are unchanged.
@@ -2067,7 +2141,7 @@ public class CellNet implements Cloneable, Comparable<CellNet>{
 	int count=1; //for printing
 	
 	/** Total epochs completed during training */
-	long epochsTrained=0;
+	public long epochsTrained=0;
 	/** Total samples processed during training */
 	long samplesTrained=0;
 	/** Last recorded training statistics string */

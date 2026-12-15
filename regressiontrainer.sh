@@ -3,7 +3,7 @@
 usage(){
 echo "
 Written by Brian Bushnell, Amber, Neptune
-Last modified August 6, 2026
+Last modified December 11, 2026
 
 Description:  Trains a feed-forward network for CONTINUOUS outputs and writes it in
 BBNet format, byte-compatible with everything that consumes BBNets.  Differs from
@@ -49,8 +49,9 @@ epochs=60       Total passes over the training data.  With netin=, this is the
 startepoch=0    Epoch to resume the cosine LR schedule and checkpoint numbering from;
                 0 means auto-detect from the loaded net's own recorded epoch (see
                 netin= above).  Set explicitly to override auto-detection (a
-                stale/missing header, or a deliberate LR-schedule reset).  Ignored
-                without netin=.  Note: this does not restore Adam's momentum/variance
+                stale/missing header, or a deliberate LR-schedule reset). Use 1
+                for a new recovery budget starting from inherited weights.
+                Note: this does not restore Adam's momentum/variance
                 state, which is not stored in the .bbnet format, so a resumed run's
                 first step is still a smaller, LR-scaled kick relative to training
                 straight through without interruption.
@@ -61,7 +62,15 @@ printevery=0    How often (in epochs) to print a summary line.  0 means auto:
 batch=8192      Mini-batch size.
 lr=0.003        (alpha) Learning rate.  Set this explicitly; alpha is an alias and a
                 stale alpha= in a script will silently override.
+lrfloorfraction=0  Fraction of lr reached at the last absolute epoch, in [0,1].
+                0 preserves the original cosine schedule exactly. A positive
+                value uses the full epoch interval; .01 gives a one-percent floor.
+                A one-epoch run uses the initial rate.
 wd=1e-4         Weight decay.
+bungeelambda=0  Restoring strength for bsig/btanh hidden neurons; 0 is leak-only.
+                Finite and nonnegative. Uses mean over all bungee hidden neurons,
+                then the same row-weighted batch mean as the task loss. Reported
+                training/validation MSE remains the prediction loss alone.
 seed=1          RNG seed; identical seeds reproduce identical nets.
 vfraction=0.1   Fraction of training-file rows held out for validation.  The default
                 is unused when valin= is supplied; explicitly setting vfraction>0
@@ -76,13 +85,28 @@ final=rslog     Output activation: linear, rslog, or sigmoid.  DEFAULT IS RSLOG,
 hidden=tanh     Hidden activations.  One name is uniform; a comma-separated list
                 assigns one per cell at random from the set, seeded and reproducible
                 (e.g. hidden=tanh,swish,sig).  Names: tanh sig rslog msig swish esig
-                emsig bell linear.  Default tanh is also the fastest path.
+                emsig bell linear bsig btanh. Bungee functions use epsilon=0.01.
+                Default tanh is also the fastest path.
 netin=<file>    Continue training from an existing .bbnet instead of random
                 initialization.  dims= may then be omitted; the net supplies it.
                 Training runs in raw input space because the saved net already has
                 its standardization folded in.  The extraction is verified against
                 the source net before training starts and refuses to run if it
                 disagrees.
+                A bungee source preserves its saved per-node hidden functions:
+                omit hidden= and specify bungeelambda= explicitly on continuation.
+                Its epsilon, lambda and reduction metadata must be present and
+                valid; missing new-lineage metadata is rejected. Explicit lambda
+                may change strength, but epsilon/reduction must stay compatible.
+preservenative=f  Continue from the exact saved hidden/output functions, structural
+                mask (including connected zero weights), and input normalization
+                and clipping. Explicit normalization remains explicit; it is not
+                folded into weights again. Requires netin; omit hidden= and final=. Supports
+                unpartitioned block-size-one networks; rejects padding and weight
+                normalization. Every supplied input is checked against the source
+                before updates. Writes full-precision explicit sparse checkpoints
+                so absent edges and connected zeros remain distinct. Requires a
+                nonempty validation set. Does not restore Adam or RNG state.
 
 Performance:
 simd=f          Train in float using vectorized kernels.  Measured 1.46x on a narrow
@@ -107,6 +131,25 @@ vsimd=f         Run validate() through the float/SIMD forward pass instead of th
                 parallelization above.  Results are close to but not bit-identical
                 to the double path (same class of difference simd=t already accepts
                 for training).
+validatenative=f  (vnative) Select checkpoints using native CellNet FP32
+                predictions on every validation row, with double error accumulation.
+                Uses raw inputs after folding normalization into the export weights.
+                Requires lossless 32-bit A48 output and vsimd=f. Without
+                preservenative, the network and output must be dense. Validation
+                is serial; native inference SIMD follows the runtime settings.
+                The selected serialized network must reproduce every monitor
+                prediction and the full monitor loss exactly on readback.
+initialcandidate=f  Include the unchanged starting model before optimizer updates.
+                Its epoch is the effective start minus one. Strict improvement
+                selects a checkpoint; an exact tie keeps the earliest candidate.
+                All requested epochs still run even if the initial model wins.
+outmetrics=<file>  Optional full-precision per-candidate TSV: epoch, update count,
+                learning rate, online training loss, validation loss, best loss
+                and whether this candidate improved the retained checkpoint.
+                The initial row has NA for rate and online training loss.
+                Native validation, initial candidates and metrics each require
+                nonempty validation data. Existing outputs remain protected by
+                ow=f; this run may replace its own checkpoint as it improves.
 pad8=f          Round hidden layers up to a multiple of 8.  Not a speedup: wall time
                 is unchanged while the net does about 11% more arithmetic, so it buys
                 capacity rather than time.
@@ -160,11 +203,16 @@ if [ -z "$1" ] || [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
 fi
 
 resolveSymlinks(){
+	local resolved
 	SCRIPT="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 	while [ -h "$SCRIPT" ]; do
 		DIR="$(dirname "$SCRIPT")"
-		SCRIPT="$(readlink "$SCRIPT")"
-		[ "${SCRIPT#/}" = "$SCRIPT" ] && SCRIPT="$DIR/$SCRIPT"
+		resolved="$(readlink "$SCRIPT")"
+		if [ "${resolved#/}" = "$resolved" ]; then
+			SCRIPT="$DIR/$resolved"
+		else
+			SCRIPT="$resolved"
+		fi
 	done
 	DIR="$(cd "$(dirname "$SCRIPT")" && pwd)"
 	if [ -f "$DIR/bbtools.jar" ]; then
