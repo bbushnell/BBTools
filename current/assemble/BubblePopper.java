@@ -1433,7 +1433,8 @@ public class BubblePopper{
 	/** Whether assertion-enabled runs perform graph consistency checks */
 	public static boolean validateGraph=false;
 
-	/** One installed direct-merge coverage policy and counters; new instances start at zero. */
+	/** One installed direct-merge coverage policy and counters; new instances start at zero.
+	 * The same gate is reused across edges to avoid allocating a gate for each check. */
 	public static final class CoverageGate{
 
 		/** Creates an enabled gate; a null policy, not a zero-ratio object, represents disabled. */

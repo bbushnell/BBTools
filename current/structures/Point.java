@@ -1,7 +1,7 @@
 package structures;
 
 /**
- * Mutable two-dimensional point ordered by x coordinate, then y coordinate.
+ * Mutable two-dimensional point with double-precision coordinates, ordered by x and then y.
  * Object equality requires matching runtime classes and exact coordinate equality.
  * Coordinates are public and unsynchronized; callers sharing or sorting points
  * must coordinate externally. Hash-key callers must not mutate coordinates

@@ -796,7 +796,9 @@ public class CloudPlot{
 		return img;
 	}
 
-	/** Maps a value to its range, using the center when both endpoints coincide. */
+	/** Maps a value to its range, using the center when both endpoints coincide.
+	 * With a constant X or Y column, the old division produced NaN. Its integer pixel
+	 * offset was zero, so every point landed on the left or bottom margin. */
 	private static float normalize(float value, float min, float max){
 		return max==min ? 0.5f : (value-min)/(max-min);
 	}

@@ -299,7 +299,7 @@ public class CountDuplicatesBuffered implements Accumulator<CountDuplicatesBuffe
 	/** Create read streams and process all data */
 	void process(Timer t){
 
-		//Retain constructor validation only for small worker counts
+		//At four or more threads, defer read validation from construction to the processing workers.
 		final boolean vic=Read.VALIDATE_IN_CONSTRUCTOR;
 		Read.VALIDATE_IN_CONSTRUCTOR=Shared.threads()<4;
 
@@ -409,9 +409,9 @@ public class CountDuplicatesBuffered implements Accumulator<CountDuplicatesBuffe
 	}
 
 	/**
-	 * Calculates duplicate-detection statistics from current backend table counts and
-	 * writes them to the requested file. A null destination suppresses the
-	 * statistics text but still updates threshold-failure state.
+	 * Reports the duplicate fraction, average duplication rate and copy-count
+	 * distribution from current backend table counts.
+	 * A null destination suppresses text output. Threshold checks still run.
 	 * @param fname Output filename for statistics, or null for no text output
 	 */
 	private void calcStatistics(String fname){
@@ -599,6 +599,7 @@ public class CountDuplicatesBuffered implements Accumulator<CountDuplicatesBuffe
 				if(!r1.validated()){r1.validate(true);}
 				if(r2!=null && !r2.validated()){r2.validate(true);}
 
+				//Track the initial pair length for processed and retained base statistics.
 				final long pairBases=r1.pairLengthLong();
 
 				//Increment counters

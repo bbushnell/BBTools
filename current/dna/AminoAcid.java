@@ -653,7 +653,7 @@ public final class AminoAcid{
 	/**
 	 * Converts three-character codon string to amino acid.
 	 * Reads the first three characters; legacy character translation maps N to A.
-	 * @param code ASCII string with at least three characters
+	 * @param code ASCII string with at least three characters (e.g., "ATG")
 	 * @return Corresponding AminoAcid object
 	 */
 	public static final AminoAcid toAA(String code){

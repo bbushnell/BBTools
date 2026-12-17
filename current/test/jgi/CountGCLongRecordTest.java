@@ -13,7 +13,9 @@ import java.util.Arrays;
 import jgi.CountGC;
 import parse.Parse;
 
-/** Baseline/fixed streaming CountGC per-record bucket overflow controls. */
+/** Baseline/fixed streaming CountGC per-record bucket overflow controls.
+ * @author Jean
+ */
 public final class CountGCLongRecordTest{
 
 	public static void main(final String[] args) throws Exception{

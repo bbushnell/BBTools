@@ -234,6 +234,8 @@ public class AllToAllVectorMaker extends BinObject {
 			final float draw=randy.nextFloat();
 			final boolean positive=(positiveRate>0 && draw<=positiveRate);
 			ByteBuilder bb=null;
+			// [bin/AllToAllVectorMaker#001] This can spin if pairs systematically can't form (heavy filters / degenerate data).
+			// checkPairAvailability checks taxa and lengths, but a pair can still fail passesFilter.
 			while(bb==null) {bb=makeLine(clusters, oracle, positive);}
 			if(bb!=null) {
 				if(bsw!=null) {

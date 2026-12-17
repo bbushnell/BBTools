@@ -281,9 +281,10 @@ public class A_SampleByteFileMT implements Accumulator<A_SampleByteFileMT.Proces
 	/*--------------------------------------------------------------*/
 
 	/**
-	 * Processes the first input on the main thread, counting nonempty lines and
-	 * routing valid prefixes to optional output. Invalid-line output is dormant:
-	 * outInvalid is private, always null and never parsed or assigned.
+	 * Processes the first input on the main thread, for example a small metadata file
+	 * before the larger second input is processed by workers. This prepass counts
+	 * nonempty lines and routes valid prefixes to optional output. The optional invalid-line
+	 * writer is dormant because {@code outInvalid} stays null.
 	 * @param ff input descriptor for the prepass
 	 */
 	private void processSinglethreaded(FileFormat ff){
@@ -374,10 +375,11 @@ public class A_SampleByteFileMT implements Accumulator<A_SampleByteFileMT.Proces
 		}
 
 		/**
-		 * Placeholder valid-line processing hook; replace before using this
-		 * template.
+		 * Placeholder valid-line processing hook. Replace it before using this template.
+		 * The supplied hook parses the first field and reaches the TODO guard when
+		 * assertions are enabled.
 		 * @param line tab-delimited input line
-		 * @return first parsed integer, as a placeholder result
+		 * @return first parsed integer when assertions are disabled
 		 */
 		int processLine(final byte[] line){
 			lp.set(line); //Zero-allocation parsing

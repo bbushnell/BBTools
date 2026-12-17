@@ -263,7 +263,8 @@ public class SIMDAlignByte{
 //	}
 
 	/**
-	 * Counts substitutions over the 32 offsets surrounding the expected diagonal.
+	 * Counts substitutions from 8 offsets before the expected start through 23 after it, inclusive.
+	 * A reference shorter than 32 bases, an empty query, or an unknown start uses a single offset.
 	 * @param query query bases to compare
 	 * @param ref reference bases to compare
 	 * @param pos input: pos[0] is the expected start offset; output: pos[0]

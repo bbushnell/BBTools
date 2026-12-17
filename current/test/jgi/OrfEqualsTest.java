@@ -6,9 +6,11 @@ import shared.Shared;
 /**
  * Offline contract test for {@link Orf#equals(Object)} and {@link Orf#equals(Orf)}.
  *
- * <p>The current baseline throws for null and unrelated right-hand operands.
- * A repaired implementation should emit the same rows with false values, no
- * exceptions, and {@code contract=true}.</p>
+ * <p>Before the repair, null and unrelated right-hand operands threw exceptions.
+ * The test expects false for those operands and reports {@code contract=true}
+ * when all twelve observations match their expected results.</p>
+ *
+ * @author Jean
  */
 public class OrfEqualsTest{
 

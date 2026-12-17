@@ -27,6 +27,8 @@ public class Query{
 	 * Transport failures are printed but do not stop the timing loop.
 	 * @param args Complete URL followed by an optional positive request count */
 	public static void main(String[] args){
+		// Earlier throughput experiments varied HTTP keep-alive and the connection limit (50),
+		// and inspected error-stream buffering, timeout and buffer size.
 		String x=args[0];
 		int requests=(args.length>1 ? Integer.parseInt(args[1]) : 1);
 		Timer t=new Timer();
@@ -91,6 +93,48 @@ public class Query{
 	/*--------------------------------------------------------------*/
 	/*----------------           Transport          ----------------*/
 	/*--------------------------------------------------------------*/
+
+	// Historical UTF-8 line reader used to print responses while testing the client.
+//		BufferedReader reader;
+//		try {
+//			reader = new BufferedReader(new InputStreamReader(url.openStream(), "UTF-8"));
+//
+//			for (String line; (line = reader.readLine()) != null;) {
+//				System.out.println(line);
+//			}
+//
+//		} catch (UnsupportedEncodingException e) {
+//			// TODO Auto-generated catch block
+//			e.printStackTrace();
+//		} catch (IOException e) {
+//			// TODO Auto-generated catch block
+//			e.printStackTrace();
+//		}
+
+	// Earlier URL and URLConnection construction helpers.
+//	public static URL toUrl(String x){
+//		URL url=null;
+//		try {
+//			url = new URL(x);
+//		} catch (MalformedURLException e1) {
+//			// TODO Auto-generated catch block
+//			e1.printStackTrace();
+//		}
+//
+//		return url;
+//	}
+//
+//	public static URLConnection toUrlConnection(URL url, String x){
+//		URLConnection urlc=null;
+//
+//		try {
+//			urlc = url.openConnection();
+//		} catch (IOException e) {
+//			// TODO Auto-generated catch block
+//			e.printStackTrace();
+//		}
+//		return urlc;
+//	}
 
 	/** Reads an entire URL response, closing the stream on normal and handled I/O exits.
 	 * The byte buffer grows geometrically; the result uses the platform default

@@ -44,7 +44,8 @@ public class HMMSearchLine{
 		field22=fields.description();
 	}
 
-	/** Reads the fixed columns in order, leaving the rest of the row as a description. */
+	/** Reads the fixed columns in order, skipping runs of spaces or tabs.
+	 * Leaves the rest of the row as a description. */
 	private static final class Fields{
 		Fields(byte[] line_){line=line_;}
 

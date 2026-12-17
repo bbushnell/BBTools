@@ -20,11 +20,12 @@ import stream.WriterFactory;
 import structures.ListNum;
 
 /**
- * Concatenates alignment inputs through format-specific readers and writers.
- * Unlike the line-oriented {@link MergeSam}, this driver passes SamLine batches
- * between the selected Streamer and Writer. It does not perform a coordinate-sorted merge.
+ * Merges multiple SAM or BAM files into a single output file when output is configured.
+ * This concatenation passes SamLine batches between the format-specific Streamer
+ * and Writer. The line-oriented {@link MergeSam} reads text lines through ByteFile.
+ * The merge gives no guarantee of coordinate order.
  *
- * The output uses the first input's header. A nonnull header is copied into a new
+ * The output header is taken from the first input file. A nonnull header is copied into a new
  * list with its @HD sort-order declarations changed to SO:unsorted; a missing @HD
  * line is inserted. A null header remains null. Reference dictionaries are assumed
  * compatible and are not compared or reconciled here.
@@ -35,9 +36,10 @@ import structures.ListNum;
  * reader buffering may read ahead.
  *
  * Inputs are drained sequentially, with increasing batch IDs across files.
- * The selected backends provide threading and serialization. This driver passes
- * SamLine objects without creating Read objects or reconstructing alignments
- * from CIGAR/MD tags; this does not imply byte-identical output serialization.
+ * The selected backends provide threading and serialization. The driver passes
+ * SamLine objects directly without reconstructing reads from CIGAR/MD tags, so
+ * it needs no reference sequence. The writer serializes those objects in the
+ * selected output format.
  *
  * @author UMP45
  * @date June 7, 2026
@@ -141,16 +143,18 @@ public class MergeSam2{
 	/*--------------------------------------------------------------*/
 
 	/**
-	 * Loads the first input's header, prepares an optional shared writer, and drains
-	 * each started input's SamLine batches in turn. A finite record quota is shared
+	 * The output header is loaded once from the first input file.
+	 * Prepares an optional shared writer and drains each started input's SamLine
+	 * batches in turn. A finite record quota is shared
 	 * across inputs; no further main reader is started once it is exhausted.
 	 * Transforms a nonnull header with
 	 * {@link #forceUnsorted(ArrayList)} and reports observed input/output counts
 	 * after normal completion.
-	 * @param t Timer stopped and reported at normal completion
+	 * @param t Timer for tracking execution time, stopped and reported at normal completion
 	 */
 	void process(Timer t){
-		//Mark the first input's nonnull header SO:unsorted; concatenation does not ensure global order.
+		//Take the header from the first input file, forced to SO:unsorted when nonnull.
+		//A concatenation merge gives no guarantee of global order.
 		final ArrayList<byte[]> header=forceUnsorted(StreamerFactory.loadSharedHeader(ffin[0]));
 
 		//Single shared output writer for all inputs
@@ -160,7 +164,7 @@ public class MergeSam2{
 		readsProcessed=readsOut=0;
 		basesProcessed=basesOut=0;
 
-		//Assign increasing batch IDs across input files.
+		//Globally-ascending batch id across all input files
 		long id=0;
 
 		//Drain each input file in turn into the shared writer
@@ -171,7 +175,7 @@ public class MergeSam2{
 			ss.start();
 			if(verbose){outstream.println("Started streamer for "+ff.name());}
 
-			//Request SamLine batches without constructing Read objects.
+			//makeReads=false: stream raw SamLines and give those objects to the writer for serialization.
 			for(ListNum<SamLine> ln=ss.nextLines(); ln!=null && ln.size()>0; ln=ss.nextLines()){
 				for(SamLine sl : ln){
 					readsProcessed++;
@@ -201,8 +205,9 @@ public class MergeSam2{
 
 	/**
 	 * Returns null for a null header; otherwise creates a new header list marked SO:unsorted.
-	 * Rebuilds every line beginning with @HD, replacing its SO: fields or appending
-	 * SO:unsorted when absent. Inserts a minimal @HD line at the front when none exists.
+	 * Rewrites each existing {@code SO:} token and appends {@code SO:unsorted} if
+	 * a line beginning with {@code @HD} lacks one. Rebuilds all such lines and
+	 * synthesizes a minimal {@code @HD} line at the front if the header has none.
 	 * The input list and line arrays are not modified; arrays for other lines are
 	 * shared with the result. This helper does not validate or reconcile the header.
 	 * @param header First input's header lines, or null; not modified

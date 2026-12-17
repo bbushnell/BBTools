@@ -273,7 +273,9 @@ public final class BBMergeExpectedMismatchesTiming{
 	private static final int RING_SIZE=64, MAX_ATTEMPTS=6;
 	private static final long INITIAL_CALLS=65536, MAX_CALLS=536870912;
 	private static final long MIN_CPU_NANOS=10000000000L, TARGET_CPU_NANOS=11000000000L;
-	/** At most150 terms of at most.19: float summation bound plus table/product rounding is below.0005. */
+	/** The helper multiplies two tabulated correctness probabilities, subtracts the product from one,
+	 * and accumulates the result in a float. For at most 150 terms of at most 0.19, the summation
+	 * bound plus table and product rounding is below 0.0005. */
 	private static final double ORACLE_TOLERANCE=0.0005;
 	private static final byte[] QUALITIES={10, 20, 30, 40};
 	private static final String RECIPE="expected-mismatches-ring-v1";

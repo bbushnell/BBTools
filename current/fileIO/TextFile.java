@@ -74,6 +74,43 @@ public class TextFile{
 				}
 			}
 		}
+		// Historical range driver and cleanup experiment. The live path above manages input ownership.
+//		long lines=0;
+//		long bytes=0;
+//		if(args.length>1){
+//			first=Integer.parseInt(args[1]);
+//			last=first+100;
+//		}
+//		if(args.length>2){
+//			last=Integer.parseInt(args[2]);
+//		}
+//
+//		for(int i=0; i<first; i++){tf.readLine();}
+//		for(int i=first; i<last; i++){
+//			String s=tf.readLine();
+//			if(s==null){break;}
+//
+//			lines++;
+//			bytes+=s.length();
+//			System.out.println(s);
+////			System.out.println(Arrays.toString(s.getBytes()));
+//		}
+//
+//		System.err.println("\n");
+//		System.err.println("Lines: "+lines);
+//		System.err.println("Bytes: "+bytes);
+//		tf.close();
+//		tf.reset();
+//		tf.close();
+//
+////		for(int i=first; i<last; i++){
+////			String s=tf.readLine();
+////			if(s==null){break;}
+////
+////			lines++;
+////			bytes+=s.length();
+////			System.out.println(s);
+////		}
 	}
 
 	/**
@@ -353,6 +390,16 @@ public class TextFile{
 	public final String readLine(boolean skipBlank){
 		String currentLine=null;
 		// No readiness probe: BufferedReader.readLine may block until input is available.
+		// Historical readiness probe and tentative timing note. A false readiness result can occur before EOF.
+		//Note:  Disabling this block seems to speed things up maybe 5%.
+//		boolean ready=false;
+//		try {
+//			ready=br.ready();
+//		} catch (IOException e) {
+//			// TODO Auto-generated catch block
+//			e.printStackTrace();
+//		}
+//		if(!ready){return null;}
 		if(!open || br==null){
 			if(Shared.WINDOWS){System.err.println("Attempting to read from a closed file: "+name);}
 			return null;
@@ -361,6 +408,8 @@ public class TextFile{
 			try{
 				lineNum++;
 				currentLine=br.readLine();
+			// Historical per-line trace.
+//			System.out.println(lineNum+":\t"+currentLine);
 			}catch(Exception e){
 				System.err.println("Oops! Bad read in file "+name+" at line "+lineNum);
 				System.err.println(""+open+", "+(br==null));
@@ -369,10 +418,19 @@ public class TextFile{
 					System.err.println("path and length: \t"+f.getAbsolutePath()+"\t"+f.length());
 				}catch(Exception e1){
 					// Preserve the original read failure if diagnostic file inspection also fails.
+				// Historical secondary exception trace.
+				//e1.printStackTrace();
 				}
 				throw new RuntimeException(e);
 			}
 			if(currentLine==null){return null;}
+			// Historical trace and trimming alternatives. The live check below preserves retained lines.
+//		System.out.println("Read "+line);
+
+//		currentLine=currentLine.trim();
+
+		//Note! This may generate a new String for every line and thus be slow.
+//		if(currentLine.trim().length()==0){return readLine();} //Skips blank lines
 			// Test endpoints before trim to avoid that work for ordinary retained lines.
 			if(skipBlank && (currentLine.length()==0 ||
 					(Character.isWhitespace(currentLine.charAt(0)) &&

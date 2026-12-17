@@ -45,6 +45,9 @@ public class ReadComparatorTopological5Bit extends ReadComparator{
 
 		//FIXED sort/ReadComparatorTopological5Bit#001: primary length precedes
 		//optional mate keys; mixed mate presence gets a total order.
+		//For identical 12-symbol keys and primary reads, the old mate comparison could disagree
+		//with the string-ID tiebreaker when only some reads had mates. ReadComparatorContractTest
+		//preserves the three-read cycle. ReadComparatorClump handles absent mates in compareInner.
 		if(compareMates){
 			if(r1.mate==null || r2.mate==null){
 				if(r1.mate==null && r2.mate!=null){return 1;}

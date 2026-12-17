@@ -514,7 +514,7 @@ public class Lilypad implements Accumulator<Lilypad.ProcessThread>{
 		
 		/**
 		 * Creates processing thread with input stream and thread identifier.
-		 * @param ss_ SamStreamer for reading input data
+		 * @param ss_ Shared SAM/BAM input streamer
 		 * @param tid_ Thread identifier for debugging
 		 */
 		ProcessThread(final Streamer ss_, final int tid_){

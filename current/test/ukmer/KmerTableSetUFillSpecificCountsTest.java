@@ -14,7 +14,7 @@ import ukmer.KmerTableSetU;
 /**
  * Baselines selected-position count filling on actual long-kmer table geometry.
  * Each case has one failing target so baseline runners can capture every known
- * selected-window mask or missing-count error in a fresh JVM.
+ * selected-window mask error (UKM110) or missing-count error (UKM111) in a fresh JVM.
  * @author Jean
  */
 public final class KmerTableSetUFillSpecificCountsTest{

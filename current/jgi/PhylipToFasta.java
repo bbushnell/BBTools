@@ -133,7 +133,16 @@ public class PhylipToFasta{
 	/*----------------           Methods            ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** Reads and validates one alignment before opening its FASTA output. */
+	/**
+	 * Reads and validates one alignment before opening its FASTA output.
+	 * Buffers the complete alignment in memory.
+	 * Closes owned input and decoder resources before writing, leaving borrowed
+	 * {@code System.in} open. When FASTA output is configured, waits for its
+	 * writer and reports any writer error at the final check.
+	 * Reports record and base counts in the final summary.
+	 * @param t Timer stopped when conversion reaches its final summary
+	 * @throws RuntimeException If input reading or closure fails, or the writer reports an error
+	 */
 	void process(Timer t){
 		final Alignment alignment;
 		try(final InputStream input=ReadWrite.getManagedInputStream(ffin1.name(), true, ffin1.allowSubprocess());
@@ -183,7 +192,8 @@ public class PhylipToFasta{
 	}
 
 	private Alignment readAlignment(BufferedReader reader) throws IOException{
-		String header=nextLogicalLine(reader);
+		//The first logical line gives the taxon and site counts, optionally followed by I or S.
+		String header=nextLogicalLine(reader); //first line is some numbers
 		String[] fields=(header==null ? new String[0] : header.trim().split("\\s+"));
 		if(fields.length<2 || fields.length>3){
 			throw new IllegalArgumentException("Expected a PHYLIP header with taxon and site counts and optional I/S.");

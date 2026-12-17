@@ -49,7 +49,8 @@ public class BamWriter implements Writer{
 		this(ffout_, threads_, header_, useSharedHeader_, true, true);
 	}
 
-	/** Captures configuration, creates queues and opens output with append forwarded.
+	/** Constructor with mate selection for separate paired output files.
+	 * Captures configuration, creates queues and opens output with append forwarded.
 	 * Worker count is clamped between one and Shared.threads. Header suppression captures
 	 * current globals and append-to-existing-file status. Appending relies on the selected
 	 * header matching the existing reference dictionary. Does not start this writer's threads.
@@ -146,7 +147,8 @@ public class BamWriter implements Writer{
 		return waitForFinish();
 	}
 
-	/** Records external failure, notifies converter waiters and requests forced queue completion.
+	/** Force-finish from an external pipeline failure without waiting for output.
+	 * Notifies converter waiters and requests forced queue completion.
 	 * Does not join threads or perform stream cleanup itself.
 	 */
 	@Override
@@ -610,7 +612,8 @@ public class BamWriter implements Writer{
 		//Normal accounting: -1 plus the final run() increment yields the formatted record count;
 		//the base counter uses the same offset around SamLine.length sums. Aggregation includes
 		//every non-output thread and separately records !success, so failed workers are not
-		//automatically excluded. This offset rationale does not establish complete failure-path totals.
+		//automatically excluded. A worker whose role throws skips the final increment, so its
+		//subtotal still carries the offset if merged. This offset rationale does not establish complete failure-path totals.
 		protected long readsWrittenT=-1;
 		/** SamLine-length sum with the same normal-completion offset. */
 		protected long basesWrittenT=-1;

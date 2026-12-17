@@ -179,7 +179,8 @@ public final class KmerTable extends AbstractKmerTable{
 	}
 
 	/**
-	 * Copies getValue's scalar result into the supplied array, including NOT_PRESENT for absence.
+	 * Retrieves all values for a k-mer as an array.
+	 * For this single-value table, returns the value in the provided singleton array, including NOT_PRESENT for absence.
 	 *
 	 * @param kmer The k-mer to look up
 	 * @param singleton Nonnull caller-owned array with at least one element
@@ -210,7 +211,7 @@ public final class KmerTable extends AbstractKmerTable{
 	/*--------------------------------------------------------------*/
 
 	/** Initializes ownership tracking data structures for all k-mers in the table.
-	 * Resets all owner markers to -1 without locking; callers exclude concurrent access. */
+	 * Sets all ownership values to the default unowned state (-1). Callers exclude concurrent access. */
 	@Override
 	public final void initializeOwnership(){
 		for(KmerLink n : array){
@@ -228,7 +229,8 @@ public final class KmerTable extends AbstractKmerTable{
 	}
 
 	/**
-	 * Delegates owner update to an existing link; bucket lookup does not acquire a lock.
+	 * Sets the thread owner for a specific k-mer if the new owner ID is higher.
+	 * Used for coordinating access in multi-threaded environments. Bucket lookup does not acquire a lock.
 	 *
 	 * @param kmer Existing k-mer whose owner is to be updated
 	 * @param newOwner Thread ID of the new owner
@@ -243,7 +245,7 @@ public final class KmerTable extends AbstractKmerTable{
 	}
 
 	/**
-	 * Clears an existing link's owner if it matches the supplied ID.
+	 * Clears ownership of a k-mer if the caller supplies the current owner ID.
 	 * Comparison/replacement use the link monitor; lookup itself is unlocked.
 	 *
 	 * @param kmer Existing k-mer whose owner is to be cleared
@@ -259,7 +261,7 @@ public final class KmerTable extends AbstractKmerTable{
 	}
 
 	/**
-	 * Reads an existing link's owner without synchronizing lookup or field access.
+	 * Returns the current thread owner of a k-mer. Neither lookup nor field access is synchronized.
 	 * @param kmer Existing k-mer whose owner is requested
 	 * @return Thread ID of the owner, or -1 if unowned
 	 */
@@ -313,7 +315,7 @@ public final class KmerTable extends AbstractKmerTable{
 	@Override
 	public boolean canRebalance(){return false;}
 
-	/** Returns the cached linked-entry count without filtering nonpositive values. */
+	/** Returns the number of k-mers stored in the table, including entries with nonpositive counts. */
 	@Override
 	public long size(){return size;}
 
@@ -322,8 +324,8 @@ public final class KmerTable extends AbstractKmerTable{
 	public int arrayLength(){return array.length;}
 
 	/**
-	 * Selects a larger prime within load heuristics and relinks existing entries.
-	 * May leave capacity unchanged. The monitor serializes resize calls only;
+	 * Uses load factor calculations to determine the new size.
+	 * Rehashes all existing entries into a larger prime-sized array if capacity grows. The monitor serializes resize calls only;
 	 * callers must separately exclude ordinary access during relinking.
 	 */
 	@Override
@@ -391,7 +393,8 @@ public final class KmerTable extends AbstractKmerTable{
 
 	/**
 	 * Delegates byte-formatted output to bucket chains using a caller-owned buffer.
-	 * Starts no workers here. Visits every nonnull bucket head so a positive head
+	 * Only outputs k-mers meeting the count threshold criteria. Starts no workers here.
+	 * Visits every nonnull bucket head so a positive head
 	 * below mincount cannot suppress a qualifying tail (KMR007). Delegated links
 	 * retain their own count bounds and nonpositive-node pruning rules.
 	 *
@@ -493,7 +496,7 @@ public final class KmerTable extends AbstractKmerTable{
 	/** Caller-managed coordination lock; ordinary methods do not acquire it. */
 	private final Lock lock=new ReentrantLock();
 
-	/** Returns the caller-managed coordination lock. */
+	/** Returns the ReentrantLock used for thread synchronization. Callers acquire it explicitly. */
 	@Override
 	final Lock getLock(){return lock;}
 

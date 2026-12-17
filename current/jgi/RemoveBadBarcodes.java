@@ -33,7 +33,7 @@ public class RemoveBadBarcodes extends BBTool_ST{
 	 * @param args Command line arguments for configuration */
 	public RemoveBadBarcodes(String[] args){super(args);}
 
-	/** Sets default parameter values. */
+	/** Leaves inherited defaults unchanged; this tool has no custom parameters. */
 	@Override
 	protected void setDefaults(){}
 
@@ -79,11 +79,11 @@ public class RemoveBadBarcodes extends BBTool_ST{
 		return true;
 	}
 
-	/** Performs startup initialization. */
+	/** Performs startup initialization (no action required for this tool) */
 	@Override
 	protected void startupSubclass(){}
 
-	/** Performs cleanup during shutdown. */
+	/** Performs cleanup during shutdown (no action required for this tool) */
 	@Override
 	protected void shutdownSubclass(){}
 

@@ -193,6 +193,7 @@ public class RepeatFinder implements Accumulator<RepeatFinder.ProcessThread>{
 
 			//Break arguments into their constituent parts, in the form of "a=b"
 			//REPEAT-007: only the first separator belongs to the option; later '=' characters belong to its value.
+			//For example, in=a=b.fa selects the file a=b.fa.
 			String[] split=arg.split("=", 2);
 			String a=split[0].toLowerCase();
 			String b=(split.length>1 && !split[1].isEmpty() ? split[1] : null);

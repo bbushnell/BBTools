@@ -41,6 +41,8 @@ import tracker.ReadStats;
 
 /**
  * Demultiplexes reads into named outputs, for example when splitting Illumina NovaSeq runs.
+ * This class is designed to handle very large numbers of output files. The default writer retires and
+ * reopens matched destinations as needed.
  * For a matched pair, the first read carries the assigned output name in
  * {@link Read#obj} for both mates. A matched unpaired read carries its assigned output name there.
  * The default writer substitutes that name for the first {@code %} in each matched
@@ -131,8 +133,11 @@ public class DemuxByName2{
 			}
 			SamLine.SET_FROM_OK=true;
 
-			//Set the initial compression level before parsing command-line options.
+			//Reduce default compression level to increase speed. Start at level 2 before parsing options.
+			//ReadWrite can request level 4 for pigz or external bgzip when level changes
+			//are allowed, the level is 1 through 3, and at least four compressor threads are selected.
 			ReadWrite.ZIPLEVEL=2;
+			//Preserve input quality values by default by disabling Read quality adjustment.
 			Read.CHANGE_QUALITY=false;
 
 			{//Argument-parsing block
@@ -1381,6 +1386,7 @@ public class DemuxByName2{
 	private long maxReads=-1;
 
 	/** Optional statistics-report path used after processing and cleanup.
+	 * Includes aggregate totals and, when a matched writer is present, per-destination read and base counts.
 	 * The stats/report/results aliases retain the text after the first equals sign. */
 	private String stats=null;
 

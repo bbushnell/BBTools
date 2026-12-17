@@ -515,7 +515,8 @@ public final class AssemblyStats2RecordLengthTest{
 				.getBytes(StandardCharsets.UTF_8), StandardOpenOption.CREATE_NEW);
 		}
 
-		/** Retains the original eighteen rows, adds bounded repair controls, and prepares the same three CLI inputs. */
+		/** Retains the original six FASTQ and twelve independent FASTA rows, adds bounded repair controls,
+		 * and prepares the same three CLI inputs. */
 		void run() throws Exception{
 			for(final int cap : new int[]{Integer.MAX_VALUE, 1}){
 				for(final String ending : new String[]{"lf", "cr", "crlf"}){

@@ -164,6 +164,41 @@ public class SeqMap extends LongArrayListHashMap<SeqPos>{
 			if(len>=k){
 				long mmKmer=kmer|midMask;
 				ArrayList<SeqPos> candidates=get(mmKmer);
+				// Original inline scan, before the candidate checks moved into addCandidates.
+//				if(candidates!=null) {
+//					for(SeqPos sp : candidates) {
+//						final float gcdif=Tools.absdif(qgc, sp.gc);
+////						if(Tools.absdif(qgc, sp.gc)<0.24f) {//Intended to increase speed, but not very useful
+//						final int rlen0=sp.seq().length, pos=sp.pos();
+//						int a2=i-pos;
+//						int b2=Tools.min(query.length-1, a2+rlen0-1);
+//						a2=Tools.max(0, a2);
+////						final int rlen=b2-a2+1;
+//						final int overlap=Range.overlap(a1, b1, a2, b2);
+//						final int lopsidedness=Range.lopsidedness(a1, b1, a2, b2);
+////						final int minOverlapR=Tools.max(minOverlap0, (int)(minOverlapFractionR*rlen));
+//						final int trim=Tools.max(a2-a1, b1-b2);
+////						System.err.println("rlen="+rlen+", minOverlapR="+minOverlapR+", overlap="+overlap+", "+
+////								new String(query, a2, rlen));
+////						System.err.println("("+a1+"-"+b1+", "+a2+"-"+b2);
+//
+//						if(overlap>=minOverlapQ && trim<=maxTrim && lopsidedness<=maxLopsidedness
+//								&& (gcdif*overlap<maxGCO)) {
+////							assert(a2<=a1 && b2>=b1) : a1+"-"+b1+", "+a2+"-"+b2+"; trim="+trim+"; max="+maxTrim;
+//							temp.setFrom(sp);
+//							temp.setPos(i-pos);
+//							lookups++;
+//							if(!set.contains(temp)) {
+//								SeqPosM clone=temp.clone();
+//								set.add(clone);
+//								retList.add(clone);
+//							}
+////							assert(a1==a2 && b1==b2) : "("+a1+"-"+b1+", "+a2+"-"+b2+"), "+
+////								overlap+", "+minOverlapQ+", "+minOverlapR;
+//						}
+////						}
+//					}
+//				}
 				if(candidates!=null){
 					lookups+=addCandidates(candidates, query, a1, b1, qgc,
 							minOverlapQ, maxTrim, maxLopsidedness, maxGCO, i, temp, set, retList);

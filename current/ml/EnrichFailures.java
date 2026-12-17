@@ -10,6 +10,8 @@ import structures.ByteBuilder;
 /**
  * Duplicates ranking-vector queries whose network top hit is worse than the
  * best available row by more than the configured label gap.
+ * For RankingVectorizer's LCA-depth labels, the gap is the best available LCA
+ * depth minus that of the net's top-1 pick.
  * <p>
  * Usage: {@code java ml.EnrichFailures vectors=<file> net=<bbnet> out=<file>
  * [copies=3] [threshold=0.1]}

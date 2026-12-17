@@ -26,7 +26,8 @@ import stream.SiteScoreR;
 import structures.CoverageArray;
 import template.ThreadWaiter;
 
-/** Writes mapped-read variant evidence by genomic block. Optional site records must be sorted by read ID. */
+/** Writes mapped-read variant evidence in blocks to limit memory use.
+ * The optional site file must be sorted by read ID so it can be read incrementally. */
 public class GenerateVarlets3 {
 	
 	
@@ -781,6 +782,7 @@ public class GenerateVarlets3 {
 	}
 	
 
+	/** Generates an output block key from the chromosome and start position. */
 	protected static final long key(int chrom, int start){
 		long k=((long)chrom<<32)+(Tools.max(start, 0))/BLOCKSIZE;
 		return k;

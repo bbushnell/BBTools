@@ -17,8 +17,10 @@ import structures.ListNum;
 /** FASTA reader that parses synchronously on the thread calling nextList.
  * Read names honor Shared.TRIM_READ_DESCRIPTION using legacy byte-whitespace semantics.
  * This class has no parsing worker or output queue; its ByteFile backend may use
- * input threads. StreamerFactory uses this fallback when its worker or SIMD
- * alternatives are not selected. Configure before start, start once on a fresh
+ * input threads. For FASTA without a separate QUAL file, StreamerFactory selects
+ * synchronous parsing for zero requested parser threads, fewer than four configured
+ * threads, or low-memory mode. It uses this reader unless the noninterleaved SIMD
+ * block reader is selected. Configure before start, start once on a fresh
  * instance, consume to terminal, then close. Restart is not implemented.
  *
  * Headers default to ASCII; supplied-reader callers may explicitly request strict UTF8.
@@ -147,7 +149,8 @@ public class FastaStreamerZT implements Streamer{
 	@Override
 	public boolean hasMore(){return !finished;}
 
-	/** Returns accumulated ByteFile-close status; thrown parsing failures are separate. */
+	/** Returns accumulated ByteFile-close status. Supplied-reader mode also records
+	 * failures caught by nextList before attempting close and rethrowing. */
 	@Override
 	public boolean errorState(){return errorState;}
 
@@ -387,9 +390,10 @@ public class FastaStreamerZT implements Streamer{
 		}
 
 		// Handle incomplete pair at end
-		//Historical intentional dual-mode behavior: the EOF pending==null branch adds a lone read1, then this
+		//Historical intentional dual-mode behavior, per Brian: the EOF pending==null branch adds a lone read1, then this
 		//assert rejects the odd input under -ea. With assertions disabled that lone read can be returned best-effort.
-		//Unlike ST's worker path, the assertion propagates directly to the caller; close in its failure handler.
+		//The assertion propagates to the caller. For filename-backed input, close in the failure handler.
+		//For supplied input, nextList records the failure and attempts close before rethrowing.
 		assert(pending==null) : "Odd number of reads in interleaved FASTA file: "+fname;
 
 		return reads;

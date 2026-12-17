@@ -7,7 +7,7 @@ import shared.KillSwitch;
 
 /**
  * Dynamic table of live int arrays that encode sets using INVALID-terminated
- * spare capacity.
+ * spare capacity. The row layout is similar to an {@code ArrayList<int[]>}.
  * Null rows are empty; non-null rows are scanned until a matching value, an
  * INVALID sentinel, or the end of a full row is found.
  * Access to mutation and the live arrays returned by get() must be coordinated
@@ -173,6 +173,7 @@ public final class IntList2{
 	/**
 	 * Returns a string representation showing all non-null entries with their indices.
 	 * The complete backing arrays are printed, including INVALID spare slots.
+	 * Format: {@code [(index, [values]), (index, [values]), ...]}.
 	 */
 	@Override
 	public String toString(){

@@ -185,7 +185,9 @@ public class RefRenamer{
 		if(verbose){outstream.println("Loaded "+refMap.size()+" reference mappings.");}
 	}
 
-	/** Resolves input/mapping paths through Tools.fixExtension and requires a primary input. */
+	/** Resolves input/mapping paths through Tools.fixExtension and requires a primary input.
+	 * With extension correction enabled, a missing path can be found by adding or removing
+	 * .gz or .bz2 (for example, a request for refs.fa can find an existing refs.fa.gz). */
 	private void fixExtensions(){
 		in1=Tools.fixExtension(in1);
 		mappingFile=Tools.fixExtension(mappingFile);
@@ -544,7 +546,7 @@ public class RefRenamer{
 
 		lp.set(line);
 		if(lp.terms()>=9){
-			//Valid GFF line with all required fields
+			//GFF record with at least nine fields
 			String seqname=lp.parseString(0);
 			String newSeqname=refMap.getOrDefault(seqname, seqname);
 

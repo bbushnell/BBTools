@@ -91,7 +91,7 @@ public final class MultiFileWriter{
 	 * @param bufferBytes_ Positive routing budget; ordered mode has an additional equal reorder budget
 	 * @param batchReads_ Positive maximum buffered list entries before submission
 	 * @param batchBytes_ Positive estimated bytes per batch before submission
-	 * @param minReads_ Minimum cumulative routed individual reads before creating a destination
+	 * @param minReads_ Minimum cumulative routed individual reads before that destination's Writer can open
 	 * @param firstListId Negative for unordered mode; otherwise the first complete input-batch ID */
 	public MultiFileWriter(final TargetFactory targets_, final int maxOpenOutputs_, final long bufferBytes_,
 			final int batchReads_, final long batchBytes_, final long minReads_, final long firstListId){
@@ -105,7 +105,7 @@ public final class MultiFileWriter{
 	 * @param bufferBytes_ Positive routing budget; tracker storage is additional
 	 * @param batchReads_ Positive maximum buffered list entries before submission
 	 * @param batchBytes_ Positive estimated bytes per batch before submission
-	 * @param minReads_ Minimum cumulative routed individual reads before creating a destination
+	 * @param minReads_ Minimum cumulative routed individual reads before that destination's Writer can open
 	 * @param firstListId Negative for unordered mode; otherwise the first complete input-batch ID
 	 * @param trackCardinality_ Track paired input sequences using the configured CardinalityTracker defaults */
 	public MultiFileWriter(final TargetFactory targets_, final int maxOpenOutputs_, final long bufferBytes_,

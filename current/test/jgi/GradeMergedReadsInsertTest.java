@@ -2,7 +2,8 @@ package test.jgi;
 
 import jgi.GradeMergedReads;
 
-/** Literal positive-integer range fixture for {@link GradeMergedReads#parseInsert(String)}. */
+/** Literal positive-integer range fixture for {@link GradeMergedReads#parseInsert(String)}.
+ * @author Jean */
 public final class GradeMergedReadsInsertTest{
 
 	public static void main(String[] args){

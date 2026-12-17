@@ -7,6 +7,7 @@ import dna.AminoAcid;
 /**
  * Assigns reusable, sequence-dependent keep probabilities to the first k bases of a read.
  * The default k is six, modeling unequal primer efficiencies during random hexamer priming.
+ * This library-preparation bias creates sequence-dependent coverage variation in simulated reads.
  * Each encoded k-mer receives one probability when the shared table is built; subsequent
  * reads with that prefix reuse it and draw separately to decide whether to keep the read.
  *

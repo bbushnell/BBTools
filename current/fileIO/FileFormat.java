@@ -93,6 +93,8 @@ public final class FileFormat{
 	
 	/**
 	 * Tests format detection on a single file with detailed output.
+	 * Requests content detection for eligible files even with a known non-BAM extension.
+	 * Reports any difference between the detected format and the filename-based format.
 	 * Reports format, compression, quality encoding, interleaving, and read length.
 	 * @param fname File path to analyze
 	 */
@@ -1430,7 +1432,10 @@ public final class FileFormat{
 	private final String simpleName;
 	/** Format constant (FASTA, FASTQ, SAM, etc.) */
 	private final int format;
-	/** Inferred quality offset, or -1 when no offset was obtained. */
+	/**
+	 * ASCII offset for FASTQ qualities, typically 33 for Sanger or 64 for legacy Illumina.
+	 * A value of -1 means no offset was obtained.
+	 */
 	private final int asciiOffset;
 	/** Compression type constant (RAW, GZIP, BZIP2, etc.) */
 	private final int compression;

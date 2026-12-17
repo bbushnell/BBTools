@@ -15,7 +15,8 @@ import structures.ListNum;
  * nextReads from one consumer. The ByteFile backend may use additional threads.
  * Sampling precedes parsing, so discarded records are not validated. Input limits
  * count nonheader records before sampling; reported counts include retained records.
- * Header publication and ByteFile selection involve JVM-wide settings. Configure
+ * Header publication and ByteFile selection involve JVM-wide settings. A forced
+ * ByteFile mode takes priority over this reader's preference for ByteFile2. Configure
  * sampling before start; concurrent reconfiguration/lifecycle use is not supported.
  * @author Brian Bushnell, Isla, Shinobu
  * @date November 10, 2025
@@ -154,6 +155,8 @@ public class SamStreamerST implements Streamer{
 				basesProcessed=thread.basesProcessedT;
 				//errorState-fold-clobber [family sweep 2026-06-22; FastaStreamerST#004]: |= preserves
 				//bf.close errors even when normal return sets success=true. Callers must check the flag.
+				//For example, truncated input may parse to EOF and the backend may report the error
+				//at close. Assigning only !thread.success here would clear that report.
 				errorState|=!thread.success;
 				outq.add(list);//Re-inject
 				return null;

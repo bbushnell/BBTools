@@ -28,7 +28,8 @@ import structures.ListNum;
 /**
  * Stacks per-read PacBio alignment sites through chromosome-block temp files,
  * then filters the sorted sites with whole-read, perfect, and true-perfect
- * coverage arrays.
+ * coverage arrays. Processing one temporary file at a time limits the number
+ * of retained sites that must be held in memory for sorting.
  * @author Brian Bushnell
  * @date Jul 16, 2012
  */

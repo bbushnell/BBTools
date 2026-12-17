@@ -1830,7 +1830,8 @@ public final class Read implements Comparable<Read>, Cloneable, Serializable{
 	}
 
 	/** Truncating mean of the last n qualities, using base length for the starting index.
-	 * Requires matching base/quality lengths. Defaults match avgQualityFirstNBases. */
+	 * Requires matching base/quality lengths. Defaults match avgQualityFirstNBases.
+	 * Used by BBMap tipsearch. */
 	public int avgQualityLastNBases(int n){
 		if(bases==null || bases.length==0){return 0;}
 		if(quality==null || n<1){return 40;}
@@ -1844,7 +1845,8 @@ public final class Read implements Comparable<Read>, Cloneable, Serializable{
 		return x/n;
 	}
 
-	/** Minimum quality capped above at 41; absent bases/qualities or empty qualities return 41. */
+	/** Minimum quality capped above at 41; absent bases/qualities or empty qualities return 41.
+	 * Used by BBDuk's minimum-base-quality filter. */
 	public int minQuality(){
 		byte min=41;
 		if(bases!=null && quality!=null){
@@ -1872,7 +1874,7 @@ public final class Read implements Comparable<Read>, Cloneable, Serializable{
 	}
 
 	/** Minimum among the last n qualities, indexed by base length; requires matching lengths.
-	 * Defaults match minQualityFirstNBases. */
+	 * Defaults match minQualityFirstNBases. Used by BBMap tipsearch. */
 	public byte minQualityLastNBases(int n){
 		if(bases==null || bases.length==0){return 0;}
 		if(quality==null || n<1){return 41;}

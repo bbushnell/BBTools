@@ -34,7 +34,8 @@ import tracker.EntropyTracker;
 import tracker.ReadStats;
 
 /**
- * Classifies PacBio subreads using inverted-repeat, adapter and well-level evidence.
+ * Uses inverted-repeat, adapter and well-level evidence to identify suspected chimeric
+ * PacBio subreads and reports the number of wells consistent with a missing adapter.
  * Consumes consecutive subread groups from ZMWStreamer, assigns each group to one
  * worker, and optionally writes good, ambiguous, bad and junction records. Sequence,
  * quality and header data can be changed by the configured trimming/annotation

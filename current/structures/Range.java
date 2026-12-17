@@ -6,7 +6,7 @@ import shared.Tools;
 
 
 /**
- * Mutable inclusive integer range, usually using zero-based sequence coordinates.
+ * Mutable inclusive integer range, usually using zero-based, base-centered sequence coordinates.
  * Construction asserts ordered endpoints but permits negative coordinates.
  * Equality and ordering use endpoints only; obj1 is a borrowed association.
  * Callers must serialize mutation and preserve any ordering needed by searches.

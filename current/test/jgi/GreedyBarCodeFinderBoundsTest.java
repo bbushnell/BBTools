@@ -11,6 +11,8 @@ import jgi.GreedyBarCodeFinder;
 /**
  * Baseline and fixed controls for GreedyBarCodeFinder k-bound handling.
  * Run with assertions enabled and an explicit {@code mode=baseline|fixed}.
+ *
+ * @author Jean
  */
 public final class GreedyBarCodeFinderBoundsTest{
 

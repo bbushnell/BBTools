@@ -12,7 +12,7 @@ import structures.ListNum;
  * Pairs overlapping entries by position, sets second-source pair numbers to one,
  * and retains source Read references. Coordinates backend calls without running
  * a producer thread of its own; callers must coordinate lifecycle and consumption.
- * SplitPairsAndSingles uses this wrapper for its two-input repair path, then clears
+ * SplitPairsAndSingles (bbsplitpairs.sh, repair.sh) uses this wrapper for its two-input repair path, then clears
  * temporary mate links and rematches by name. Positional links are not name validation.
  *
  * CAVEAT: pairing is POSITIONAL (i-th R1 &lt;-&gt; i-th R2) and assumes the two streams stay
@@ -62,7 +62,7 @@ public class DualCris extends ConcurrentReadInputStream{
 			System.err.print(",");
 		}
 		System.err.print("Finished.");
-		//TODO: Possible bug [stream/DualCris#002] - LOW (dev-only main): the while loop exits when ln becomes null (~L47), so this ln.id can NPE. Test driver only; no shell-script reach.
+		//TODO: Possible bug [stream/DualCris#002] - LOW (dev-only main): the while loop exits when nextList() returns null, so this ln.id can NPE. Test driver only; no shell-script reach.
 		cris.returnList(ln.id, foundR1, foundR2);
 		ReadWrite.closeStreams(cris);
 	}

@@ -169,6 +169,7 @@ public class KmerCompressor{
 					}
 				}
 			}else if(a.equals("out") || a.equals("contigs")){
+				// Splitting only at the first '=' keeps the full output filename; truncation could select an input file.
 				outContigs=b;
 			}else if(a.equals("append") || a.equals("app")){
 				append=ReadStats.append=Parse.parseBoolean(b);

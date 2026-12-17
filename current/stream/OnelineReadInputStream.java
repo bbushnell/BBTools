@@ -69,8 +69,12 @@ public class OnelineReadInputStream extends ReadInputStream{
 		if(!ff.oneline()){
 			System.err.println("Warning: Did not find expected oneline file extension for filename "+ff.name());
 		}
-		interleaved=FASTQ.FORCE_INTERLEAVED;
+		// Historical pairing-detection sketch. This reader uses forced mode for both files and stdin.
+//		interleaved=false;
+//		assert(false) : "TODO: Detect interleaved.";
+		interleaved=FASTQ.FORCE_INTERLEAVED; //(ff.stdio()) ? FASTQ_X.FORCE_INTERLEAVED : FASTQ_X.isInterleaved(ff.name(), false);
 		tf=ByteFile.makeByteFile(ff);
+//		assert(false) : interleaved;
 	}
 
 	/*--------------------------------------------------------------*/
@@ -142,6 +146,7 @@ public class OnelineReadInputStream extends ReadInputStream{
 		long sum=0;
 		byte[] line=tf.nextLine();
 		for(; line!=null; line=tf.nextLine()){
+			// Oneline format is "id<TAB>bases".
 			//The last tab permits tabs in names; a tabless line fails at the String constructor.
 			final int index=Tools.lastIndexOf(line, (byte)'\t');
 			final String id=new String(line, 0, index);
@@ -210,6 +215,7 @@ public class OnelineReadInputStream extends ReadInputStream{
 
 	/**
 	 * Returns only cached local status; does not poll ByteFile or a separate parser's status.
+	 * SCARF also checks FASTQ.errorState() because it delegates parsing to FASTQ.
 	 * Inline parsing failures can throw without setting this flag.
 	 * @return Cached error status retained across close and restart
 	 */

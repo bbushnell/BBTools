@@ -29,6 +29,7 @@ import structures.ListNum;
 
 /**
  * Simulates cross-contamination by routing reads among corresponding output files.
+ * Mixing the inputs this way produces test data with configurable contamination.
  * For each input, chooses other outputs as sinks and assigns their probabilities
  * once; each read and its attached mate then go to one selected destination.
  * The output at the input's index receives the remaining probability mass.

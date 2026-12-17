@@ -66,7 +66,7 @@ public class CoverageArray2A extends CoverageArray{
 
 	/**
 	 * Atomically increments coverage at the specified location by the given amount.
-	 * Uses compare-and-exchange operations to ensure thread safety.
+	 * Retries compareAndSet on the packed cell so an update preserves the neighboring value.
 	 * Coverage values are capped at 0xFFFF to prevent overflow.
 	 *
 	 * @param loc Location to increment
@@ -114,7 +114,7 @@ public class CoverageArray2A extends CoverageArray{
 
 	/**
 	 * Increments coverage values over a range of positions.
-	 * For atomic arrays, synchronization is not needed so this calls incrementRange directly.
+	 * Each position is updated atomically. Other threads can observe a partially updated range.
 	 *
 	 * @param min Starting position (inclusive)
 	 * @param max Ending position (inclusive)

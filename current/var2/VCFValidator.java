@@ -142,6 +142,13 @@ public final class VCFValidator{
 					continue;
 				}
 				scan.records++; dataSeen=true;
+				// Disabled parsing example from the former TestFormat.loadVcf method (historical API).
+//				Var v;
+//				try {
+//					v = Var.fromVCF(line, null);
+//				} catch (Exception e) {
+//					System.err.println("Unable to parse VCF line: '"+new String(line)+"'");
+//				}
 				if(!headerSeen){scan.fail("Data record precedes a valid #CHROM header", scan.lines);}
 				else{
 					final String error=validateFields(line, scratch, columns);

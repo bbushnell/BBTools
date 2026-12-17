@@ -23,8 +23,10 @@ import structures.ListNum;
  * that meet a minimum length. Originally used to turn combined RefSeq clade
  * files into assembly-attempt sequences for contig-classification benchmarks,
  * dropping taxa represented only by short markers.
+ * The original RefSeq input contained mostly short rRNA markers plus some assemblies.
  * <p>
- * Input must keep each taxon's contigs adjacent. This class compares the literal
+ * Input must keep each taxon's contigs adjacent (for example, sort compatible headers with
+ * {@code sortbyname.sh taxa=t}). This lets the tool stream one group at a time. It compares the literal
  * tokens extracted by {@link #parseTid(String)}; it neither sorts input nor
  * merges groups separated by another token. Use unpaired contigs: processing
  * visits primary entries returned by the reader, not their linked mates.
@@ -38,6 +40,7 @@ import structures.ListNum;
  * parsing also configures shared reader/compression settings.
  * <p>
  * Example: {@code fusebytaxa.sh in=sorted.fna.gz out=genomes.fna.gz floor=1m pad=10 maxlen=50m}
+ * Use {@code floor=0} to emit every nonempty chunk.
  *
  * @author Noire
  * @date July 16, 2026

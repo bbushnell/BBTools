@@ -2894,6 +2894,7 @@ public final class BBIndexAcc extends AbstractIndex {
 	/**
 	 * Sets the fraction of most frequent k-mers to exclude from searches.
 	 * Adjusts search thresholds based on genome repetitiveness.
+	 * Filtering repetitive k-mers reduces the number of spurious candidate sites examined.
 	 * Lower values are slower but more thorough.
 	 * @param f Finite fraction in [0,1) whose derived filtering percentiles are nonnegative
 	 * @throws IllegalArgumentException If f would produce an invalid histogram index;

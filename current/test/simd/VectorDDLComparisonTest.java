@@ -7,7 +7,8 @@ import simd.Vector;
 
 /** Checks exact scalar/SIMD parity for DynamicDemiLog bucket comparisons.
  * Includes empty and lane-boundary lengths plus unsigned short values that cross
- * Java's signed-short boundary.
+ * Java's signed-short boundary. With only 128-bit support, all three DDL
+ * comparisons exercise the scalar fallback even when SIMD is enabled.
  * @author Sucrose */
 public final class VectorDDLComparisonTest{
 
@@ -117,7 +118,7 @@ public final class VectorDDLComparisonTest{
 	/** Prevents construction of this standalone test. */
 	private VectorDDLComparisonTest(){}
 
-	/** Lengths spanning scalar tails, 128-bit and 256-bit short-vector boundaries. */
+	/** Lengths around eight shorts and around the 256-bit DDL kernel's 16-short boundary. */
 	private static final int[] LENGTHS={0, 1, 7, 8, 9, 15, 16, 17, 23, 24, 25, 31,
 			32, 33, 2048};
 	/** Values around empty buckets and signed-short boundaries. */

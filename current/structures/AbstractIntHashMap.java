@@ -15,6 +15,7 @@ import structures.IntList;
  * Concrete implementations choose the table sizing and probing strategy; shared
  * helpers iterate the raw arrays from {@link #keys()} and {@link #values()} and
  * skip slots whose key is equal to {@link #invalid()}.
+ * The test helper checks a concrete implementation against {@link HashMap}.
  *
  * @author Brian Bushnell
  * @date June 8, 2017
@@ -217,7 +218,7 @@ public abstract class AbstractIntHashMap{
 	public abstract int put(int key, int value);
 	
 	/**
-	 * Associates a value with a key, overwriting any previous value.
+	 * Equivalent to {@link #put(int, int)}: associates a value with a key, overwriting any previous value.
 	 *
 	 * @param key Key to map.
 	 * @param value Value to store.
@@ -239,7 +240,7 @@ public abstract class AbstractIntHashMap{
 	 * Absent keys are inserted as if their previous value were zero.
 	 *
 	 * @param key Key to increment.
-	 * @param incr Increment amount.
+	 * @param incr Amount to add, which may be negative.
 	 * @return Updated value.
 	 */
 	public abstract int increment(int key, int incr);

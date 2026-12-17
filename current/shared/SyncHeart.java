@@ -269,7 +269,8 @@ public class SyncHeart{
 	
 	// Buffer Configuration
 	
-	/** Locked setter for read buffer length. */
+	/** Locked setter for read buffer length. Releases the write lock even if
+	 * Shared.setBufferLen throws, so other threads can still access the configuration. */
 	public static void setBufferLen(int len){
 		writeLock();
 		try{Shared.setBufferLen(len);}
@@ -283,7 +284,8 @@ public class SyncHeart{
 		finally{readUnlock();}
 	}
 	
-	/** Locked setter for maximum buffer data. */
+	/** Locked setter for maximum buffer data. Releases the write lock even if
+	 * Shared.setBufferData throws, so other threads can still access the configuration. */
 	public static void setBufferData(int data){
 		writeLock();
 		try{Shared.setBufferData(data);}

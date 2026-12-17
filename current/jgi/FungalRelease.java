@@ -25,14 +25,15 @@ import structures.ListNum;
 import tracker.ReadStats;
 
 /**
- * Reformats a FASTA assembly for fungal release.
+ * Reformats a fungal assembly for release. FASTA is the default input format.
  * <p>
  * Input bases are uppercased by default, uppercase-N runs of at least
  * {@code mingapin} are extended to at least {@code mingapout}, and scaffolds
  * shorter than {@code minlen} after gap extension are discarded.  Retained
  * scaffolds can be sorted, renamed, and written as scaffold FASTA, split on
  * uppercase Ns into {@code mincontig}-filtered contigs, and used to generate
- * optional AGP rows and scaffold-rename legend rows.
+ * optional AGP rows for genome assembly metadata and scaffold-rename legend rows
+ * for sequence name mapping.
  *
  * @author Brian Bushnell
  * @date December 9, 2015
@@ -55,7 +56,8 @@ public class FungalRelease{
 	}
 
 	/**
-	 * Parses options, applies tool-specific defaults, and prepares file descriptors with FASTA fallbacks.
+	 * Constructor that parses command-line arguments and initializes file formats.
+	 * Applies tool-specific defaults and prepares file descriptors with FASTA fallbacks.
 	 * <p>
 	 * Pre-parsing may replace the argument array and redirect {@link #outstream}.
 	 * Before option parsing, FASTQ interleaving checks are disabled, FASTA output is
@@ -101,14 +103,16 @@ public class FungalRelease{
 		for(int i=0; i<args.length; i++){
 			String arg=args[i];
 
+			// Break arguments into their constituent parts, in the form of
+			// "a=b"
 			// Split on the first '=' so values such as output paths
 			// may contain '='.
 			String[] split=Parse.splitOnFirst(arg, '=');
 			String a=split[0].toLowerCase();
 			String b=split.length>1 ? split[1] : null;
 
-			if(parser.parse(arg, a, b)){
-				// Standard parser flag.
+			if(parser.parse(arg, a, b)){// Parse standard flags in the parser
+				// do nothing after the shared parser accepts the argument
 			}else if(a.equals("verbose")){verbose=Parse.parseBoolean(b);
 			}else if(a.equals("mingapin")){minGapIn=(int)Parse.parseKMG(b);
 			}else if(a.equals("mingap") || a.equals("mingapout")){minGapOut=(int)Parse.parseKMG(b);
@@ -172,6 +176,7 @@ public class FungalRelease{
 		// Ensure that no file was specified multiple times
 		if(!Tools.testForDuplicateFiles(true, in1, out1, outC)){throw new RuntimeException("\nSome file names were specified multiple times.\n");}
 
+		// Create output FileFormat objects
 		// Create scaffold output FileFormat object
 		ffout1=FileFormat.testOutput(out1, FileFormat.FASTA, extout, true, overwrite, append, false);
 
@@ -242,13 +247,14 @@ public class FungalRelease{
 		outstream.println(Tools.timeReadsBasesProcessed(t, readsProcessed, basesProcessed, 8));
 		MetadataWriter.write(null, readsProcessed, basesProcessed, readsOut, basesOut, false);
 
-		// Throw an exception if there was an error in a thread
+		// Throw an exception if there was an error in a thread, writing statistics,
+		// closing an input or output stream, or finishing the legend or AGP output.
 		if(errorState){throw new RuntimeException(getClass().getName()+" terminated in an error state; the output may be corrupt.");}
 	}
 
 	/**
-	 * Loads retained scaffolds, optionally queues scaffold output, and optionally
-	 * derives contig and AGP side products from those scaffold objects.
+	 * Loads retained scaffolds, optionally sorts and renames them for scaffold output,
+	 * and optionally derives contig and AGP side products from those scaffold objects.
 	 * <p>
 	 * When scaffold output is active, {@code sortScaffolds} is applied before
 	 * {@code renameScaffolds}; requested legend rows are emitted only inside those scaffold
@@ -312,7 +318,8 @@ public class FungalRelease{
 	}
 
 	/**
-	 * Reads the full input stream into memory as retained scaffold objects.
+	 * Reads and processes all input sequences from the stream.
+	 * Accumulates all passing sequences into a single list.
 	 * <p>
 	 * Counters first record each input scaffold's original length; then
 	 * {@link #processRead(Read)} mutates the read and the returned list keeps only
@@ -337,8 +344,7 @@ public class FungalRelease{
 			}
 
 			// As long as there is a nonempty read list...
-			/* Keep the ln!=null guard to avoid a potential
-			 * compiler null-access warning. */
+			// ln!=null prevents a compiler potential null access warning
 			while(ln!=null && reads!=null && reads.size()>0){
 				if(verbose){outstream.println("Fetched "+reads.size()+" reads.");}
 
@@ -383,7 +389,8 @@ public class FungalRelease{
 	/*--------------------------------------------------------------*/
 
 	/**
-	 * Validates one scaffold and extends qualifying uppercase-N runs in place.
+	 * Processes a single scaffold sequence through validation and gap handling.
+	 * Extends qualifying uppercase-N runs in place and applies length filtering.
 	 * <p>
 	 * When {@code banIupac} is true, bases reported by
 	 * {@link Read#containsNonACGTN()} are fatal through
@@ -391,8 +398,10 @@ public class FungalRelease{
 	 * uppercase-N runs of at least {@code minGapIn} to at least {@code minGapOut},
 	 * including terminal runs, then applies the post-extension {@code minScaf}
 	 * filter.
+	 * On fatal rejection, KillSwitch prints the {@code RuntimeException} stack
+	 * trace and halts the VM with status 1.
 	 * @param r1 Scaffold sequence to process
-	 * @return true if the scaffold should be retained
+	 * @return true if scaffold passes all filters and should be retained
 	 */
 	boolean processRead(final Read r1){
 		//assert (!banIupac || !r1.containsNonACGTN()) : "Non-ACGTN base found in scaffold " + r1.id;
@@ -496,7 +505,7 @@ public class FungalRelease{
 	private PrintStream outstream=System.err;
 	/** Print verbose stream lifecycle messages. */
 	public static boolean verbose=false;
-	/** Accumulates worker, input, or output errors across processing. */
+	/** Flag indicating whether processing encountered errors. Accumulates worker, input, or output errors. */
 	public boolean errorState=false;
 	/** Allow output files to be overwritten. */
 	private boolean overwrite=false;

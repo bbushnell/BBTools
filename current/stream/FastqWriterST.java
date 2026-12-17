@@ -12,11 +12,14 @@ import structures.ListNum;
 
 /**
  * Writes FASTQ, FASTA or read names on the submitting thread with per-batch buffering.
+ * Simpler alternative to FastqWriter for cases where threading overhead isn't worth it.
  * WriterFactory selects other implementations; this class has no formatting queue or
  * batch-ID reordering. Serialize submissions and lifecycle operations at the caller.
- * addReads/addLines and counters are not synchronized. The lock around individual byte
- * writes does not make concurrent submissions safe. Do not concurrently mutate supplied
- * records or shared serialization settings. Output opens during construction.
+ * addReads and addLines are not synchronized. The readsWritten/basesWritten counters
+ * are incremented without any lock, so concurrent producer calls can race and lose updates.
+ * The lock around individual byte writes does not make concurrent submissions safe.
+ * Do not concurrently mutate supplied records or shared serialization settings.
+ * Output opens during construction.
  *
  * @author Isla
  * @date November 10, 2025

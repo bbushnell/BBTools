@@ -8,7 +8,8 @@ import shared.Tools;
 
 /**
  * Int-to-int hash map with power-of-two primary table sizes.
- * Uses open addressing with linear probing and hashes with {@code key&modulus}.
+ * Power-of-two sizing lets {@code key&modulus} select the first slot without a modulo operation.
+ * Collisions use linear probing.
  * Empty cells are marked by a private negative sentinel that is regenerated if
  * a caller inserts that sentinel value as a key.
  *
@@ -73,7 +74,8 @@ public final class IntHashMapBinary extends AbstractIntHashMap{
 	/*----------------        Public Methods        ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** Removes all mappings while retaining the current backing arrays. */
+	/** Clears a nonempty map by filling its key array with the empty sentinel and its value array with zeros.
+	 * Both backing arrays are retained. */
 	@Override
 	public void clear(){
 		if(size<1){return;}
@@ -94,11 +96,14 @@ public final class IntHashMapBinary extends AbstractIntHashMap{
 		return cell<0 ? -1 : values[cell];
 	}
 
+	/** Equivalent to {@link #set(int, int)}. */
 	@Override
 	public int put(int key, int value){return set(key, value);}
 
 	/**
 	 * Associates a value with a key, overwriting any previous value.
+	 * If the key equals the empty sentinel, the map chooses a new sentinel first.
+	 * Inserting a new key resizes the map if its size exceeds the load limit.
 	 *
 	 * @param key Key to map.
 	 * @param value Value to store.
@@ -120,7 +125,7 @@ public final class IntHashMapBinary extends AbstractIntHashMap{
 	}
 
 	/**
-	 * Increments a key's value by one.
+	 * Increments a key's value by one, inserting an absent key with value 1.
 	 * @param key Key to increment.
 	 * @return Updated value.
 	 */

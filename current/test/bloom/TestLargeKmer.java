@@ -101,6 +101,7 @@ public class TestLargeKmer{
 			}
 			
 			while(ln!=null && reads!=null && reads.size()>0){//ln!=null prevents a compiler potential null access warning
+				//System.err.println("reads.size()="+reads.size());
 				for(Read r : reads){
 					
 					len=0;
@@ -192,7 +193,9 @@ public class TestLargeKmer{
 					}
 					
 				}
+				//System.err.println("returning list");
 				cris.returnList(ln);
+				//System.err.println("fetching list");
 				ln=cris.nextList();
 				reads=(ln!=null ? ln.list : null);
 			}

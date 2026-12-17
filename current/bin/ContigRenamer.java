@@ -65,6 +65,7 @@ public class ContigRenamer implements Accumulator<ContigRenamer.ProcessThread> {
 		//Create an instance of this class
 		ContigRenamer x=new ContigRenamer(args);
 		
+		//Run the object and close the print stream if it was redirected.
 		try{x.process(t);}finally{Shared.closeStream(x.outstream);}
 	}
 	
@@ -370,8 +371,11 @@ public class ContigRenamer implements Accumulator<ContigRenamer.ProcessThread> {
 	}
 	
 	/**
-	 * Builds the scaffold map from the first dictionary and verifies that later dictionaries match it.
-	 * Dictionary order is irrelevant; reference names and lengths must match exactly.
+	 * Builds the scaffold map from the first dictionary, which supplies coverage denominators.
+	 * With assertions enabled, later dictionaries must have the same reference names
+	 * and lengths. Dictionary order is irrelevant.
+	 * Reads tab-separated {@code @SQ} records with a reference name and length,
+	 * for example {@code @SQ SN:foo LN:999}.
 	 */
 	private void readDictionary(ArrayList<byte[]> header, int sample){
 		LineParser1 lp=new LineParser1('\t');

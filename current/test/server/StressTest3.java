@@ -45,6 +45,7 @@ public class StressTest3 {
 
 		for(long i=0; i<iterations; i++){
 			try{
+//				System.out.println("Sending request " + i);
 				stats.record(client.send(request, HttpResponse.BodyHandlers.discarding()).statusCode());
 			}catch(InterruptedException e){
 				Thread.currentThread().interrupt();
@@ -62,6 +63,7 @@ public class StressTest3 {
 	/** Response counters and failure policy independent of Java assertions. */
 	private static class Stats {
 		void record(int status){
+//			System.out.println("Response status: " + status);
 			completed++;
 			if(status<200 || status>299){non2xx++;}
 		}

@@ -2418,6 +2418,7 @@ public final class MagQCNetBundle {
 	 * Inference-only parsing keeps representation local to the loaded model. Before
 	 * CellNet acquired instance-owned mode, a parser lock and later restoration could
 	 * not protect gene-caller inference that did not take that lock.
+	 * Lazy loading of a composite bundle could therefore expose a temporary mode to another caller.
 	 */
 	private static CellNet parseNet(byte[] bytes, String id) throws Exception{
 		final ArrayList<byte[]> lines=new ArrayList<byte[]>();

@@ -27,6 +27,7 @@ import structures.ListNum;
 
 /**
  * Generates chimeric reads by concatenating copied fragments of retained input reads.
+ * Useful for testing chimera detection algorithms and creating synthetic datasets.
  * Loads nonempty, unpaired reads into memory, then selects two parents with
  * replacement for each candidate; both parents may be the same read. Fragments
  * and the completed chimera may be reverse complemented independently.

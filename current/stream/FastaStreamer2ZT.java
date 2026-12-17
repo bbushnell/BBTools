@@ -91,7 +91,7 @@ public class FastaStreamer2ZT implements Streamer{
 	@Override
 	public synchronized void close(){
 		if(bf!=null){
-			errorState|=bf.close();//Preserve the backend's reported read/close errors.
+			errorState|=bf.close();//Fold the reader's error state (e.g. reported truncated/corrupt input) so it isn't silently dropped at the streamer boundary.
 			bf=null;
 		}
 	}

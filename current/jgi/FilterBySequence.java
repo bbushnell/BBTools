@@ -27,6 +27,8 @@ import tracker.ReadStats;
 
 /**
  * Filters reads by exact hash lookup, with optional approximate matching.
+ * When bases are stored, exact lookup also compares the stored bases.
+ * Approximate matching requires {@code storebases=t}.
  * Similar to Dedupe.
  * 
  * @author Brian Bushnell
@@ -852,7 +854,7 @@ public class FilterBySequence{
 		
 		/** a is max(fwd, rev) when rcomp is true, else fwd; b is min, else rev */
 		final long a, b;
-		/** Raw sequence bases, possibly borrowed, copied, or null */
+		/** Raw sequence bases, borrowed or copied when stored, or null when storebases=f. */
 		final byte[] bases;
 		
 	}

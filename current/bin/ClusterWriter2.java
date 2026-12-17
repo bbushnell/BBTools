@@ -80,6 +80,7 @@ public class ClusterWriter2 {
 						threadList.add(wt);
 					}
 				}finally{
+					// Wait for completion
 					ThreadWaiter.waitForThreadsToFinish(threadList);
 				}
 				for(WriteThread wt : threadList){
@@ -158,7 +159,7 @@ public class ClusterWriter2 {
 					
 					// Synchronous write for exclusive file
 					try(FastaWriter bsw=new FastaWriter(fname, overwrite, append, a.size()>=MIN_SIZE_FOR_SUBPROCESS)){
-						printBin(a, bsw, binBB, -1);
+						printBin(a, bsw, binBB, -1); // Uses standard print/clear logic
 					}
 					
 					clustersWritten.incrementAndGet();

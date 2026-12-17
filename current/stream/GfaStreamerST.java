@@ -206,6 +206,8 @@ public class GfaStreamerST implements Streamer{
 				basesProcessed=thread.basesProcessedT;
 				//errorState-fold-clobber [family sweep 2026-06-22, same as stream/FastaStreamerST#004]:
 				//Fold, do not overwrite: successful processing may still have a backend close error.
+				//For example, truncated input can parse to EOF and the backend can report the failure
+				//at close. Assigning only !thread.success here would clear that error.
 				//Preserve that status for API callers and main's error rejection.
 				errorState|=!thread.success;
 				outputQueue.add(list);//Re-inject

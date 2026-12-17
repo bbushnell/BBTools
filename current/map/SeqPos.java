@@ -4,7 +4,8 @@ import shared.Tools;
 
 /** Sequence placement with immutable metadata and a borrowed sequence array.
  * Equality uses sequence content and position; natural ordering ranks count,
- * length and score, so equal ranks need not identify the same placement.
+ * length and score. Brian uses this distinction to deduplicate by identity, then sort by quality.
+ * Equal ranks need not identify the same placement.
  * Callers must not modify the sequence while its cached hash/GC are in use.
  * @author Brian Bushnell
  * @date 2013
@@ -15,6 +16,8 @@ public class SeqPos implements Cloneable, Comparable<SeqPos>{
 	/*----------------        Initialization        ----------------*/
 	/*--------------------------------------------------------------*/
 
+	// The disabled constructors computed the seed-22 hash and GC here, with a default count of one.
+	// They predated the required score. The old setFrom sketch assigned fields that are now final.
 	/** Copies metadata and borrows the same sequence array.
 	 * @param sp Non-null placement to copy */
 	public SeqPos(SeqPos sp){this(sp.seq, sp.pos, sp.count, sp.hashcode, sp.gc, sp.score);}
@@ -41,7 +44,8 @@ public class SeqPos implements Cloneable, Comparable<SeqPos>{
 	/*----------------           Methods            ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** Compares a homogeneous placement key; this implementation does not guard the cast.
+	/** Compares a homogeneous placement key; the direct cast avoids a separate type check.
+	 * The typed overload handles null.
 	 * @param o SeqPos to compare, or null
 	 * @return True when position, cached hash and sequence contents match; false for null
 	 * @throws ClassCastException If o is non-null and not a SeqPos */
@@ -86,6 +90,11 @@ public class SeqPos implements Cloneable, Comparable<SeqPos>{
 		if(count!=o.count){return o.count-count;}
 		if(seq.length!=o.seq.length){return o.seq.length-seq.length;}
 		if(score!=o.score){return Float.compare(o.score, score);}
+		// Historical tie-breakers. The GC comparison did not handle equal distances from 50%.
+//		if(gc!=o.gc) {
+//			return Tools.absdif((int)(gc*100),  50)<Tools.absdif((int)(o.gc*100), 50) ? -1 : 1;
+//		}//Neutral gc first
+//		return Tools.compare(seq, o.seq);
 		return 0;
 	}
 

@@ -1115,6 +1115,9 @@ public class SortByName {
 			if(x<0){high=mid;}
 			else{low=mid+1;}
 		}
+//		for(int i=1; i<list.size(); i++){
+//			assert(comparator.compare(list.get(i-1), list.get(i))<=0) : i+"\n"+list.get(i-1)+"\n"+ list.get(i)+"\n";
+//		}
 		assert(low>=list.size() || comparator.compare(pivot, list.get(low))<0) :
 			"mergeAndDump needs the first remaining read to sort after the pivot: "+
 			comparator.compare(pivot, list.get(low))+"\n"+

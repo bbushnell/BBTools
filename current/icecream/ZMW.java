@@ -8,7 +8,7 @@ import stream.SamLine;
 import structures.IntList;
 
 /**
- * Mutable, ordered list of subread references for one PacBio well.
+ * Mutable, ordered list of subread references for one PacBio zero-mode waveguide (ZMW).
  * Retains the supplied Read objects; discard and header helpers mutate those
  * objects rather than copying them. Most helpers require non-null reads, and
  * header parsing requires compatible IDs. Inherited list mutations and these

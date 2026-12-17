@@ -309,6 +309,10 @@ public class FastaQualReadInputStream extends ReadInputStream{
 		
 		final byte[] bases=nextBases(btf, builder);
 		final byte[] quals=nextQualities(qtf, builder);
+		// Historical offset loop. nextQualities already returns decoded scores.
+//		for(int i=0; i<quals.length; i++){
+//			quals[i]=(byte)(quals[i]-FASTQ.ASCII_OFFSET);
+//		}
 		final byte[] header=currentHeader;
 		
 		currentHeader=nextHeaderB;

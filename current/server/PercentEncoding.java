@@ -31,8 +31,12 @@ public class PercentEncoding{
 		if(s==null){return false;}
 		for(int i=0, max=s.length(); i<max; i++){
 			char c=s.charAt(i);
-			if(isSpecial.get(c)){return true;}
+			if(isSpecial.get(c)){
+//				System.err.print("b");
+				return true;
+			}
 		}
+//		System.err.print("c");
 		return false;
 	}
 	
@@ -59,7 +63,9 @@ public class PercentEncoding{
 	 * @return Encoded text, the original unchanged string, or null for null input
 	 */
 	public static String symbolToCode(String s){
+//		System.err.print("a");
 		if(!containsSpecialSymbol(s)){return s;}
+//		System.err.print("d");
 		StringBuilder sb=new StringBuilder(s.length());
 		for(int i=0, max=s.length(); i<max; i++){
 			char c=s.charAt(i);
@@ -67,11 +73,15 @@ public class PercentEncoding{
 			//crashed on any non-ASCII char that appeared with an encodable ASCII symbol.
 			String code=(c<128 ? symbolToCodeArray[c] : null);
 			if(code!=null){
+//				System.err.print("e("+code+")");
 				sb.append(code);
 			}else{
+//				System.err.print("f");
 				sb.append(c);
 			}
 		}
+//		System.err.println("g");
+//		System.err.println(sb);
 		return sb.toString();
 	}
 	
@@ -116,11 +126,11 @@ public class PercentEncoding{
 			final char c=s.charAt(i);
 			if(c>='0' && c<='9'){
 				sum=sum+(c-'0');
-			// Fixed [server/PercentEncoding#001]: c<'F' excluded F, so %2F and %3F
-			// failed to decode on the TaxClient/TaxServer and dna/Data paths.
+			// Fixed [server/PercentEncoding#001]: c<'F' excluded F, so %2F (/) and %3F (?)
+			// failed to decode, breaking the encode/decode round trip on the TaxClient/TaxServer and dna/Data paths.
 			}else if(c>='A' && c<='F'){
 				sum=sum+(10+c-'A');
-			// Fixed [server/PercentEncoding#002]: accept lowercase a-f too.
+			// Fixed [server/PercentEncoding#002]: also accept lowercase a-f (RFC 3986: decoders should accept both cases).
 			// BBTools encodes uppercase, but external clients may send lowercase.
 			}else if(c>='a' && c<='f'){
 				sum=sum+(10+c-'a');

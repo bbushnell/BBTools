@@ -27,10 +27,11 @@ import structures.LongList;
 import tracker.ReadStats;
 
 /**
+ * Processes SAM files of mapped ESTs (Expressed Sequence Tags).
  * Reports how completely EST reads align to reference scaffolds.
  * <p>
  * Existing SAM/BAM input is read directly through the BBTools file layer.  FASTA/FASTQ
- * input is first aligned with BBMap, then processed as SAM text.  Records belonging
+ * input is first aligned with BBMap using its ordered flag, then processed as SAM text.  Records belonging
  * to the same normalized EST name must be contiguous; query names ending in "_part_"
  * plus 1-5 digits and a nonempty prefix are grouped with that prefix.
  * </p>
@@ -498,7 +499,7 @@ public class SamToEst{
 	public long allBasesMapped=0, mostBasesMapped=0, someBasesMapped=0, noBasesMapped=0;
 	/** Whole EST lengths assigned to the matched-base buckets. */
 	public long allBasesMappedB=0, mostBasesMappedB=0, someBasesMappedB=0, noBasesMappedB=0;
-	/** Aggregate m/S/D/I/(C,X,Y)/(N,R) vector. */
+	/** Aggregate match/substitution/deletion/insertion/clip/N vector: m/S/D/I/(C,X,Y)/(N,R). */
 	public long[] msdicnOverall=new long[6];
 	/** Histogram of D/N CIGAR run lengths. */
 	public LongList introns=new LongList(1);
@@ -513,7 +514,7 @@ public class SamToEst{
 	public static int minIntron=10;
 	/** Allows overwriting the report path. */
 	public static boolean overwrite=true;
-	/** Parsed flag; the main report writer is currently constructed with append disabled. */
+	/** Parsed for compatibility; the main report writer is constructed with append disabled. */
 	public static boolean append=false;
 //	public HashMap<String, EST> //Only needed if sam file is unordered.
 	

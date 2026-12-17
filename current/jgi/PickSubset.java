@@ -74,7 +74,7 @@ public class PickSubset{
 		boolean success=false;
 		Throwable failure=null;
 		try{
-			{//Preprocess config files and diagnostic-stream selection.
+			{//Preparse block for help, config files, and diagnostic-stream selection.
 				PreParser pp=new PreParser(args, /*getClass()*/null, false);
 				args=pp.args;
 				outstream=pp.outstream;
@@ -152,7 +152,7 @@ public class PickSubset{
 		return parser;
 	}
 
-	/** Resolves a supported input compression suffix and requires an input path. */
+	/** Adds or removes .gz or .bz2 as needed to find the input file. Requires an input path. */
 	private void fixExtensions(){
 		in1=Tools.fixExtension(in1);
 		if(in1==null){throw new RuntimeException("Error - at least one input file is required.");}
@@ -180,6 +180,11 @@ public class PickSubset{
 		if(!ByteFile.FORCE_MODE_BF1 && !ByteFile.FORCE_MODE_BF2 && Shared.threads()>2){
 			ByteFile.FORCE_MODE_BF2=true;
 		}
+
+//		if(!ByteFile.FORCE_MODE_BF2){
+//			ByteFile.FORCE_MODE_BF2=false;
+//			ByteFile.FORCE_MODE_BF1=true;
+//		}
 	}
 
 	/** Asserts that at least one positive stopping criterion was supplied.
@@ -485,6 +490,7 @@ public class PickSubset{
 
 		/** Orders finite initial scores ascending, then breaks ties by query name.
 		 * calcSum rejects nonfinite totals before the selection loop compares nodes.
+		 * A NaN sum would make both comparison directions return -1.
 		 * @param o Other node with its initial score already calculated
 		 * @return Negative, zero or positive according to score then name ordering */
 		@Override
@@ -535,6 +541,7 @@ public class PickSubset{
 
 		/** Orders edges ascending by ANI, KID, query name and reference name.
 		 * readFile rejects nonfinite scores before non-self edges enter the sortable list.
+		 * A NaN in the first differing score would make both comparison directions return -1.
 		 * pickNodes reverses this ordering before selecting pairs to remove.
 		 * @param o Other retained edge with finite ANI and KID
 		 * @return Negative, zero or positive according to the first differing key */
@@ -555,7 +562,7 @@ public class PickSubset{
 		float ani;
 		/** K-mer identity in input units; used for edge ordering and node scores. */
 		float kid;
-		/** Parsed SSU similarity; currently unused by selection and reporting. */
+		/** Parsed small-subunit rRNA (SSU) similarity, currently unused by selection and reporting. */
 		float ssu;
 		/** Whether selection may still consider this edge; consumed or query-invalidated edges are false. */
 		boolean valid=true;
@@ -575,7 +582,7 @@ public class PickSubset{
 	/** Primary input file path */
 	private String in1=null;
 
-	/** Primary output file path */
+	/** Optional output for selected names. Use out=stdout to write them to standard output. */
 	private String out1=null;
 
 	/** Optional output path for names of nodes removed by selection. */

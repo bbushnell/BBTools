@@ -332,6 +332,7 @@ public class KmerFilterSetMaker{
 		}
 		System.err.print(max+" max depth \t");
 
+		//Determine minimum count to retain
 		Selection selection=selectKmers(counts, max, minKmersPerIteration,
 				maxKmersPerIteration, tables.readsIn);
 		final long numGood=selection.numGood;

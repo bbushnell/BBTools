@@ -31,12 +31,16 @@ public class FilterReadsWithSubs{
 	/** Program entry point: constructs FilterReadsWithSubs, runs processing, reports timing.
 	 * @param args Command-line arguments for input/output and filter settings */
 	public static void main(String[] args){
+		//Start a timer immediately upon code entrance.
 		Timer t=new Timer();
 
+		//Create an instance of this class
 		FilterReadsWithSubs x=new FilterReadsWithSubs(args);
 
+		//Run the object
 		x.process(t);
 
+		//Close the print stream if it was redirected
 		Shared.closeStream(x.outstream);
 	}
 

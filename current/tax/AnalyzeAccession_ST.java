@@ -143,7 +143,9 @@ public class AnalyzeAccession_ST{
 			ByteStreamWriter bsw=new ByteStreamWriter(ffout);
 			/* FIXED [tax/AnalyzeAccession_ST#001]: start() must precede any
 			 * print; addJob requires a started writer once enough pattern
-			 * lines fill its internal buffer. */
+			 * lines fill its internal buffer. With the default 32,768-byte threshold, submitting
+			 * the first job before startup fails the started assertion; without assertions,
+			 * a producer can block once the five-job queue fills. */
 			bsw.start();
 			bsw.println("#Pattern\tCount\tCombos\tBits");
 			ArrayList<StringNum> list=new ArrayList<StringNum>();

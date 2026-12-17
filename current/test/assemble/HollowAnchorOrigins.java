@@ -417,7 +417,8 @@ public final class HollowAnchorOrigins{
 		Target(final int end_, final byte[] word_){
 			this(end_, word_, (byte)'.', null);
 		}
-		/** Retains the caller's forward word and copies its reverse orientation once. */
+		/** Retains the caller's forward word and copies its reverse orientation once
+		 * so the literal scan can check either strand without allocating a key per window. */
 		Target(final int end_, final byte[] word_, final byte candidate_, final String queryId_){
 			assert(word_!=null && word_.length>64) : "Literal matching requires two complete outer 32bp anchors.";
 			end=end_;

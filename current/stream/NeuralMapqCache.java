@@ -1,7 +1,8 @@
 package stream;
 
 /**
- * Stores loose and strict neural MAPQs in two seven-bit components of a Read short.
+ * Runtime-transient loose and strict neural MAPQs packed in one Read short.
+ * Each score occupies seven bits.
  * Each component encodes MAPQ+1: zero is absent, and values 1–64 represent MAPQs 0–63.
  * Loose occupies bits 0–6 and strict bits 7–13. A setter preserves all other bits;
  * clear resets the entire short. Getters assume values written through this API and

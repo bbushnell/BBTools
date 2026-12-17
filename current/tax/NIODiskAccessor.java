@@ -8,6 +8,7 @@ import java.nio.channels.*;
  * Disk accessor using positioned {@link FileChannel} reads.
  * A single accessor may split a large batch across worker threads; positioned
  * reads let those workers share the channel while reading independent slots.
+ * With one worker, the caller performs serial FileChannel reads.
  * @author Brian Bushnell, Chloe
  */
 public class NIODiskAccessor extends DiskAccessor{

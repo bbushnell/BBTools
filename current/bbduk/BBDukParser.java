@@ -37,8 +37,9 @@ class BBDukParser{
 	/*--------------------------------------------------------------*/
 	
 	/**
-	 * Constructor.
+	 * Handles help, expands config files, and selects diagnostics before parsing BBDuk options.
 	 * @param args Command line arguments
+	 * @param c Caller class passed to the preparser
 	 */
 	BBDukParser(String[] args, Class<?> c){
 		this(new PreParser(args, c, true));

@@ -50,8 +50,10 @@ import tax.TaxTree;
 import tracker.ReadStats;
 
 /**
- * Runs the Rolling QC read-filtering pipeline, including adapter and quality trimming
- * and contaminant removal. Optional stages include duplicate removal, quality recalibration,
+ * Wrapper for several other programs to implement Rolling QC's filter stage.
+ * Calls SendSketch, Clumpify, BBDukS, BBMap, BBMerge, and SplitNexteraLMP as needed.
+ * Trims adapters, removes contaminants, and does quality-trimming.
+ * Optional stages include duplicate removal, quality recalibration,
  * insert-size estimation, and k-mer frequency histogram generation.
  * @author Brian Bushnell
  * @date Nov 26, 2013
@@ -122,7 +124,7 @@ public class RQCFilter3 {
 		//Parse argument list
 		for(int i=0; i<args.length; i++){
 			String arg=args[i];
-			int equals=arg.indexOf('='); //Expect key=value pairs
+			int equals=arg.indexOf('='); //Expect key=value pairs; split at the first equals sign.
 			String a=(equals<0 ? arg : arg.substring(0, equals)).toLowerCase(); //All keys are converted to lower case
 			String b=(equals<0 || equals==arg.length()-1) ? null : arg.substring(equals+1);
 			
@@ -1959,8 +1961,8 @@ public class RQCFilter3 {
 	 * @param out2 Secondary output reads file
 	 * @param outbad Optional output file for reads rejected by the tile filter
 	 * @param tiledump Dump from full-lane FilterByTile run (optional)
-	 * @param inPrefix Append this prefix to input filenames
-	 * @param outPrefix Append this prefix to output filenames
+	 * @param inPrefix Input filename prefix, or {@code null} to use the input paths directly
+	 * @param outPrefix Output filename prefix, or {@code null} to use {@code outDir}
 	 */
 	private void filterByTile(String in1, String in2, String out1, String out2, 
 			String outbad, String tiledump, String inPrefix, String outPrefix){
@@ -2187,13 +2189,14 @@ public class RQCFilter3 {
 	
 	/**
 	 * Runs PolyFilter to remove reads dominated by the configured homopolymer symbols.
+	 * This includes poly-G filtering when G is configured.
 	 * 
 	 * @param in1 Primary input reads file (required)
 	 * @param in2 Secondary input reads file
 	 * @param out1 Primary output reads file (required)
 	 * @param out2 Secondary output reads file
-	 * @param inPrefix Append this prefix to input filenames
-	 * @param outPrefix Append this prefix to output filenames
+	 * @param inPrefix Input filename prefix, or {@code null} to use the input paths directly
+	 * @param outPrefix Output filename prefix, or {@code null} to use {@code outDir}
 	 * @param polymers Homopolymer symbols to remove
 	 */
 	private void polyfilter(String in1, String in2, String out1, String out2, 
@@ -2258,8 +2261,8 @@ public class RQCFilter3 {
 	 * @param out1 Primary output reads file (required)
 	 * @param out2 Secondary output reads file
 	 * @param outbad Optional output file for reads matching spike-in references
-	 * @param inPrefix Append this prefix to input filenames
-	 * @param outPrefix Append this prefix to output filenames
+	 * @param inPrefix Input filename prefix, or {@code null} to use the input paths directly
+	 * @param outPrefix Output filename prefix, or {@code null} to use {@code outDir}
 	 */
 	private void filterSpikein(String in1, String in2, String out1, String out2, String outbad, String inPrefix, String outPrefix){
 		
@@ -2365,8 +2368,8 @@ public class RQCFilter3 {
 	 * @param out1 Primary output reads file (required)
 	 * @param out2 Secondary output reads file
 	 * @param outbad Optional BBDuk output for reference matches and reads routed there by other filters
-	 * @param inPrefix Append this prefix to input filenames
-	 * @param outPrefix Append this prefix to output filenames
+	 * @param inPrefix Input filename prefix, or {@code null} to use the input paths directly
+	 * @param outPrefix Output filename prefix, or {@code null} to use {@code outDir}
 	 */
 	private void filter1(String in1, String in2, String out1, String out2, String outbad, String inPrefix, String outPrefix){
 		
@@ -2537,8 +2540,8 @@ public class RQCFilter3 {
 	 * @param out1 Primary output reads file (required)
 	 * @param out2 Secondary output reads file
 	 * @param outbad Optional BBDuk output for reference matches and reads routed there by other filters
-	 * @param inPrefix Append this prefix to input filenames
-	 * @param outPrefix Append this prefix to output filenames
+	 * @param inPrefix Input filename prefix, or {@code null} to use the input paths directly
+	 * @param outPrefix Output filename prefix, or {@code null} to use {@code outDir}
 	 */
 	private void filter2(String in1, String in2, String out1, String out2, String outbad, String inPrefix, String outPrefix){
 		
@@ -2823,8 +2826,8 @@ public class RQCFilter3 {
 	 * @param out1 Primary output reads file (required)
 	 * @param out2 Secondary output reads file
 	 * @param outbad Optional output file for reads mapping to host references
-	 * @param inPrefix Append this prefix to input filenames
-	 * @param outPrefix Append this prefix to output filenames
+	 * @param inPrefix Input filename prefix, or {@code null} to use the input paths directly
+	 * @param outPrefix Output filename prefix, or {@code null} to use {@code outDir}
 	 * @param mouseCatDogHuman Use the combined mouse/cat/dog/human BBSplit path
 	 * @param aggressive Use more sensitive BBMap host-alignment settings
 	 * @param lastReadsObserved Last observed read count for Bloom filter gating
@@ -3392,8 +3395,8 @@ public class RQCFilter3 {
 	 * @param out2 Secondary output reads file
 	 * @param outbad Matched contaminant output reads file
 	 * @param scafstats Scaffold statistics output file
-	 * @param inPrefix Append this prefix to input filenames
-	 * @param outPrefix Append this prefix to output filenames
+	 * @param inPrefix Input filename prefix, or {@code null} to use the input paths directly
+	 * @param outPrefix Output filename prefix, or {@code null} to use {@code outDir}
 	 * @param ref Reference filename or {@code path=} argument
 	 * @param addToOtherStats Add mapped reads and bases to other-contaminant totals
 	 * @param otherArgs Additional BBMap arguments
@@ -3799,6 +3802,7 @@ public class RQCFilter3 {
 		}
 	}
 	
+	/** Appends the completion entry and renames a {@code .tmp} log to its final name. */
 	private void finalizeLog(){
 		if(logName==null){return;}
 		log("RQCFilter complete", true);

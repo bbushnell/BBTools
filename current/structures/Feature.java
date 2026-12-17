@@ -2,6 +2,7 @@ package structures;
 
 /**
  * Genomic feature coordinates and metadata used by range and sequence consumers.
+ * For example, a feature can represent a gene or exon annotation.
  * Endpoints are zero-based and inclusive, in the sequence frame exposed by the
  * implementation. Strand codes use 0 for forward and 1 for reverse; additional
  * codes depend on the implementation, such as GffLine's 2 for '?' and 3 for '.'.
@@ -29,7 +30,7 @@ public interface Feature{
 	public int strand();
 	/**
 	 * Gets the identifier used to locate the containing sequence.
-	 * @return Sequence identifier supplied by the implementation.
+	 * @return Sequence identifier supplied by the implementation, such as a chromosome name or contig ID.
 	 */
 	public String seqid();
 	/**

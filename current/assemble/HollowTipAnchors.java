@@ -126,7 +126,8 @@ public final class HollowTipAnchors{
 	/** Rejects an anchor located at the wrong end for an inward-directed connection. */
 	public boolean canEnter(final int index, final boolean reverse){return entryDistance(index, reverse)<=tipBases-32;}
 
-	/** Implied signed gap: positive means missing sequence, negative means overlap. */
+	/** The span minus both 32-base arms, the left exit distance and the right entry distance.
+	 * A positive gap means missing sequence and a negative gap means overlap. */
 	public long gap(final int left, final boolean leftReverse, final int right,
 			final boolean rightReverse, final int span){
 		if(span<=64){throw new IllegalArgumentException("Hollow anchor geometry requires span>64.");}

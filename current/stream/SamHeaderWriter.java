@@ -95,8 +95,9 @@ public class SamHeaderWriter{
 	/*----------------         Inner Classes        ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** Writes configured header text and ID-ordered sequence entries through ByteStreamWriter.
-	 * Read-group output is conditional; program output comes from SamHeader.header2B.
+	/** Writes the @HD line, @SQ lines for each sequence, then an optional @RG line and the @PG line.
+	 * ByteStreamWriter receives sequence entries in batch-ID order and in list order within each batch.
+	 * Program output comes from SamHeader.header2B.
 	 */
 	private class WriterThread extends Thread{
 

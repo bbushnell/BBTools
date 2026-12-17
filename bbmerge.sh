@@ -32,7 +32,13 @@ reads=-1             Quit after this many read pairs (-1 means all).
 Output parameters:
 out=<file>           File for merged reads. 'out2' will specify a second file.
 outu=<file>          File for unmerged reads. 'outu2' will specify a second file.
-outinsert=<file>     (outi) File to write read names and insert sizes.
+outinsert=<file>     (outi) Write a row for each pair reaching the reporting step,
+                     including accepted and rejected overlaps. Columns are read ID,
+                     numeric ID, insert size, status, and mismatch count before
+                     output correction. For a positive insert, P means zero
+                     mismatches and I means one or more.
+                     A means ambiguous, S means too short, and F means another
+                     rejection. Rejected rows use -1 for insert and mismatches.
 noheader=f          (suppressheader) Omit the column header from outinsert.
 outadapter=<file>    (outa) File to write consensus adapter sequences.
 outc=<file>          File to write input read kmer cardinality estimate.

@@ -122,6 +122,8 @@ public abstract class AbstractBitSet{
 	/** Merges elementwise maxima from a set of matching concrete type and capacity.
 	 * Requires exclusive access. A RawBitSet source is cleared and must be distinct;
 	 * a MultiBitSet source is preserved and may be this set itself.
+	 * A non-clearing OR for the RawBitSet path was considered. The documented behavior retains
+	 * the original move-merge, which clears that source.
 	 * @param bs Non-null RawBitSet or MultiBitSet of the same type and capacity
 	 * @throws RuntimeException If the source type is unsupported */
 	public final void setToMax(AbstractBitSet bs){

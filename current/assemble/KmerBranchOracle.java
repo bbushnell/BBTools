@@ -165,7 +165,8 @@ public final class KmerBranchOracle{
 			if(left>=0 && right>=0){pairMask|=1<<(4*left+right);}
 		}
 
-		/** True when occurrences are nonzero, no flanks are unknown, and marginals equal the expected bases. */
+		/** True when occurrences are nonzero, no flanks are unknown, and marginals equal the expected bases.
+		 * Hits for this query are pooled across references without tracking which reference supplied each hit. */
 		public boolean unambiguous(final int left, final int right){
 			if(left<0 || left>3 || right<0 || right>3){throw new IllegalArgumentException("Expected flanks must be A/C/G/T codes.");}
 			return occurrences>0 && unknownFlanks==0 && leftMask==(1<<left) && rightMask==(1<<right);

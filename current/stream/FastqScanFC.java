@@ -128,6 +128,7 @@ public class FastqScanFC{
 			
 			if(r==0 && residue>0){
 				// No new bytes and residue remains: stop without counting the partial group.
+				// At physical EOF, a truncated record or a missing final LF can leave fewer than four LFs.
 				// A full buffer can also cause a zero-byte read, as described by #001.
 				//[stream/FastqScanFC#001 LOW latent] No expansion: a record exceeding the buffer
 				//can fill the residue without completing a group. A zero-byte read then takes

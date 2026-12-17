@@ -2,6 +2,7 @@ package structures;
 
 /**
  * Mutable pair of a public object reference and a public long value.
+ * The number can represent a count, ID, or score associated with the object.
  *
  * @param <X> Type of the stored object reference
  */

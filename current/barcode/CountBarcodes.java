@@ -31,7 +31,7 @@ import structures.StringNum;
 import tracker.ReadStats;
 
 /**
- * Counts header barcodes in sequence reads and writes barcode-count rows;
+ * Counts header barcodes in single-end or paired reads and writes barcode-count rows;
  * read forwarding is optional.
  * Each output-count row reports the observed barcode count, the minimum
  * overlapping-prefix Hamming distance to expected codes, an edit distance
@@ -59,7 +59,7 @@ public class CountBarcodes {
 /**
 	 * Parses command-line arguments and initializes file formats.
 	 * Sets up optional read forwarding, required barcode-count output, and
-	 * expected/valid barcode sets.
+	 * expected/valid barcode sets. Reads the input read limit and whether to print the barcode-count header.
 	 * @param args Command-line arguments for configuration
 	 */
 	public CountBarcodes(String[] args){

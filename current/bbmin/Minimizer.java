@@ -85,6 +85,7 @@ public class Minimizer{
 	}
 
 	/** Uses the caller's list and set as scratch storage. Both are cleared on entry.
+	 * Reuses these objects to avoid constructing a new list and set for each call.
 	 * @param bases ASCII nucleotide sequence
 	 * @param list Scratch list for selected hashes
 	 * @param set Scratch set for deduplication

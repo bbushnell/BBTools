@@ -25,10 +25,10 @@ public class ReduceColumns{
 
 	/**
 	 * Parses {@code in out colspec...}, then streams selected columns to the
-	 * destination.  Column specs may be individual zero-based indexes or closed
-	 * inclusive ranges such as {@code 0-8}; they preserve the listed order and
-	 * duplicates.  At most one open range is retained: the last {@code N+} spec
-	 * expands against the first data row's column count after all explicit
+	 * destination.  Column specs may be individual zero-based indexes ({@code 5})
+	 * or closed inclusive ranges ({@code 0-8}); they preserve the listed order and
+	 * duplicates.  Only the last open-ended range, such as {@code 17+}, is used.
+	 * It expands against the first data row's column count after all explicit
 	 * selections.  Every selected index must exist in every data row.
 	 *
 	 * @param args input path, output path, and one or more column specs

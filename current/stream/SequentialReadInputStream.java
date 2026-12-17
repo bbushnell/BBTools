@@ -11,6 +11,8 @@ import shared.Tools;
 
 /**
  * Generates unpaired synthetic reads by sliding across loaded reference chromosomes.
+ * Produces controlled coverage for testing, with optional overlap and strand alternation.
+ * A window containing undefined bases can be skipped if its trimmed span is too short.
  * Reference metadata in Data must be initialized before construction; chromosomes are
  * obtained through Data.getChromosome in numeric order, starting at chromosome 1.
  * Reads have numeric names, reference coordinates, no qualities and the synthetic flag.

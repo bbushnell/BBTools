@@ -154,7 +154,12 @@ public class GbkReadInputStream extends ReadInputStream{
 		String idLine=null;
 		ByteBuilder bb=new ByteBuilder();
 		for(byte[] s=bf.nextLine(); s!=null; s=bf.nextLine()){
+			// Historical ID-line sketch.
+//			if(Tools.startsWith(s, "ID")){
+//				idLine=new String(s, 2, s.length-2).trim();
+//			}else 
 			if(Tools.startsWith(s, "ORIGIN")){
+//				System.err.println(new String(s));
 				byte[] line=null;
 				for(line=bf.nextLine(); line!=null && line[0]!='/'; line=bf.nextLine()){
 					for(byte b : line){
@@ -165,7 +170,7 @@ public class GbkReadInputStream extends ReadInputStream{
 				}
 				assert(line==null || Tools.startsWith(line, "//")) : new String(line);
 
-				//#002 [stream/GbkReadInputStream#002] Retained naming limitation: idLine stays null, so reads use numeric names and omit locus/accession metadata. Adding names needs separate format review. The ORIGIN loop assumes nonempty lines.
+				//#002 [stream/GbkReadInputStream#002] LOW (documented, NOT fixed): idLine is ALWAYS null here (the "ID" name-parse above is commented out, and GenBank's keyword is LOCUS not ID anyway) -> every GenBank read gets a numeric id, losing its accession/locus name. Functional limitation, not a correctness bug; fixing = parse the LOCUS line (needs GenBank-format validation). NB: the ORIGIN inner loop's line[0] assumes non-empty lines (a blank line inside the block -> AIOOBE; malformed input, crash-loud-acceptable).
 				Read r=new Read(bb.toBytes(), null, idLine==null ? ""+numericID : idLine, numericID, flag);
 				list.add(r);
 				added++;

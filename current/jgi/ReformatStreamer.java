@@ -700,6 +700,7 @@ public class ReformatStreamer implements Accumulator<ReformatStreamer.ProcessThr
 	}
 
 	/** Selects fragment occurrences into listOut while counting individual output reads and bases.
+	 * Selection reuses the Read object, preserving any SAM record still attached to it.
 	 * Updates target/population state and may emit repeated references under allowUpsample.
 	 * Requires serial calls. The singleton output argument is currently unused.
 	 */
@@ -758,7 +759,8 @@ public class ReformatStreamer implements Accumulator<ReformatStreamer.ProcessThr
 		}
 	}
 
-	/** Counts fragments, individual reads and bases after skipping within the raw-input quota. */
+	/** Counts fragments, individual reads and bases after skipping within the raw-input quota.
+	 * Adapted from ReformatReads. */
 	private long[] countReads(long maxReads){
 		if(ffin1.stdio()){
 			throw new RuntimeException("Can't precount reads from standard in, only from a file.");
@@ -798,7 +800,8 @@ public class ReformatStreamer implements Accumulator<ReformatStreamer.ProcessThr
 		return new long[]{count, count2, bases};
 	}
 
-	/** Collects unskipped individual read lengths within the raw-input quota for length selection. */
+	/** Collects unskipped individual read lengths within the raw-input quota for length selection.
+	 * Adapted from ReformatReads. */
 	private SuperLongList makeLengthHist(long maxReads){
 		if(ffin1.stdio()){
 			throw new RuntimeException("Can't precount reads from standard in, only from a file.");

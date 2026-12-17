@@ -33,14 +33,16 @@ public class RQCFilterStats{
 	/** Number of bases from low quality reads removed */
 	long basesLowQuality;
 
+	//These are already counted under low quality
 	/** Number of PolyG reads already included in readsLowQuality */
 	long readsPolyG;
-	/** Number of bases from PolyG reads already included in basesLowQuality */
+	/** Number of bases from PolyG reads removed (subset of low quality). These bases are included in basesLowQuality. */
 	long basesPolyG;
 
+	//These are already counted under low quality
 	/** Number of N-containing reads already included in readsLowQuality */
 	long readsN;
-	/** Number of bases from N-containing reads already included in basesLowQuality */
+	/** Number of bases from N-containing reads removed (subset of low quality). These bases are included in basesLowQuality. */
 	long basesN;
 
 	/** Number of reads removed as artifacts or synthetic contamination */
@@ -49,7 +51,7 @@ public class RQCFilterStats{
 	long basesArtifact;
 
 	/**
-	 * Retained count of reads that underwent force trimming.
+	 * Number of reads that underwent force trimming.
 	 * ForceTrim prints a literal 0 for reads, and totalReadsRemoved() excludes
 	 * this counter from the removed-read total.
 	 */
@@ -127,9 +129,9 @@ public class RQCFilterStats{
 
 	/**
 	 * Calculates the total number of reads removed across all filtering categories.
-	 * Excludes readsPolyG and readsN because both are LowQuality subsets already
-	 * included under readsLowQuality. Excludes readsFTrimmed because it is a
-	 * retained force-trimmed-read counter, while the ForceTrim row prints literal 0.
+	 * Excludes readsFTrimmed and readsN from the total. It also excludes readsPolyG.
+	 * Both readsPolyG and readsN are LowQuality subsets included under readsLowQuality.
+	 * The ForceTrim row prints a literal 0 for the retained force-trimmed reads.
 	 * @return Total count of reads removed by all filtering steps
 	 */
 	long totalReadsRemoved(){
@@ -140,9 +142,9 @@ public class RQCFilterStats{
 	}
 	/**
 	 * Calculates the total number of bases removed across all filtering categories.
-	 * Excludes basesPolyG and basesN because both are LowQuality subsets already
-	 * included under basesLowQuality. Includes basesFTrimmed; the adapter caller
-	 * subtracts basesFTrimmed before storing basesAdapter.
+	 * Includes basesFTrimmed but excludes basesN from the total. It also excludes
+	 * basesPolyG. Both basesN and basesPolyG are LowQuality subsets included under
+	 * basesLowQuality. The adapter caller subtracts basesFTrimmed before storing basesAdapter.
 	 * @return Total count of bases removed by all filtering steps
 	 */
 	long totalBasesRemoved(){
@@ -222,7 +224,7 @@ public class RQCFilterStats{
 	 * @param rtot Total reads for percentage calculation
 	 * @param btot Total bases for percentage calculation
 	 * @param suffix Optional annotation text appended verbatim; callers supply any
-	 * leading tab
+	 * leading tab, as in {@code "\tSubsetOfLowQuality"}
 	 * @return Formatted StringBuilder with tab-separated values and newline
 	 */
 	StringBuilder format(String name, long reads, long bases, long rtot, long btot, String suffix){
@@ -343,8 +345,8 @@ public class RQCFilterStats{
 
 	/**
 	 * Parses SIP spike-in scaffold statistics. The caller maps to
-	 * SIP_spikeins.fa.gz, and the current always-true condition adds every
-	 * non-comment row to the SipMap category.
+	 * SIP_spikeins.fa.gz. Every parsed non-comment row contributes to the SipMap
+	 * category, with the condition always being true.
 	 * @param fname Path to SIP mapping results file
 	 */
 	void parseSip(String fname){

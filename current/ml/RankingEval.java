@@ -20,6 +20,8 @@ import shared.KillSwitch;
  * {@code 0.1 * min(nHits, 10)}; a change in this value OR reaching ten
  * consecutive rows marks a query boundary. Fixed zero-based feature 26 stores
  * the normalized composite score. The label is read from {@code f[NI]}.
+ * For {@code #dims 33 1}, RankingVectorizer's label is column 34 (zero-based 33)
+ * and gives LCA depth truth ({@code 1.0=exact, 0=life}).
  *
  * @author Neptune
  * @date July 2026

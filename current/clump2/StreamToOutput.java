@@ -163,6 +163,11 @@ public class StreamToOutput{
 				//Fixed [clump/StreamToOutput#001]: hash the selected pivot just as the normal
 				//KmerSort hash-and-split path does. KmerSort3 supplies next-pass comparator
 				//selection when repartitioning; raw-pivot modulo used different destinations.
+				//Clumpify2 inherited this fix from the original clump package.
+				//Base composition could bias group sizes under raw modulo. On a later pass, even
+				//equal pivots could land in different groups depending on which output path wrote
+				//them. This could reduce clumping and correction; all reads were still written.
+				//This path assumes a read with bases and a valid pivot; fillShort supplies one for short reads.
 				long kmer=kc.hash(r, null, 0, false);
 				int group=(int)(kc.hash(kmer)%groups);
 				out[group].add(r);

@@ -90,7 +90,7 @@ public class Cell extends Source{
 		setValue(v);
 	}
 
-	/** Returns half squared error for the current output versus one target. */
+	/** Returns half squared error, {@code 0.5 * (ideal - actual)^2}, for one target and the current output. */
 	public float calcError(float ideal){
 		float e=ideal-value();
 		return 0.5f*e*e;
@@ -810,7 +810,7 @@ public class Cell extends Source{
 	/** Reciprocal-based annealing multiplier for low-magnitude weights. */
 	private static float lowWeightAnnealMult=1f/lowWeightAnnealCutoff;
 
-	/** Classification threshold for binary-style training weights. */
+	/** Classification threshold for binary-style training weights. Default is 0.5. */
 	public static float cutoffForTraining=0.5f;
 	/** True after a custom training cutoff has been set. */
 	public static boolean setCutoffForTraining=false;

@@ -11,10 +11,11 @@ import shared.Shared;
 import structures.ByteBuilder;
 import structures.ListNum;
 
-/** FASTA reader with one parsing worker and a bounded queue of Read batches.
+/** FASTA reader with one parsing worker and an ArrayBlockingQueue holding up to two Read batches.
  * Read names honor Shared.TRIM_READ_DESCRIPTION using legacy byte-whitespace semantics.
  * The selected ByteFile backend may add input threads. StreamerFactory uses this
- * worker fallback where its zero-worker and SIMD alternatives are not selected.
+ * worker fallback for one requested parser thread or fewer than eight configured threads
+ * after its zero-worker and SIMD alternatives have been ruled out.
  * Configure before start, start once on a fresh instance, consume to terminal and close.
  * Closure does not interrupt or join the worker, and restart is not implemented.
  *
@@ -413,7 +414,7 @@ public class FastaStreamerST implements Streamer{
 			}
 
 			// Handle incomplete pair at end
-			//Historical intentional dual-mode behavior: under -ea a pending mate fails loudly; under -da EOF may
+			//Historical intentional dual-mode behavior, per Brian: under -ea a pending mate fails loudly; under -da EOF may
 			//publish a lone read best-effort. Here AssertionError escapes catch(Exception), but run's finally attempts
 			//terminal publication. On successful delivery, nextList records !success; interrupted publication is not guaranteed.
 			assert(pending==null) : "Odd number of reads in interleaved FASTA file: "+fname;

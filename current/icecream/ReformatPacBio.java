@@ -473,7 +473,8 @@ public final class ReformatPacBio{
 	}
 	
 	/**
-	 * Writes summary statistics and every bin through a ByteStreamWriter, then waits
+	 * Writes the observation count, mean, median, mode, standard deviation
+	 * and every histogram bin through a ByteStreamWriter, then waits
 	 * for its terminal. Returns the writer error flag for the invocation to retain.
 	 * @param ff Histogram output descriptor, or null to skip writing
 	 * @param hist Bin-indexed observation counts

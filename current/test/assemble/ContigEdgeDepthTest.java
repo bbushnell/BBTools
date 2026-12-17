@@ -269,7 +269,8 @@ public final class ContigEdgeDepthTest{
 			return checksum;
 		}
 
-		/** Computes the expected checksum without an O(iterations) second loop. */
+		/** Computes the expected checksum from the configured operand depths without an O(iterations) second loop.
+		 * This keeps the expected result independent of the contigs and edges modified by the merge. */
 		long expectedChecksum(final int iterations){
 			final int cycles=iterations/oldDepths.length, remainder=iterations-(cycles*oldDepths.length);
 			long checksum=cycleChecksum*cycles;

@@ -68,6 +68,10 @@ public class CopyFiles{
 		String abs=in.getAbsolutePath();
 		int dot=abs.lastIndexOf('.');
 		// Historical alternate naming used a parent-path name and a .txt suffix; it is inactive.
+//		int slash=abs.lastIndexOf('/');
+//		String[] split=Person.parsePath(abs.substring(0, slash));
+//		String name=split[0];
+//		String out=abs.substring(0, dot)+"_"+name+".txt";
 		String fname=in.getName();
 		if(fname.startsWith("chr") && fname.endsWith(".txt")){
 			String out=abs.substring(0, dot)+".flow";

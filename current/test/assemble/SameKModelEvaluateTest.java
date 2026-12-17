@@ -233,7 +233,8 @@ public final class SameKModelEvaluateTest{
 
 	/**
 	 * Brute-forces each emitted cutoff against the unsorted literal population. Checks descending
-	 * cutoffs, tied group/confusion counts, rate tolerances and NA for zero denominators.
+	 * cutoffs, tied group/confusion counts, and NA for zero denominators.
+	 * Defined rates must match within an absolute error of 1e-9.
 	 * Defined-rate comparisons reject unordered NaN errors as well as excessive errors (ASM027).
 	 * Skips the header and checks the expected row count; does not compare a literal cutoff list.
 	 */

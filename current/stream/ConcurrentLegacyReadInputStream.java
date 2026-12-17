@@ -9,7 +9,9 @@ import structures.ListNum;
  * Wraps one ReadInputStream and transfers borrowed Read references through a depot.
  * Empty output lists are terminal signals; normal list returns replenish empty
  * buffers rather than returning the same list object. The factory uses this wrapper
- * for bread and sequential inputs; direct mapper, variant and pacbio callers remain.
+ * for bread and sequential inputs. Direct callers include AbstractMapper, several pacbio
+ * tools, and RTextInputStream, which can wrap its separate mate stream. Earlier versions
+ * were also constructed directly by the var/GenerateVarlets family.
  * Input counters include mates and are updated before sampling, while generated
  * counts root entries. Sampling and lifecycle changes require coordinated use.
  * This legacy implementation is intended for replacement by the generic wrapper;

@@ -4,6 +4,7 @@ import shared.KillSwitch;
 
 /**
  * Fixed-capacity, 1-indexed min-heap for primitive long values.
+ * With rollover, a heap of capacity N retains the N largest values offered.
  * When rollover is enabled, adding to a full heap replaces the current minimum
  * only if the new value is larger; without rollover, callers must stop before
  * capacity. Removing the current minimum marks the vacated last slot

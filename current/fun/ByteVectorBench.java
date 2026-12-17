@@ -10,7 +10,8 @@ import parse.Parse;
 import shared.Timer;
 
 /**
- * Benchmarks quality offsets on synthetic A, C, G, T and N bases.
+ * Benchmark quality offset application with different SIMD widths.
+ * The test uses synthetic A, C, G, T and N bases.
  * The generated scores and offsets fit in signed byte lanes.
  * @author Isla&Brian
  */

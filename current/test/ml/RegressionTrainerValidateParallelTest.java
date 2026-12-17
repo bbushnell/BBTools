@@ -24,6 +24,9 @@ import shared.Timer;
  * by temporarily nulling gradientPool. Asserts a 1e-9 relative MSE bound and
  * reports timing evidence for both the external-validation branch and the
  * internal vfraction split branch.
+ * The network uses the production cdiag dimensions {@code 9659,2048,512,1}. Both
+ * validation calls read the same trained weights so their MSE comparison tests
+ * the reduction path. Before 2026-08-31 the fixture covered only external validation.
  */
 public class RegressionTrainerValidateParallelTest{
 

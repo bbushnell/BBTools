@@ -183,6 +183,7 @@ public class RenameReads{
 			Parser.processQuality();
 		}
 		
+//		assert(false) : prefix;
 		if(prefix==null || prefix.length()<1){prefix="";}
 
 		if(renameByInsert){
@@ -288,6 +289,7 @@ public class RenameReads{
 
 			for(Read r1 : reads){
 				final Read r2=r1.mate;
+//				assert(false) : trimBeforeSymbol+", '"+symbol+"'";
 				
 				if(quantizeQuality){
 					final byte[] quals1=r1.quality, quals2=(r2==null ? null : r2.quality);
@@ -415,9 +417,12 @@ public class RenameReads{
 	 */
 	private static String trimBeforeSymbol(String s, int right, char symbol){
 		int pos=s.lastIndexOf(symbol);
+//		assert(false) : pos+", '"+symbol+"', "+right;
 		if(pos<0){return s;}
 		int len=Tools.max(0, pos-right);
+//		assert(false) : pos+", "+len+", "+right;
 		String ret=s.substring(0, len)+s.substring(pos);
+//		assert(false) : pos+", "+len+", "+right+"\n"+s+"\n"+ret+"\n";
 		return ret;
 	}
 	

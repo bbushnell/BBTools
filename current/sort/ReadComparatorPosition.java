@@ -37,6 +37,9 @@ public final class ReadComparatorPosition extends ReadComparator{
 		}else if(sl1==null){
 			// Resolved SRT-203 / sort/ReadComparatorPosition#001: missing
 			// alignment metadata is positionless and sorts with the unmapped tail.
+			// Previously a missing SamLine sorted first and an unmapped SamLine sorted last.
+			// This contradicted the documented positionless-last order. Ordinary all-SAM or all-FASTQ
+			// inputs masked the difference.
 			return 1;
 		}else{
 			return -1;

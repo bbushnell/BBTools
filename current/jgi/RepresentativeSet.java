@@ -30,6 +30,9 @@ import tax.TaxFilter;
  * Input rows contain required first-node, second-node and score columns, followed
  * by optional size and base-count pairs for both endpoints; extra columns are
  * ignored.
+ * Singleton nodes are only included if they are represented by a self-edge.
+ * A singleton here is a first-endpoint node with a retained self-edge and
+ * no retained outgoing edge to a different node.
  *
  * @author Brian Bushnell
  * @date October 26, 2017
@@ -115,6 +118,7 @@ public class RepresentativeSet{
 			}else{
 				outstream.println("Unknown parameter "+args[i]);
 				assert(false) : "Unknown parameter "+args[i];
+//				throw new RuntimeException("Unknown parameter "+args[i]);
 			}
 		}
 		
@@ -612,7 +616,7 @@ public class RepresentativeSet{
 	private PrintStream outstream=System.err;
 	/** Global verbose flag shared with supporting readers and writers. */
 	public static boolean verbose=false;
-	/** True after any input or output stream reports an accumulated error. */
+	/** True when an input or output stream reports a close-time error. Accumulates input-close and output-writer completion results. */
 	public boolean errorState=false;
 	/** Allow overwriting output files. */
 	private boolean overwrite=true;

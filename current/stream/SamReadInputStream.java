@@ -145,7 +145,8 @@ public class SamReadInputStream extends ReadInputStream{
 	}
 
 	/** Reports the local flag or the delegate's current error state, without waiting.
-	 * #001 fix: the inherited base getter masked delegate errors in the CRIS error chain.
+	 * #001 fix: SamReadInputStream did not override errorState(), so it returned the always-false
+	 * base field and masked streamer errors up the cris error chain (cris.errorState() -> producer.errorState()).
 	 * @return true if either currently observed flag reports an error
 	 */
 	@Override

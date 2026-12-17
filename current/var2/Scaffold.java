@@ -10,7 +10,9 @@ import structures.CoverageArray3;
 import structures.CoverageArray3A;
 
 /**
- * Reference-scaffold metadata, optional sequence, and lazily allocated coverage.
+ * Represents a single scaffold (chromosome/contig) in a reference genome.
+ * Handles coverage tracking, sequence storage, and variant-related calculations.
+ * Allocating coverage arrays on demand saves memory for scaffolds that never receive a coverage update.
  * Coverage updates and sequence slices use zero-based inclusive endpoints;
  * variant spans use {@link Var}'s zero-based exclusive stop.
  * The public sequence array is supplied by the caller, not copied or allocated here.
@@ -32,6 +34,7 @@ public class Scaffold{
 	/**
 	 * Parses the first three tab-delimited fields in the order {@code @SQ},
 	 * {@code SN:name}, {@code LN:length}. Additional fields are ignored.
+	 * Example: {@code @SQ	SN:scaffold_0	LN:1785514	AS:build 9}.
 	 * @param line Header bytes with name and length in those fixed positions
 	 * @param scafnum Scaffold number to assign
 	 */

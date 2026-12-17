@@ -456,6 +456,7 @@ public class CountDuplicates implements Accumulator<CountDuplicates.ProcessThrea
 	
 	/**
 	 * Calculates statistics from sampled read or pair hash counts and applies failure limits.
+	 * Generates a histogram of copy counts to compute the duplicate fraction and mean.
 	 * The duplicate fraction includes the first occurrence of a repeated hash; the mean
 	 * divides the observation total by distinct hashes, retaining NaN for an empty
 	 * table. Each nN row uses divisibility of the copy count, so the rows overlap.
@@ -464,6 +465,7 @@ public class CountDuplicates implements Accumulator<CountDuplicates.ProcessThrea
 	private void calcStatistics(String fname){
 		ByteBuilder bb=new ByteBuilder();
 		
+		//Keep exact high counts from the histogram pass instead of scanning the tables twice.
 		final SuperLongList histogram=HistogramMaker.fillHistogramRaw(tables.tables(), 5000);
 		final long sumTotal=histogram.sum();
 		final long sumUnique=histogram.count();
@@ -850,9 +852,9 @@ public class CountDuplicates implements Accumulator<CountDuplicates.ProcessThrea
 	/** Stats output */
 	private String stats="stdout.txt";
 	
-	/** Maximum reported duplicate fraction, using capped counts; negative disables. */
+	/** Maximum reported duplicate fraction. A negative value disables this limit. */
 	private double maxFraction=-1;
-	/** Maximum reported mean observations per distinct hash, using capped counts; negative disables. */
+	/** Maximum reported mean observations per distinct hash. A negative value disables this limit. */
 	private double maxRate=-1;
 	/** Exit code to return when failure conditions are met */
 	private int failCode=0;

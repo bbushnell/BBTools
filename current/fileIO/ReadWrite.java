@@ -57,6 +57,7 @@ import structures.ByteBuilder;
 
 /**
  * Stream factories, whole-file helpers, filename utilities and legacy writer accounting.
+ * Handles local files, JAR resources and standard streams, with formats including gzip, ZIP, bzip2 and DSRC.
  * Compression selection combines case-sensitive factory suffix checks, mutable global
  * settings and external-tool availability; filename metadata helpers have different
  * alias/case rules. Factories may open files or start processes before returning.
@@ -175,8 +176,11 @@ public class ReadWrite{
 		public void run(){
 			if(verbose){System.err.println("WriteObjectThread.run() started for fname "+fname);}
 			addRunningThread(1);
+//			System.out.println(fname+" began writing.");
 			try{writeAsync(x, fname, allowSubprocess);}
 			finally{addThread(-1);}
+//			System.out.println(fname+" finished writing.");
+//			System.out.println(fname+" reports "+countActiveThreads()+" active threads.");
 			if(verbose){System.err.println("WriteObjectThread.run() finished for fname "+fname);}
 		}
 		
@@ -963,6 +967,7 @@ public class ReadWrite{
 	 * Selects native/external BGZF, pigz or gzip using global preferences, then falls
 	 * back to Java GZIP. Forced/preferred BGZF is considered before allowSubprocess;
 	 * FORCE_PIGZ also enters the external-selection branch despite that hint.
+	 * Within that branch, .vcf.gz and .sam.gz outputs use BGZF before pigz when BGZF is available.
 	 * RAWMODE is checked only after earlier selection paths, not as a universal bypass.
 	 *
 	 * @param fname Output filename
@@ -1402,6 +1407,7 @@ public class ReadWrite{
 		input.stream=getInputStream(fname, false, false, true, input);
 		try{
 			StringBuilder sb=new StringBuilder();
+//			synchronized(diskSync){
 			InputStreamReader decoder=new InputStreamReader(input.stream);
 			input.outer=decoder;
 			BufferedReader in=new BufferedReader(decoder, INBUF);
@@ -1412,6 +1418,7 @@ public class ReadWrite{
 				temp=in.readLine();
 			}
 			input.closeNormally();
+//			}
 			x=sb.toString();
 		}catch(FileNotFoundException e){
 			input.closeAfterFailure(e);
@@ -1448,10 +1455,12 @@ public class ReadWrite{
 		//Failed acquisition remains the factory's responsibility.
 		input.stream=getInputStream(fname, true, allowSubprocess, true, input);
 		try{
+//			synchronized(diskSync){
 			ObjectInputStream in=new ObjectInputStream(input.stream);
 			input.outer=in;
 			x=in.readObject();
 			input.closeNormally();
+//			}
 		}catch(IOException e){
 			input.closeAfterFailure(e);
 			throw new RuntimeException(e);

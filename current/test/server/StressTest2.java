@@ -49,6 +49,7 @@ public class StressTest2 {
 			for(int i=0; i<config.maxConcurrent && submitted<config.iterations; i++, submitted++){
 				submit(service, client, request);
 			}
+			// Wait for all futures to complete
 			for(long received=0; received<config.iterations; received++){
 				try{
 					stats.record(service.take().get().intValue());

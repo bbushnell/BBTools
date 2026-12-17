@@ -48,6 +48,8 @@ public class Profiler{
 		final StringBuilder sb=new StringBuilder();
 		sb.append(prefix);
 		for(int i=0; i<times.length; i++){
+			// Historical fractional-millisecond format (array is now named times).
+//			sb.append('\t').append(String.format("%.4f", array[i]/1000000.0));
 			sb.append('\t').append(String.format("%d", times[i]/1000000));
 		}
 		return sb.toString();

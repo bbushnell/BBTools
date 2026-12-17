@@ -510,7 +510,8 @@ public class DemuxData{
 			}else{x3=-1;}
 
 			final long count=(x3<0 ? prevCount : deltaCounts && prevCount>0 ? prevCount-x3 : x3);
-			//LOAD-BEARING INVARIANT: encode() sorts counts into non-increasing order, so count deltas
+			//LOAD-BEARING INVARIANT: counts must arrive in non-increasing order. With ENSURE_SORTED
+			//enabled, encode() checks the order and sorts a copy if needed. Count deltas
 			//must be nonnegative here. Negative count fields are the omitted-count sentinel and would
 			//silently decode as prevCount rather than as an increase; see barcode/DemuxData#001.
 			assert(count>0 && (count<=prevCount || prevCount<0)) : x3+", "+count+", "+prevCount+"\n"+new String(line);

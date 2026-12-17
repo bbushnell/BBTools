@@ -19,6 +19,9 @@ import shared.Timer;
  * on the same seed/data and asserts their bestValid values stay within a 5%
  * relative sanity bound: scalar double with one thread; SIMD/float with one
  * thread; and SIMD/float with a multithreaded worker pool.
+ * Compare {@code simd=f threads=1} with {@code simd=t threads=1} to isolate the
+ * SIMD/float path. Keeping SIMD enabled and increasing the thread count then tests
+ * the added effects of threading and parallel reduction order, including validation.
  */
 public class RegressionTrainerSimdThreadsConsistencyTest{
 

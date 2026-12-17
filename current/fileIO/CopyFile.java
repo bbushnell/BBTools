@@ -142,6 +142,10 @@ public class CopyFile{
 				zos.finish();
 			}
 			//The historical XZ-specific finish branch remains inactive.
+			//			else if(PROCESS_XZ && out.getClass()==org.tukaani.xz.XZOutputStream.class){
+			//				org.tukaani.xz.XZOutputStream zos=(org.tukaani.xz.XZOutputStream)out;
+			//				zos.finish();
+			//			}
 		}catch(FileNotFoundException e){
 			failure=new RuntimeException(e);
 		}catch(IOException e){

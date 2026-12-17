@@ -356,7 +356,8 @@ public class CoveragePileup{
 	/*--------------------------------------------------------------*/
 	
 	
-	/** Release references to per-run data; this is not a complete reset for reuse. */
+	/** The goal of this is to garbage-collect unnecessary objects, not really for reusing the object.
+	 * Releases per-run references but does not reset every field. */
 	public void clear(){
 		list=null;
 		table=null;
@@ -1631,7 +1632,7 @@ public class CoveragePileup{
 			assert(covSum>=0);
 		}
 		
-		if(below){
+		if(below){//end range
 			baseCount+=array.length-Tools.max(countedUntil, lastStart);
 		}
 		
@@ -1691,7 +1692,7 @@ public class CoveragePileup{
 			assert(covSum>=0);
 		}
 		
-		if(below){
+		if(below){//end range
 			baseCount+=array.length-Tools.max(countedUntil, lastStart);
 			
 //			outstream.println("\nprev: "+countedUntil+", "+lastStart);

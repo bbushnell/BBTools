@@ -47,6 +47,7 @@ import ukmer.KmerTableSetU;
 
 /**
  * Shared command, lifecycle and correction machinery for Tadpole1 and Tadpole2.
+ * Tadpole began as a short-kmer assembler based on KmerCountExact.
  * Dispatch selects single-word or packed tables; concrete subclasses implement
  * their count queries, traversal and correction kernels. A run owns its table
  * data and mutable contig population. Workers borrow streams and share counts,
@@ -3687,10 +3688,11 @@ public abstract class Tadpole extends ShaveObject{
 	 */
 	public abstract boolean isJunk(Read r, final int[] localLeftCounts, Kmer kmer);
 
-	/** Heuristic low-depth fraction test; short/no-supported-window behavior is implementation-specific. */
+	/** Tests whether enough defined windows have depth at or below count to meet the
+	 * threshold derived from fraction. Short/no-supported-window behavior is implementation-specific. */
 	public abstract boolean hasKmersAtOrBelow(Read r, int count, float fraction);
 
-	/** Explicit-scratch counterpart of the low-depth fraction heuristic. */
+	/** Explicit-scratch counterpart of {@link #hasKmersAtOrBelow(Read, int, float)}. */
 	public abstract boolean hasKmersAtOrBelow(Read r, int count, float fraction, Kmer kmer);
 
 	/*--------------------------------------------------------------*/

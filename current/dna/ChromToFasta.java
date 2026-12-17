@@ -171,6 +171,7 @@ public class ChromToFasta{
 	}
 
 	/** Writes one chromosome and waits for output closure; the delegate emits its single header.
+	 * The old filename overload also emitted that header, leaving two consecutive headers and an empty first record.
 	 * Overwrites the destination. Shutdown is not guaranteed if formatting itself throws.
 	 * @param cha Source chromosome
 	 * @param fname Output FASTA path

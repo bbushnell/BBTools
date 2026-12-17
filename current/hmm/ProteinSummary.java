@@ -3,14 +3,13 @@ package hmm;
 import java.util.HashMap;
 
 /**
- * Tracks protein sequence hit lengths across HMM search results.
- * Maintains a mapping of reference model names to their maximum target sequence lengths,
- * allowing tracking of best protein sequence matches for a query.
+ * Tracks target protein sequence lengths across HMM search results.
+ * Maintains a mapping of reference model names to their maximum target sequence lengths.
  * @author Brian Bushnell
  */
 public class ProteinSummary{
 	
-	/** Creates a protein summary for tracking hits against a named query sequence.
+	/** Creates a protein summary for tracking hits against a named target sequence.
 	 * @param name target protein identifier */
 	public ProteinSummary(String name){
 		this.name=name;

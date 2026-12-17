@@ -7,7 +7,10 @@ import fileIO.ReadWrite;
 import structures.ListNum;
 
 /**
- * Adapts a ConcurrentReadInputStream to single-entry iteration with batch-local backtracking.
+ * Wraps a ConcurrentReadInputStream to provide single-read iteration with backtrack capability.
+ * Buffers read lists from the underlying stream and manages state for sequential access.
+ * Allows going back one read position for reprocessing scenarios.
+ * Backtracking is limited to the current batch.
  * Returns entries directly without copying reads or separately iterating their mates.
  * Consumed lists are returned to the input stream; exhaustion closes that stream and
  * folds its error status into errorState. Use this mutable iterator from one thread.
@@ -74,11 +77,13 @@ public class CrisWrapper{
 		reads=(ln==null ? null : ln.list);
 		if(reads==null || reads.size()==0){
 			reads=null;
+			//System.err.println("Empty.");
 			//#001-fix [stream/CrisWrapper#001]: guard ln!=null. cris.nextList() can return null (shutdown), giving reads=null here; ln.id would then NPE. When ln==null there is no list to return - just close.
 			if(ln!=null){cris.returnList(ln.id, true);}
 			errorState|=ReadWrite.closeStream(cris);
 		}
 		index=0;
+		//System.err.println("Initialized.");
 	}
 
 	/*--------------------------------------------------------------*/
@@ -92,8 +97,10 @@ public class CrisWrapper{
 	 * @return Next entry, or null for exhaustion or a null entry in the supplied batch
 	 */
 	public Read next(){
+		//System.err.println("*******1");
 		Read r=null;
 		if(reads==null || index>=reads.size()){
+			//System.err.println("*******2");
 			if(reads==null){return null;}
 			index=0;
 			if(reads.size()==0){
@@ -106,18 +113,26 @@ public class CrisWrapper{
 			ln=cris.nextList();
 			reads=(ln!=null ? ln.list : null);
 			if(reads==null){
+				//System.err.println("*******3");
 				//#001-fix [stream/CrisWrapper#001]: ln can be null here (nextList returned null on shutdown); guard before ln.id to avoid NPE. No list to return when ln==null - just close.
 				if(ln!=null){cris.returnList(ln.id, true);}
 				errorState|=ReadWrite.closeStream(cris);
+				//System.err.println("Returning null (2)");
 				return null;
 			}
 		}
+		//System.err.println("*******4");
 		if(index<reads.size()){
+			//System.err.println("*******5");
 			r=reads.get(index);
 			index++;
 		}else{//A refill can supply an empty terminal list; one re-entry returns that list and closes the input.
+			//System.err.println("*******6");
+			//System.err.println("Recalling");
 			return next();
 		}
+		//System.err.println("*******7");
+		//System.err.println("Returning "+(r==null ? "null" : r.id));
 		return r;
 	}
 

@@ -231,7 +231,7 @@ public class KmerNodeU2D extends KmerNodeU{
 	/**
 	 * Parameterless rebalance is unsupported; callers must pass reusable scratch storage.
 	 * @throws RuntimeException always
-	 * @deprecated use the package-private ArrayList overload instead
+	 * @deprecated use {@link KmerNodeU#rebalance(java.util.ArrayList)} with an empty scratch list
 	 */
 	@Deprecated
 	@Override
@@ -247,6 +247,7 @@ public class KmerNodeU2D extends KmerNodeU{
 	 * Emits self/left/right text-byte value-list records using total kbig length
 	 * {@code k}; a null value list prunes the whole current subtree, {@code true}
 	 * may include quota early-stop and writer completion is caller-owned.
+	 * Value-list output ignores mincount and maxcount.
 	 */
 	@Override
 	public final boolean dumpKmersAsBytes(ByteStreamWriter bsw, int k, int mincount, int maxcount, AtomicLong remaining){
@@ -260,8 +261,8 @@ public class KmerNodeU2D extends KmerNodeU{
 
 	/**
 	 * Appends self/left/right text-byte value-list records to the caller-thread-
-	 * exclusive buffer, submitting jobs when it reaches or exceeds 16000 bytes; a
-	 * null value list prunes
+	 * exclusive buffer, submitting jobs under the writer monitor at 16000 bytes or more.
+	 * Value-list output ignores mincount and maxcount. A null value list prunes
 	 * the whole current subtree, {@code true} may include quota early-stop, and
 	 * final-tail submission plus writer completion are caller-owned.
 	 */
@@ -281,7 +282,8 @@ public class KmerNodeU2D extends KmerNodeU{
 		return true;
 	}
 
-	/** Appends self/left/right text records, pruning this subtree at null list roots. */
+	/** Appends self/left/right text records, pruning this subtree at null list roots.
+	 * Value-list output ignores mincount and maxcount. */
 	@Override
 	protected final StringBuilder dumpKmersAsText(StringBuilder sb, int k, int mincount, int maxcount){
 		if(values==null){return sb;}
@@ -292,7 +294,8 @@ public class KmerNodeU2D extends KmerNodeU{
 		return sb;
 	}
 
-	/** Appends self/left/right text bytes, pruning this subtree at null list roots. */
+	/** Appends self/left/right text bytes, pruning this subtree at null list roots.
+	 * Value-list output ignores mincount and maxcount. */
 	@Override
 	protected final ByteBuilder dumpKmersAsText(ByteBuilder bb, int k, int mincount, int maxcount){
 		if(values==null){return bb;}

@@ -41,7 +41,8 @@ import shared.Shared;
  */
 public final class SameKJoinModelGateConstructionTest{
 
-	/** Accepts constructor cases or generator-healthy|generator-output-collision.
+	/** Accepts case=healthy|metadata-refusal|output-open-failure for constructor checks,
+	 * or generator-healthy|generator-output-collision.
 	 * Generator cases additionally require features= and expected=; collision needs fifo=.
 	 * outdir= must be new, and the FIFO must already exist outside it. */
 	public static void main(final String[] args) throws Exception{

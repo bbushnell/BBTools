@@ -71,6 +71,7 @@ public interface Writer{
 	 * to Reads. Other implementations may reject this operation. Ownership, null handling
 	 * and preservation of SAM metadata depend on the implementation.
 	 * @param lines SAM record batch to submit
+	 * @throws UnsupportedOperationException if the writer does not accept SAM record batches
 	 */
 	public void addLines(ListNum<SamLine> lines);
 

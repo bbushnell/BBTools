@@ -19,14 +19,16 @@ import stream.Read;
 import structures.ListNum;
 
 /**
- * Calculates a headerless all-to-all identity matrix between input sequences.
+ * Calculates an all-to-all identity matrix between sequences using alignment.
+ * Similarity scores are based on edit distances from the scalar Java banded aligner.
  * Loads all reads and square float matrix storage into memory, fills
- * lower-triangular matrix cells including self-comparisons, mirrors those
- * cells after all workers finish, and emits one read-id-prefixed row per
- * retained read. Matrix cells use unscaled fractions or percent-scaled
- * values; stderr min/max/average summaries use unscaled fractions over
- * off-diagonal comparisons only. The live banded aligner path is scalar
- * Java, and each lower-triangular comparison is logged to stderr.
+ * lower-triangular matrix cells including self-comparisons, and mirrors those
+ * cells after all workers finish. When output is configured, writes one
+ * read-id-prefixed row per retained read with no header.
+ * Matrix cells use unscaled fractions or percent-scaled values. The redirectable
+ * status stream defaults to stderr and reports minimum, maximum, and average over
+ * off-diagonal comparisons in unscaled fractions. Each lower-triangular comparison
+ * is logged directly to stderr.
  *
  * @author Brian Bushnell
  * @date Nov 23, 2014
@@ -68,7 +70,8 @@ public class IdentityMatrix {
 			if(parser.parse(arg, a, b)){
 				//do nothing
 			}else if(a.equals("parse_flag_goes_here")){
-				//Dormant parser template branch; preserve behavior until a real flag is added.
+				//Dormant parser template branch.
+				//Set a variable here when adding a real flag.
 			}else if(a.equals("edits") || a.equals("maxedits")){maxEdits_=Integer.parseInt(b);
 			}else if(a.equals("width") || a.equals("maxwidth")){maxWidth_=Integer.parseInt(b);
 			}else if(a.equals("percent")){percent=Parse.parseBoolean(b);
@@ -320,7 +323,12 @@ public class IdentityMatrix {
 	/** Longest loaded sequence length, used to clamp worker aligner limits. */
 	private int longestSequence;
 
-	/** Parent-folded off-diagonal minimum, maximum, and average similarities. */
+	/**
+	 * Parent-folded minimum, maximum, and average similarity values for off-diagonal
+	 * comparisons, reported as unscaled fractions. The maximum similarity value
+	 * observed is compared against the initial value 0. The average similarity value
+	 * is the sum divided by the comparison count, yielding NaN with no comparisons.
+	 */
 	private double minID=1, maxID=0, avgID=0;
 
 	/*--------------------------------------------------------------*/

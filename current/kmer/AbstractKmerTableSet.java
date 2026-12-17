@@ -22,6 +22,7 @@ import ukmer.Kmer;
 
 /**
  * Shared loading, prefiltering and reporting lifecycle for short- and long-k-mer tables.
+ * Tadpole1 uses the short-key table set and Tadpole2 uses the long-key table set.
  * Concrete backends allocate and own the shards. Loading mutates instance state and
  * process-wide read settings; callers must not run conflicting configurations concurrently.
  * Traversal requires stable tables. Recorded worker and I/O failure limitations remain
@@ -319,6 +320,7 @@ public abstract class AbstractKmerTableSet{
 		kmersLoaded=0;
 		final boolean vic=Read.VALIDATE_IN_CONSTRUCTOR;
 		Read.VALIDATE_IN_CONSTRUCTOR=false;
+//		Timer t=new Timer();
 		try{
 			for(int i=0; i<in1.size(); i++){
 				String a=in1.get(i);
@@ -347,6 +349,7 @@ public abstract class AbstractKmerTableSet{
 			}finally{
 				FASTQ.FORCE_INTERLEAVED=oldForceInterleaved;
 			}
+//			t.stop("loadKmers:");
 			return kmersLoaded;
 		}finally{
 			Read.VALIDATE_IN_CONSTRUCTOR=vic;

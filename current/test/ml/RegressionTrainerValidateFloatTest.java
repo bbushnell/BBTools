@@ -19,6 +19,8 @@ import shared.Timer;
  * Phase-2 gate (Elly's spec, 2026-08-31): evaluates the float/SIMD validate()
  * path (vsimd=t) against exact repeated MSE, a 5% aggregate-MSE sanity bound
  * versus the parallel-double path, and reported per-prediction/timing evidence.
+ * The test uses the production cdiag dimensions {@code 9659,2048,512,1} and holds
+ * the threading setup fixed so the comparison measures the float validation change.
  */
 public class RegressionTrainerValidateFloatTest{
 

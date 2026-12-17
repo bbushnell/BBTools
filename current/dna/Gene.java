@@ -331,6 +331,7 @@ public class Gene implements Comparable<Gene>, Serializable{
 	 * Converts genome build string to numeric build number.
 	 * Strips a case-insensitive build, b or hg prefix and an optional equals sign.
 	 * Returns the numeric suffix directly; UCSC-to-NCBI build conversion belongs to callers.
+	 * For example, {@code build36} and {@code b36} return 36, while {@code hg18} returns 18.
 	 * @param s build string
 	 * @return build number as integer
 	 */

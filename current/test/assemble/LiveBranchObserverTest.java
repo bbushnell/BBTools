@@ -157,7 +157,8 @@ public final class LiveBranchObserverTest{
 		return Math.max(0, map.get(canonical(word)));
 	}
 
-	/** Lexical orientation for uppercase A/C/G/T words only; ambiguity such as N is unsupported. */
+	/** Lexical orientation is independent of packed-word layout and hash functions.
+	 * Supports uppercase A/C/G/T words only; ambiguity such as N is unsupported. */
 	private static String canonical(final String word){
 		assert(!word.isEmpty()) : "Canonicalization requires a complete observed word.";
 		final StringBuilder reverse=new StringBuilder(word.length());

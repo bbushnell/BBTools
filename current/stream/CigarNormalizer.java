@@ -17,6 +17,8 @@ import structures.ByteBuilder;
  * reference bases for insertions. There is no separate right-end margin check or
  * repair of already terminal indels. Repeated allowed rolls can bring gaps together;
  * SamLine.toCigar14 groups adjacent operations when rebuilding the CIGAR.
+ * For example, with matching all-A read and reference bases and INTRON_LIMIT at least 15,
+ * {@code 1=3D1=3D1=5D1=1D1=3D} can coalesce to {@code 1=15D4=}.
  *
  * <p>The match-string conversion does not retain all original CIGAR distinctions:
  * SamLine.toShortMatch maps N to D and omits H. N and D are treated equivalently

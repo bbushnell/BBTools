@@ -58,7 +58,8 @@ public class FastaQualWriterST implements Writer{
 
 		assert(writeR1 || writeR2) : "Must write at least one mate";
 
-		// Always configure ordered batches for this writer.
+		// Use ordered output for legacy formats to match input. With dense IDs assigned in
+		// input order, batches are written in that order even if they arrive out of order.
 		ordered=true;
 		queueCapacity=4;
 
@@ -197,7 +198,8 @@ public class FastaQualWriterST implements Writer{
 		return waitForFinish();
 	}
 
-	/** Marks an error, force-poisons the queue and marks closed without joining or closing streams. */
+	/** Force-finish without draining the queue or joining the writer thread.
+	 * Marks an error, force-poisons the queue and marks the writer closed without closing streams. */
 	@Override
 	public synchronized void finishError(){
 		errorState=true;

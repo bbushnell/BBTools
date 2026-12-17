@@ -36,7 +36,9 @@ public class FieldCopier{
 	 * destination type is assignable from the source type.  Reflection or access
 	 * failures on one field are swallowed, allowing a partial copy.  When
 	 * superclass walking is enabled, duplicate source names assert; with
-	 * assertions disabled, the most-derived source declaration wins.
+	 * assertions disabled, the most-derived source declaration wins. Final destination
+	 * fields are skipped even when object or static fields are requested, preserving
+	 * their initialized values and the assumptions used by the JIT.
 	 * @param dest Object to receive values
 	 * @param source Object providing values
 	 * @param includeObjects If true, copies complex Objects (Arrays, Lists, etc). 

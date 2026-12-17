@@ -103,6 +103,8 @@ public class CoverageArray3 extends CoverageArray{
 
 	/**
 	 * Synchronized wrapper for inclusive range increments on the growing int array.
+	 * Serializes callers that acquire this instance's monitor. Other mutators and direct
+	 * access to the backing array require caller coordination.
 	 * @param min First position to increment.
 	 * @param max Last position to increment.
 	 * @param amt Amount to add at each position.

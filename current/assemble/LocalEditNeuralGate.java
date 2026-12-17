@@ -280,8 +280,8 @@ public final class LocalEditNeuralGate{
 	/** Cumulative completed inferences and reported probe work. beginRead does not
 	 * reset these; exceptions may leave partial totals. */
 	public long evaluations, probeQueries;
-	/** Cumulative direct-window and original-read depth queries; beginRead does not
-	 * reset it, and exceptions may leave partial totals. */
+	/** Counts direct-window lookups as each call returns and adds original-read depth queries
+	 * when percentile preparation returns. beginRead does not reset it, and exceptions may leave partial totals. */
 	public long windowQueries;
 	/** Raw last network output, possibly nonfinite; NaN also marks early abstention.
 	 * Reset on score entry, not by beginRead. Observe after the worker's score call;

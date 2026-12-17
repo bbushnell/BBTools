@@ -15,8 +15,10 @@ import shared.Tools;
 import stream.SamLine;
 
 /**
- * Splits SAM alignments into six output files by read side, mapped strand, and
- * mapping status.
+ * Splits SAM files into six separate output files based on read characteristics.
+ * Separates reads by pair number (R1/R2), strand orientation (plus/minus),
+ * and mapping status (mapped/unmapped). Processes header lines and alignment
+ * records to organize data for downstream analysis.
  * <p>
  * First-in-template records, including records also marked last, and records
  * marked as neither first nor last route as R1; last-only records route as R2.
@@ -29,7 +31,7 @@ import stream.SamLine;
  */
 public class SplitSam6Way{
 	/** Program entry point: parses args, constructs SplitSam6Way, and closes redirected streams.
-	 * Args: input SAM, six outputs (r1plus, r1minus, r1unmapped, r2plus,
+	 * Args: input SAM, then six outputs (r1plus, r1minus, r1unmapped, r2plus,
 	 * r2minus, r2unmapped), then optional maxReads; use "null" to skip an output. */
 	public static void main(String[] args){
 		SplitSam6Way x=new SplitSam6Way(args);
@@ -55,8 +57,8 @@ public class SplitSam6Way{
 		outstream.println("Counts include reads for null outputs; SAM '*' sequences add zero stored bases.\n");
 	}
 	/**
-	 * Parses command-line arguments, sets up output writers, and streams SAM
-	 * records into six buckets based on SAM flags.
+	 * Parses command-line arguments, sets up output writers, and streams SAM records into six buckets based on pair/strand/mapping.
+	 * Supports optional maxReads argument.
 	 * <p>
 	 * After preparsing, at least seven args are required; an eighth arg is
 	 * consumed as {@code maxReads}, with a default of {@code Long.MAX_VALUE},

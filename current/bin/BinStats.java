@@ -50,7 +50,8 @@ public class BinStats implements Comparable<BinStats>{
 	/**
 	 * Determines bin quality type using completeness, contamination, and RNA markers.
 	 * @param useRNA Whether RNA markers are required for high-quality classification
-	 * @return Quality type (UHQ, VHQ, HQ, MQ, LQ, VLQ, or HCN)
+	 * @return Quality type (UHQ, VHQ, HQ, MQ, LQ, VLQ, or HCN),
+	 * or {@code NA} if completeness or contamination is nonfinite
 	 */
 	String type(boolean useRNA){
 		return type(complt, contam, r16Scount, r23Scount, r5Scount, trnaCount, useRNA);
@@ -89,7 +90,8 @@ public class BinStats implements Comparable<BinStats>{
 	 * HQ requires over 90% completeness and under 5% contamination. Below 10%
 	 * contamination, remaining bins are MQ at 50% completeness or higher,
 	 * VLQ below 20%, and LQ otherwise. HCN starts at 10% contamination.
-	 * High quality tiers (UHQ, VHQ, HQ) require RNA markers if useRNA is true.
+	 * When {@code useRNA} is true, UHQ, VHQ and HQ require at least one each of 16S,
+	 * 23S and 5S rRNA and at least 18 tRNA genes. The report tracks 18S separately.
 	 *
 	 * @param complt Completeness fraction (0.0-1.0)
 	 * @param contam Contamination fraction (0.0-1.0)
@@ -98,7 +100,8 @@ public class BinStats implements Comparable<BinStats>{
 	 * @param r5S Count of 5S ribosomal RNA genes
 	 * @param trna Count of tRNA genes
 	 * @param useRNA Whether RNA markers are required for high quality classification
-	 * @return Quality type string (UHQ, VHQ, HQ, MQ, LQ, VLQ, or HCN)
+	 * @return Quality type string (UHQ, VHQ, HQ, MQ, LQ, VLQ, or HCN),
+	 * or {@code NA} if completeness or contamination is nonfinite
 	 */
 	public static String type(float complt, float contam, int r16S, int r23S, int r5S, int trna, boolean useRNA){
 		if(!Float.isFinite(complt) || !Float.isFinite(contam)){return "NA";}
@@ -125,6 +128,7 @@ public class BinStats implements Comparable<BinStats>{
 	/**
 	 * Appends a debug summary of bin identity, size, contig counts, quality estimates,
 	 * GC fraction, depth statistics and lineage, with one value per line.
+	 * The tab-delimited cluster report includes gene counts and output filenames.
 	 * @param bb Destination buffer, or null to allocate one
 	 * @return The buffer containing the appended summary
 	 */

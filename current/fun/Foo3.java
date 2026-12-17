@@ -207,6 +207,7 @@ public class Foo3 {
 //		
 //	}
 	
+	// Foo3 uses Pair objects, not the packed-long encoding.
 	static final int LOWER_BITS=31;
 	static final int MANTISSA_BITS=24;
 	static final int EXP_BITS=LOWER_BITS-MANTISSA_BITS;

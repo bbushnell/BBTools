@@ -13,7 +13,7 @@ import static align2.MultiStateAligner9PacBio.*;
  */
 public final class PacBioRollingAligner{
 
-	/** Creates a worker-owned aligner using the default penalties. */
+	/** Creates a worker-owned aligner using the native default penalties. */
 	public PacBioRollingAligner(){this(PacBioScoreParameters.DEFAULT);}
 	/**
 	 * Creates a worker-owned aligner with the supplied immutable penalties.

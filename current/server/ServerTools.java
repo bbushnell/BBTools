@@ -89,6 +89,7 @@ public class ServerTools{
 	/**
 	 * Reads one URL into a ByteBuilder, opening and closing each retry's
 	 * stream. Failed attempts clear partial bytes before the next retry.
+	 * Makes up to ten attempts with 1-second delays on failure.
 	 *
 	 * @param address URL to read; optionally percent-encoded before opening
 	 * @param convert true to convert common symbols to percent escapes first
@@ -96,6 +97,7 @@ public class ServerTools{
 	 */
 	public static ByteBuilder readPage(String address, boolean convert){
 		if(convert){address=PercentEncoding.commonSymbolToCode(address);}
+//		assert(false) : address;
 		final ByteBuilder bb=new ByteBuilder(256);
 		boolean success=false;
 		for(int i=0; i<10 && !success; i++){
@@ -156,6 +158,7 @@ public class ServerTools{
 			connection.setConnectTimeout(40000); //For testing
 			os=connection.getOutputStream();
 		}catch(IOException e1){
+//			System.err.println("A:\t"+address+" -> "+url+" -> "+connection+" -> "+os);
 			if(!suppressErrors){e1.printStackTrace();}
 		}
 
@@ -164,6 +167,7 @@ public class ServerTools{
 				//TODO: It may be useful to set a timeout here.
 				if(message!=null){os.write(message);}
 			}catch(IOException e){
+//				System.err.println("B:\t"+connection+" -> "+os);
 				if(!suppressErrors){e.printStackTrace();}
 			}
 			try{
@@ -188,6 +192,8 @@ public class ServerTools{
 				responseCode=connection.getResponseCode();
 				if(!suppressErrors && (responseCode<200 || responseCode>299)){
 					System.err.println("Error: Server returned response code "+responseCode);
+//					System.err.println(connection.getRequestProperties());//Can't do this - throws exception while connected
+//					System.err.println(connection.getResponseMessage());
 					new Exception().printStackTrace();
 				}
 			}catch(IOException e){
@@ -196,6 +202,7 @@ public class ServerTools{
 
 			if(is!=null){
 				result=readStream(is);
+//					System.err.println("C:\t"+connection+" -> "+os+" -> "+is+" -> "+(result!=null));
 				try{
 					is.close();
 				}catch(IOException e){
@@ -258,6 +265,7 @@ public class ServerTools{
 	public static byte[] gzipCompress(byte[] data){
 		//FIXED [server/ServerTools#001]: GZIPOutputStream is now closed before
 		//toByteArray(), flushing the deflater's buffered body and gzip trailer.
+		//The old stream was never finished or closed, which left truncated or invalid gzip.
 		final ByteArrayOutputStream bos=new ByteArrayOutputStream();
 		try(GZIPOutputStream gzip=new GZIPOutputStream(bos)){
 			gzip.write(data);
@@ -301,6 +309,7 @@ public class ServerTools{
 			connection.setConnectTimeout(1600000); //For testing
 			os=connection.getOutputStream();
 		}catch(IOException e1){
+//			System.err.println("A:\t"+address+" -> "+url+" -> "+connection+" -> "+os);
 			if(!suppressErrors){e1.printStackTrace();}
 		}
 
@@ -316,6 +325,7 @@ public class ServerTools{
 					}
 				}
 			}catch(IOException e){
+//				System.err.println("B:\t"+connection+" -> "+os);
 				if(!suppressErrors){e.printStackTrace();}
 			}
 			try{
@@ -341,6 +351,8 @@ public class ServerTools{
 				responseCode=connection.getResponseCode();
 				if(!suppressErrors && (responseCode<200 || responseCode>299)){
 					System.err.println("Error: Server returned response code "+responseCode);
+//					System.err.println(connection.getRequestProperties());//Can't do this - throws exception while connected
+//					System.err.println(connection.getResponseMessage());
 					new Exception().printStackTrace();
 				}
 			}catch(IOException e){
@@ -349,6 +361,7 @@ public class ServerTools{
 
 			if(is!=null){
 				result=readStream(is);
+//					System.err.println("C:\t"+connection+" -> "+os+" -> "+is+" -> "+(result!=null));
 				received+=(result==null ? 0 : result.length());
 				try{
 					is.close();
@@ -384,6 +397,7 @@ public class ServerTools{
 			connection.setConnectTimeout(40000); //For testing
 			os=connection.getOutputStream();
 		}catch(IOException e1){
+//			System.err.println("A:\t"+address+" -> "+url+" -> "+connection+" -> "+os);
 			if(!suppressErrors){e1.printStackTrace();}
 		}
 
@@ -392,6 +406,7 @@ public class ServerTools{
 				//TODO: It may be useful to set a timeout here.
 				if(message!=null){os.write(message);}
 			}catch(IOException e){
+//				System.err.println("B:\t"+connection+" -> "+os);
 				if(!suppressErrors){e.printStackTrace();}
 			}
 			try{
@@ -412,6 +427,7 @@ public class ServerTools{
 
 			if(is!=null){
 				result=readStream(is);
+//					System.err.println("C:\t"+connection+" -> "+os+" -> "+is+" -> "+(result!=null));
 				try{
 					is.close();
 				}catch(IOException e){
@@ -422,6 +438,7 @@ public class ServerTools{
 			}
 		}
 
+		// The old HTTP response-code check does not apply to the FTP URLConnection.
 		return new StringNum(result, 400);
 	}
 
@@ -552,6 +569,7 @@ public class ServerTools{
 
 		{
 			final Headers h=t.getResponseHeaders();
+			// Original fixed response type: "text/plain".
 			h.add("Content-Type", type);
 		}
 		try{
@@ -598,7 +616,9 @@ public class ServerTools{
 
 		final InetSocketAddress client=t.getRemoteAddress();
 
-		//This is for IPv4, class A.  Probably extends outside of Berkeley.
+
+//		InetSocketAddress server=t.getLocalAddress();
+//		String ls=server.toString();		//This is for IPv4, class A.  Probably extends outside of Berkeley.
 		String clientAddress=client.toString();
 
 		if(clientAddress.contains("127.0.0.1")){
@@ -663,7 +683,8 @@ public class ServerTools{
 
 		//Makes sure they match up to the first delimiter
 		//FIXED [server/ServerTools#004]: was Tools.max; now compare only
-		//the overlapping region of the client and server address strings.
+		//the overlapping region of the client and server address strings. The old loop
+		//could read past the shorter address before finding the first delimiter.
 		for(int i=0, min=Tools.min(clientAddress.length(), serverAddress.length()); i<min; i++){
 			final char cc=clientAddress.charAt(i), sc=serverAddress.charAt(i);
 			if(cc!=sc){break;}
@@ -691,6 +712,7 @@ public class ServerTools{
 	 * @return full child paths from the listing, or an empty list if all attempts fail
 	 */
 	public static ArrayList<String> listDirectory(String baseAddress, final int retries){
+//		System.err.println("listDirectory '"+baseAddress+"'");
 		while(baseAddress.endsWith("/")){baseAddress=baseAddress.substring(0, baseAddress.length()-1);}
 		final String baseAddress2=baseAddress.substring(0, baseAddress.lastIndexOf('/')+1);
 		final String address=baseAddress+";type=d";
@@ -698,6 +720,7 @@ public class ServerTools{
 		boolean success=false;
 		for(int i=Tools.min(0, retries); !success && i<=retries; i++){
 			try{
+				//			System.err.println("URL '"+address+"'");
 				final URL url=new URL(address);
 				final URLConnection connection=url.openConnection();
 				//FIXED [server/ServerTools#010]: close the FTP directory reader on read failure.
@@ -734,7 +757,8 @@ public class ServerTools{
 	 * @return file lines
 	 * @throws Exception if URL construction, opening, reading, or closing fails */
 	public static ArrayList<String> readFTPFile(String address) throws Exception{
-		//FIXED [server/ServerTools#002]: reader now closed via try-with-resources.
+		//FIXED [server/ServerTools#002]: reader now closed via try-with-resources
+		//(was leaked on every call, even on success; cf. the sibling listDirectory which closes).
 		address=PercentEncoding.commonSymbolToCode(address);
 		final URL url=new URL(address);
 		final URLConnection conn=url.openConnection();
@@ -784,7 +808,9 @@ public class ServerTools{
 	/** Appends a JSON-string-safe ASCII encoding of a UTF-16 Java String.
 	 * @param bb destination builder
 	 * @param s string to escape */
-	//FIXED [server/ServerTools#003]: now escapes every control char below 0x20.
+	//FIXED [server/ServerTools#003]: now escapes carriage-return/backspace/form-feed and all other
+	//control chars below 0x20. Previously only quote/backslash/newline/tab were escaped, which
+	//could emit malformed JSON via ddl/SSUServer. Matches json/JsonObject's control-character coverage.
 	//FIXED [server/ServerTools#012]: non-ASCII UTF-16 code units are now written
 	//as ASCII backslash-u escapes rather than being truncated by ByteBuilder.append(char).
 	public static void escapeJson(ByteBuilder bb, String s){
@@ -906,10 +932,15 @@ public class ServerTools{
 				@Override
 				public Thread newThread(Runnable r){
 					final Thread thread=new Thread(r);
+					//Daemon workers let the process terminate after the shared client starts.
 					thread.setDaemon(true);
 					return thread;
 				}
 			};
+			// The original builder also recorded these disabled alternatives:
+			// ExecutorService executor = Executors.newFixedThreadPool(8);
+			// .version(HttpClient.Version.HTTP_1_1)
+			// client=HttpClient.newHttpClient();
 			final ExecutorService executor=Executors.newFixedThreadPool(4, factory);
 			boolean built=false;
 			try{
@@ -927,6 +958,7 @@ public class ServerTools{
 			final Object body=message==null ? invoke(noBody, null) : invoke(byteBody, null, message);
 			final Object builder=invoke(newRequestBuilder, null);
 			invoke(requestUri, builder, uri);
+			// Original request-builder alternative: .header("Accept-Encoding", "gzip")
 			invoke(requestPost, builder, body);
 			return invoke(buildRequest, builder);
 		}

@@ -133,6 +133,8 @@ public class ThreadWaiter{
 	 */
 	public static final <T extends Thread> boolean waitForThreadsToFinish(Iterable<T> iter, 
 			Accumulator<T> acc){
+		// The original wait-only overload left startup disabled:
+//		startThreads(iter);
 		return waitAndAccumulate(iter, acc, false);
 	}
 
@@ -146,10 +148,15 @@ public class ThreadWaiter{
 			final Accumulator<T> acc, final boolean start){
 		final ReadWriteLock rwlock=acc.rwlock();
 		final boolean sr, fr;
+		// Both original overloads recorded this alternative for the initial lock:
+//			rwlock.writeLock().lock();
 		if(rwlock!=null){rwlock.readLock().lock();}
 		try{
 			if(start){startThreads(iter);}
 			sr=waitForThreadsToStart(iter);
+			// In that alternative, startup ended with a switch to the read lock:
+//			rwlock.writeLock().unlock();
+//			rwlock.readLock().lock();
 			fr=waitForThreadsToFinish(iter);
 		}finally{
 			if(rwlock!=null){rwlock.readLock().unlock();}

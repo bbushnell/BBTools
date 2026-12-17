@@ -45,7 +45,7 @@ public class KmerCountShort implements Accumulator<KmerCountShort.ProcessThread>
 	/*--------------------------------------------------------------*/
 
 	/**
-	 * Command-line entry point; on the normal path, closes a redirected status
+	 * Code entrance from the command line. On the normal path, closes a redirected status
 	 * stream after constructing and running one counter.
 	 * @param args Command line arguments
 	 */
@@ -64,6 +64,7 @@ public class KmerCountShort implements Accumulator<KmerCountShort.ProcessThread>
 	}
 
 	/**
+	 * Constructor.
 	 * Parse arguments, normalize paths, allocate the dense count table, and create
 	 * input/output file descriptors.
 	 * @param args Command line arguments
@@ -116,7 +117,8 @@ public class KmerCountShort implements Accumulator<KmerCountShort.ProcessThread>
 	/*--------------------------------------------------------------*/
 
 	/**
-	 * Parse KmerCountShort-specific flags and delegate shared flags to Parser.
+	 * Parse arguments from the command line. Handle KmerCountShort-specific flags
+	 * here and delegate shared flags to Parser.
 	 * Literal {@code null} values are normalized before option dispatch.
 	 */
 	private Parser parse(String[] args){
@@ -156,8 +158,8 @@ public class KmerCountShort implements Accumulator<KmerCountShort.ProcessThread>
 	}
 
 	/**
-	 * If only {@link #in1} is set and its literal path does not exist, expand
-	 * {@code #} into literal {@code 1} and {@code 2} mate paths.
+	 * Replace # with 1 and 2 to form mate paths when only {@link #in1} is set,
+	 * it contains a {@code #}, and its literal path does not exist.
 	 */
 	private void doPoundReplacement(){
 		//Do input file # replacement
@@ -219,7 +221,8 @@ public class KmerCountShort implements Accumulator<KmerCountShort.ProcessThread>
 	/*--------------------------------------------------------------*/
 
 	/**
-	 * Process input reads, queue optional kmer output, and report final status.
+	 * Create the read input stream and process all data it supplies. When kmer
+	 * output is configured, wait for the FASTA or TSV writer and retain its errors.
 	 * <p>
 	 * On the normal path, this writes accumulated statistics, closes the input
 	 * streams, restores read-validation settings, prints timing, and throws if any
@@ -265,7 +268,7 @@ public class KmerCountShort implements Accumulator<KmerCountShort.ProcessThread>
 		t.stop();
 		outstream.println(Tools.timeReadsBasesProcessed(t, readsProcessed, basesProcessed, 8));
 
-		//Throw an exception of there was an error in a thread
+		//Throw an exception if a worker, writer, statistics write, or input close reported an error.
 		if(errorState){throw new RuntimeException(getClass().getName()+" terminated in an error state; the output may be corrupt.");}
 	}
 
@@ -288,7 +291,7 @@ public class KmerCountShort implements Accumulator<KmerCountShort.ProcessThread>
 	/*----------------       Thread Management      ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** Start worker threads and record whether they all completed successfully. */
+	/** Spawn process threads, wait for them to finish, and record whether they all succeeded. */
 	private void spawnThreads(final ConcurrentReadInputStream cris){
 		//Determine how many threads may be used
 		final int threads=Shared.threads();
@@ -474,7 +477,11 @@ public class KmerCountShort implements Accumulator<KmerCountShort.ProcessThread>
 	/*----------------         Inner Classes        ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** Counts read batches with per-thread counters and a dense per-thread table. */
+	/**
+	 * This class is static. Each worker counts read batches with per-thread counters
+	 * and a dense per-thread table.
+	 * Each worker captures the k-mer length and stride supplied by the caller at construction.
+	 */
 	public static class ProcessThread extends Thread{
 
 		/**
@@ -491,7 +498,10 @@ public class KmerCountShort implements Accumulator<KmerCountShort.ProcessThread>
 			skip=skip_;
 		}
 
-		/** Allocate the per-thread count table and process batches from the shared stream. */
+		/**
+		 * Called by start() in production. Allocate the per-thread count table, process
+		 * batches from the shared stream, and mark success after processing returns.
+		 */
 		@Override
 		public void run(){
 			synchronized(this){
@@ -505,8 +515,9 @@ public class KmerCountShort implements Accumulator<KmerCountShort.ProcessThread>
 		}
 
 		/**
-		 * Fetch and process nonempty batches until the input stream returns null or an
-		 * empty batch.
+		 * Iterate through the reads, fetching and processing nonempty batches until the
+		 * input stream returns null or an empty batch. If processing throws, try to
+		 * return the owned batch before propagating the original failure.
 		 */
 		void processInner(){
 			//Grab the first ListNum of reads
@@ -584,13 +595,13 @@ public class KmerCountShort implements Accumulator<KmerCountShort.ProcessThread>
 		}
 
 		/**
-		 * Count kmers for a read and its optional mate.
+		 * Process a read or a read pair. Count kmers in each supplied read.
 		 * <p>
 		 * A {@link #skip} below {@code 2} uses the contiguous helper for every full
 		 * valid kmer; a {@link #skip} of {@code 2} or more uses the modulo-stride
 		 * helper.
 		 * @param r1 Read 1
-		 * @param r2 Read 2, or {@code null}
+		 * @param r2 Read 2 (may be null)
 		 */
 		void processReadPair(final Read r1, final Read r2){
 			if(skip<2){

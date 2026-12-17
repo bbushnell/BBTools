@@ -89,7 +89,7 @@ public class DumpThread extends Thread{
 
 	/**
 	 * Claims tables and delegates record formatting, then transfers its remaining buffer
-	 * to the writer. An uncaught failure leaves success false; the coordinator joins
+	 * to the writer while holding the shared writer's monitor. An uncaught failure leaves success false; the coordinator joins
 	 * this worker before reading that flag.
 	 */
 	@Override

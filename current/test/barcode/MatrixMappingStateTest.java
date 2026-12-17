@@ -87,7 +87,8 @@ public final class MatrixMappingStateTest{
 		return names;
 	}
 
-	/** Exact/one-mismatch observations plus one unexpected homopolymer of weight five. */
+	/** One exact observation and one uniquely closest one-mismatch observation per expected name,
+	 * plus one unexpected homopolymer of weight five. */
 	private static ArrayList<Barcode> queries(final ArrayList<String> expected){
 		final ArrayList<Barcode> queries=new ArrayList<Barcode>(513);
 		for(final String ref : expected){
@@ -120,7 +121,8 @@ public final class MatrixMappingStateTest{
 					totalAssigned+", "+totalAssignedToExpected+", error="+errorState);
 		}
 
-		/** Expected pairs supply 512 observations; the unexpected C homopolymer adds five per position. */
+		/** Each pass contributes 256 A-to-A and 256 T-to-A counts at position zero from the expected pairs.
+		 * The unexpected C homopolymer adds five C-to-C counts at every position. */
 		void checkCounts(final int copies){
 			check(counts.length==8 && expectedList.size()==256, "Fixture matrix dimensions changed.");
 			for(int pos=0; pos<8; pos++){

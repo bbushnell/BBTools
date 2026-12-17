@@ -1,7 +1,9 @@
 package align2;
 
 /** Immutable instance-specific PacBio penalties, in unshifted score units.
- * DEFAULT retains the native constants; experimental instances do not change it.
+ * The rolling and multi-state PacBio aligners share DEFAULT when constructed without a penalty argument.
+ * DEFAULT retains the native constants.
+ * Experimental instances do not change it.
  * @author Ganyu
  */
 public final class PacBioScoreParameters{
@@ -26,6 +28,7 @@ public final class PacBioScoreParameters{
 	public static PacBioScoreParameters experimental(int del4, int del5, int ins4, int ins, int del, float subScale){
 		//ALN204: Non-DEFAULT-equivalent penalties remain valid for alignment;
 		//MultiStateAligner9PacBio rejects them only in its maxImperfectScore helpers.
+		//Euk18sPacBioAligner uses fill, score and traceback without calling those helpers.
 		if(!Float.isFinite(subScale) || subScale<=0 || subScale>1){
 			throw new IllegalArgumentException("Experimental substitution scale must be finite in (0,1]");
 		}

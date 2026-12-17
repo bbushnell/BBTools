@@ -24,7 +24,7 @@ import shared.Shared;
 /**
  * In-memory scanner timing carrier for the AssemblyStats2 record-length guard.
  * Pilot mode runs baseline-only sizing and saves per-shape reps. Measure mode
- * reuses that exact plan in both phases so fixed never recalibrates on its own.
+ * reuses that exact plan in every phase, including fixed, control, and candidate.
  * @author Jean
  */
 public final class AssemblyStats2RecordLengthTiming{

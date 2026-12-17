@@ -200,8 +200,11 @@ public class SplitNexteraLMP extends BBTool_ST{
 	}
 	
 	
-	/** Populates adapter-mask tables when masking is enabled, classifies reads,
-	 * counts categories and dispatches LMP, fragment, unknown and singleton outputs. */
+	/**
+	 * Iterate through the reads.
+	 * Populates adapter-mask tables when masking is enabled, classifies reads,
+	 * counts categories and dispatches LMP, fragment, unknown and singleton outputs.
+	 */
 	@Override
 	protected void processInner(final ConcurrentReadInputStream cris, final ConcurrentReadOutputStream rosLmp){
 		
@@ -363,8 +366,10 @@ public class SplitNexteraLMP extends BBTool_ST{
 	}
 	
 	/**
-	 * Classifies a read pair by optional masking, optional overlap merging, and
-	 * junction-symbol position. Unmerged no-junction pairs become unknown,
+	 * Processes a read pair to identify and split junction sequences.
+	 * Optionally merges overlapping reads, masks junction k-mers, then searches for
+	 * junction symbols to split reads into LMP pairs, fragment pairs, or singletons.
+	 * Unmerged no-junction pairs become unknown,
 	 * unmerged no-junction single-end reads become singletons, one-sided junctions
 	 * split the hit read, and dual junctions can produce outer LMPs, optional
 	 * inner LMPs, fragments and singleton leftovers.
@@ -471,7 +476,7 @@ public class SplitNexteraLMP extends BBTool_ST{
 				int left=r2.start;
 				int right=r2.length()-r2.stop-1;
 				
-				//R2 flank names are opposite orientation: post-span -> r2left, pre-span -> r2right.
+				//Note these are reversed. R2 flank names are opposite orientation: post-span -> r2left, pre-span -> r2right.
 				r2left=(right>=minReadLength ? r2.subRead(r2.stop+1, r2.length()) : null);
 				r2right=(left>=minReadLength ? r2.subRead(0, r2.start) : null);
 			}
@@ -487,7 +492,7 @@ public class SplitNexteraLMP extends BBTool_ST{
 			int left=r2.start;
 			int right=r2.length()-r2.stop-1;
 			
-			//R2 flank names are opposite orientation: post-span -> r2left, pre-span -> r2right.
+			//Note these are reversed. R2 flank names are opposite orientation: post-span -> r2left, pre-span -> r2right.
 			r2left=(right>=minReadLength ? r2.subRead(r2.stop+1, r2.length()) : null);
 			r2right=(left>=minReadLength ? r2.subRead(0, r2.start) : null);
 			r1left=r1;
@@ -560,7 +565,9 @@ public class SplitNexteraLMP extends BBTool_ST{
 	}
 
 	/**
-	 * Classifies an overlap-merged read by junction-symbol position.
+	 * Processes a merged read to identify junction sequences and create output pairs.
+	 * Searches for junction symbols in the merged sequence to locate the first
+	 * and last symbols and identify the flanks.
 	 * No-junction merged reads emit the original pair as a fragment. Flanks that
 	 * survive minReadLength form an LMP when both survive, a singleton when one
 	 * survives, and no output when neither survives.
@@ -643,32 +650,32 @@ public class SplitNexteraLMP extends BBTool_ST{
 	/** Default Nextera adapter junction sequence for k-mer masking */
 	private String[] literals=new String[] {"CTGTCTCTTATACACATCTAGATGTGTATAAGAGACAG"};
 	
-	/** K-mer tables used to mask adapter junction sequences */
+	/** K-mer tables for masking junction sequences if masking is enabled */
 	private final AbstractKmerTable[] tables;
 	
-	/** K-mer length for adapter junction masking */
+	/** K-mer length for junction sequence masking */
 	private int k=19;
-	/** Minimum k-mer length for adapter junction masking */
+	/** Minimum k-mer length for masking operations on adapter junctions */
 	private int mink=11;
-	/** Maximum Hamming distance for full-length mask k-mers */
+	/** Maximum Hamming distance allowed for full-length mask k-mers */
 	private int hdist=1;
-	/** Maximum Hamming distance for shorter mask k-mers */
+	/** Secondary Hamming distance parameter for k-mer masking, applied to shorter mask k-mers */
 	private int hdist2=0;
-	/** Maximum edit distance for adapter junction mask k-mers */
+	/** Maximum edit distance allowed when masking k-mers for adapter junctions */
 	private int edist=0;
-	/** Whether adapter junction masking considers reverse complements */
+	/** Whether to consider reverse complement when masking k-mers for adapter junctions */
 	private boolean rcomp=true;
-	/** Requested middle-base masking; disabled by the loader and reader when {@code 0<mink<k}. */
+	/** Whether to mask middle bases of k-mers during comparison. The loader and reader disable it when {@code 0<mink<k}. */
 	private boolean maskMiddle=false;
 	
-	/** Optional path for dumping adapter junction mask k-mers */
+	/** Optional file path to dump k-mer tables for debugging. The dump lists loaded adapter junction mask k-mers. */
 	private String dump=null;
 	
 	/*--------------------------------------------------------------*/
 	/*----------------            Fields            ----------------*/
 	/*--------------------------------------------------------------*/
 	
-	/** K-mer table reader used by adapter junction masking */
+	/** K-mer table reader for junction sequence masking operations */
 	private TableReader reader;
 	
 	/** Output destination for processing statistics */
@@ -710,11 +717,11 @@ public class SplitNexteraLMP extends BBTool_ST{
 	/** Minimum length required for reads after junction splitting */
 	private int minReadLength;
 
-	/** Whether to mask adapter junction sequences with k-mer tables */
+	/** Whether to mask junction sequences using k-mer tables */
 	private boolean mask;
-	/** Whether to attempt overlap merging before junction detection */
+	/** Whether to attempt merging overlapping read pairs before junction detection */
 	private boolean merge;
-	/** Fractional merge-rate threshold for auto-enabling overlap merging */
+	/** Threshold for automatically enabling merging based on overlap rate, stored as a fraction */
 	private double testmerge;
 	
 	/** Gets the count of long mate-pair reads produced */
@@ -761,12 +768,12 @@ public class SplitNexteraLMP extends BBTool_ST{
 	/** Whether the input consists of paired reads */
 	private boolean pairedInput;
 	
-	/** Adapter junction symbol character to search for in reads */
+	/** The junction adapter symbol character to search for in reads */
 	private byte symbol;
-	/** Whether dual-junction pairs can emit inner LMPs */
+	/** Whether to output inner long mate-pairs from dual-junction read pairs */
 	private boolean useInnerLMP;
 	
-	/** Whether to rename split reads when creating paired outputs */
+	/** Whether to rename read identifiers when creating paired outputs from split reads */
 	private boolean RENAME;
 
 }

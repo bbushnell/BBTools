@@ -183,6 +183,7 @@ public class ReadCounter extends KmerCountAbstract{
 	 */
 	public void printStatistics(KCountArray counts){
 		long[] freq=counts.transformToFrequency();
+//		System.out.println(java.util.Arrays.toString(freq)+"\n");
 		
 		long sum=sum(freq);
 		System.out.println("Kmer fraction:");
@@ -753,6 +754,7 @@ public class ReadCounter extends KmerCountAbstract{
 			final Kmer kmer=(k>maxShortKmerLength ? new Kmer(k) : null);
 			
 			while(ln!=null && reads!=null){//ln!=null prevents a compiler potential null access warning
+				//System.err.println("reads.size()="+reads.size());
 				for(Read r1 : reads){
 					readsProcessedLocal+=r1.pairCount();
 					
@@ -786,6 +788,7 @@ public class ReadCounter extends KmerCountAbstract{
 						addReadBig(r1.mate, kmer);
 					}
 				}
+				//System.err.println("fetching list");
 				ln=cris.nextList();
 				reads=(ln!=null ? ln.list : null);
 			}
@@ -907,6 +910,7 @@ public class ReadCounter extends KmerCountAbstract{
 				
 				if(verbose){System.err.println("Scanning i="+i+", len="+len+", kmer="+kmer+"\t"+new String(bases, Tools.max(0, i-k), Tools.min(i+1, k)));}
 				if(len>=k && prob>=cutoff && (!useQuality || i-qualityStart+1>=k)){
+//					System.err.println("Accepted primary hash xor()="+kmer.xor());
 					if(dualHash){increment(kmer.xor(), kmer.xor2());}else{increment(kmer.xor());}
 				}
 			}

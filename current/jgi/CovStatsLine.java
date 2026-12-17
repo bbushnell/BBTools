@@ -180,6 +180,11 @@ public class CovStatsLine{
 	 * names use their last position and unknown columns are ignored. Missing names map to -1.
 	 * An assertion requires ID at column zero, but runs after replacing the shared indices;
 	 * failure does not restore the previous schema. No schema is retained in constructed rows.
+	 * Legacy input examples (tab-separated):
+	 * <pre>
+	 * #ID	Avg_fold	Length	Ref_GC	Covered_percent	Covered_bases	Plus_reads	Minus_reads	Median_fold	Under_min	Read_GC
+	 * #ID	Avg_fold	Length	Ref_GC	Covered_percent	Covered_bases	Plus_reads	Minus_reads	Read_GC
+	 * </pre>
 	 * @param header Column labels for the next serially parsed table
 	 * @throws NullPointerException If header is null
 	 */

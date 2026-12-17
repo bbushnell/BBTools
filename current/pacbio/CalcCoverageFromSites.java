@@ -28,8 +28,9 @@ public class CalcCoverageFromSites{
 	/**
 	 * Parses the input table, optional output pattern, genome build and
 	 * mincoverage threshold, then runs coverage accumulation.
-	 * @param args Input path, coverage output path or null, genome build, and
-	 * optional mincoverage flag
+	 * @param args Three required positional arguments: input path, coverage output pattern
+	 * (use the literal {@code null} to skip writing), and integer genome build.
+	 * Trailing options require a value after {@code =}, as in {@code mincoverage=2}.
 	 */
 	public static void main(String[] args){
 		{//Preparse block for help, config files, and outstream
@@ -61,7 +62,7 @@ public class CalcCoverageFromSites{
 	}
 
 	/**
-	 * Computes coverage, optionally writes per-chromosome coverage objects, and
+	 * Computes coverage, optionally writes per-chromosome coverage objects asynchronously, and
 	 * prints aggregate coverage/correctness statistics. Each site is trimmed by
 	 * {@link #MIN_END_DIST} bases on both ends before coverage is accumulated;
 	 * site and read counters still include sites that become empty after trimming.
@@ -363,7 +364,8 @@ public class CalcCoverageFromSites{
 		return scores;
 	}
 
-	/** End distance shared with GenerateVarlets site filtering */
+	/** Initialized from GenerateVarlets.MIN_END_DIST. Keep this value equal to the
+	 * variant caller's end distance so both tools exclude the same read ends. */
 	public static int MIN_END_DIST=GenerateVarlets.MIN_END_DIST;
 
 }

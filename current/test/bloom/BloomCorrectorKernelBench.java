@@ -241,7 +241,8 @@ public final class BloomCorrectorKernelBench{
 		return (long)BATCH*(1+'C'+correctionDepth+(mode==PASS ? 28 : 0));
 	}
 
-	/** Restores the altered input base/window and, for a full pass, its quality and tracker. */
+	/** Restores the altered input base/window and, for a full pass, its quality and tracker.
+	 * The selector reuses rightCounts because both kernels fill all four entries before reading them. */
 	private void resetCorrection(){
 		bases[CORRECTION_LENGTH-1]=correctionBase;
 		counts.array[counts.size-1]=0;

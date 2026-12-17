@@ -36,7 +36,7 @@ public class A_Sample{
 	/*--------------------------------------------------------------*/
 	
 	/**
-	 * Code entrance from the command line.
+	 * Creates and runs this template, then closes redirected diagnostics on normal return.
 	 * @param args Command line arguments
 	 */
 	public static void main(String[] args){
@@ -112,7 +112,8 @@ public class A_Sample{
 	/*--------------------------------------------------------------*/
 	
 	/**
-	 * Parses command line arguments and sets program parameters.
+	 * Handles {@code verbose} and shows where to add a custom option in the
+	 * {@code parse_flag_goes_here} branch. Delegates standard flags to {@link Parser}.
 	 * @param args Command line arguments
 	 * @return Parser with recognized standard fields populated
 	 */
@@ -151,9 +152,10 @@ public class A_Sample{
 	}
 	
 	/**
-	 * Replaces # symbols with 1 and 2 in paired input/output file paths.
-	 * Also validates that the required input and paired output paths are
-	 * consistently specified.
+	 * Expands paired paths such as {@code reads_#.fq} to {@code reads_1.fq}
+	 * and {@code reads_2.fq}. Input expansion requires an unspecified mate and
+	 * an absent literal input path. Output expansion requires an unspecified mate.
+	 * A primary input is required, and a second output requires a first.
 	 */
 	private void doPoundReplacement(){
 		//Do input file # replacement
@@ -415,10 +417,11 @@ public class A_Sample{
 	
 	
 	/**
-	 * Placeholder processing hook; replace before using this template.
+	 * Replace this hook in a copy of the template to decide whether to emit a read pair.
 	 * @param r1 first read in the pair
 	 * @param r2 second read in the pair, or null for single-ended data
 	 * @return true if the reads should be emitted
+	 * @throws RuntimeException always in the supplied placeholder
 	 */
 	boolean processReadPair(final Read r1, final Read r2){
 		throw new RuntimeException("TODO");

@@ -872,12 +872,11 @@ public final class Parse{
 	}
 
 
-	//Note: clen is optional, but allows poorly-formatted input like trailing whitespace
-	//Without clen ",,," would become {0,0,0,0} 
 	/**
 	 * Parses signed digit runs into a long array.
 	 * Every non-digit except a leading minus sign is a delimiter and emits the
 	 * current value, so empty fields and trailing delimiters emit zeros.
+	 * For example, {@code ",,,"} yields four zeros, and {@code "5 "} yields 5 followed by 0.
 	 * @param sub String containing digit runs and delimiters
 	 * @return Array of parsed long values, or null if input is null/empty
 	 */

@@ -58,7 +58,7 @@ public final class FileWriterTarget implements MultiFileWriter.Target{
 	@Override
 	public boolean canReopen(){return reopenable;}
 
-	/** Opens a new leaf generation with stable serialization and dense local IDs.
+	/** Opens a new leaf generation with stable serialization. MultiFileWriter assigns batch IDs from zero for each generation.
 	 * @param reopen Whether an earlier generation was closed
 	 * @return Unstarted ordinary Writer */
 	@Override

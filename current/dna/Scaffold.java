@@ -44,6 +44,7 @@ public class Scaffold implements Comparable<Scaffold>{
 
 	/**
 	 * Parses SN, LN and optional AS from a tab-delimited @SQ line; other tags are ignored.
+	 * Example (each {@code \t} denotes a tab): {@code @SQ\tSN:scaffold_0\tLN:1785514\tAS:build_9}.
 	 * Interns the parsed name through Data.forceIntern. Mutates the parser's current
 	 * field bounds while reading tags. Assertions check required name/nonnegative length
 	 * and selected duplicate tags; this is not complete SAM-header validation.

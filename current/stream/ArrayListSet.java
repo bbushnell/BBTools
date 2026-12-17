@@ -126,6 +126,7 @@ public class ArrayListSet{
 	
 	/**
 	 * Resolves a name through the configured TaxTree and adds under the resulting decimal taxid key.
+	 * Historical examples include sequence names starting with a GI or NCBI number.
 	 * Lookup requests taxLevelE; a missing node uses the shared "-1" bucket.
 	 * @param r Read reference to store without copying
 	 * @param name Name/header accepted by the configured tree's lookup; a nonnull tree is required

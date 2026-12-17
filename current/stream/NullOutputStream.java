@@ -5,7 +5,8 @@ import java.io.OutputStream;
 
 /**
  * An OutputStream that discards all data written to it.
- * Useful for suppressing output without performing I/O.
+ * Useful for suppressing output or performance testing without actual I/O overhead.
+ * All write operations complete immediately without storing or transmitting data.
  * These write methods do not inspect their arguments or store data: null arrays
  * and invalid ranges are ignored rather than validated.
  * @author Brian Bushnell

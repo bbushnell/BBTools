@@ -2,7 +2,8 @@ package test.jgi;
 
 import jgi.GradeMergedReads;
 
-/** Direct microbenchmark for {@link GradeMergedReads#parseInsert(String)}. */
+/** Direct microbenchmark for {@link GradeMergedReads#parseInsert(String)}.
+ * @author Jean */
 public final class GradeMergedReadsInsertBenchmark{
 
 	public static void main(String[] args){

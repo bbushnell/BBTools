@@ -14,6 +14,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * path MagQCVectorMaker.formatAggRowCore() already uses) and the score()/scoreAll() wrappers, for
  * a sparse (real candidate) and a dense (legacy) subnet, scored CONCURRENTLY from multiple worker
  * threads, while a separate thread repeatedly loads ordinary dense and sparse models.
+ * The original test toggled CellNet.DENSE on a separate thread to check that each
+ * inference net continued to use its own denseMode.
  * This retains the load-interference exercise after removal of the old CellNet.DENSE
  * global; it checks the exercised predictions, not every possible concurrent schedule. */
 public final class MagQCNetBundleConcurrentScoringTest {

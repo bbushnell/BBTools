@@ -14,6 +14,7 @@ import shared.Timer;
 import shared.Tools;
 
 /** Legacy buffered FASTA reader with optional section splitting and adjacent-read pairing.
+ * Handles both amino acid and nucleotide sequences with optional quality score generation.
  * Batches contain unpaired reads or first mates linked to second mates. Length limits,
  * pairing and batch limits are captured at construction; quality, header and warning
  * options remain live globals. Configure these before use, not during concurrent reads.
@@ -201,7 +202,8 @@ public class FastaReadInputStream extends ReadInputStream{
 		//errorState() override also checks retained producers. Standard ReadWrite.closeStreams
 		//checked that override after closure and therefore still detected the error; a caller
 		//using only the close return could miss it. Returning the sticky flag fixes that latent
-		//inconsistency. Prior review corrected an initial overstatement of standard-path loss.
+		//inconsistency. The original report identified FASTA as the lone outlier among seven readers.
+		//Adversarial Sonnet verify corrected my initial "MEDIUM silent swallow" overstatement.
 		return errorState;
 	}
 	
@@ -291,6 +293,7 @@ public class FastaReadInputStream extends ReadInputStream{
 			quals=new byte[bases.length];
 			Arrays.fill(quals, (byte)(Shared.FAKE_QUAL));
 		}
+//		String hd=((currentSection==1 && !hitmax) ? header : header+"_"+currentSection);
 		String hd=((!FORCE_SECTION_NAME && currentSection==1 && bases.length<=maxLen) ? header : header+"_part_"+currentSection);
 		assert(currentSection==1 || bases.length>0) : "id="+hd+", section="+currentSection+", len="+bases.length+"\n"+new String(bases);
 		Read r=null;
@@ -307,6 +310,7 @@ public class FastaReadInputStream extends ReadInputStream{
 						byte trueStrand=Byte.parseByte(answer[2]);
 						int trueLoc=Integer.parseInt(answer[3]);
 						int trueStop=Integer.parseInt(answer[4]);
+//						r=new Read(bases, trueChrom, trueStrand, trueLoc, trueStop, hd, quals, nextReadID);
 						r=new Read(bases, quals, hd, nextReadID, (flag|trueStrand), trueChrom, trueLoc, trueStop);
 						r.setSynthetic(true);
 					}catch(final NumberFormatException e){
@@ -390,6 +394,7 @@ public class FastaReadInputStream extends ReadInputStream{
 		//(0-255), so raw header bytes survive read->store->write losslessly through the existing (byte)charAt writer
 		//and the file reproduces byte-for-byte. Do NOT switch to UTF-8 decode here: that yields multibyte chars the
 		//(byte)charAt writer would re-truncate. (Faithful passthrough; display-correct UTF-8 would be a design change.)
+//		String s=new String(buffer, bstart+1, x-(bstart+1));
 		String s=stop>start ? new String(buffer, start, stop-start, StandardCharsets.ISO_8859_1) : "";
 		if(verbose){System.err.println("Fetched header: '"+s+"'");}
 		bstart=x+1;
@@ -413,6 +418,9 @@ public class FastaReadInputStream extends ReadInputStream{
 		int x=bstart;
 		int bases=0;
 		
+		// Historical assertion before the configurable empty-sequence policy.
+//		assert(x>=bstop || buffer[x]!='>') :
+//			"A fasta header with no sequence was encountered.  To discard such headers, please re-run with the -da flag.";
 		if(!(x>=bstop || buffer[x]!='>')){
 			handleNoSequence(x);
 		}
@@ -449,6 +457,19 @@ public class FastaReadInputStream extends ReadInputStream{
 		
 		byte[] r=new byte[bases];
 		
+		// Historical parser-side uppercase conversion.
+//		if(Read.TO_UPPER_CASE){
+//			for(int i=bstart, j=0; j<bases; i++){
+//				assert(i<x);
+//				byte b=buffer[i];
+//				//			if(verbose){System.err.println("grabbed base "+(char)b+" = "+b);}
+//				if(b>slashr){
+//					r[j]=(b<91 ? b : (byte)(b-32));//Convert to upper case
+//					//				if(verbose){System.err.println("set to base "+(char)r[j]+" = "+r[j]);}
+//					j++;
+//				}
+//			}
+//		}else{
 		for(int i=bstart, j=0; j<bases; i++){
 			assert(i<x);
 			byte b=buffer[i];
@@ -457,6 +478,7 @@ public class FastaReadInputStream extends ReadInputStream{
 				j++;
 			}
 		}
+//		}
 		
 		if(verbose){System.err.println("Fetched "+bases+" bases, open="+open+":\n'"+(r.length>1000 ? "*LONG*" : new String(r))+"'");}
 		

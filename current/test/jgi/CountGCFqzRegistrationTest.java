@@ -88,7 +88,8 @@ public final class CountGCFqzRegistrationTest{
 				+readString(output));
 	}
 
-	/** Captures the default .fqz FileFormat probe and parser decoder ownership boundary. */
+	/** Checks the default .fqz FileFormat probe and parser decoder ownership boundary.
+	 * Their registrations collide on the baseline. The fixed run decodes the record successfully. */
 	private static void checkFqzRegistration(final Path scratch, final boolean baseline)
 			throws Exception{
 		final Path launcher=Paths.get("countgc.sh").toAbsolutePath().normalize();

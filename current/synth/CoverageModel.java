@@ -359,7 +359,7 @@ public class CoverageModel{
 	
 	/** Per-wave weights, normalized when their initial total is positive. */
 	private final float[] amplitudes;
-	/** Angular increments in radians per base, with 2*PI included. */
+	/** Angular increments in radians per base. Cache 2*PI/period to avoid division on each lookup. */
 	private final float[] inversePeriods;
 	/** Sampled phase offsets in radians. */
 	private final float[] offsets;

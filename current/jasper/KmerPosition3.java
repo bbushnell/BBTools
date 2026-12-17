@@ -129,6 +129,7 @@ public class KmerPosition3{
 			throw new IllegalArgumentException("Please specify a reference file with ref=<fasta>.");
 		}
 		//[jasper/KmerPosition3#001] 2-bit packing fits only k in [1,32] (64-bit long).
+		//Longer k-mers would lose leading bases and distinct sequences could share an encoding.
 		if(k<1 || k>32){
 			throw new IllegalArgumentException(
 					"k must be 1-32 for 2-bit (64-bit long) encoding; got k="+k);
@@ -315,6 +316,7 @@ public class KmerPosition3{
 	}
 
 	/** Returns a matched-window percentage, or zero when no valid k-mers reached pos.
+	 * Each match is already included in the total at that same start position.
 	 * @param countArray match counts by position
 	 * @param readArray total valid k-mer counts by position
 	 * @param pos position to report
@@ -428,6 +430,19 @@ public class KmerPosition3{
 	 * @param totalCounts List to increment for fully defined k-mers at each position
 	 */
 	private void processRead(Read r, LongHashSet hs, LongList matchCounts, LongList totalCounts){
+		// In this earlier version, hs contained strings and every window contributed to the total.
+		//This is the old string-based code. Do not uncomment. Useful for comparison.
+		/*for(int i=0, j=k; j<=r.length(); i++, j++) {
+			//String(byte[] bytes, int offset, int length)
+
+			//int x=5;
+			String s=new String(r.bases, i, k);
+			totalCounts.increment(i);
+			if(hs.contains(s)) {
+				matchCounts.increment(i);
+			}
+		}*/
+
 
 		//Convert kmer sequences to 2-bit notation, shifting each kmer by one nucleotide
 		final int shift=2*k;

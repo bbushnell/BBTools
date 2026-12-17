@@ -306,6 +306,8 @@ public class Shared{
 		if(value==null || v==null){return v==value;}
 		//FIXED [shared/Shared#001]: loose match must fold both sides to be
 		//case-insensitive for values such as "Windows_NT".
+		//Previously only the needle was lowercased: "Windows_NT".contains("win")==false,
+		//so WINDOWS was false on native Windows.
 		return loose ? v.toLowerCase().contains(value.toLowerCase()) : value.equalsIgnoreCase(v);
 	}
 
@@ -675,7 +677,9 @@ public class Shared{
 	/** Reconstructs the command line without shell quoting. @return Complete command line */
 	public static String fullCommandline(){return fullCommandline(true, true);}
 
-	/** Reconstructs the command line without shell quoting. @return Command line string */
+	/** Gets full command line with optional classpath, without shell quoting.
+	 * @param includeCP Whether to include classpath in output
+	 * @return Command line string */
 	public static String fullCommandline(boolean includeCP){return fullCommandline(includeCP, true);}
 
 	/**
@@ -875,7 +879,7 @@ public class Shared{
 	 */
 	public static final void sort(float[] array, int from, int to){
 		try{
-			if(!parallelSort || array.length<=parallelSortLength || THREADS<2){
+			if(!parallelSort || array.length<=parallelSortLength || THREADS<2){//[shared/Shared#002] added || THREADS<2 to honor t=1
 				Arrays.sort(array, from, to);
 				return;
 			}
@@ -896,7 +900,7 @@ public class Shared{
 	 */
 	public static final void sort(double[] array, int from, int to){
 		try{
-			if(!parallelSort || array.length<=parallelSortLength || THREADS<2){
+			if(!parallelSort || array.length<=parallelSortLength || THREADS<2){//[shared/Shared#002] added || THREADS<2 to honor t=1
 				Arrays.sort(array, from, to);
 				return;
 			}

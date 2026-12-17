@@ -222,6 +222,7 @@ public class FindHiCJunctions{
 
 			ListNum<Read> ln=cris.nextList();
 			ArrayList<Read> reads=(ln!=null ? ln.list : null);
+//			outstream.println("Fetched "+reads);
 
 			if(reads!=null && !reads.isEmpty()){
 				Read r=reads.get(0);
@@ -303,7 +304,9 @@ public class FindHiCJunctions{
 		final double mult=1.0/(Tools.max(1, sum));
 		final long thresh=Tools.max((2*sum)/array.length,
 				(long)Math.ceil(Tools.max(minCount, minFraction*sum)));
+//		if(k==4){System.err.println(java.util.Arrays.toString(array));}
 
+////		assert(k!=4) : thresh+", "+sum;
 		ArrayList<LongPair> list=new ArrayList<LongPair>();
 		for(int kmer=0; kmer<array.length; kmer++){
 			final long count=array[kmer];
@@ -384,6 +387,7 @@ public class FindHiCJunctions{
 		}
 
 		boolean definiteJunction=(sl.nextMapped() && !sl.properPair());
+//		final String cigar=sl.cigar;
 
 		final byte[] bases=r.bases;
 		final boolean rcomp=(r.strand()==Shared.MINUS);
@@ -412,6 +416,8 @@ public class FindHiCJunctions{
 			// TODO JGI-256: Revisit nondefault flipsam=f minus-strand orientation separately.
 
 			//Pos: position of base to left of junction
+			//		System.err.println(left+", "+right+", "+pos+", "+rcomp);
+			//		System.err.println(new String(bases).substring(0, pos+1)+"~"+new String(bases).substring(pos+1));
 			for(int k=10, half=5, start=pos-4; k>=4; k-=2, half--, start++){
 				int kmer=0;
 				assert(start>=0) : left+", "+right+", "+pos+", "+start+", "+k+
@@ -425,6 +431,7 @@ public class FindHiCJunctions{
 					if(rcomp){r.reverseComplement();}
 					return false;
 				}
+				//			System.err.println("Adding "+AminoAcid.kmerToString(kmer, k));
 				counts[k][kmer]++;
 				leftCounts[half][kmer>>k]++;
 				rightCounts[half][kmer&~((-1)<<k)]++;
@@ -498,6 +505,7 @@ public class FindHiCJunctions{
 
 		for(int mpos=0; mpos<match.length; mpos++){
 			final byte m=match[mpos];
+//			long prevScore=score;
 
 			if(m=='m' || m=='N' || m=='R'){
 				if(score==0){currentStart=mpos;}
@@ -576,6 +584,16 @@ public class FindHiCJunctions{
 			bb.reverseInPlace();
 		}
 
+//		System.out.println(new String(match)+"\n"+bb.toString()+"\n");
+//		System.out.println("length="+match.length);
+//		System.out.println("maxScore="+maxScore);
+//		System.out.println("maxPos="+maxPos);
+//		System.out.println("maxStart="+maxStart);
+//		System.out.println("leftClip="+leftClip);
+//		System.out.println("rightClip="+rightClip);
+//		System.out.println("leftClipM="+leftClipM);
+//		System.out.println("rightClipM="+rightClipM);
+//		System.out.println();
 		return bb.toBytes();
 	}
 

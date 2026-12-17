@@ -164,11 +164,13 @@ public interface LineParser{
 	public int currentFieldLength();
 	
 	/** Adjust the current start bound without updating field indexes or checking bounds.
-	 * The caller owns the resulting range; returns its new length. */
+	 * Prefer normal field selection. Use this setter only when the caller manages the resulting range.
+	 * Returns the new length. */
 	public int incrementA(int amt);
 
 	/** Adjust the current exclusive end bound without updating indexes or checking bounds.
-	 * The caller owns the resulting range; returns its new length. */
+	 * Prefer normal field selection. Use this setter only when the caller manages the resulting range.
+	 * Returns the new length. */
 	public int incrementB(int amt);
 
 	/** Variant-specific cursor test, not a total-field count. Forward-only variants

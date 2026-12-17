@@ -40,7 +40,8 @@ import structures.ListNum;
  */
 public final class BBMergeInsertReportTest{
 
-	/** Requires phase=baseline|fixed, root and new outdir; fixed also needs the saved baseline fixture reference. */
+	/** The suite requires phase=baseline|fixed, root and a new outdir; fixed also needs the saved baseline fixture reference.
+	 * Internal probes use an existing fixture-owned case directory. */
 	public static void main(final String[] args) throws Exception{
 		final Map<String, String> options=new LinkedHashMap<String, String>();
 		for(final String arg : args){

@@ -8,7 +8,8 @@ import shared.Tools;
 import synth.RandomReads3;
 
 /**
- * Batch adapter for RandomReads3 using the process-wide configured reference genome.
+ * Generates random synthetic reads for testing using RandomReads3 with configurable errors, lengths, and pairing.
+ * Uses the process-wide configured reference genome.
  * Targets and counters count fragments: each list entry is one read with an optional
  * attached mate. Nonpositive targets are exhausted; negative does not mean unlimited.
  * Construction still initializes genome/generator state for an empty target.

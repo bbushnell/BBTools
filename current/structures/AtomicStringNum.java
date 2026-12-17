@@ -6,7 +6,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * String label paired with an atomically updated {@code long} counter.
  * Increment operations are atomic for the counter value itself; comparisons,
  * equality and hashing read the current counter values separately.
- * Ordering is ascending by live counter value, then by string label.
+ * Ordering is ascending by live counter value, with ties broken lexicographically by label.
+ * Example uses include k-mer frequency tracking and statistical analysis.
  *
  * @author Brian Bushnell
  * @date 2013

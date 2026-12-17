@@ -338,6 +338,7 @@ public class KmerReduce{
 			ListNum<Read> ln=cris.nextList();
 			ArrayList<Read> reads=(ln!=null ? ln.list : null);
 			
+			//ln!=null prevents a compiler potential null access warning
 			while(ln!=null && reads!=null){//Streamer permits empty nonterminal batches.
 				ArrayList<Read> out=new ArrayList<Read>(reads.size());
 				for(Read r : reads){

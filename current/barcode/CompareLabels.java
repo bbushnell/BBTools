@@ -193,7 +193,7 @@ public class CompareLabels{
 	
 	/**
 	 * Generates summary statistics comparing label agreement rates.
-	 * Computes yields and contamination fractions from the five label-pair categories.
+	 * Computes relative yield, absolute yield and contamination fractions from the five label-pair categories.
 	 * Label totals include invalid pairs; assigned totals exclude UNKNOWN and invalid pairs.
 	 * Contamination fields and per-category PPM columns use parts per million.
 	 * @param bsw Output writer for summary statistics (null to skip output)

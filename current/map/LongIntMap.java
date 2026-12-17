@@ -168,7 +168,7 @@ public final class LongIntMap implements Serializable{
 	/**
 	 * Gets the value associated with {@code key}, returning the caller-supplied
 	 * default when the key is absent. All int values, including -1, may be stored;
-	 * this lets bit-vector callers choose zero as their absent value. A stored value
+	 * this lets bit-vector callers use all 32 bits and choose zero as their absent value. A stored value
 	 * can still equal the default; use contains() when presence itself matters.
 	 * @param key Key to look up
 	 * @param defaultValue Value returned when the key is absent
@@ -468,6 +468,7 @@ public final class LongIntMap implements Serializable{
 		if(size3<size2){size3<<=1;}
 		//Keep the logical mask when physical length is capped: hash64plus already limits
 		//the initial index below SAFE_ARRAY_LEN. The mask need not be capped. [map/LongIntMap#002]
+		//The earlier out-of-bounds concern assumed the hash could be negative. It cannot; the concern was retracted.
 		mask=(int)(size3-1);
 		size3=Math.min(size3+extra, Shared.SAFE_ARRAY_LEN);
 		if((keys!=null && size3<=keys.length) || size3>Shared.SAFE_ARRAY_LEN){

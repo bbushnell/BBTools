@@ -54,7 +54,8 @@ public class ScarfReadInputStream extends ReadInputStream{
 		tf=ByteFile.makeByteFile(ff);
 
 		//SCARF pairing is driven solely by FORCE_INTERLEAVED, without per-file pairing auto-detection.
-		interleaved=FASTQ.FORCE_INTERLEAVED;
+		interleaved=FASTQ.FORCE_INTERLEAVED;//((tf.is()==System.in || stdin) ? FASTQ.FORCE_INTERLEAVED : FASTQ.isInterleaved(tf.name));
+//		assert(false) : interleaved;
 	}
 
 	/*--------------------------------------------------------------*/

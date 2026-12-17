@@ -359,6 +359,7 @@ public class AddAdapters{
 			}
 			ln=cris.nextList();
 			ArrayList<Read> reads=(ln!=null ? ln.list : null);
+//			System.err.println("Fetched "+reads);
 
 			if(reads!=null && !reads.isEmpty()){
 				Read r=reads.get(0);
@@ -566,6 +567,7 @@ public class AddAdapters{
 			if(verbose){System.err.println("Input is "+(paired ? "paired" : "unpaired"));}
 			ln=cris.nextList();
 			ArrayList<Read> reads=(ln!=null ? ln.list : null);
+//			System.err.println("Fetched "+reads);
 
 			if(reads!=null && !reads.isEmpty()){
 				Read r=reads.get(0);
@@ -781,6 +783,9 @@ public class AddAdapters{
 
 	/** Decodes original length (upper32 bits) and expected remainder (lower32 bits).
 	 * Accepts three-field per-read or five-field paired length tags, and SYN_ bodies.
+	 * For intact pairs without mate markers, use {@code int=t} for interleaved FASTQ
+	 * or supply split mates with {@code in1=} and {@code in2=}. A read graded alone
+	 * from a five-field tag needs a mate marker such as {@code /1} or {@code /2}.
 	 * Explicit {@code /1}/{@code /2} tags, attached or after spaces, or space-delimited
 	 * {@code 1:}/{@code 2:} markers identify the original mate before paired-context
 	 * fallback. Unknown mate context is -1; ambiguous paired tags fail.

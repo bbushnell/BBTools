@@ -51,7 +51,12 @@ public class SendSketch extends SketchObject {
 		assert(success) : "This program ended in an error state.";
 	}
 
-	/** Runs SendSketch and returns its status to an embedding application. */
+	/**
+	 * Runs SendSketch and returns its status to an embedding application.
+	 * Restores the caller's unpigz and buffer length settings on exit.
+	 * Closes the constructed instance's redirected diagnostic stream on exit.
+	 * @return True if processing completed without recording an error
+	 */
 	public static boolean run(String[] args){
 		//Start a timer immediately upon code entrance.
 		Timer t=new Timer();

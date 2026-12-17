@@ -43,7 +43,8 @@ import sketch.Sketch;
  */
 public final class DemuxCallerSettingsTest{
 
-	/** Requires mode, cli, type, sum and a new dir; Count2 input defaults to counts, or select input=fastq. */
+	/** Requires mode, cli, type, sum and a new dir; Count2 input defaults to counts, or select input=fastq.
+	 * The fixture requires {@code coding=a48}, which is the default. */
 	public static void main(final String[] args) throws Exception{
 		final PreParser pp=new PreParser(args, DemuxCallerSettingsTest.class, false);
 		try{

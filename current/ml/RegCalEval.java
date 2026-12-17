@@ -12,7 +12,8 @@ import structures.FloatList;
  * Ranks continuous RegressionTrainer networks by calibration rather than MSE.
  * Loads accepted validation rows once, then reuses them for each net_*.bbnet in a directory.
  * Each tab-delimited row supplies raw features followed by one target, normally in [0,1].
- * Comment headers, including #dims, are ignored; the first data row establishes feature width.
+ * Comment headers, such as {@code #dims N 1} for N features and one target, are ignored.
+ * The first data row establishes feature width.
  * Rows with a different field count or unparseable numeric fields are skipped.
  * A positive bin count and at least one accepted validation row are required.
  * Raw inputs suit networks whose input standardization was folded into the exported first layer.

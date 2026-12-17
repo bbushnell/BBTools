@@ -153,7 +153,7 @@ public final class TestFormatMixedInputsTest{
 		return sb.toString();
 	}
 
-	/** Returns sorted regular entry names in dir. */
+	/** Returns sorted entry names in dir. */
 	private static String files(final Path dir) throws IOException{
 		final ArrayList<String> names=new ArrayList<String>();
 		try(DirectoryStream<Path> stream=Files.newDirectoryStream(dir)){

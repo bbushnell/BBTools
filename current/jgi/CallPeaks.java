@@ -1155,6 +1155,7 @@ public class CallPeaks{
 	
 	/**
 	 * Returns a new histogram smoothed with clamped triangular windows.
+	 * Wider windows at higher coverage accommodate broader peaks.
 	 * The positive radius grows by one after successive position thresholds controlled
 	 * by progressiveMult. Growth stops after an increment exceeds maxRadius; the initial
 	 * radius is not clamped. Weighted sums use long arithmetic without overflow checks.
@@ -1519,8 +1520,8 @@ public class CallPeaks{
 		/** Returns raw stop height multiplied by stop position */
 		public long stopHeight2(){return stopHeight*stop;}
 		/**
-		 * Returns the metric used for peak calling decisions.
-		 * Choice between volume/height and raw/normalized based on call mode settings.
+		 * Returns the legacy peak comparison metric. CALL_MODE selects volume or
+		 * height, and callByRawCount selects the corresponding raw-count variant.
 		 * @return Peak metric value for comparison
 		 */
 		public long callMetric(){

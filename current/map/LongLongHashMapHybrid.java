@@ -16,6 +16,7 @@ import structures.LongList;
  * Hybrid hash map for mapping long keys to single or multiple long values.
  * Acts as a LongLongHashMap for single values and LongLongListHashMap for multi-value keys.
  * Stores multi-value entries as negative codes (-(index+OFFSET)) pointing to separate lists.
+ * Raising OFFSET could reserve negative inline values, but would obscure the return semantics.
  * Supports non-negative values only. A repeated inline value is ignored; once a key is promoted
  * to a side list, subsequent values are appended even when they duplicate existing list entries.
  * Instances are unsynchronized; mutations require exclusive access. Returned side lists

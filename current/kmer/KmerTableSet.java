@@ -34,7 +34,7 @@ import tracker.ReadStats;
 import ukmer.Kmer;
 
 /**
- * Loads sharded short-key count tables for assembly and k-mer counting. DNA loading
+ * Loads sharded short-key count tables for Tadpole1 assembly and k-mer counting. DNA loading
  * uses two-bit keys; amino loading uses five-bit symbols with k capped at twelve.
  * Construction parses configuration and validates filenames but does not allocate
  * shards or load reads. Processing/allocation lifecycle is inherited from
@@ -42,7 +42,8 @@ import ukmer.Kmer;
  * are DNA-specific; several accessors require HashArray1D rather than arbitrary table types.
  * Configuration mutates shared parser/quality/output settings. Complete loading
  * before querying or claiming ownership, and exclude structural changes during
- * traversal. Worker error propagation remains incomplete (KMR011).
+ * traversal. The loader joins its workers before propagating a recorded failure
+ * (KMR011); see {@link #loadKmers(String, String)}.
  * @author Brian Bushnell
  * @date Jun 22, 2015
  *
@@ -422,6 +423,7 @@ public class KmerTableSet extends AbstractKmerTableSet{
 	public long loadKmers(String fname1, String fname2){
 
 		final int THREADS=Shared.threads();
+//		System.err.println("Creating "+THREADS+" LoadThreads.");
 		final ArrayList<LoadThread> alpt=new ArrayList<LoadThread>(THREADS);
 		Streamer cris=null;
 		Throwable failure=null;

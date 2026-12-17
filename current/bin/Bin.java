@@ -720,7 +720,8 @@ public abstract class Bin extends BinObject implements Sketchable, Iterable<Cont
 	
 	/**
 	 * Converts this bin to a Clade representation.
-	 * The fast path copies available k-mer counts and any positive bin entropy.
+	 * Uses existing k-mer counts when available to avoid reprocessing bases.
+	 * The fast path also copies any positive bin entropy.
 	 * Pentamers reflect only members for which QuickBin counted them.
 	 * Disabling the fast path or omitting tetramers makes Clade rescan each member.
 	 * @return Clade object containing this bin's k-mer signature
@@ -737,6 +738,7 @@ public abstract class Bin extends BinObject implements Sketchable, Iterable<Cont
 			if(tetramers != null) {addIntToLongArray(clade.counts[4], tetramers);}
 			if(pentamers != null) {addIntToLongArray(clade.counts[5], pentamers);}
 
+			// Populate monomers from gcSum (approximate distribution)
 			// The bin stores total length and GC count. Split GC between C/G and
 			// all remaining bases (including ambiguous ones) between A/T. This
 			// makes Clade.gc use total length; rescanning uses defined bases.

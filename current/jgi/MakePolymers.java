@@ -25,6 +25,7 @@ import tracker.ReadStats;
  * For each k in the requested range, this emits one record for each nucleotide
  * k-mer and repeats that k-base motif to the smallest multiple of k at least
  * minlen+k-1, exposing every starting phase of a minlen-base window in the motif.
+ * These records can be used to test k-mer tools on every motif of the requested lengths.
  *
  * @author Brian Bushnell
  * @date Oct 17, 2014

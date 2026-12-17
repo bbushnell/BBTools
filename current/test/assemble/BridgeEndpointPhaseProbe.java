@@ -34,7 +34,8 @@ public final class BridgeEndpointPhaseProbe{
 	/*----------------            Probe             ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** Both short tips exist, but no read contains even one high-K word. */
+	/** Both short tips exist, but no read contains even one high-K word.
+	 * Compares direct low-K initialization with high-K then low-K initialization on the same contig sequence. */
 	private static void probe(final Path root, final int high, final int low,
 			final int readLength, final boolean expectLoss) throws Exception{
 		assert(low<=readLength && readLength<high) :

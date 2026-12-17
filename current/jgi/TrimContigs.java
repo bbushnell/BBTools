@@ -385,6 +385,8 @@ public class TrimContigs{
 
 	/**
 	 * Processes a single sequence by trimming to the specified coverage range.
+	 * Applies trimming based on coverage thresholds, minimum lengths, and
+	 * uncovered region limits. Marks sequences for discard if they don't meet criteria.
 	 * This may mutate {@code r}'s boundaries and clones {@code seq} only when
 	 * trimming is needed. Simple coverage or length failures return early with
 	 * the original read marked discarded; {@link Range#setDiscarded(boolean)} is
@@ -440,8 +442,10 @@ public class TrimContigs{
 	}
 
 	/**
-	 * Clips GFF annotations to retained ranges and re-bases feature coordinates
-	 * onto each output contig name. If bases are clipped from the 5' end of a
+	 * Processes GFF annotations to match trimmed contig coordinates.
+	 * Adjusts annotation coordinates based on trimming ranges by clipping features
+	 * and re-basing their coordinates. Sets each feature's sequence ID to the
+	 * output contig name. If bases are clipped from the 5' end of a
 	 * {@code +} or {@code -} strand with nonnegative phase, the phase is reduced
 	 * by that count and normalized modulo 3. Emits features whose
 	 * clipped length is at least {@code floor(originalLength/4)}.
@@ -484,9 +488,10 @@ public class TrimContigs{
 	}
 
 	/**
-	 * Creates a new range for the enclosing span of multiple retained ranges.
-	 * The returned range spans the minimum start to maximum stop, and its
-	 * average depth is {@code sum(depth*length)/enclosingLength}.
+	 * Merges multiple coverage ranges into a single maximal range.
+	 * Combines ranges by finding the overall minimum and maximum coordinates.
+	 * The new range includes any intervening gaps, and its average depth is
+	 * {@code sum(depth*length)/enclosingLength}.
 	 *
 	 * @param ranges Collection of ranges to merge
 	 * @return New range spanning the minimum and maximum coordinates
@@ -548,8 +553,10 @@ public class TrimContigs{
 	/*--------------------------------------------------------------*/
 
 	/**
-	 * Loads GFF annotations from the configured input file and organizes them by
-	 * sequence ID for lookup during contig processing.
+	 * Loads GFF annotations from file and organizes them by sequence ID.
+	 * Creates a mapping from sequence names to lists of GFF lines for
+	 * efficient lookup during contig processing. The input file is configured
+	 * by {@code gffIn}.
 	 * @param s Unused path parameter; the current implementation reads gffIn
 	 */
 	private void loadGff(String s){
@@ -591,9 +598,10 @@ public class TrimContigs{
 			depth=depth_;
 		}
 		/**
-		 * Grows this range in place to enclose another range and recalculates
-		 * average depth as {@code sum(depth*length)/enclosingLength}, unless this
-		 * range's depth is unknown.
+		 * Merges another range into this one by expanding coordinates and averaging depth.
+		 * Updates start/end coordinates to encompass both ranges and recalculates
+		 * depth as {@code sum(depth*length)/enclosingLength}, unless this range's
+		 * depth is unknown.
 		 * @param r Range to merge into this one
 		 */
 		public void absorb(Range r){

@@ -327,8 +327,8 @@ public class FASTQ{
 
 	/**
 	 * Heuristically matches nonnull names of identical total length.
-	 * The space form matches a common prefix followed by 1:/2:, ignoring later content.
-	 * The last-slash form matches 1/2 markers with identical prefix and remaining suffix.
+	 * The space form matches a common prefix followed by " 1:" and " 2:", ignoring later content.
+	 * The last-slash form matches "/1" and "/2" with identical prefixes and remaining suffixes.
 	 * Identical names are the final fallback when allowed; this does not link Reads.
 	 *
 	 * @param id1 First read identifier
@@ -1303,6 +1303,7 @@ public class FASTQ{
 
 	/**
 	 * Parses a batch of SCARF records, attaching mates for interleaved input.
+	 * SCARF is a compact format used by some sequencing platforms.
 	 * A consumed first mate without its second mate at EOF terminates the process
 	 * with a diagnostic, including when assertions are disabled. Earlier output
 	 * may be partial; fatal termination does not guarantee resource cleanup.

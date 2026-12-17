@@ -431,7 +431,7 @@ public class TaxClient{
 	 * @return Comma-separated string representation, or null if list is null/empty
 	 */
 	private static String fuse(ArrayList<?> list){
-		//FIXED [tax/TaxClient#001]: size()<0 never rejected an empty list,
+		//FIXED [tax/TaxClient#001]: the author flagged size()<0, which never rejected an empty list,
 		//so removing the final comma called setLength(-1). Return null instead;
 		//public list-query methods also skip empty requests before transport.
 		if(list==null || list.size()<1){return null;}

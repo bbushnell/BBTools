@@ -1442,7 +1442,8 @@ public class CellNet implements Cloneable, Comparable<CellNet>{
 		copyTagsFromMaps(cn.tags, cn.tagNames);
 	}
 
-	/** Copies raw tag maps before replacing fields, preserving self-copy and lowercase direct writes. */
+	/** The arguments retain the original maps during self-copy. Replaces the destination maps,
+	 * then copies entries from the originals, including direct writes with lowercase keys. */
 	private void copyTagsFromMaps(final LinkedHashMap<String,String> sourceTags,
 			final LinkedHashMap<String,String> sourceNames){
 		tags=new LinkedHashMap<String,String>();
@@ -2131,7 +2132,11 @@ public class CellNet implements Cloneable, Comparable<CellNet>{
 	float annealStrength=-1;
 	/** Classification threshold for binary decisions */
 	public float cutoff=-1;
-	/** Insertion-ordered custom header metadata; direct map writes must use lowercase keys. */
+	/**
+	 * Insertion-ordered custom metadata for {@code ##key value} header lines.
+	 * These tags carry per-network metadata such as platform and feature-format version.
+	 * Direct map writes must use lowercase keys.
+	 */
 	public LinkedHashMap<String,String> tags=new LinkedHashMap<String,String>();
 	/** Canonical tag key to latest caller-supplied output spelling. */
 	private LinkedHashMap<String,String> tagNames=new LinkedHashMap<String,String>();

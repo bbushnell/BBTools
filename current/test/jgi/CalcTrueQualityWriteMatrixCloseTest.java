@@ -15,8 +15,9 @@ import shared.Shared;
 
 /**
  * Finite fixture for the five CalcTrueQuality.writeMatrix overloads.
- * Normal cases pin the exact emitted row shape for 1D through 5D matrices;
- * /dev/full cases capture return from the current ignored poisonAndWait path.
+ * Normal cases pin the exact emitted row shape for 1D through 5D matrices.
+ * The /dev/full cases expect normal return in baseline mode and a calibration
+ * matrix output exception in fixed mode when poisonAndWait reports failure.
  * This fixture calls the static matrix writers directly and does not initialize
  * CalcTrueQuality's global calibration matrices or worker pipeline.
  * @author Jean
@@ -63,7 +64,7 @@ public final class CalcTrueQualityWriteMatrixCloseTest{
 		checkFile("5D", "matrix-5d.tsv", "1\t1\t1\t1\t1\t7\t2\n");
 	}
 
-	/** Captures return or the intended future error from all ranks. */
+	/** Checks the baseline return or fixed-mode exception for each matrix rank. */
 	private void writeErrorOutputs(){
 		writeError("1D");
 		writeError("2D");
@@ -166,7 +167,7 @@ public final class CalcTrueQualityWriteMatrixCloseTest{
 		}
 	}
 
-	/** True only for the intended future writer-close propagation. */
+	/** Matches the exact exception class and message expected in fixed mode. */
 	private static boolean isExpectedOutputError(final Throwable t){
 		return t.getClass()==RuntimeException.class &&
 				EXPECTED_OUTPUT_ERROR.equals(t.getMessage());
@@ -243,7 +244,7 @@ public final class CalcTrueQualityWriteMatrixCloseTest{
 	/** Whether to require propagated /dev/full failures. */
 	private final boolean fixed;
 
-	/** Exact future error message for an observed writeMatrix close-status failure. */
+	/** Exact error message expected when writeMatrix reports a close failure in fixed mode. */
 	private static final String EXPECTED_OUTPUT_ERROR="Error writing calibration matrix: /dev/full";
 
 	/** Finite output-error sink. */

@@ -44,7 +44,7 @@ public class SummarizeCoverage{
 		//Create an instance of this class
 		SummarizeCoverage x=new SummarizeCoverage(args);
 		
-		//Run the object
+		//Run the object and close the print stream if it was redirected.
 		try{x.process(t);}finally{Shared.closeStream(x.outstream);}
 	}
 	
@@ -54,6 +54,7 @@ public class SummarizeCoverage{
 	 * @param args Command line arguments
 	 */
 	public SummarizeCoverage(String[] args){
+		//Preparse block for help, config files, and outstream
 		PreParser pp=new PreParser(args, null, false);
 		outstream=pp.outstream;
 		try{
@@ -120,6 +121,7 @@ public class SummarizeCoverage{
 	}
 	
 	/** Verifies that input files can be read and output files can be written.
+	 * Rejects an output path that refers to an input file.
 	 * Throws RuntimeException if file access validation fails. */
 	private void checkFileExistence(){
 		if(in.isEmpty()){throw new IllegalArgumentException("At least one input file is required.");}

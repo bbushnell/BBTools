@@ -147,6 +147,7 @@ public class CoverageArray2 extends CoverageArray{
 
 	/** Sets loc to val, resizing for high positions and ignoring negative positions.
 	 * Values above Character.MAX_VALUE are capped; all other ints are cast to char.
+	 * A value above Character.MAX_VALUE triggers a warning if the class-wide overflow flag is still clear.
 	 * @param loc Genomic position to set.
 	 * @param val Coverage value to store.
 	 */
@@ -197,7 +198,7 @@ public class CoverageArray2 extends CoverageArray{
 		array=temp;
 	}
 
-	/** Returns coverage values from 0 to maxIndex as a comma-separated list.
+	/** Returns coverage values from 0 to maxIndex as a bracketed, comma-separated list.
 	 * @return String representation of populated coverage positions.
 	 */
 	@Override

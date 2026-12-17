@@ -108,6 +108,7 @@ public class LongHeapSet implements LongHeapSetInterface{
 
 	/**
 	 * Returns the number of elements currently in the set.
+	 * The heap and the backing set must contain the same number of elements.
 	 * @return Current number of retained values.
 	 */
 	@Override

@@ -69,6 +69,7 @@ public class GradeBins {
 		//Create an instance of this class
 		GradeBins x=new GradeBins(args);
 		
+		//Run the object and close the print stream if it was redirected.
 		try{x.process(t);}
 		finally{Shared.closeStream(x.outstream);}
 	}
@@ -1116,6 +1117,7 @@ public class GradeBins {
 			sum2+=size;
 			final int num=i+1;
 			for(int j=0; j<pcts.length; j++){
+				// Only the first bin whose cumulative size reaches this cutoff supplies L and N.
 				if(sum2>=cuts[j] && prev<cuts[j]){
 					final String label=String.format("%02d", pcts[j]);
 					bb.append('L').append(label).append(": ").append(size).tab();
@@ -1773,6 +1775,7 @@ public class GradeBins {
 			BinStats bs=processBin(fnames==null ? null : fnames.get(i), b);
 			if(bs==null){return;}
 			if(fnames==null){bs.outputIndex=i;}
+			// Workers write disjoint indices. The lock protects growth of the shared list.
 			synchronized(binStats){
 				while(binStats.size()<=i){binStats.add(null);}
 				binStats.set(i, bs);

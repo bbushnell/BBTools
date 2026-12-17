@@ -160,14 +160,14 @@ public class GfaReadInputStream extends ReadInputStream{
 	private ArrayList<Read> toReadList(final ByteFile bf, final int maxReadsToReturn,
 			long numericID, final int flag){
 		ArrayList<Read> list=new ArrayList<Read>(Data.min(400, maxReadsToReturn));
-		//Only lines starting with S become Reads; other record types are skipped. IDs advance per constructed entry.
+		//Only lines starting with S become Reads; other record types (H/L/P/C/W) are skipped. IDs advance per constructed entry.
 		//[stream/GfaReadInputStream#005] Check capacity before fetching so the next batch's first line is not discarded.
 		for(byte[] line=null; list.size()<maxReadsToReturn && (line=bf.nextLine())!=null;){
 			if(line.length>0 && line[0]=='S'){
 				lp.set(line);
 				String id=lp.parseString(1);
 				byte[] bases=lp.parseByteArray(2);
-				//[stream/GfaReadInputStream#002] Historical nucleotide test rejected '*' via Read validation (reformat exit1).
+				//[stream/GfaReadInputStream#002] Historical nucleotide test rejected '*' via Read validation (reformat exit=1, no hang).
 				//That backstop depends on constructor validation, input mode and Read settings; it is not a universal GFA check.
 				Read r=new Read(bases, null, id, numericID++, flag);
 				list.add(r);
@@ -215,6 +215,8 @@ public class GfaReadInputStream extends ReadInputStream{
 	/**
 	 * Returns the cached flag, including errors reported by automatic or explicit close.
 	 * Thrown parsing failures are separate and need not set this flag.
+	 * GFA parses inline. SCARF also checks FASTQ.errorState(), and SamReadInputStream
+	 * checks its streamer after the #001 fix for lost reader errors.
 	 * @return True if a cached error has been recorded
 	 */
 	@Override

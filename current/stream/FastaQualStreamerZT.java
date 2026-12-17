@@ -178,10 +178,12 @@ public class FastaQualStreamerZT implements Streamer{
 			}
 			//Legacy first-header validation: compare decoded full text if the byte arrays differ.
 			if(!Tools.equals(nextHeaderB, nextHeaderQ)){
+				// Relaxed check: just check IDs? Legacy code was strict.
 				String hb=new String(nextHeaderB);
 				String hq=new String(nextHeaderQ);
 				if(!hb.equals(hq)){
 					//Descriptions are part of this initial comparison; there is no relaxed-ID fallback.
+					// Attempt to recover if it's just a description mismatch?
 					throw new RuntimeException("Quality and Base headers differ:\n"+hb+"\n"+hq);
 				}
 			}
@@ -275,6 +277,7 @@ public class FastaQualStreamerZT implements Streamer{
 	}
 	
 	/** Collects qualities through the next header and clears the shared builder afterward.
+	 * Parses decimal scores directly from input bytes without allocating a String per score.
 	 * Numeric mode assumes decimal digits with single literal-space separators and
 	 * narrows accumulated ints to bytes; it does not generally validate digits/ranges.
 	 * Legacy ASCII mode subtracts FASTQ.ASCII_OFFSET from each nonheader byte.

@@ -38,6 +38,8 @@ public final class TadpoleWrapperStatisticsProbe{
 	 * State checks exercise quiet reporting and temporary global restoration; the alias
 	 * option sends stats= instead of showstats= to Wrapper. Ordinary observations retain
 	 * their original input/settings so the saved baseline remains comparable.
+	 * After checking that the input is unchanged, the probe writes observations.tsv
+	 * before rethrowing a captured RuntimeException.
 	 */
 	public static void main(final String[] args) throws Exception{
 		final PreParser pp=new PreParser(args, TadpoleWrapperStatisticsProbe.class, false);

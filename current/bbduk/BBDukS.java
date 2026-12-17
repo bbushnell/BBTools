@@ -27,7 +27,7 @@ import tracker.ReadStats;
 /**
  * Separates, trims, or masks sequences based on matching kmers in a reference.
  * Supports Hamming and edit distance.
- * Supports nucleotide k-mers of length 1–31 and emulates longer k-mers.
+ * Supports K 1-31 and emulated K>31 for nucleotide sequences.
  * @author Brian Bushnell
  * @date Aug 30, 2013
  *
@@ -162,6 +162,7 @@ public class BBDukS{
 	 * Main processing method that coordinates the entire workflow.
 	 * Loads variants if specified, initializes quality recalibration,
 	 * calls process2 for core processing, and calculates final statistics.
+	 * Closes a redirected diagnostic stream on exit, including when processing fails.
 	 */
 	public void process(){
 		try{
@@ -212,7 +213,8 @@ public class BBDukS{
 	
 	
 	/**
-	 * Processes input reads against the loaded index and reports the combined worker statistics.
+	 * Processes input reads against the loaded index. Spawns threads to match
+	 * reads against reference kmers and perform filtering/trimming operations, then reports the combined statistics.
 	 * @param start Run start time from {@link System#nanoTime()}, used for JSON elapsed time
 	 */
 	public void process2(long start){
@@ -225,6 +227,7 @@ public class BBDukS{
 		final boolean previousValidation=Read.VALIDATE_IN_CONSTRUCTOR;
 		Read.VALIDATE_IN_CONSTRUCTOR=THREADS<4;
 		try{
+			/* Do kmer matching of input reads */
 			proc=spawnProcessThreads(parser);
 		}finally{
 			Read.VALIDATE_IN_CONSTRUCTOR=previousValidation;
@@ -243,7 +246,8 @@ public class BBDukS{
 	
 
 	/**
-	 * Opens read streams, runs the workers and collects their counts and completion status.
+	 * Match reads against reference kmers, using multiple ProcessThreads.
+	 * Opens read streams and collects worker counts and completion status.
 	 * @param p Parsed settings used to construct the read processor
 	 * @return Processor containing the combined worker statistics
 	 */
@@ -294,6 +298,7 @@ public class BBDukS{
 			}
 		}
 		
+		/* Optionally skip the first reads, since initial reads may have lower quality */
 		final ListNum<Read> remainder=skipInput(cris, ros, rosb, ross);
 
 		BBDukProcessorS processor=new BBDukProcessorS(p, index, cris, ros, rosb, ross);
@@ -466,9 +471,9 @@ public class BBDukS{
 //	private final CardinalityTracker loglogIn;
 //	/** For calculating kmer cardinality in output */
 //	private final CardinalityTracker loglogOut;
-	/** Destination for the estimated input k-mer frequency histogram. */
+	/** Destination for the estimated input k-mer frequency histogram. Requires (and sets) cardinality tracking for input kmers. */
 	private final String khistIn;
-	/** Destination for the estimated output k-mer frequency histogram. */
+	/** Destination for the estimated output k-mer frequency histogram. Requires (and sets) cardinality tracking for output kmers. */
 	private final String khistOut;
 
 	/** Input reads */
@@ -516,7 +521,7 @@ public class BBDukS{
 	/*----------------       Final Primitives       ----------------*/
 	/*--------------------------------------------------------------*/
 	
-	/** Number of initial reads or pairs to skip. */
+	/** Skip this many initial input reads, counting a pair as one record. */
 	private final long skipreads;
 	/** Recalibrate quality scores using matrices */
 	private final boolean recalibrateQuality;

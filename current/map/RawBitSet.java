@@ -53,6 +53,9 @@ public class RawBitSet extends AbstractBitSet{
 	public void increment(int x, int amt){
 		assert(amt>0);
 		//Fixed boundary [map/RawBitSet#001]: x==capacity would access padding or the next cell.
+		//The old x<=capacity assertion allowed a phantom element in the final cell, counted by cardinality().
+		//At a multiple of 32, the next cell is out of bounds unless the array has spare storage.
+		//The assertion was tightened in MultiBitSet too. Sketch.countMatches already limits i to i<a.length.
 		assert(x>=0 && x<capacity);
 		final int cell=x/32;
 		final int bit=x&31;

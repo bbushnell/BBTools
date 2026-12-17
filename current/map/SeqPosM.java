@@ -23,6 +23,8 @@ public class SeqPosM implements Cloneable, Comparable<SeqPosM>{
 	 * @param sp Non-null scratch placement to copy */
 	public SeqPosM(SeqPosM sp){this(sp.seq, sp.pos, sp.count, sp.hashcode, sp.gc);}
 
+	// The old constructors sketched nested locks on this placement and its borrowed sequence.
+	// For null scratch input, the proposed sequence lock fell back to this.
 	/** Computes sequence hash and GC once; null is permitted for empty scratch.
 	 * @param seq_ Borrowed sequence bytes, or null for uninitialized scratch
 	 * @param pos_ Placement coordinate
@@ -56,6 +58,7 @@ public class SeqPosM implements Cloneable, Comparable<SeqPosM>{
 	/*----------------           Methods            ----------------*/
 	/*--------------------------------------------------------------*/
 
+	// The old setFrom sketch nested locks on the source placement, its sequence, and this destination.
 	/** Replaces corresponding metadata and borrows the source sequence; its score is not stored.
 	 * This mutable object must not be a live hash key while its identity is changed.
 	 * @param sp Non-null source placement */
@@ -68,7 +71,8 @@ public class SeqPosM implements Cloneable, Comparable<SeqPosM>{
 		assert(count>=0) : "SeqMap candidate metadata requires a nonnegative occurrence count: "+count;
 	}
 
-	/** Compares a homogeneous placement key; this implementation does not guard the cast.
+	/** Compares a homogeneous placement key; the direct cast avoids a separate type check.
+	 * The typed overload handles null.
 	 * @param o SeqPosM to compare, or null
 	 * @return True when position, cached hash and sequence contents match; false for null
 	 * @throws ClassCastException If o is non-null and not a SeqPosM */
@@ -110,6 +114,9 @@ public class SeqPosM implements Cloneable, Comparable<SeqPosM>{
 	public int compareTo(SeqPosM o){
 		if(count!=o.count){return o.count-count;}
 		if(seq.length!=o.seq.length){return o.seq.length-seq.length;}
+		// Historical tie-breakers for otherwise equal ranks.
+//		if(pos!=o.pos) {return o.pos-pos;}
+//		return Tools.compare(seq, o.seq);//Slow; not needed for deterministic behavior if using a stable sort
 		return 0;
 	}
 

@@ -130,7 +130,8 @@ public final class FilterByCoverageLoggingTest{
 		check(diagnostics.contains("\nTime:"), "Covered control lacks the final report: "+work);
 	}
 
-	/** Captures log=cov collisions and read/read cov0=cov aliasing. */
+	/** The baseline log=cov overwrites the coverage table. The fixed tool rejects the collision before writing.
+	 * With a separate log, cov0 and cov may still read the same table. */
 	private static void logCollision(final Path root, final Path launcher,
 			final boolean collide, final boolean fixed) throws Exception{
 		final Path work=Files.createDirectory(root.resolve(collide ? "log-cov-collision" : "log-distinct-control"));

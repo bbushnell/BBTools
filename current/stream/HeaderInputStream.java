@@ -142,6 +142,7 @@ public class HeaderInputStream extends ReadInputStream{
 	
 	/**
 	 * Closes ByteFile1 and merges its retained status into this reader's local flag.
+	 * Reports verbose output if enabled and updates error state.
 	 * Does not discard an existing buffered batch. ByteFile1 also returns its retained
 	 * status when already closed, including after automatic short-batch close.
 	 * @return Accumulated local error status after this close call
@@ -187,10 +188,24 @@ public class HeaderInputStream extends ReadInputStream{
 		byte[] line=null;
 		ArrayList<Read> list=new ArrayList<Read>(Data.min(8192, maxReadsToReturn));
 		int added=0;
+		// Historical sketch for pairing consecutive header lines.
+//		Read prev=null;
 		
 		for(line=tf.nextLine(); line!=null && added<maxReadsToReturn; line=tf.nextLine()){
 			
 			Read r=new Read(null, null, new String(line, StandardCharsets.US_ASCII), numericID);
+//			if(interleaved){
+//				if(prev==null){prev=r;}
+//				else{
+//					prev.mate=r;
+//					r.mate=prev;
+//					r.setPairnum(1);
+//					list.add(prev);
+//					added++;
+//					numericID++;
+//					prev=null;
+//				}
+//			}else
 
 			{
 				list.add(r);
@@ -236,6 +251,7 @@ public class HeaderInputStream extends ReadInputStream{
 	
 	/** ByteFile1 opened at construction and retained across restart. */
 	private final ByteFile tf;
+//	private final boolean interleaved;
 
 	/** Maximum records per generated batch, captured at instance initialization. */
 	private final int BUF_LEN=Shared.bufferLen();

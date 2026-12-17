@@ -315,7 +315,8 @@ public final class BBMergeMultiLifecycleTest{
 		return process.isAlive();
 	}
 
-	/** Reflective JDK9+ ProcessHandle forcible termination after an ownership recheck. */
+	/** Used only for cleanup. Rechecks ownership before requesting forcible termination
+	 * through the JDK 9+ ProcessHandle API via reflection. */
 	private static void destroyForcibly(final ChildProcess process) throws Exception{
 		process.verify();
 		Class.forName("java.lang.ProcessHandle").getMethod("destroyForcibly")

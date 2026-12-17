@@ -6,8 +6,10 @@ import shared.Tools;
 import structures.CoverageArray;
 
 /**
- * Represents a named inclusive coordinate interval with mutable coverage metrics.
- * Coverage accessors read the current public fields.
+ * Represents an Open Reading Frame (ORF) with coverage analysis capabilities.
+ * Stores a named inclusive coordinate interval with mutable coverage metrics
+ * and provides comparison functionality for sorting ORFs. Coverage accessors
+ * read the current public fields.
  *
  * @author Brian Bushnell
  * @date May 13, 2013
@@ -15,7 +17,7 @@ import structures.CoverageArray;
 public class Orf implements Comparable<Orf>{
 
 	/**
-	 * Constructs an ORF by storing the supplied name, coordinates, and strand.
+	 * Constructs an ORF with name, coordinates, and strand.
 	 * The assertion permits {@code stop>start} and the special pair {@code 0,0}.
 	 * @param name_ ORF identifier
 	 * @param start_ Start position
@@ -33,19 +35,22 @@ public class Orf implements Comparable<Orf>{
 	@Override
 	public String toString(){return name+"\t"+start+"\t"+stop+"\t"+strand;}
 
-	/** Returns {@code stop-start+1} using inclusive int arithmetic.
-	 * No coordinate validation or overflow guard is applied.
+	/** Returns ORF length in bases (stop - start + 1).
+	 * Uses inclusive int arithmetic without coordinate validation or an overflow guard.
 	 * @return Current interval length */
 	public int length(){return stop-start+1;}
 
-	/** Returns {@code baseDepth/(double)length()} or 0 for nonpositive length.
+	/** Calculates average coverage depth across the ORF.
+	 * Returns the current {@code baseDepth/(double)length()} or 0 for nonpositive length.
 	 * @return Current average base depth */
 	public double avgCoverage(){
 		int len=length();
 		return len<=0 ? 0 : baseDepth/(double)len;
 	}
 
-	/** Returns {@code baseCoverage/(double)length()} or 0 for nonpositive length.
+	/** Fraction of bases with coverage {@code > 1} across the ORF when the
+	 * count was populated by {@link #readCoverageArray(CoverageArray)}.
+	 * Uses the current {@code baseCoverage/(double)length()} or 0 for nonpositive length.
 	 * @return Current fraction of covered bases */
 	public double fractionCovered(){
 		int len=length();
@@ -53,11 +58,13 @@ public class Orf implements Comparable<Orf>{
 	}
 
 	/**
-	 * Samples inclusive CoverageArray indices {@code start..stop} into a new array.
+	 * Reads coverage from a CoverageArray, sampling inclusive indices
+	 * {@code start..stop} into a new array and populating depth statistics.
 	 * A computed length below 1 or null CoverageArray returns null before changing metrics.
 	 * Valid calls reset baseCoverage, baseDepth, minDepth, maxDepth, medianDepth,
-	 * and stdevDepth; readDepth is unchanged. Values greater than 1 contribute to
-	 * baseCoverage, baseDepth, minDepth, and maxDepth.
+	 * and stdevDepth. The method leaves readDepth as supplied by the caller.
+	 * Counts bases with coverage {@code > 1} toward coverage/depth. Only those
+	 * bases contribute to baseCoverage, baseDepth, minDepth, and maxDepth.
 	 * If baseDepth is positive, the array is sorted and medianDepth takes the upper
 	 * middle value for even lengths; stdevDepth uses all sampled values.
 	 * Otherwise medianDepth and stdevDepth remain 0, minDepth remains
@@ -96,6 +103,9 @@ public class Orf implements Comparable<Orf>{
 	}
 
 	/**
+	 * Compares ORFs for sorting by name, then by start position, stop position, and strand.
+	 * Uses reverse ordering for positions (higher positions first) when the
+	 * subtraction fits in an int.
 	 * Returns the first nonzero result from {@code name.compareTo(o.name)},
 	 * then {@code o.start-start}, {@code o.stop-stop}, and {@code o.strand-strand}.
 	 * Requires non-null names; coordinate subtraction can overflow.
@@ -121,7 +131,8 @@ public class Orf implements Comparable<Orf>{
 	@Override
 	public boolean equals(Object o){return o instanceof Orf && equals((Orf)o);}
 	/**
-	 * Tests equality with another ORF through compareTo.
+	 * Tests equality by delegating to compareTo (all comparison fields equal)
+	 * for a nonnull ORF.
 	 * @param o Other ORF
 	 * @return true if o is non-null and has the same comparison fields, false otherwise
 	 */

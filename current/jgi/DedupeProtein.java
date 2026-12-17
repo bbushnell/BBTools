@@ -465,6 +465,7 @@ public final class DedupeProtein{
 	 * the duplicate writer when present, and only inside the findOverlaps branch finds
 	 * overlaps, drops affix maps, may drop codeMap, then optionally runs MST and
 	 * cluster processing.
+	 * With DISPLAY_PROGRESS enabled, prints an initial memory snapshot.
 	 * It always prints input and result summaries; duplicate, containment, and overlap
 	 * summaries are printed behind their individual guards. The final writeOutput call
 	 * is gated by out, clusterFilePattern, outbest, outgraph, or outcsf.
@@ -3555,6 +3556,8 @@ public final class DedupeProtein{
 
 		/**
 		 * Moves this thread's buffered code-map entries into shared indexes.
+		 * In subset mode, a unit must qualify before buffering. The first read's {@code code1},
+		 * with its sign bit cleared, must have remainder {@code subset} modulo {@code subsetCount}.
 		 * <p>The method first locks the shared code map only long enough to split
 		 * novel keys from same-code conflicts. It then resolves conflict lists under
 		 * their per-list locks, clears the thread-local code map and conflict lists,
@@ -4656,7 +4659,10 @@ public final class DedupeProtein{
 			return false;
 		}
 
-		/** Tests same-direction containment; the banded fallback, when used, requires {@code edits<=maxEdits} and {@code score>4*edits}. */
+		/**
+		 * Tests same-direction containment of {@code u2} beginning at {@code start} in this Unit.
+		 * The banded fallback, when used, requires {@code edits<=maxEdits} and {@code score>4*edits}.
+		 */
 		private boolean containsForward(Unit u2, int start, BandedAligner bandy, boolean earlyExit){
 			if(start+u2.length()>length() || start<0 || start>=length()){return false;}
 //			if(true){return false;}
@@ -4686,7 +4692,11 @@ public final class DedupeProtein{
 			}
 		}
 
-		/** Tests containment by scanning both sequences right-to-left with no RC transform; the banded fallback, when used, requires {@code edits<=maxEdits} and {@code score>4*edits}. */
+		/**
+		 * Tests containment of {@code u2} ending at {@code start} in this Unit by scanning both
+		 * sequences right-to-left with no RC transform. The banded fallback, when used,
+		 * requires {@code edits<=maxEdits} and {@code score>4*edits}.
+		 */
 		private boolean containsReverse(Unit u2, int start, BandedAligner bandy, boolean earlyExit){
 			if(start+1<u2.length() || start<0 || start>=length()){return false;}
 //			if(true){return false;}
@@ -5301,7 +5311,8 @@ public final class DedupeProtein{
 	 * the 20^4 stats array only receives canonical four-residue protein
 	 * windows. Stop or undefined bytes reset the rolling window, read
 	 * boundaries reset the rolling key, and caller scratch is still reused
-	 * and cleared before return.</p>
+	 * and cleared before return.
+	 * When no complete window is counted, uses one as the normalization denominator.</p>
 	 */
 	private final float[] makeNmerProfile(ArrayList<Unit> alu, long[] array_){
 		final long[] array=(array_==null ? new long[maxNmer+1] : array_);
@@ -5486,7 +5497,7 @@ public final class DedupeProtein{
 
 	/** Reads surviving initial-ingest length checks after trimming, counted before subset membership. */
 	long readsProcessed=0;
-	/** Trimmed bases in readsProcessed, counted before subset membership. */
+	/** Bases in readsProcessed after forced and quality trimming, counted before subset membership. */
 	long basesProcessed=0;
 	/** Same-code ingest entries not collapsed as exact matches. */
 	long collisions=0;

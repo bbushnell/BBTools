@@ -269,6 +269,7 @@ public class BBMask{
 		if(processRepeats && maxk>0){
 			t.start();
 			outstream.println("\nMasking repeats (to disable, set 'mr=f')");
+//			repeats=maskRepeats_ST();
 			repeats=maskRepeats();
 			t.stop();
 			
@@ -284,6 +285,7 @@ public class BBMask{
 			while(bmstring.length()<12){bmstring=" "+bmstring;}
 	
 			outstream.println("Repeat Masking Time:          \t"+t);
+			//outstream.println("Ref Scaffolds:          "+rpstring+" \t"+Tools.format("%.2fk scafs/sec", rpnano*1000000));
 			outstream.println("Ref Bases:              "+bpstring+" \t"+Tools.format("%.2fm bases/sec", bpnano*1000));
 			outstream.println("Repeat Bases Masked:    "+bmstring);
 		}
@@ -311,6 +313,7 @@ public class BBMask{
 			while(bmstring.length()<12){bmstring=" "+bmstring;}
 	
 			outstream.println("Low Complexity Masking Time:  \t"+t);
+			//outstream.println("Ref Scaffolds:          "+rpstring+" \t"+Tools.format("%.2fk scafs/sec", rpnano*1000000));
 			outstream.println("Ref Bases:              "+bpstring+" \t"+Tools.format("%.2fm bases/sec", bpnano*1000));
 			outstream.println("Low Complexity Bases:   "+bmstring);
 		}
@@ -591,6 +594,7 @@ public class BBMask{
 			before+=((BitSet)r.obj).cardinality();
 		}
 		for(FileFormat ff : ffinSam){
+			//maskSam_ST(ff);
 			maskSam_MT(ff);
 		}
 		if(covmap!=null){//Move aggregate coverage information to BitSets after all inputs close.
@@ -625,6 +629,7 @@ public class BBMask{
 		}
 		
 		MaskSamThread[] threads=new MaskSamThread[Shared.threads()];
+//		outstream.println("Spawning "+threads.length+" threads.");
 		for(int i=0; i<threads.length; i++){threads[i]=new MaskSamThread(cris);}
 		for(int i=0; i<threads.length; i++){threads[i].start();}
 		final InterruptedException interrupted=awaitWorkers(threads);
@@ -844,6 +849,7 @@ public class BBMask{
 			}
 			if(numeric){match=Read.toLongMatchString(match);}
 			fillRanges(match, start, stop, ranges, includeDels);
+//			assert(false) : ranges;
 			if(ranges.size>0){
 				if(samPad!=0 || start<0 || stop>reflen){//Pad and bound the ranges, but don't let them overlap
 					ranges.set(0, Tools.mid(0, reflen, ranges.get(0)-samPad));
@@ -907,6 +913,7 @@ public class BBMask{
 			lastMode=mode;
 			lastRpos=rpos;
 		}
+//		assert(false) : rstart+", "+rpos+", "+(char)mode+", "+(char)lastMode;
 		//Final cycle
 		if(lastMode=='m'){
 			ranges.add(rstart);
@@ -1049,6 +1056,7 @@ public class BBMask{
 		final BitSet bs=(BitSet)r.obj;
 		
 		int before=bs.cardinality();
+//		System.err.println("\nbefore="+before+"\n"+new String(bases)+"\n"+bs);
 		
 		for(int k=mink; k<=maxk; k++){
 			if(matrix[k]==null){matrix[k]=new short[(1<<(2*k))];}
@@ -1062,6 +1070,7 @@ public class BBMask{
 		}
 
 		int after=bs.cardinality();
+//		System.err.println("before="+before+", after="+after+"\n"+new String(bases)+"\n"+bs);
 		
 		return after-before;
 	}
@@ -1091,6 +1100,7 @@ public class BBMask{
 		int kmer=0, kmer2=0;
 		
 		for(int i=0, i2=-window; i2<bases.length; i++, i2++){
+//			System.err.println("\nStart: i="+i+", current="+current+", ns="+ns+"\n"+Arrays.toString(counts));
 			
 			if(i<bases.length){
 				final byte b=bases[i];
@@ -1104,6 +1114,7 @@ public class BBMask{
 				}
 				counts[kmer]++;
 				if(verify){assert(current==Tools.cardinality(counts)) : current+", "+Tools.cardinality(counts)+"\n"+Arrays.toString(counts);}
+//				System.err.println("Added "+kmer+"; counts["+kmer+"]="+counts[kmer]);
 			}
 			
 			if(i2>=0){
@@ -1121,6 +1132,7 @@ public class BBMask{
 					current--;
 				}
 				if(verify){assert(current==Tools.cardinality(counts)) : current+", "+Tools.cardinality(counts)+"\n"+Arrays.toString(counts);}
+//				System.err.println("Removed "+kmer2+"; count="+counts[kmer2]);
 			}
 			
 			if(verify && i2>-1 && i<bases.length){
@@ -1128,6 +1140,7 @@ public class BBMask{
 			}
 			
 			if(current<mincount && ns<1 && i2>=-1 && i<bases.length){
+//				System.err.println("Masked ("+(i2+1)+", "+(i+1)+")");
 				bs.set(i2+1, i+1);
 			}
 		}
@@ -1152,6 +1165,7 @@ public class BBMask{
 		int numThreads=Tools.min(Shared.threads(), queue.size());
 		MaskLowEntropyThread[] threads=new MaskLowEntropyThread[numThreads];
 		long sum=0;
+//		outstream.println("Spawning "+numThreads+" threads.");
 		for(int i=0; i<threads.length; i++){threads[i]=new MaskLowEntropyThread(queue, mink2, maxk2, window, entropyCutoff);}
 		for(int i=0; i<threads.length; i++){threads[i].start();}
 		final InterruptedException interrupted=awaitWorkers(threads);
@@ -1227,6 +1241,7 @@ public class BBMask{
 	 * @return BitSet cardinality increase across all requested k values
 	 */
 	private int maskLowEntropy(Read r, int mink, int maxk, EntropyTracker[] trackers){
+//		System.err.println(new String(r.bases));
 		final byte[] bases=r.bases;
 		final BitSet bs=(BitSet)r.obj;
 		
@@ -1360,12 +1375,14 @@ public class BBMask{
 		final BitSet bs=(BitSet)r.obj;
 		
 		int before=bs.cardinality();
+//		System.err.println("\nbefore="+before+"\n"+new String(bases)+"\n"+bs);
 		
 		for(int k=mink; k<=maxk; k++){
 			maskRepeats(bases, bs, k, Tools.max(minlen, k*mincount));
 		}
 
 		int after=bs.cardinality();
+//		System.err.println("before="+before+", after="+after+"\n"+new String(bases)+"\n"+bs);
 		
 		return after-before;
 	}
@@ -1388,8 +1405,11 @@ public class BBMask{
 			if(len>=minlen){
 				int a=loc-k, b=loc-k+len;
 				bs.set(a, b);
+//				System.err.println("len="+len+", minlen="+minlen+", set "+(loc-k)+"-"+(loc-k+len));
 				loc=Tools.max(loc, b-minlen);
+//				System.err.println("Reset loc to "+loc);
 			}else{
+//				System.err.println("len="+len+" < minlen="+minlen);
 			}
 		}
 		
@@ -1423,8 +1443,10 @@ public class BBMask{
 			}else{
 				gap++;
 			}
+//			System.err.println("i="+i+", lim="+lim+", gap="+gap+", last="+last+", b="+(char)b+", n="+n+", key="+key+", kmer="+kmer);
 		}
 		
+//		System.err.println("k="+k+", mask="+mask+", loc="+loc+", last="+last);
 		return (last<0 ? 0 : last-loc+k+1);
 	}
 	

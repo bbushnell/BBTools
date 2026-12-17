@@ -256,7 +256,8 @@ public class RenameCAMI {
 		return tid==null ? null : name+"_tid_"+tid;
 	}
 
-	/** Renames mapped SN fields and checks that each output dictionary name is unique. */
+	/** Copies the header list, replacing only mapped SN fields of sequence dictionary entries.
+	 * Checks that each output dictionary name is unique. */
 	private ArrayList<byte[]> renameHeader(ArrayList<byte[]> input){
 		if(input==null){return null;}
 		ArrayList<byte[]> result=new ArrayList<byte[]>(input.size());

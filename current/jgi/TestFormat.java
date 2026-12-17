@@ -87,6 +87,8 @@ public class TestFormat{
 	 * Applies shared read/I/O/sketch/statistics defaults, parses arguments,
 	 * records input paths, initializes requested sketch helpers, and checks
 	 * selected auxiliary paths, including expected barcode lists, for duplicates.
+	 * {@link PreParser} checks help, expands configuration files and selects the
+	 * diagnostic stream before report options are parsed.
 	 * Enabled length-histogram output is also checked against existing named inputs.
 	 * Configured-input classification and scans are deferred to {@link #process(Timer)}.
 	 *
@@ -283,7 +285,8 @@ public class TestFormat{
 		initialDetectQuality=FASTQ.DETECT_QUALITY;
 
 
-		//TODO: Other auxiliary outputs are not checked against input files.
+		//TODO: Check auxiliary outputs other than the length histogram against the
+		// input path in single-input mode.
 		if(!Tools.testForDuplicateFiles(true, qhistFile, ihistFile, khistFile, bhistFile, lhistFile, gchistFile, zmwhistFile,
 				barcodeFile, /*barcodeFile1, barcodeFile2,*/ expectedCodeFile, junkFile)){
 			throw new RuntimeException("\nSome file names were specified multiple times.\n");
@@ -364,6 +367,7 @@ public class TestFormat{
 		if(name.endsWith(".bz2") || name.endsWith(".xz") || name.endsWith(".dsrc") ||
 			name.endsWith(".fqz") || name.endsWith(".ac") || name.endsWith(".zst")){return false;}
 		//FileFormat derives subprocess permission independently of the writer's requested flag.
+		//ReadWrite can also select an external compressor when FORCE_PIGZ is set.
 		if(name.endsWith(".gz") || name.endsWith(".gzip") || name.endsWith(".bgz") || name.endsWith(".bgzip")){
 			return false;
 		}
@@ -371,7 +375,12 @@ public class TestFormat{
 	}
 
 
-	/** Reports each input independently, in argument order. */
+	/**
+	 * Reports each input independently, in argument order.
+	 * Throws if processing records a validation or I/O error.
+	 * With multiple input paths, skips directories and times each report separately.
+	 * @param t Caller-started timer stopped at the end of a single-input report
+	 */
 	void process(Timer t){
 		if(in.size()==1){
 			processOne(in.get(0), t, false);
@@ -430,6 +439,7 @@ public class TestFormat{
 		}else{
 			outstream.println("No full-file analysis for format: "+ff.rawExtension());
 		}
+//		System.err.println(ff);
 
 		t.stop();
 		if(printSpeed){
@@ -1514,7 +1524,8 @@ public class TestFormat{
 			}
 		}
 
-		/** Adds a barcode when present; processRead calls this for pairnum()==0. */
+		/** Adds a read's barcode to this worker's barcode accumulator when present.
+		 * processRead calls this for pairnum()==0. */
 		void addBarcode(Read r){
 			String code=r.barcode(false);
 			if(code==null){return;}

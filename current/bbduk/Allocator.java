@@ -18,6 +18,8 @@ public class Allocator{
 		
 		{
 			shared.Timer tm=new shared.Timer();
+			// Earlier timing note for worker counts above the current limit.
+			// More than 2 still improves allocation time, but only slightly; ~25% faster at t=4.
 			final int t=Tools.max(1, Tools.min(Shared.threads(), 2, ways));
 			final AllocThread[] allocators=new AllocThread[t];
 			for(int i=0; i<t; i++){

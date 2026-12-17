@@ -19,7 +19,8 @@ import structures.ListNum;
 /**
  * Template for tools that consume multiple read inputs sequentially and stream
  * them to one optional output. Each input gets its own read stream and shares
- * the same output stream.
+ * the same output stream. Specifying input files and a compressed output file
+ * lets this template concatenate and recompress reads without a standard-stream pipeline.
  *
  * <p>Created May 10, 2024.
  * @author Brian Bushnell

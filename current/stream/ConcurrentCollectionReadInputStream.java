@@ -17,9 +17,10 @@ import structures.ListNum;
  * Current construction sites in Dedupe/Dedupe2/DedupeProtein, ClumpTools and IdentityMatrix
  * pass (list, null, -1); this observation does not establish two-list behavior by testing.
  *
- * Use inherited start to launch a separate producer thread. Its historical fresh-thread
- * rationale is retained in ConcurrentReadInputStream.start; lifecycle note #001 remains
- * below. Consumers recognize empty lists as terminal and return each batch appropriately.
+ * Use inherited start to launch a separate producer thread. The historical reason in
+ * ConcurrentReadInputStream.start is that this "prevents a strange deadlock in
+ * ConcurrentCollectionReadInputStream". See lifecycle note #001 below.
+ * Consumers recognize empty lists as terminal and return each batch appropriately.
  * Coordinate lifecycle calls; restart retains some state and does not start another run.
  * @author Brian Bushnell
  */
@@ -191,7 +192,7 @@ public class ConcurrentCollectionReadInputStream extends ConcurrentReadInputStre
 					readsIn++;
 					basesIn+=countedMate.length();
 				}
-				if(randy==null || randy.nextFloat()<samplerate){//Subsampled-IN reads are added; skipped reads still count toward readsIn/basesIn/generated above (they WERE read), only excluded from output.
+				if(randy==null || randy.nextFloat()<samplerate){//Subsampled-IN reads are added; skipped reads still count toward readsIn/basesIn above and generated below (they WERE read), only excluded from output.
 					list.add(a);//Interleaved-pair convention: only 'a' enters the list; its mate 'b' rides along as a.mate (set just below). b is NEVER added to the list directly.
 					if(b!=null){
 						assert(a.numericID==b.numericID) : "\n"+a.numericID+", "+b.numericID+"\n"+a.toText(false)+"\n"+b.toText(false)+"\n";

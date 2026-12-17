@@ -179,7 +179,8 @@ public final class LiveBranchModelEvaluateTest{
 
 	/**
 	 * Checks each emitted cutoff against unsorted literal scores, including tied groups,
-	 * confusion counts, rate tolerances and NA denominators. Requires descending
+	 * confusion counts and NA for zero denominators. Defined rates must match within an
+	 * absolute error of 1e-9. Requires descending
 	 * thresholds; defined-rate comparisons reject unordered NaN and excessive errors (ASM027).
 	 * Checks the expected row count, but skips the header and has no literal cutoff list.
 	 */

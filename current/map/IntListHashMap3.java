@@ -228,6 +228,8 @@ public final class IntListHashMap3 implements Serializable{
 	/** Mixes an integer, folding the top output range below the physical array ceiling.
 	 * Based on the Thomas Wang/Bob Jenkins integer mixer; the cap keeps initial
 	 * probes in range even when the logical power-of-two mask exceeds the physical length.
+	 * The top range [0x7FFFF800, 0x7FFFFFFF] folds back down via {@code (key-0x7FFFF800)*64},
+	 * so {@code hash(key)&mask} is in range even for {@code mask=-1}.
 	 * @param key Integer to mix
 	 * @return Nonnegative mixed hash strictly below 0x7FFFF800 */
 	private static final int hash(int key){
@@ -293,6 +295,7 @@ public final class IntListHashMap3 implements Serializable{
 		assert(size>=sizeLimit);
 		//Exclude slack before doubling to avoid fourfold power-of-two rounding.
 		//Fixed [map/IntListHashMap3#001], shared with [map/IntLongHashMap2#002].
+		//Brian approved the shared fix for this family of maps.
 		resize((keys.length-extra)*2L);
 	}
 

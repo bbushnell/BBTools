@@ -5,6 +5,7 @@ import dna.AminoAcid;
 
 /**
  * Forward masked k-mer index with singleton values and sign-terminated position lists.
+ * Repeated keys share a single contiguous int array.
  * A missing key returns -1; a singleton's value encodes its zero-based reference
  * start with the sign bit set. A nonnegative value is a list head in
  * {@link #positions}; the last position in that list carries the sign bit.

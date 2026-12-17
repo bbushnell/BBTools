@@ -1961,8 +1961,10 @@ public class BBMerge{
 	}
 
 	/** Appends one normal report row before output correction/restoration mutates the pair.
-	 * Counts raw/complemented current calls, ignoring qualities; rejected results have
-	 * no insert/count. Does not mutate reads, scratch errors or feature attachments.
+	 * Counts raw/complemented current calls, ignoring qualities. A positive insert is
+	 * P for zero mismatches or I otherwise. Rejections are A (ambiguous), S (too short)
+	 * or F (other), with -1 for both insert and mismatch count.
+	 * Does not mutate reads, scratch errors or feature attachments.
 	 * @param report Worker-owned batch bytes, not yet transferred to the writer
 	 * @param r1 First read with its mate in original sequencer orientation
 	 * @param insert Signed final search result, before Read.setInsert clamps rejection codes

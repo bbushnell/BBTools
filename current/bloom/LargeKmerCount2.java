@@ -298,6 +298,8 @@ public class LargeKmerCount2{
 			return null;
 		}
 		actualCollisions++;
+		//When the table covers the nominal keyspace, invCells is zero. A repeat can hit
+		//an occupied cell while expected collisions and the denominator are still zero.
 		final double denominator=min(expected, actualCollisions);
 		if(!(denominator>0) || !Double.isFinite(denominator)){
 			return new IllegalStateException("Undefined collision estimator: denominator must be positive and finite; denominator="+

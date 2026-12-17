@@ -591,7 +591,8 @@ public final class SameKAssemblyReport{
 
 	/** Sorts a nonempty array of finite nonnegative metrics in place. Even panels
 	 * retain sum-then-halving when the central sum is finite; on overflow, halving
-	 * the operands first keeps the median finite. Callers supply disposable arrays. */
+	 * the operands first keeps the median finite. Callers supply disposable arrays.
+	 * LiveBranchAssemblyReport uses this helper for NGA50 and timing medians. */
 	static double median(final double[] values){
 		assert(values.length>0) : "Median requires at least one genome; missing NGA50 values are explicitly zero, not dropped.";
 		Arrays.sort(values);

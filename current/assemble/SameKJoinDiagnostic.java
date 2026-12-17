@@ -349,7 +349,8 @@ public final class SameKJoinDiagnostic{
 	private int controlCount=-1;
 	/** Seed for sampling the ordered population of eligible internal unitig cuts. */
 	private long controlSeed=1;
-	/** Fixed 36-column census; source/dest are list indices and end flags use left=0/right=1. */
+	/** Fixed 36-column candidate census; source/dest are list indices and end flags use left=0/right=1.
+	 * SameKJoinExport writes separate headers for feature vectors and control contexts. */
 	public static final String HEADER="event\tk\tsource\tsource_end\tdest\tdest_end\tsource_len\tdest_len\tsource_cov\tdest_cov\tsource_code\tdest_code\tsource_word\tdest_word\tsource_junction\tdest_junction"+
 			"\tsource_depth\tsource_rA\tsource_rC\tsource_rG\tsource_rT\tsource_lA\tsource_lC\tsource_lG\tsource_lT"+
 			"\tdest_depth\tdest_rA\tdest_rC\tdest_rG\tdest_rT\tdest_lA\tdest_lC\tdest_lG\tdest_lT\tleft_context\tright_context";

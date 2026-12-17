@@ -331,7 +331,10 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 	/*--------------------------------------------------------------*/
 	
 	
-	/** Releases large references and resets some counters after processing; not a complete reset path for reuse */
+	/**
+	 * The goal of this is to garbage-collect unnecessary objects, not really for reusing the object.
+	 * Releases large references and resets some counters after processing.
+	 */
 	public void clear(){
 		list=null;
 		table=null;
@@ -1603,6 +1606,7 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 		 * Processes SAM/BAM file using SamLineStreamer for efficient parsing.
 		 * Delegates streamed alignments to {@link #processSamLine(SamLine)} with
 		 * the streamer-local header branch disabled.
+		 * The driver loads the first input's shared SAM header before starting the workers.
 		 * @param fname Input filename to process
 		 */
 		private void processViaStreamer(String fname){
@@ -1632,8 +1636,8 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 			}
 		}
 		
-		/** Helper for the disabled streamer-local header branch in
-		 * {@link #processViaStreamer(String)}.
+		/** Forwards each SAM header line to the outer header parser in the disabled
+		 * streamer-local branch of {@link #processViaStreamer(String)}.
 		 * @param lines List of header lines as byte arrays */
 		private void processHeader(ArrayList<byte[]> lines){
 			for(byte[] line : lines){processHeaderLine(line);}
@@ -2060,7 +2064,7 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 	public String histogram=null;
 	/** Coverage with one line per base */
 	public String basecov=null;
-	/** Unused within this class */
+	/** Unused legacy path for one coverage file per scaffold. */
 	public String basecov_ps=null;
 	/** Coverage with one line per bin */
 	public String bincov=null;
@@ -2071,7 +2075,9 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 	/** rpkm/fpkm output, similar to Seal */
 	public String outrpkm=null;
 	
-	/** Whether the recoverable unknown-scaffold warning branch was taken */
+	/** Whether the recoverable unknown-scaffold warning branch was taken.
+	 * A concatenated SAM file can reach this branch when a later header introduces
+	 * scaffolds missing from the loaded dictionary and subsequent reads name them. */
 	private boolean error=false;
 	
 	/** Flag indicating warnings have been issued */
@@ -2182,11 +2188,13 @@ public class CoveragePileupMT implements Accumulator<CoveragePileupMT.LoadThread
 	/** Calculate standard deviation of coverage */
 	public static boolean calcCovStdev=true;
 	
-	/** Width of the window used for optional low-average-coverage statistics */
+	/** Window size to use when calculating average coverage,
+	 * for detecting contiguous low-coverage areas in the optional window statistics. */
 	public static int LOW_COV_WINDOW=500;
 	/** Average coverage threshold for optional low-window statistics */
 	public static double LOW_COV_DEPTH=5;
-	/** Print an {@code Under_<depth>/<window>} stats column */
+	/** Print the {@code Under_<depth>/<window>} count of bases under the window-average
+	 * coverage threshold, or zero when the scaffold has no coverage array. */
 	public static boolean USE_WINDOW=false;
 	
 	public static int HISTMAX=-1;

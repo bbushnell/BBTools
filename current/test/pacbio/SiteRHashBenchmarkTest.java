@@ -9,6 +9,7 @@ import shared.Shared;
 
 /**
  * Finite key controls and a caller-shaped HashMap lookup benchmark for PIC-204.
+ * Each encoder mode builds the same production SiteR values and varies the Long keys used for lookup.
  * The private complement encoder preserves the superseded mate-1 key policy;
  * exact historical timing requires the old source because production decoding
  * changed with the zero-escape policy.

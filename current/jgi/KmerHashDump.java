@@ -20,11 +20,12 @@ import structures.ListNum;
 import tracker.ReadStats;
 
 /**
- * Reads sequence input and emits A48-encoded hashes of forward k-mer windows.
+ * Reads a fasta/fastq file and emits A48-encoded hashes of forward k-mer windows. Other supported sequence inputs use the same windowing code.
  * Each window is packed into a long at two bits per base, then passed to Tools.hash64shift.
  * Negative base-code lookups reset the window; windows do not span reads.
  * For each returned read, its hash records precede those of its mate.
  * Output contains one encoded value per line, without sequence names or qualities.
+ * Repeated windows produce repeated hashes in the output stream.
  * Built for Amber's cardinality-estimator work, which needs realistic hash
  * streams but may not touch or reason about biological sequence directly.
  *
@@ -182,7 +183,10 @@ public class KmerHashDump{
 	}
 
 	/**
-	 * Appends forward k-mer hashes; negative baseToNumber codes reset the window.
+	 * Slide a k-mer window across a single read using the standard shift-mask
+	 * encoding, hash each kmer with Tools.hash64shift, and append the
+	 * A48-encoded hash (one per line) to the buffer. Negative baseToNumber
+	 * codes reset the window.
 	 * Counts the read even when bases are null; nonnull arrays contribute their full length.
 	 * Each full window appends one A48 value and newline and increments kmersOut.
 	 * @param r Nonnull read whose base array is borrowed without modification
@@ -236,7 +240,7 @@ public class KmerHashDump{
 
 	/** Quit after processing this many input reads; -1 means no limit. */
 	private long maxReads=-1;
-	/** Byte threshold checked after a read/mate pair; a pair may exceed it. */
+	/** Flush the output buffer once it reaches this many bytes, checked after a read/mate pair; a pair may exceed it. */
 	private static final int BUFFER_LIMIT=1<<20;
 
 	/** Reads visited, including reads with null bases. */

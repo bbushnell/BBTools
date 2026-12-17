@@ -160,7 +160,7 @@ public final class BytePrefixDispatcher{
 	/** Number of keys. */
 	public int size(){return n;}
 
-	/** Returns the original key for an input-order id in [0, size()). */
+	/** Returns the original key for an input-order id in [0, size()), for diagnostic messages. */
 	public String keyForId(int keyId){return keysById[keyId];}
 
 	/*--------------------------------------------------------------*/

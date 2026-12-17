@@ -6,6 +6,7 @@ import jgi.Info;
 
 /**
  * Literal count-width checks for the Info multinomial helpers.
+ * @author Jean
  */
 public final class InfoCountTest{
 

@@ -251,7 +251,8 @@ public class Varlet extends Variation {
 	}
 	
 
-	/** Sorts a generator buffer and combines each equal-allele group once, in place. */
+	/** Sorts a generator buffer and combines read counts and evidence statistics
+	 * for each equal-allele group once, in place. */
 	static void mergeBuffer(ArrayList<Varlet> vars){
 		Shared.sort(vars);
 		ArrayList<Varlet> group=new ArrayList<Varlet>();
@@ -319,7 +320,7 @@ public class Varlet extends Variation {
 		return 0;
 	}
 	
-	/** Scores accumulated read support, qualities, alignment errors and distances from the ends. */
+	/** Scores accumulated read support, qualities, alignment errors, expected errors and distances from the read ends. */
 	public int score(){
 		int score=1000/(errors+1);
 		score+=(int)(500/(expectedErrors+1));

@@ -18,6 +18,8 @@ public class SiteR {
 		this(ssr.start, ssr.stop, ssr.chrom, ssr.strand, ssr.numericID, ssr.pairnum);
 	}
 	
+	/** Use a positive chromosome ID to encode both strands in chromStrand;
+	 * chromosome zero has the same signed representation on either strand. */
 	public SiteR(int start_, int stop_, int chrom, byte strand, long numericID, int pairnum){
 		start=start_;
 		stop=stop_;

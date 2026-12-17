@@ -24,7 +24,7 @@ public class GenerateMultiChrom{
 	/**
 	 * Loads a reference chromosome, synthesizes the requested number of modified
 	 * copies, and writes them as a genome build.
-	 * @param args Input genome or chromosome file, output chromosome count, build,
+	 * @param args Input genome build number or chromosome file, integer copy count, integer output build,
 	 *             and optional min/max/buffer contig gap settings
 	 */
 	public static void main(String[] args){

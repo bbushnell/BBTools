@@ -12,6 +12,7 @@ import structures.ListNum;
 
 /**
  * Buffers ByteFile1 lines on a background thread for a serialized consumer.
+ * For compressed input this lets reading and decompression overlap with work on earlier lines.
  * Construction opens the wrapped reader and starts its producer. Four reusable
  * arrays carry line references through full/empty queues; individual line arrays
  * are not recycled. Delimiter handling follows ByteFile1. A null slot ends a

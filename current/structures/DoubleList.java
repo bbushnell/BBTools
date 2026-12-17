@@ -376,7 +376,7 @@ public final class DoubleList{
 		shrink();
 	}
 	
-	/** Condenses equal runs in a sorted, NaN-free live prefix, preserving one copy of each value. */
+	/** Condenses equal runs in a sorted, NaN-free live prefix in place, preserving one copy of each value. */
 	public final void condense(){
 		if(size<=1){return;}
 		

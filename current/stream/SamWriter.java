@@ -47,7 +47,8 @@ public class SamWriter implements Writer{
 		this(ffout_, threads_, header_, useSharedHeader_, true, true);
 	}
 
-	/** Opens output with explicit conversion selection and default queue capacities.
+	/** Constructor with mate selection for separate paired output files.
+	 * Opens output with explicit conversion selection and default queue capacities.
 	 * @param ffout_ Nonnull output descriptor
 	 * @param threads_ Requested workers; values below one use DEFAULT_THREADS before clamping
 	 * @param header_ Optional borrowed header list
@@ -177,7 +178,8 @@ public class SamWriter implements Writer{
 		return waitForFinish();
 	}
 
-	/** Marks an external pipeline failure and requests OQS2 forced completion.
+	/** Force-finish from an external pipeline failure without waiting for output.
+	 * Requests OQS2 forced completion.
 	 * Does not join worker/output threads or perform stream cleanup itself.
 	 */
 	@Override
@@ -337,7 +339,8 @@ public class SamWriter implements Writer{
 	/** Input job retaining one Read or SamLine wrapper for NORMAL jobs, or a marker. */
 	static class SamWriterInputJob implements HasID{
 
-		/** Retains wrappers; enabled assertions check normal-job exclusivity, marker type and IDs. */
+		/** Retains wrappers. Enabled assertions check that the type is valid, NORMAL jobs have
+		 * exactly one wrapper, and the job ID matches the ID of each supplied wrapper. */
 		public SamWriterInputJob(ListNum<Read> reads_, ListNum<SamLine> lines_, int type_, long id_){
 			reads=reads_;
 			lines=lines_;
@@ -386,7 +389,8 @@ public class SamWriter implements Writer{
 	/** Formatted output bytes with an ordering ID, or a payload-free marker. */
 	static class SamWriterOutputJob implements HasID{
 
-		/** Retains bytes/ID/type; enabled assertions check marker type and payload consistency. */
+		/** Retains bytes/ID/type. With assertions enabled, the type is checked and
+		 * NORMAL jobs require bytes and all marker types require null. */
 		public SamWriterOutputJob(long id_, byte[] bytes_, int type_){
 			id=id_;
 			bytes=bytes_;

@@ -195,7 +195,7 @@ public class JobQueue<K extends HasID>{
 		//TODO: Possible bug - a last() marker is RETURNED to the consumer as a normal job here
 		//(only poison maps to null; the null arrives on the NEXT call).  Every consumer must
 		//either tolerate the makeLast() payload as processable (empty) cargo or check job.last()
-		//itself - nothing in getOutput()/take() docs says so.  If any job type's makeLast()
+		//itself, as documented by take() and both queue wrappers' getOutput() methods.  If any job type's makeLast()
 		//carries non-empty or half-initialized payload, it gets processed as data.
 		return job==null || job.poison() ? null : job;
 	}

@@ -58,7 +58,7 @@ public class ParseBloomFilter{
 	public ParseBloomFilter(String[] args){
 		
 		{//Preparse block for help, config files, and outstream
-			PreParser pp=new PreParser(args, null, false);
+			PreParser pp=new PreParser(args, /*getClass()*/null, false);
 			args=pp.args;
 			outstream=pp.outstream;
 		}

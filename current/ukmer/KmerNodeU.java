@@ -280,7 +280,8 @@ public abstract class KmerNodeU extends AbstractKmerTableU{
 		return size;
 	}
 
-	/** Returns this subtree rebalanced from current left/self/right traversal order. */
+	/** Returns this subtree rebalanced from current left/self/right traversal order.
+	 * Pass an empty scratch list. The list is cleared before return. */
 	final KmerNodeU rebalance(ArrayList<KmerNodeU> list){
 		assert(list.isEmpty());
 		traversePrefix(list);

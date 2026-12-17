@@ -118,7 +118,8 @@ public class MetadataWriter{
 	/**
 	 * Translates a Java class command line to an approximate shell script
 	 * command.  Splits on literal spaces to find a mapped class name, so the
-	 * result does not preserve shell-quoting fidelity.
+	 * result does not preserve shell-quoting fidelity. For example, {@code jgi.BBDuk}
+	 * maps to {@code bbduk.sh}.
 	 *
 	 * @param command Full command line string starting with Java class name
 	 * @return Shell script equivalent command, or null if no mapping found

@@ -1149,7 +1149,8 @@ public class KmerCoverage{
 			if(r.bases==null || r.length()<k){
 				if(MIN_MEDIAN>0 || MIN_AVERAGE>0){r.setDiscarded(true);}
 				if(USE_HEADER){
-					//JGI-250: Parenthesize nullable bases so the zero-coverage header is retained.
+					//JGI-250: Parenthesize the conditional so the zero-coverage header is retained
+					//and null bases never reach the String constructor.
 					return (ADD_CARROT ? ">" : "")+r.id+";0;0 0 0 0 0\n"+(r.bases==null ? "" : new String(r.bases));
 				}else{
 					return (ADD_CARROT ? ">" : "")+r.id+"\n"+(r.bases==null ? "" : new String(r.bases))+"\n0\n0 0 0 0 0";
@@ -1323,13 +1324,22 @@ public class KmerCoverage{
 	public static int kmersamplerate=1;
 	/** Sampling rate for read analysis (1 = analyze all reads) */
 	public static int readsamplerate=1;
-	/** Whether to process all reads and use dense coverage arrays for output */
+	/**
+	 * Whether to disable sampling for output generation. Bypasses the read-ID sampling
+	 * gate and uses dense coverage arrays for eligible reads. Coverage filters can
+	 * still discard reads.
+	 */
 	public static boolean DONT_SAMPLE_OUTPUT=false;
 	/** Whether to use canonical k-mer representation (forward/reverse) */
 	public static boolean CANONICAL=true;
 	/** Whether to keep zero-coverage k-mers in bin 0 of histogram */
 	public static boolean ZERO_BIN=false;
-	/** Whether to apply {@code k<=31} kmer-aware spike correction to coverage profiles */
+	/**
+	 * Whether to apply k-mer-aware spike detection and correction to coverage
+	 * profiles for {@code k<=31}.
+	 * Eligible reads still contribute to topology analysis regardless of this flag.
+	 * The {@code k>31} path applies simple spike correction unconditionally (JGI-269).
+	 */
 	public static boolean FIX_SPIKES=true;
 	/** Whether to maintain input order in output files */
 	public static boolean ordered=true;

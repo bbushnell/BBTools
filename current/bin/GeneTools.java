@@ -16,6 +16,8 @@ import shared.Tools;
  * @date December 5, 2024
  */
 public class GeneTools {
+	//=== Eru review 2026-06-20 (V3) === static gene-caller config/loader (lazy PGM load); feeds the QuickBin gene-calling path.
+	// The earlier null-model review concerned a cached GeneCaller. This class now caches the default model and builds callers on demand.
 	// CallGenes and GeneCaller inherit the same mode flags from ProkObject.
 
 	/**
@@ -90,7 +92,8 @@ public class GeneTools {
 		GeneCaller.callCDS=cds;
 	}
 	
-	/** Cached default model for callers that did not request a model file. */
+	/** Loaded prokaryotic gene model used for gene detection and classification.
+	 * Cached for callers that did not request a model file. */
 	static GeneModel pgm;
 	/** Controls whether model loading progress messages are printed to stderr */
 	static boolean quiet=false;

@@ -825,7 +825,9 @@ public final class KCountArray7MTA extends KCountArray{
 //		return value;
 //	}
 	
-	/** Raises one lane's packed cell by one when it is below the locked target. */
+	/** Raises one lane's packed cell by one when it is below the locked target.
+	 * @return The observed value if it is at least newMin, otherwise the value written
+	 *         by the increment */
 	private int incrementHashedLocal_toAtLeast(long key, final int newMin){
 		assert(newMin<=maxValue);
 		final int num=(int)(key&arrayMask);

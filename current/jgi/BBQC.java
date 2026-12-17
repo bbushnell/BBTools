@@ -657,7 +657,8 @@ public class BBQC{
 	}
 
 	/**
-	 * Runs BBMap with the configured reference and mapping options, using unmatched-read outputs.
+	 * Runs BBMap for the human-removal phase and writes unmatched reads.
+	 * Uses the hg19 index by default; an explicit reference or index path can override it.
 	 * Appends forwarded downstream options before the phase's file arguments. Explicit quality
 	 * file arguments are inputs only; this method has no quality-output parameters.
 	 * An Exception from BBMap is logged as a failure and terminates the process with status 1.
@@ -743,6 +744,7 @@ public class BBQC{
 
 	/**
 	 * Runs BBNorm with the configured correction and depth settings.
+	 * Forwards the {@code meo} setting for mark-errors-only mode.
 	 * Passes quality-trimming options only when qtrim is non-null and trimAfterFiltering is false.
 	 * Passes keepall when normalization is disabled. With normalization enabled and a positive
 	 * target, fills negative mindepth and maxdepth fields from that target.

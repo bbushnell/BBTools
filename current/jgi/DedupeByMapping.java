@@ -18,6 +18,7 @@ import structures.ListNum;
 import template.BBTool_ST;
 
 /**
+ * Removes duplicate reads from mapped sequencing data based on alignment coordinates.
  * Groups primary SAM/BAM alignments by read ID and mapping
  * coordinates in the default unsorted path. Fully unmapped groups bypass
  * duplicate-key ranking and are retained only when keepUnmapped is true;
@@ -50,7 +51,7 @@ public class DedupeByMapping extends BBTool_ST{
 		if(sorted){queue=new PriorityQueue<Quad>(initialSize);}
 	}
 
-	/** Sets default parameter values for unsorted coordinate deduplication.
+	/** Sets default parameter values for deduplication.
 	 * Keeps unmapped groups and mixed-mapping pairs, leaves sorted mode disabled,
 	 * and preserves pair order in duplicate keys. */
 	@Override
@@ -114,6 +115,8 @@ public class DedupeByMapping extends BBTool_ST{
 	 * Mapped records receive an integer contig, start, stop, and strand; unmapped
 	 * records are admitted with chrom/start set to -1. Eligible alignments sharing
 	 * an ID are linked through mate fields for later pair-level keying.
+	 * Pairing assumes at most two primary alignments per read ID. A later primary
+	 * alignment with that ID can replace an existing mate link.
 	 * @param r1 Read containing an attached SAM line
 	 * @return true if the alignment was primary and admitted
 	 */

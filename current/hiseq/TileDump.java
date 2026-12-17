@@ -661,12 +661,14 @@ public class TileDump{
 			long hmpSum=lp.parseLong();
 
 			//Legacy v2/v3 reconstruction uses reads rather than the original kmer count.
+			//With 3 reads and a rounded 33.3333% miss rate, the product is just below 1 and truncates to 0 misses.
 			//HIL-105: preserve that approximation for old inputs; v4 replaces it with exact raw values below.
 			mt.misses=(long)(uniquePercent*reads*0.01);
 			mt.hits=reads-mt.misses;
 			mt.readQualityByProbSum=reads*averageQualityProb;
 			mt.probErrorFreeSum=reads*percentErrorFree;
 			mt.baseErrorProbSum=bases*averageBaseErrorProb;
+			//Legacy rows store rounded depth. Multiply by the read count and truncate to approximate the original sum.
 			mt.depthSum=(long)(reads*depth);
 
 			mt.acgtn=new long[] {a,c,g,t,n};

@@ -262,7 +262,8 @@ public class DecontaminateByNormalization{
 			refNames.remove(refNames.size()-1);
 		}
 		// Per-library demux, coverage and filtered-reference outputs use stripped read cores
-		// retained after onlyProcessFirstN; reject literal core collisions before use.
+		// retained after onlyProcessFirstN. Reject equal cores before optional raw mapping
+		// can write the same coverage path for two libraries.
 		final HashMap<String, String> coreToPath=new HashMap<String, String>();
 		for(final String path : readNames){
 			final String core=readCore(path);
@@ -537,6 +538,8 @@ public class DecontaminateByNormalization{
 	/**
 	 * Constructs argv and invokes RenameAndMux to combine and multiplex raw
 	 * libraries into the first pooled intermediate stream.
+	 * RenameAndMux prefixes read IDs by library for later demultiplexing.
+	 * Paired libraries are written to the pooled stream in interleaved form.
 	 *
 	 * @param readPaths list of input read files to combine
 	 * @param fnameOut output filename for combined reads
@@ -642,6 +645,7 @@ public class DecontaminateByNormalization{
 
 	/**
 	 * Delegates k-mer read normalization to KmerNormalize.
+	 * The target depth controls downsampling of overrepresented reads.
 	 *
 	 * @param fnameIn input filename containing reads to normalize
 	 * @param fnameOut output filename for normalized reads
@@ -701,8 +705,8 @@ public class DecontaminateByNormalization{
 	 * Constructs argv and invokes DemuxByName with {@code tempdir+"%demuxed.fq.gz"},
 	 * {@code literalnames=t} and stripped {@code core_} names that route reads to
 	 * generated {@code core_demuxed.fq.gz} files.
-	 * Keys come from the supplied paths; RenameAndMux instead derives prefixes
-	 * from its {@code in1} path after any {@code #} expansion, as does this wrapper.
+	 * Demux keys and RenameAndMux prefixes use the same stripped read core.
+	 * For a split pair, both use the first mate path after {@code #} expansion.
 	 *
 	 * @param fnameIn input filename containing multiplexed normalized reads
 	 * @param readPaths original read paths used to derive demux keys
@@ -814,8 +818,9 @@ public class DecontaminateByNormalization{
 	}
 
 	/**
-	 * Constructs argv and invokes FilterByCoverage for each reference.  Every
-	 * library passes cov1; raw mapping additionally supplies cov0 and minratio.
+	 * Invokes FilterByCoverage for each reference, writing clean and dirty FASTA
+	 * files according to the configured coverage thresholds.
+	 * Every library passes cov1; raw mapping additionally supplies cov0 and minratio.
 	 * The first library requests a log header and no append, while later
 	 * libraries append without headers.  Null resultsName becomes an empty log
 	 * value. Values containing a slash or backslash pass unchanged; other
@@ -927,7 +932,7 @@ public class DecontaminateByNormalization{
 	/** Mode for handling ambiguous mappings during alignment */
 	private String ambigMode="random";
 
-	/** Parser maxReads copied for the unused single-threaded helper. */
+	/** Parser read limit for the unused single-threaded helper. Defaults to -1 (unlimited). */
 	private long maxReads=-1;
 
 	/** Minimum average coverage required to retain sequences */

@@ -63,7 +63,7 @@ public class KmerCountExact {
 		t2.stop();
 //		outstream.println("Initialization Time:      \t"+t2);
 
-		//Run it
+		//And run it
 		x.process(t);
 
 		//Close the print stream if it was redirected
@@ -340,10 +340,12 @@ public class KmerCountExact {
 	}
 
 	/**
-	 * Counts the reference table set, then builds an intersection matrix by
-	 * scanning one-dimensional backing arrays and overflow forests. Both table
-	 * sets must use the same concrete class, either {@code KmerTableSet} or
-	 * {@code KmerTableSetU}, with one-dimensional hash-array tables.
+	 * Creates intersection matrix between two k-mer tables using array iteration.
+	 * Compares k-mer counts from reads vs reference for contamination analysis.
+	 * Counts the reference set first, then scans one-dimensional backing arrays
+	 * and overflow forests. Both table sets must use the same concrete class,
+	 * either {@code KmerTableSet} or {@code KmerTableSetU}, with one-dimensional
+	 * hash-array tables.
 	 *
 	 * @param tables Primary k-mer table set, typically from reads
 	 * @param tables2 Matching reference k-mer table set to count before comparison
@@ -475,10 +477,10 @@ public class KmerCountExact {
 	}
 
 	/**
-	 * Counts the reference table set, then builds an intersection matrix by
-	 * walking each concrete one-dimensional table. Both table sets must have the
-	 * same concrete class, either {@code KmerTableSet} or {@code KmerTableSetU},
-	 * with one-dimensional hash-array tables.
+	 * Creates intersection matrix between two k-mer tables using walker iteration.
+	 * Counts the reference set first, then walks each concrete one-dimensional
+	 * table. Both table sets must have the same concrete class, either
+	 * {@code KmerTableSet} or {@code KmerTableSetU}, with one-dimensional hash-array tables.
 	 *
 	 * @param tables Primary k-mer table set, typically from reads
 	 * @param tables2 Matching reference k-mer table set to count before comparison
@@ -558,9 +560,9 @@ public class KmerCountExact {
 	}
 
 	/**
-	 * Counts the reference table set, then builds an intersection matrix by
-	 * walking the whole table set. Both table sets must have the same concrete
-	 * class, either {@code KmerTableSet} or {@code KmerTableSetU}.
+	 * Creates intersection matrix between two k-mer tables using whole-set walkers.
+	 * Counts the reference set before traversal. Both table sets must have the
+	 * same concrete class, either {@code KmerTableSet} or {@code KmerTableSetU}.
 	 *
 	 * @param tables Primary k-mer table set, typically from reads
 	 * @param tables2 Matching reference k-mer table set to count before comparison
@@ -936,10 +938,10 @@ public class KmerCountExact {
 	/*----------------            Fields            ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** Primary k-mer table set for input reads. */
+	/** Hold kmers. Primary k-mer table set for input reads. */
 	private final AbstractKmerTableSet tables;
-	/** Secondary k-mer table set for reference sequences. */
-	private AbstractKmerTableSet tables2;
+	/** Secondary k-mer table set for reference sequences used in intersection analysis. */
+	private AbstractKmerTableSet tables2; //ref kmers
 
 	/** Whether to perform tip shaving to remove likely sequencing errors */
 	private boolean shave=false;

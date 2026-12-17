@@ -252,7 +252,8 @@ public final class IntHashMapBinary extends AbstractIntHashMap{
 
 		// `modulus` here is a power-of-two mask, capacity-1. This 2017
 		// implementation probes raw key bits and wraps [initial,limit)->[0,initial);
-		// IntHashMap2/3 later added Tools.hash32plus mixing.
+		// IntHashMap2/3 later added Tools.hash32plus mixing. This probe is pure scalar
+		// and works on Java 8 without a SIMD implementation.
 		final int limit=keys.length, initial=key&modulus;
 		for(int cell=initial; cell<limit; cell++){
 			final int x=keys[cell];

@@ -69,7 +69,7 @@ public final class RingBuffer{
 	}
 
 	/**
-	 * Gets the raw value at the next insertion position.
+	 * Gets the raw value in the physical slot the next add() will overwrite.
 	 * This slot may be unwritten unless the buffer has been filled or wrapped.
 	 * @return The value at the next insertion position.
 	 */

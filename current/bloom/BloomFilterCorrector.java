@@ -270,6 +270,8 @@ public abstract class BloomFilterCorrector{
 	}
 
 	/** Marks bases outside the union of windows whose counts reach minCount.
+	 * For k=3, minCount=2 and counts [2,2,0], the windows starting at 0 and 1
+	 * together cover base indices 0 through 3.
 	 * Clears/rebuilds bs as that full union; an empty count list returns before clearing it.
 	 * With markQuality below one, selected bases become N. Otherwise bases are retained;
 	 * existing qualities are capped at markQuality (or zero for N), never raised.
@@ -1273,6 +1275,7 @@ public abstract class BloomFilterCorrector{
 
 		//BLM204: bound by dense window positions, including undefined windows.
 		//The valid-window count and base length are not bounds for stored-position lookups.
+		//LongList.get returns zero past the last stored window, and zero is a valid lookup key.
 		//This is faster since fewer counts are looked up
 		if(ak-width>=0 && ak+width<kmerCount){
 			int min=getCountAt(kmers, ak);

@@ -14,7 +14,7 @@ import java.util.ArrayList;
  * <p>Written for Yoimiya's review of bbtools-dev {@code 23a1245}: the earlier Python
  * comparator discarded row IDs, zip-truncated width mismatches, and let NaN evade
  * {@code max()}. Packaged copy of bbtools-dev {@code magqc_gpu_sweep/BBNetCompare.java}
- * (default package at bbtools-dev {@code c26965b}); behavior on
+ * (default package, SHA-256 {@code e4cbc429...} at bbtools-dev {@code c26965b}); behavior on
  * valid input is identical byte for byte; the only changes are the package, the usage
  * failure (throws instead of {@code System.exit}) and a reader {@code finally}.</p>
  *

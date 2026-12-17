@@ -96,7 +96,10 @@ public class GradeMergedReads{
 				parser.in1=arg;
 			}else{
 				System.err.println("Unknown parameter "+i+": "+args[i]);
+//				System.err.println(arg+", "+parser.in1+", "+arg.contains("=")+", "+arg.toLowerCase().startsWith("stdin")
+//						+", "+new java.io.File(arg).exists()+", "+new java.io.File(arg).getAbsolutePath());
 				assert(false) : "Unknown parameter "+i+": "+args[i];
+				//				throw new RuntimeException("Unknown parameter "+args[i]);
 			}
 		}
 
@@ -166,7 +169,7 @@ public class GradeMergedReads{
 		{
 			cris=ConcurrentReadInputStream.getReadInputStream(maxReads, true, ffin, null, null, null);
 			if(verbose){System.err.println("Started cris");}
-			cris.start();
+			cris.start(); //4567
 		}
 
 		long readsProcessed=0;
@@ -180,6 +183,7 @@ public class GradeMergedReads{
 
 			ListNum<Read> ln=cris.nextList();
 			ArrayList<Read> reads=(ln!=null ? ln.list : null);
+//			System.err.println("Fetched "+reads);
 
 			if(reads!=null && !reads.isEmpty()){
 				Read r=reads.get(0);
@@ -278,6 +282,8 @@ public class GradeMergedReads{
 			return (int)insert;
 		}
 
+//		int space=s.indexOf(' ');
+//		if(space<0){space=s.length();}
 		int space=s.length();
 		int equals=s.indexOf('=');
 		for(int i=equals+1; i<s.length(); i++){//For programs that rename my reads!

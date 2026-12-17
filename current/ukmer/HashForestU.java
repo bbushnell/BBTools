@@ -541,7 +541,7 @@ public final class HashForestU extends AbstractKmerTableU implements Iterable<Km
 		sizeLimit=Tools.max((long)(size*1.4), (long)(maxLoadFactor*prime));
 	}
 
-	/** Rebalances each nonempty bucket from its current infix traversal without moving buckets. */
+	/** Rebalances each nonempty bucket in left/self/right traversal order without moving buckets. */
 	@Override
 	public void rebalance(){
 		ArrayList<KmerNodeU> list=new ArrayList<KmerNodeU>(1000);

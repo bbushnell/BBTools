@@ -180,6 +180,7 @@ public class StreamerWrapper{
 
 	/**
 	 * Expands a primary '#' path into mate paths when no secondary path was supplied.
+	 * Example: reads_#.fq becomes reads_1.fq and reads_2.fq
 	 * Input expands only if the literal name does not exist; output always expands.
 	 * Also rejects missing primary input or secondary output without primary output.
 	 */

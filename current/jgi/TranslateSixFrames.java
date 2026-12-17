@@ -25,7 +25,9 @@ import stream.Read;
 import structures.ListNum;
 
 /**
- * Translates nucleotide input to amino acids in up to six reading frames.
+ * Translates nucleotide sequences to amino acids in up to six reading frames.
+ * Supports both forward and reverse strand translation for all three frames.
+ * Can also convert amino acid sequences back to nucleotide representation.
  * The six-frame order is the three forward offsets followed by the three
  * reverse-complement offsets.  Amino-acid input bypasses frame expansion.
  * Both nucleotide-output modes use representative codons rather than
@@ -241,7 +243,7 @@ public class TranslateSixFrames{
 					final int initialLength1=r1.length();
 					final int initialLength2=(r1.mateLength());
 
-					if(NT_IN){//Expand nucleotide input to amino-acid frames
+					if(NT_IN){//Translate to amino acids in the requested frames
 						toFrames(r1, skipquality, addTag, FRAMES, listOut);
 					}else{
 						listOut.add(r1);
@@ -266,7 +268,7 @@ public class TranslateSixFrames{
 					}
 				}
 
-				if(NT_OUT){//Backtranslate amino acids to representative codons
+				if(NT_OUT){//Translate to nucleotides using representative codons
 					for(int i=0; i<listOut.size(); i++){
 						final Read aa1=listOut.get(i);
 						final Read aa2=aa1.mate;

@@ -325,6 +325,8 @@ public final class AssemblyStats2{
 	 * Tracks scaffold/contig lengths, base composition, and GC content histograms.
 	 * Handles N-character breaks between contigs and maintains statistics for
 	 * both individual sequences and overall assembly metrics.
+	 * Tabs count toward the header length. GC output keeps the full name and replaces each tab with one space.
+	 * When gcout is set, starts a GC output writer and waits for it to finish on normal return.
 	 * @param is Input stream containing FASTA data
 	 * @param gcout Output file for GC content analysis (may be null)
 	 * @return Array of base counts [A, C, G, T, IUPAC, N, other, control]
@@ -631,6 +633,8 @@ public final class AssemblyStats2{
 	 * Processes sequence headers, bases, separator lines, and quality scores
 	 * while maintaining assembly statistics and GC content analysis.
 	 * Treats CRLF as one line ending, including pairs split across input buffers.
+	 * When gcout is set, starts a GC output writer and waits for it to finish on normal return.
+	 * Tabs count toward the header length. GC output keeps the full name and replaces each tab with one space.
 	 * @param is Input stream containing FASTQ data
 	 * @param gcout Output file for GC content analysis (may be null)
 	 * @return Array of base counts [A, C, G, T, IUPAC, N, other, control]

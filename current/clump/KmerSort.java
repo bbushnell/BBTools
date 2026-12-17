@@ -768,7 +768,7 @@ public abstract class KmerSort{
 	boolean dedupe=false;
 	/** Whether this sorter was invoked on already partitioned temp files. */
 	boolean splitInput=false;
-	/** Whether to correct paired reads by overlap before pivot selection. */
+	/** Whether to use ECCO (Error Correction and Consensus from Overlaps) to correct paired reads before pivot selection. */
 	boolean ecco=false;
 	/** Whether to split linked mates into independent reads. */
 	boolean unpair=false;

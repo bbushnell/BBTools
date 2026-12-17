@@ -2006,43 +2006,51 @@ public class TaxTree implements Serializable{
 		if(split2.length>7){
 			String term=split2[0]+" "+split2[1]+" "+split2[2]+" "+split2[3]+" "+split2[4]+" "+split2[5]+" "+split2[6]+" "+split2[7];
 			list=getNodesByName(term);
+//			System.err.println("8:\n"+Arrays.toString(split2)+"\n"+term+" -> "+list);
 			if(list!=null){return list;}
 		}
 		
 		if(split2.length>6){
 			String term=split2[0]+" "+split2[1]+" "+split2[2]+" "+split2[3]+" "+split2[4]+" "+split2[5]+" "+split2[6];
 			list=getNodesByName(term);
+//			System.err.println("7:\n"+Arrays.toString(split2)+"\n"+term+" -> "+list);
 			if(list!=null){return list;}
 		}
 		
 		if(split2.length>5){
 			String term=split2[0]+" "+split2[1]+" "+split2[2]+" "+split2[3]+" "+split2[4]+" "+split2[5];
 			list=getNodesByName(term);
+//			System.err.println("6:\n"+Arrays.toString(split2)+"\n"+term+" -> "+list);
 			if(list!=null){return list;}
 		}
 		if(split2.length>4){
 			String term=split2[0]+" "+split2[1]+" "+split2[2]+" "+split2[3]+" "+split2[4];
 			list=getNodesByName(term);
+//			System.err.println("5:\n"+Arrays.toString(split2)+"\n"+term+" -> "+list);
 			if(list!=null){return list;}
 		}
 		if(split2.length>3){
 			String term=split2[0]+" "+split2[1]+" "+split2[2]+" "+split2[3];
 			list=getNodesByName(term);
+//			System.err.println("4:\n"+Arrays.toString(split2)+"\n"+term+" -> "+list);
 			if(list!=null){return list;}
 		}
 		if(split2.length>2){
 			String term=split2[0]+" "+split2[1]+" "+split2[2];
 			list=getNodesByName(term);
+//			System.err.println("3:\n"+Arrays.toString(split2)+"\n"+term+" -> "+list);
 			if(list!=null){return list;}
 		}
 		if(split2.length>1){
 			String term=split2[0]+" "+split2[1];
 			list=getNodesByName(term);
+//			System.err.println("2:\n"+Arrays.toString(split2)+"\n"+term+" -> "+list);
 			if(list!=null){return list;}
 		}
 		if(split2.length>0){
 			String term=split2[0];
 			list=getNodesByName(term);
+//			System.err.println("1:\n"+Arrays.toString(split2)+"\n"+term+" -> "+list);
 			if(list!=null){return list;}
 		}
 		
@@ -2310,6 +2318,7 @@ public class TaxTree implements Serializable{
 		if(s==null){return null;}
 		if(s.indexOf('_')>=0){s=s.replace('_', ' ');}
 		if(lowercase){s=s.toLowerCase();}
+//		System.err.println("Searching for "+s);
 		final HashMap<String, ArrayList<TaxNode>> map=getMap(lowercase);
 		ArrayList<TaxNode> list=map.get(s);
 		if(list!=null){return list;}
@@ -2317,7 +2326,9 @@ public class TaxTree implements Serializable{
 		
 		if(s.indexOf('_')<0 && s.indexOf(' ')<0){return null;}
 		String[] split=delimiter2.split(lowercase ? s.toLowerCase() : s, 8);
+//		System.err.println("Array: "+Arrays.toString(split));
 		list=map.get(split[split.length-1]);
+//		System.err.println(list==null ? "No matches for "+split[split.length-1] : "Found list( "+list.size()+")");
 		if(list==null){return list;}
 		
 		int matchCount=0;
@@ -2728,6 +2739,19 @@ public class TaxTree implements Serializable{
 	}
 	
 	
+	// Historical loader for the ImgRecord2 representation, before the ImgRecord array overload.
+//	public static int loadIMGOld(String fname, boolean storeName, PrintStream outstream){
+//		assert(imgMap==null);
+//		if(fname==null){return 0;}
+//		ImgRecord2.storeName=storeName;
+//		if(outstream!=null){System.err.println("Loading IMG.");}
+//		Timer t=new Timer(outstream, false);
+//		ImgRecord2[] array=ImgRecord2.toArray(fname);
+//		int x=loadIMG(array);
+//		t.stopAndPrint();
+//		return x;
+//	}
+
 	/**
 	 * Load IMG mapping data from file.
 	 *
@@ -3347,6 +3371,17 @@ public class TaxTree implements Serializable{
 		+ ",TAX_PATH/shrunk.prot.accession2taxid.gz"
 		+ ",TAX_PATH/shrunk.wgs.accession2taxid.gz";
 
+
+	// Historical list of accession tables, retained for reference.
+//			"TAX_PATH/shrunk.prot.accession2taxid.gz,"
+//			+ "TAX_PATH/shrunk.nucl_wgs.accession2taxid.gz,"
+//			+ "TAX_PATH/shrunk.nucl_gb.accession2taxid.gz,"
+//			+ "TAX_PATH/shrunk.dead_prot.accession2taxid.gz,"
+////			+ "TAX_PATH/shrunk.nucl_est.accession2taxid.gz,"
+//			+ "TAX_PATH/shrunk.dead_wgs.accession2taxid.gz,"
+////			+ "TAX_PATH/shrunk.nucl_gss.accession2taxid.gz,"
+//			+ "TAX_PATH/shrunk.dead_nucl.accession2taxid.gz,"
+//			+ "TAX_PATH/shrunk.pdb.accession2taxid.gz";
 
 	/** Selects a taxonomy root from host flags, falling back to bundled resources.
 	 * Priority is AWS outside NERSC, IGB VM, Dori, then Perlmutter/NERSC.

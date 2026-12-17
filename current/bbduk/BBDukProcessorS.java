@@ -1819,6 +1819,7 @@ public class BBDukProcessorS{
 		return ktrim(r, start, stop);
 	}
 
+	/** Trims each enabled end in a separate pass. The right end is trimmed first when both are enabled. */
 	private final int ktrimTips(final Read r){
 		final int len=r.length();
 		final int mid=len/2-(k-1)/2;
@@ -2580,6 +2581,7 @@ public class BBDukProcessorS{
 		return maskFromBitset(r, bs, entropyMaskLowercase);
 	}
 
+	/** Marks low-entropy windows in a bit set, then trims consecutive marked bases from the enabled ends. */
 	private int trimLowEntropy(final Read r, BitSet bs, EntropyTracker et){
 		final int window=et.windowBases();
 		if(r==null || r.length()<window){return 0;}
@@ -2984,9 +2986,9 @@ public class BBDukProcessorS{
 	public final CardinalityTracker loglogIn;
 	/** For calculating kmer cardinality in output */
 	public final CardinalityTracker loglogOut;
-	/** Destination for the input k-mer frequency histogram. */
+	/** Input k-mer frequency histogram destination. Setting it enables input cardinality tracking. */
 	private final String khistIn;
-	/** Destination for the output k-mer frequency histogram. */
+	/** Output k-mer frequency histogram destination. Setting it enables output cardinality tracking. */
 	private final String khistOut;
 
 	/** Input reads */

@@ -478,7 +478,7 @@ public class FilterSam {
 			tid=tid_;
 		}
 		
-		/** Processes reads from the selected input stream until EOF. */
+		/** Called by start() on the worker thread. Processes reads from the selected input stream until EOF. */
 		@Override
 		public void run(){
 			//Do anything necessary prior to processing

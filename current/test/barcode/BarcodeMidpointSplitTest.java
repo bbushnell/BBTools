@@ -105,7 +105,8 @@ public final class BarcodeMidpointSplitTest{
 		System.out.println("stats_cases=3");
 	}
 
-	/** Checks inferred lengths for uniform names, mixed component lengths and empty data. */
+	/** Checks inferred lengths for uniform names with unset or conflicting parent lengths,
+	 * mixed component lengths and empty data. */
 	private static void checkMetadata(final boolean baseline){
 		checkStatsPair("metadata-unset", "AAAACCCCC", (char)0, 0, 0,
 				baseline ? 0 : 4, baseline ? 0 : 5,

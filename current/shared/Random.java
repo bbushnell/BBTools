@@ -105,6 +105,7 @@ public interface Random{//Can't extend RandomGenerator, not added until v17.
 	 * @param seed New seed; interpretation of negative values is implementation-specific */
 	public void setSeed(long seed);
 
+	// The following three method signatures come from RandomGenerator.
 	/** Returns a pseudorandom value in [0,l); implementations define invalid-bound handling.
 	 * @param l Positive exclusive upper bound */
 	public long nextLong(long l);

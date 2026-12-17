@@ -330,6 +330,8 @@ public class JsonParser{
 	/** Reads quoted UTF-8 text, retaining escaped UTF-16 units without byte truncation.
 	 * Leaves pos at the closing quote, or at end of input on an unterminated string.
 	 * Unknown single-character escapes are accepted only outside validation.
+	 * If a Unicode escape lacks four hexadecimal digits, the parser sets errorState, retains the
+	 * literal 'u' and continues scanning the bytes that follow it.
 	 * @return Decoded text; malformed input sets errorState and may yield partial text */
 	private String readQuotedString(){
 		assert(text[pos]=='"') : "Quoted-string decoding requires the opening quote at pos="+pos;
@@ -395,6 +397,8 @@ public class JsonParser{
 	
 	/** Reads an object and leaves pos on its closing brace.
 	 * Preserves the closing-delimiter convention of [json/JsonParser#004].
+	 * In {@code [{}]}, the array parser advances past the inner closing brace.
+	 * Advancing here as well would skip the array's closing bracket.
 	 * Missing separators, keys or terminators set errorState rather than relying
 	 * on assertions, continuing the error handling of #001 and #003.
 	 * @return Parsed members, possibly partial on malformed input */

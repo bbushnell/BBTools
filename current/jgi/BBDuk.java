@@ -3495,6 +3495,7 @@ public class BBDuk {
 						
 						if(verbose){outstream.println("Found = "+found+"/"+minCoveredBases);}
 						if(found>=minCoveredBases){
+							//Credit the read and its bases once, even if scanning continues for the hit histogram.
 							if(!recorded){
 								if(scaffoldReadCountsT!=null){
 									scaffoldReadCountsT[id]++;
@@ -5146,7 +5147,8 @@ public class BBDuk {
 	/** Don't allow a read 'N' to match a reference 'A'.
 	 * Reduces sensitivity when hdist>0 or edist>0.  Default: false. */
 	final boolean forbidNs;
-	/** AND bitmask with 0's at the middle base */
+	/** AND mask that clears the configured number of central symbols.
+	 * See {@link AbstractKmerTable#makeMiddleMask(int, boolean, int)}. */
 	final long middleMask;
 	/** Use HashForest data structure */
 	private final boolean useForest;

@@ -29,6 +29,7 @@ import structures.ByteBuilder;
 
 /**
  * Builds synthetic contaminated genomes from pairs of entries in an input file list.
+ * Used for simulating real-world contamination scenarios in genomic datasets.
  * Each output combines the retained records from two loaded genomes, with the larger
  * sampled fraction first. Retention is applied separately to each read as a circular
  * fragment; optional substitutions and indels follow retention. Read IDs remain intact

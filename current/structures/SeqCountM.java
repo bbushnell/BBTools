@@ -32,7 +32,7 @@ public class SeqCountM extends SeqCount{
 		super(s);
 	}
 
-	/** Returns a shallow clone that shares the final base array. */
+	/** Returns a shallow clone with its own copies of the count and score fields and a shared base array. */
 	@Override
 	public SeqCountM clone(){
 		synchronized(this){

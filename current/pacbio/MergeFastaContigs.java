@@ -426,6 +426,8 @@ public class MergeFastaContigs{
 				}
 
 				temp.setLength(0);
+				// Left over from the FASTA loop: s was constructed from read bases, so it cannot be null here.
+				// The next FASTQ read supplies its own label before this substring is used.
 				if(s==null){break;}
 				label=s.substring(1);
 

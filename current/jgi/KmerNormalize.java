@@ -803,6 +803,7 @@ public class KmerNormalize{
 	
 	/**
 	 * Builds a temporary output prefix for one multi-pass file.
+	 * The salt reduces the chance of filename collisions between concurrent processes.
 	 * Calls getTempOut to register constructed paths and retries if the
 	 * returned path subsequently exists; no file is created or reserved.
 	 *
@@ -875,6 +876,7 @@ public class KmerNormalize{
 	
 	/**
 	 * Sorts the list in memory by error score and writes roots and mates to file.
+	 * Uses ReadErrorComparator for consistent ordering.
 	 * Mutates the supplied list and returns true iff no Throwable is caught.
 	 *
 	 * @param reads List of reads to sort
@@ -2307,6 +2309,7 @@ public class KmerNormalize{
 	
 	/**
 	 * Heuristically lowers interior coverage spikes in place.
+	 * A high-count kmer flanked by two low-count kmers may be a Bloom filter false positive.
 	 * Scans left-to-right, ignoring endpoints. Neighbor values below 1 are
 	 * clamped to 1 for comparison and replacement; each accepted replacement is
 	 * therefore visible to later positions. An interior value is reduced to the
@@ -2476,6 +2479,9 @@ public class KmerNormalize{
 
 	/**
 	 * Marks each candidate position once, even if both directions detect it.
+	 * Rebuilds k-mers or coverage when requested and returns zero if fewer than three k-mers are available.
+	 * At candidate k-mer index {@code i}, the left-to-right scan selects base {@code i+k-1}
+	 * and the right-to-left scan selects base {@code i}.
 	 * Quality marking lowers an existing positive score and uses N for reads without qualities.
 	 * Letter and lowercase modes mark the base directly.
 	 * @param r Read whose candidate bases or qualities may be marked
@@ -2489,8 +2495,8 @@ public class KmerNormalize{
 	 * @param maxToCorrect Positive entry guard for mark-only processing
 	 * @param kmersAlreadyValid True when kmers already reflect the read bases
 	 * @param coverageAlreadyValid True when cov already reflects kmers
-	 * @param qhist Optional per-quality candidate histogram
-	 * @param longkmer Reusable long-kmer object for k > 31
+	 * @param qhist Optional per-quality candidate histogram, using quality 10 when qualities are absent
+	 * @param longkmer Reusable scratch object passed to {@code Read.toKmers} when rebuilding k-mers
 	 * @param positions Reusable worker-local set of candidate positions
 	 * @return Number of distinct marked positions
 	 */
@@ -2542,6 +2548,7 @@ public class KmerNormalize{
 	
 	/**
 	 * Counts directional discontinuity events next to two higher-coverage neighbors.
+	 * A discontinuity is evidence of a possible sequencing error.
 	 * A position can be counted from both directions when both two-neighbor minima
 	 * pass {@code a>=high && (b<=low || a>=b*mult)}.
 	 *

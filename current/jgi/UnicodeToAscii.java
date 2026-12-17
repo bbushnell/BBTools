@@ -117,7 +117,7 @@ public class UnicodeToAscii{
 	
 	/**
 	 * Process complete input/output pairs; missing output mates keep the legacy
-	 * silent skip behavior. If pair processing returns normally, retained close/join
+	 * silent skip behavior, and the Timer argument is unused. If pair processing returns normally, retained close/join
 	 * errors are reported after every complete pair is processed. Other exceptions
 	 * still stop traversal.
 	 */

@@ -28,7 +28,8 @@ import ukmer.HashArrayU1D;
 import ukmer.Kmer;
 import ukmer.KmerTableSetU;
 
-/** Matched single-thread kernels for counts, canonical reversal and existing-value Node2D merges.
+/** Matched single-thread kernels for buffered counts, overflow counts, canonical reversal
+ * and existing-value Node2D merges.
  * iterations=0 calibrates at least15seconds of main-thread CPU work; repeat the printed
  * fixed iteration count on both source revisions. This is not a whole-program benchmark.
  * node2d-merge measures steady four-value merges through HashForest, not insertion or resize.

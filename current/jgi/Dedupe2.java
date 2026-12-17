@@ -378,6 +378,7 @@ public final class Dedupe2{
 			if(in1[i].equalsIgnoreCase("stdin") && !new File(in1[i]).exists()){in1[i]="stdin.fa";}
 		}
 		
+//		assert(false) : Arrays.toString(in1);
 		
 //		if(!setOut && clusterFilePattern==null){out="stdout.fa";}
 //		else
@@ -390,12 +391,15 @@ public final class Dedupe2{
 		for(int i=0; i<in1.length; i++){
 			assert(!in1[i].equalsIgnoreCase(out));
 		}
+//		assert(false) : "\nabsorbContainment="+absorbContainment+", findOverlaps="+findOverlaps+", absorbOverlap="+absorbOverlap+"\n"+
+//			"processClusters="+processClusters+", renameClusters="+renameClusters+", makeClusters="+makeClusters+", uniqueNames="+uniqueNames+", storeName="+storeName;
 		if(absorbContainment || findOverlaps){
 			affixMaps=new HashMap[numAffixMaps];
 			for(int i=0; i<numAffixMaps; i++){
 				affixMaps[i]=new HashMap<LongM, ArrayList<Unit>>(4000000);
 			}
 		}
+//		assert(false) : absorbContainment+", "+(affixMaps==null);
 		
 		if(outdupe==null){
 			dupeWriter=null;
@@ -440,6 +444,7 @@ public final class Dedupe2{
 	 */
 	public void process2(){
 		if(dupeWriter!=null){dupeWriter.start();}
+//		assert(false) : out;
 		Timer t=new Timer();
 		
 		if(DISPLAY_PROGRESS){
@@ -476,6 +481,7 @@ public final class Dedupe2{
 //			if(renameClusters){
 //				renameClusters(t);
 //			}
+//			assert(false) : (codeMap==null)+", "+(affixMaps==null || affixMaps.length==0 || affixMaps[0]==null)+", "+processedClusters;
 		}
 		
 		outstream.println("Input:                  \t"+readsProcessed+" reads \t\t"+basesProcessed+" bases.");
@@ -808,6 +814,7 @@ public final class Dedupe2{
 			Unit u=(Unit) r.obj;
 			assert(u!=null);
 			assert(u.valid());
+//			outstream.println("Considering "+r.id+"; valid="+u.valid()+", overlaps="+(u.overlapList==null ? "null" : u.overlapList.size()));
 			if(u.valid()){
 
 				if(u.overlapList!=null){
@@ -870,6 +877,7 @@ public final class Dedupe2{
 			Unit u=(Unit) r.obj;
 			assert(u!=null);
 			assert(u.valid());
+//			outstream.println("Considering "+r.id+"; valid="+u.valid()+", overlaps="+(u.overlapList==null ? "null" : u.overlapList.size()));
 			if(u.valid()){
 				if(rigorous ? u.isPerfectlyTransitive() : u.isTransitive()){
 					transitive++;
@@ -906,6 +914,7 @@ public final class Dedupe2{
 			Unit u=(Unit) r.obj;
 			assert(u!=null);
 			assert(u.valid());
+//			outstream.println("Considering "+r.id+"; valid="+u.valid()+", overlaps="+(u.overlapList==null ? "null" : u.overlapList.size()));
 			if(u.valid()){
 				if(u.isNonRedundant()){
 					nonredundant++;
@@ -942,6 +951,7 @@ public final class Dedupe2{
 			Unit u=(Unit) r.obj;
 			assert(u!=null);
 			assert(u.valid());
+//			outstream.println("Considering "+r.id+"; valid="+u.valid()+", overlaps="+(u.overlapList==null ? "null" : u.overlapList.size()));
 			if(u.valid() && u.overlapList!=null){
 				for(Overlap o : u.overlapList){
 					overlaps++;
@@ -1251,6 +1261,7 @@ public final class Dedupe2{
 	
 	/**
 	 * Processes clusters using orientation, offset and cycle checks.
+	 * Workers can reorient units and remove cyclic overlaps when configured.
 	 * The optional sequence-merging path dispatches to unfinished helpers.
 	 *
 	 * @param t Timer for performance monitoring
@@ -2034,6 +2045,7 @@ public final class Dedupe2{
 				u.setVisited(true);
 				heap.addAll(u.overlapList);
 			}
+//			assert(false) : cluster.size();
 			while(!heap.isEmpty()){
 				Overlap o=heap.poll();
 				assert(!o.mst());
@@ -2146,7 +2158,9 @@ public final class Dedupe2{
 			mergeLeavesT=mergeLeaves_;
 			mergeInnerT=mergeInner_;
 			
+//			assert(false) : fixMultiJoinsT+", "+canonicizeT+", "+fixCanonContradictionsT+", "+mergeLeavesT+", "+mergeInnerT;
 			bandy=(maxEdits>0 ? BandedAligner.makeBandedAligner(bandwidth) : null);
+//			assert(false) : fixMultiJoinsT+", "+canonicizeT+", "+fixCanonContradictionsT+", "+fixOffsetContradictionsT+", "+mergeClustersT+", "+removeCycles_;
 		}
 		
 		@Override
@@ -2216,6 +2230,7 @@ public final class Dedupe2{
 						}
 					}
 					canonContradictions=canonicizeClusterBreadthFirst(cluster, temp);
+//					System.err.println("Canonicized cluster of size "+cluster.size()+"; contradictions = "+canonContradictions+"; canonicized = "+temp.size());
 					temp.clear();
 					for(Unit u : cluster){assert(!u.visited());}
 					if(canonContradictions>0){
@@ -2275,6 +2290,7 @@ public final class Dedupe2{
 						}
 					}
 					offsetContradictions=generateOffsetsBreadthFirst(cluster, temp);
+//					System.err.println("Made offsets for cluster of size "+cluster.size()+"; contradictions = "+offsetContradictions+"; set = "+temp.size());
 					temp.clear();
 					for(Unit u : cluster){assert(!u.visited());}
 					if(offsetContradictions>0){
@@ -2599,6 +2615,8 @@ public final class Dedupe2{
 		/**
 		 * Marks a previously unexamined overlap as cyclic if its other endpoint
 		 * has already been reached. Each unit must be reached by its turn in the scan.
+		 * Cluster should already be ordered breadth-first. With assertions enabled,
+		 * encountering an unreached unit fails the scan.
 		 * @param cluster Nonempty cluster in breadth-first order
 		 * @param remove Remove entries for cyclic overlaps from the units' overlap lists
 		 * @return Number of overlaps newly marked cyclic during this scan
@@ -3226,6 +3244,7 @@ public final class Dedupe2{
 		
 		ArrayList<Unit> breadthFirst=new ArrayList<Unit>(cluster.size());
 		root.setVisited(true);
+//		System.err.println("root="+root.name());
 		breadthFirst.add(root);
 		for(int i=0; i<breadthFirst.size(); i++){
 			Unit u=breadthFirst.get(i);
@@ -3233,10 +3252,12 @@ public final class Dedupe2{
 			if(u.overlapList!=null){
 				for(Overlap o : u.overlapList){
 					if(!o.u1.visited()){
+						//					System.err.println("Visiting "+o.u1.name());
 						o.u1.setVisited(true);
 						breadthFirst.add(o.u1);
 					}
 					if(!o.u2.visited()){
+						//					System.err.println("Visiting "+o.u2.name());
 						o.u2.setVisited(true);
 						breadthFirst.add(o.u2);
 					}
@@ -3305,6 +3326,7 @@ public final class Dedupe2{
 			tid=getTid();
 			crisq=new ArrayDeque<ConcurrentReadInputStream>(crisa.length);
 			for(int i=0; i<crisa.length; i++){
+//				if(verbose){System.err.println("Adding to crisq.");}
 				crisq.add(crisa[(i+tid)%crisa.length]);
 			}
 			bandy=(maxEdits>0 && (findOverlapsT || findContainmentsT) ? BandedAligner.makeBandedAligner(bandwidth) : null);
@@ -3470,6 +3492,29 @@ public final class Dedupe2{
 					if(findMatchesT){
 						for(Unit u2 : list){
 							if(pairedEqualsRC(u, u2)){
+//								if(verbose && u.r.mate!=null && u2.r!=null && u2.r.mate!=null
+//										&& u.r.mate.obj instanceof Unit && u2.r.mate.obj instanceof Unit){
+//									Unit um=(Unit)u.r.mate.obj;
+//									Unit u2m=(Unit)u2.r.mate.obj;
+//									System.err.println("********");
+//									System.err.println(u.r.toFastq());
+//									System.err.println(u.r.mate.toFastq());
+//									System.err.println("********");
+//									System.err.println(u2.r.toFastq());
+//									System.err.println(u2.r.mate.toFastq());
+//									System.err.println("********");
+//									System.err.println(u);
+//									System.err.println(u2);
+//									System.err.println(um);
+//									System.err.println(u2m);
+//									System.err.println("********");
+//									System.err.println(u.equals(u2));
+//									System.err.println(u.compareTo(u2));
+//									System.err.println("********");
+//									System.err.println(um.equals(u2m));
+//									System.err.println(um.compareTo(u2m));
+//									System.err.println("********");
+//								}
 								assert(u.r.mate==null || pairedEqualsRC((Unit)u.r.mate.obj, (Unit)u2.r.mate.obj)) :
 									u.r.toFastq()+"\n"+u2.r.toFastq()+"\n"+u.r.mate.toFastq()+"\n"+u2.r.mate.toFastq()+
 									"\n"+u+"\n"+u2+"\n"+u.r.mate.obj+"\n"+u2.r.mate.obj;
@@ -3548,6 +3593,7 @@ public final class Dedupe2{
 				rkmer=((rkmer>>>2)|(x2<<shift2))&mask;
 				if(HASH_NS || AminoAcid.isFullyDefined(b)){len++;}
 				else{len=0; rkmer=0;}
+//				if(verbose){System.err.println("Scanning i="+i+", kmer="+kmer+", rkmer="+rkmer+", bases="+new String(bases, Tools.max(0, i-k2), Tools.min(i+1, k)));}
 				if(len>=k){
 					key.set(Tools.max(kmer, rkmer)); //Canonical
 					for(int am=0; am<affixMaps.length; am++){
@@ -3636,6 +3682,7 @@ public final class Dedupe2{
 				rkmer=((rkmer>>>2)|(x2<<shift2))&mask;
 				if(HASH_NS || AminoAcid.isFullyDefined(b)){len++;}
 				else{len=0; rkmer=0;}
+//				if(verbose){System.err.println("Scanning i="+i+", kmer="+kmer+", rkmer="+rkmer+", bases="+new String(bases, Tools.max(0, i-k2), Tools.min(i+1, k)));}
 				if(len>=k){//valid key
 					key.set(Tools.max(kmer, rkmer)); //Canonical key
 					for(int am=0; am<affixMaps.length; am++){
@@ -3770,6 +3817,7 @@ public final class Dedupe2{
 //			assert(hits==currentOverlaps) : hits+", "+currentOverlaps;
 			
 			overlapCollisionsT+=(hits-currentOverlaps);
+//			outstream.println("hits="+hits+", currentOverlaps="+currentOverlaps);
 			overlapsT+=currentOverlaps;
 			return hits;
 		}
@@ -4197,8 +4245,14 @@ public final class Dedupe2{
 		final int start=(prefix ? 0+skipInitialBases : bases.length-k-skipInitialBases);
 		final int stop=start+k;
 
+//		if(verbose){
+//			System.err.println("\n"+new String(bases));
+//			System.err.println("prefix="+prefix+", start="+start+", stop="+stop);
+////			System.err.print(new String(bases));
+//		}
 		for(int i=start; i<stop; i++){
 			byte b=bases[i];
+//			if(verbose){System.err.print((char)b);}
 			long x=baseToNumber[b];
 			long x2=baseToComplementNumber[b];
 			kmer=((kmer<<2)|x)&mask;
@@ -4358,6 +4412,7 @@ public final class Dedupe2{
 		}
 
 		/**
+		 * Rechecks the saved terminal bounds, never the unaligned sequence tails.
 		 * Compares bases within the saved spans, complementing the second sequence
 		 * when the two traversal directions differ. Equal-length spans pass directly
 		 * when substitutions are within the configured allowance. Otherwise a fixed-span
@@ -4468,6 +4523,7 @@ public final class Dedupe2{
 			}
 			assert(!absorbMatch || (u1==o.u1 && u2==o.u2) || subsetMode) : "\n"+u1.r+"\n"+u2.r+"\n"+o.u1.r+"\n"+o.u2.r
 				+"\n\n"+u1.r.mate+"\n"+u2.r.mate+"\n"+o.u1.r.mate+"\n"+o.u2.r.mate;
+//			assert(false) : "\n"+this+"\n"+o+"\n>"+u1.name()+"\n"+new String(u1.bases())+"\n>"+u2.name()+"\n"+new String(u2.bases())+"\n";
 			if(start1!=o.start1){return start1-o.start1;}
 			if(stop1!=o.stop1){return stop1-o.stop1;}
 			if(start2!=o.start2){return start2-o.start2;}
@@ -4825,6 +4881,7 @@ public final class Dedupe2{
 	private int mergeClusterIds(int cluster1, int cluster2){
 		assert(clusterNumbers!=null);
 		
+//		System.err.println("Merging clusters "+cluster1+" and "+cluster2);
 		
 		while(cluster1!=cluster2){
 			int min=Tools.min(cluster1, cluster2);
@@ -4845,6 +4902,7 @@ public final class Dedupe2{
 				}
 			}
 		}
+//		System.err.println("Returning "+cluster1);
 		return cluster1;
 	}
 	

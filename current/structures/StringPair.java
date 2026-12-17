@@ -2,6 +2,7 @@ package structures;
 
 /**
  * Mutable pair of public strings.
+ * Examples include key-value associations, paired identifiers, and pairs of string parameters.
  *
  * @author Brian Bushnell
  * @date 2013

@@ -244,6 +244,8 @@ public class BaseGraph extends ConsensusObject implements Serializable{
 	}
 	
 	/** Scores an alignment with the legacy indel normalization bounds.
+	 * At a fixed positive reference-state probability, a lower probability for the
+	 * best-supported base lowers its raw score even when the read carries that base.
 	 * Probability caches must be initialized after accumulation. This variant is
 	 * retained separately because its indel bounds differ from score().
 	 * @param r Reference-oriented read; its short match string may be expanded
@@ -422,6 +424,8 @@ public class BaseGraph extends ConsensusObject implements Serializable{
 	}
 	
 	/** Scores an alignment using allele probabilities and reference/deletion support.
+	 * At a fixed positive reference-state probability, a lower probability for the
+	 * best-supported base lowers its raw score even when the read carries that base.
 	 * Probability caches must be initialized after accumulation. Scoring expands
 	 * short matches; verbose diagnostics also update node-edge annotations.
 	 * @param r Reference-oriented read with alignment coordinates and match symbols
@@ -890,9 +894,8 @@ public class BaseGraph extends ConsensusObject implements Serializable{
 	}
 	
 	/**
-	 * Calculates probability scores for all nodes in the graph.
-	 * Processes reference nodes and their insertion chains to update
-	 * base probability distributions. Call once after all counts are populated;
+	 * Initializes base probability distributions for reference nodes and their
+	 * insertion chains. Call once after all counts are populated;
 	 * existing caches are rejected by BaseNode assertions rather than refreshed.
 	 */
 	void calcProbs(){

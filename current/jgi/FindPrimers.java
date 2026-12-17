@@ -42,7 +42,8 @@ import template.ThreadWaiter;
  */
 public class FindPrimers implements Accumulator<FindPrimers.ProcessThread>{
 
-	/** Runs alignment; diagnostic-stream cleanup is attempted only after processing returns normally.
+	/** Program entry point for primer finding and alignment.
+	 * Closes a redirected diagnostic stream after normal processing returns.
 	 * @param args Command-line arguments for configuration */
 	public static void main(String[] args){
 		Timer t=new Timer();
@@ -54,7 +55,9 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread>{
 	}
 	
 	/**
-	 * Parses options and eagerly loads file-backed or comma-separated literal queries.
+	 * Constructs FindPrimers with parsed command-line arguments.
+	 * Supports both file-based queries and literal sequence strings, loaded eagerly.
+	 * The literal queries are comma-separated.
 	 * Query files use format detection with FASTA fallback, independently of the main read limit.
 	 * Configures shared buffer/quality settings and publishes a JVM-wide SAM header.
 	 * Main alignment input and attachment output start later in {@link #process(Timer)}.
@@ -198,8 +201,10 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread>{
 	}
 	
 	/**
-	 * Starts the read and attachment-output streams, spawns processing threads,
-	 * closes the streams after the workers finish, and prints summary statistics.
+	 * Main processing method that executes primer alignment pipeline.
+	 * Creates input/output streams, spawns processing threads, and generates statistics.
+	 * The attachment-output stream is optional. Both configured streams close after
+	 * the workers finish and before normal summary reporting.
 	 * A latched worker failure is thrown after stream closure and before writing
 	 * the identity histogram or printing normal completion statistics.
 	 *
@@ -257,8 +262,10 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread>{
 	}
 	
 	/**
-	 * Starts the optional attachment writer for manually constructed headerless SAM
-	 * text.  The processing method owns closure; workers borrow the returned stream.
+	 * Creates concurrent output stream for SAM format results.
+	 * When output is configured, this starts the attachment writer for manually
+	 * constructed headerless SAM text. The processing method owns closure, and
+	 * workers borrow the returned stream.
 	 *
 	 * @return Started writer, or null when the output format is absent
 	 */
@@ -277,7 +284,7 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread>{
 	/*----------------       Thread Management      ----------------*/
 	/*--------------------------------------------------------------*/
 	
-	/** Starts and joins workers, aggregates their counters, and latches unsuccessful completion. */
+	/** Spawn process threads, join them, aggregate their counters, and latch unsuccessful completion. */
 	private void spawnThreads(final ConcurrentReadInputStream cris, final ConcurrentReadOutputStream ros){
 		
 		//Determine how many threads may be used
@@ -315,8 +322,10 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread>{
 	/** Worker owning its aligner and scratch buffer while borrowing streams and outer query references. */
 	class ProcessThread extends Thread{
 		
+		//Constructor
 		/**
-		 * Borrows shared streams; this worker does not close them.
+		 * Constructs processing thread with input/output streams.
+		 * The worker borrows the streams. The parent processing method closes them.
 		 * @param cris_ Started input stream supplying batches
 		 * @param ros_ Started attachment writer, or null to skip submission
 		 * @param tid_ Thread identifier
@@ -327,16 +336,17 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread>{
 			tid=tid_;
 		}
 		
-		/** Marks this worker successful only after processing returns normally. */
+		/** Called by start(). Marks this worker successful only after processing returns normally. */
 		@Override
 		public void run(){
+			//Process the reads
 			processInner();
 			
 			//Indicate successful exit status
 			success=true;
 		}
 		
-		/** Processes input batches and returns them on normal iteration and exhaustion paths. */
+		/** Iterate through the reads. Return input batches on normal iteration and exhaustion paths. */
 		void processInner(){
 			
 			//Grab the first ListNum of reads
@@ -350,7 +360,7 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread>{
 
 			//As long as there is a nonempty read list...
 			while(ln!=null && ln.size()>0){
-//				if(verbose){outstream.println("Fetched "+reads.size()+" reads.");} //Historical logging
+//				if(verbose){outstream.println("Fetched "+ln.size()+" reads.");} //Historical logging
 				
 				processList(ln);
 				
@@ -369,7 +379,9 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread>{
 		}
 		
 		/**
-		 * Validates unpaired reads, builds attachments, and updates processed/retained counters.
+		 * Processes a list of reads by aligning each against query sequences.
+		 * Validates reads, performs alignment, and prepares output data. Input reads
+		 * must be unpaired. Updates processed and retained counters.
 		 * A null writer skips submission; alignment and accounting still occur.
 		 * @param ln Borrowed input batch whose read attachments and entries may be modified
 		 */
@@ -409,7 +421,9 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread>{
 		}
 		
 		/**
-		 * Selects the highest {@code quickScore} alignment; the first candidate wins score ties.
+		 * Aligns one unpaired input read against the query sequences.
+		 * Selects the highest {@code quickScore}
+		 * alignment, with the first candidate winning score ties.
 		 * Formats its mapped or fallback record and copies the worker buffer into {@code r.obj}.
 		 * The cutoff affects mapped fields and identity averages, not read retention.
 		 *
@@ -489,10 +503,13 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread>{
 		/*--------------------------------------------------------------*/
 		
 		/**
-		 * Formats the selected alignment in this worker's reusable headerless SAM buffer.
+		 * Converts alignment result to SAM format bytes with identity scoring.
+		 * Writes the selected alignment into this worker's reusable headerless SAM buffer.
 		 * Nonnull sites update bin {@code (int)(100*identity)} before the {@link #cutoff} check.
 		 * Only identities meeting cutoff enter the accepted fraction sum and count;
 		 * lower identities use fallback fields, and absent sites add no histogram count.
+		 * Mapped records include the one-based position, the CIGAR field, and
+		 * the identity percentage in the {@code YI:f} tag.
 		 *
 		 * @param r Input read that was aligned
 		 * @param query Selected query, used by mapped records and nonswapped fallback
@@ -554,8 +571,9 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread>{
 		}
 		
 		/**
-		 * Writes fallback unmapped fields for absent or below-cutoff selected alignments.
-		 * Nonswapped output dereferences the query; this path does not make a null query safe.
+		 * Generates an unmapped SAM entry for an absent or below-cutoff alignment.
+		 * Creates a SAM line with the unmapped flag and placeholder fields. Nonswapped
+		 * output dereferences the query and requires it to be nonnull.
 		 *
 		 * @param r Input read
 		 * @param query Query supplying the ID and bases when query/target roles are not swapped
@@ -593,8 +611,9 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread>{
 		}
 		
 		//Historical comparison note: This seems to be up to 30% faster if the raw class rather than interface is used.
-		/** Worker-owned aligner selected with fixed priority: amino input, then useMSA2,
-		 * then useSSA1D, then useSSA2, otherwise SingleStateAlignerFlat.
+		/** Alignment algorithm instance selected based on input type and configuration.
+		 * The worker owns it. Selection checks amino input, useMSA2, useSSA1D, then useSSA2,
+		 * with SingleStateAlignerFlat as the fallback.
 		 * The independently parsed switches request choices; the first applicable branch wins. */
 		Aligner msa=Shared.AMINO_IN ? new SingleStateAlignerFlat2Amino() : useMSA2 ? new MultiStateAligner9PacBioAdapter2() :
 			useSSA1D ? new SingleStateAlignerFlat2_1D() : useSSA2 ? new SingleStateAlignerFlat2() : new SingleStateAlignerFlat();
@@ -611,25 +630,25 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread>{
 		/** Number of bases processed by this thread */
 		protected long basesProcessedT=0;
 		
-		/** Retained input reads, including fallback records, counted before optional writer submission. */
+		/** Number of reads retained by this thread, including fallback records, counted before optional writer submission. */
 		protected long readsOutT=0;
-		/** Bases in retained input reads, counted before optional writer submission. */
+		/** Number of bases retained by this thread, counted before optional writer submission. */
 		protected long basesOutT=0;
 		
-		/** Sum of selected identity fractions meeting cutoff for this worker. */
+		/** Sum of identity fractions for this worker's selected alignments meeting cutoff. */
 		double identitySumT=0;
-		/** Number of selected alignments meeting cutoff for this worker. */
+		/** Count of alignments selected by this worker that meet cutoff. */
 		long identityCountT=0;
 		
 		/** True only if this thread has completed successfully */
 		boolean success=false;
 		
-		/** Worker-owned formatting scratch; processRead copies its bytes before attaching a record. */
+		/** Reusable ByteBuilder for constructing SAM format output lines. processRead copies its bytes before attaching a record. */
 		private ByteBuilder bb=new ByteBuilder(1000);
 		
-		/** Borrowed shared input; batches are returned on the normal processing path. */
+		/** Shared input stream. The worker borrows it and returns batches on the normal processing path. */
 		private final ConcurrentReadInputStream cris;
-		/** Borrowed shared writer, or null; closure belongs to the parent processing method. */
+		/** Shared output stream, or null. The worker borrows it and the parent processing method closes it. */
 		private final ConcurrentReadOutputStream ros;
 		/** Thread ID */
 		final int tid;
@@ -651,21 +670,22 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread>{
 	
 	/** Input file path for sequences to align */
 	private String in1=null;
-	/** Output path for manually constructed headerless SAM text attachments */
+	/** Output file path for SAM format results carried as headerless text attachments */
 	private String out1=null;
-	/** Optional histogram file; its absence does not disable worker histogram accounting. */
+	/** Output file path for identity histogram. Workers update the histogram even when no file is configured. */
 	private String outIdHist=null;
-	/** Counts selected nonnull alignments in bins {@code (int)(100*identity)}, before the cutoff check.
+	/** Thread-safe histogram of alignment identity percentages (0-100).
+	 * Counts selected nonnull alignments in bins {@code (int)(100*identity)} before the cutoff check.
 	 * The reported minimum includes below-cutoff bins and remains 100 when every bin is empty. */
 	private AtomicIntegerArray idHist=new AtomicIntegerArray(101);
 	
-	/** Identity fraction required for mapped fields and accepted averages; lower identities use fallback fields. */
+	/** Minimum identity threshold for mapped fields and accepted averages. Lower identities use fallback fields. */
 	private final float cutoff;
 	/** Whether to include reverse complement of queries in alignment */
 	private boolean rcomp=true;
 	/** Whether to expand ambiguous nucleotides in queries */
 	private boolean replicateAmbiguous=false;
-	/** Swaps input-read and prepared-query roles during alignment and record construction. */
+	/** Whether to swap query and target roles in alignment output and during alignment. */
 	private boolean swapQuery=false;
 	/** Whether to add 'r_' prefix to reverse complement query names */
 	private boolean addR=false;
@@ -673,25 +693,26 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread>{
 	private boolean printZeros=true;
 	/** Whether to output identity histogram in single column format */
 	private boolean oneColumn=false;
-	/** Requests MultiStateAligner9PacBioAdapter2 unless amino input takes priority. */
+	/** Whether to use MultiStateAligner9PacBioAdapter2 for alignment. Amino input takes priority. */
 	private boolean useMSA2=false;
-	/** Requests SingleStateAlignerFlat2 by default, below amino input, useMSA2 and useSSA1D. */
+	/** Whether to use SingleStateAlignerFlat2 for alignment by default, below amino input, useMSA2 and useSSA1D. */
 	private boolean useSSA2=true;
-	/** Requests SingleStateAlignerFlat2_1D below amino input and useMSA2, above useSSA2. */
+	/** Whether to use SingleStateAlignerFlat2_1D for alignment. It follows amino input and useMSA2, and precedes useSSA2. */
 	private boolean useSSA1D=false;
 	
 	/** File format for input sequence file */
 	private final FileFormat ffin1;
-	/** Attachment output format for manually constructed headerless SAM text */
+	/** File format for output SAM text carried as headerless attachments */
 	private final FileFormat ffout1;
-	/** Prepared query variants shared with workers; this class leaves the list unchanged during processing. */
+	/** List of query/primer sequences to align against input reads. Workers share the prepared variants for the duration of processing. */
 	private ArrayList<Read> queries;
-	/** Maximum length of original query entries, measured before variant generation. */
+	/** Maximum length among the original query entries, measured before variant generation. */
 	private final int maxqlen;
 	/** Supplies ThreadWaiter's lock for startup/join and counter aggregation. */
 	@Override
 	public final ReadWriteLock rwlock(){return rwlock;}
-	/** Read lock covers worker startup/join; write lock covers calling-thread aggregation. */
+	/** Read-write lock for coordinating thread access.
+	 * The read lock covers worker startup and join. The write lock covers calling-thread aggregation. */
 	private final ReadWriteLock rwlock=new ReentrantReadWriteLock();
 	
 	/*--------------------------------------------------------------*/
@@ -701,22 +722,22 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread>{
 	/** Total number of bases processed across all threads */
 	protected long basesProcessed=0;
 	
-	/** Retained input reads across workers, including fallback records and runs without a writer. */
+	/** Total number of reads retained across all threads, including fallback records and runs without a writer. */
 	protected long readsOut=0;
-	/** Bases in retained input reads across workers, counted before optional writer submission. */
+	/** Total number of bases in retained reads across all threads, counted before optional writer submission. */
 	protected long basesOut=0;
 
 	/** Maximum number of reads to process (-1 for unlimited) */
 	private long maxReads=-1;
 	
-	/** Sum of selected identity fractions meeting cutoff; the reported average is converted to percent. */
+	/** Sum of selected identity fractions meeting cutoff for average calculation. The reported average is converted to percent. */
 	double identitySum=0;
-	/** Count of selected alignments meeting cutoff; zero leaves the printed average as NaN. */
+	/** Count of alignments selected and meeting cutoff for average calculation. A zero count yields NaN. */
 	long identityCount=0;
 	
 	/** Whether output should maintain input order */
 	boolean ordered=true;
-	/** Latched worker/aggregation failure; the discarded stream-close return flag is not included. */
+	/** Latched worker or aggregation error during processing. Stream closure's returned error flag is discarded. */
 	boolean errorState=false;
 	
 	/*--------------------------------------------------------------*/

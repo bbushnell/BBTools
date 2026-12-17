@@ -28,6 +28,9 @@ import structures.ByteBuilder;
  * may abort that path. Queued write {@code IOException}s are fatal inside
  * {@link ByteStreamWriter}; this runner cannot convert those into caught
  * exceptions.</p>
+ * <p>At BBTools revision 54b62510, ReadWrite.finishWriting discarded the close error flag
+ * (mag-qc records/BBTOOLS_BUGS_FOUND_v1.md, row 13). In BBNetApplyTest,
+ * {@code -Dmagqc.readwrite=patched} requires the runner to report that error.</p>
  *
  * @author Sayu (2026-09-03), UMP45 (error propagation, 2026-09-08)
  */

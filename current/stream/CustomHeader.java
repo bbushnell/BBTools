@@ -120,6 +120,22 @@ public class CustomHeader{
 		bbchrom=bbchrom_;
 		match=match_;
 		rname=rname_;
+		// Historical round-trip check using the earlier Header representation.
+//		String s=toString();
+//		Header h=new Header("SYN_"+s, rnum);
+//		String s2=h.toString();
+//		assert(rnum==h.rnum) : s+"\n"+s2;
+//		assert(id==h.id) : s+"\n"+s2;
+//		assert(start==h.start) : s+"\n"+s2;
+//		assert(stop==h.stop) : s+"\n"+s2;
+//		assert(insert==h.insert) : s+"\n"+s2;
+//		assert(strand==h.strand) : s+"\n"+s2;
+//		
+//		assert(bbstart==h.bbstart) : s+"\n"+s2;
+//		assert(bbstop==h.bbstop) : s+"\n"+s2;
+//		assert(bbchrom==h.bbchrom) : s+"\n"+s2;
+//		
+//		assert(rname.equals(h.rname)) : s+"\n"+s2;
 	}
 	
 	/** Copies read metadata, retaining its match array and deriving scaffold-relative coordinates.
@@ -133,7 +149,8 @@ public class CustomHeader{
 	public CustomHeader(Read r){
 		
 		rnum=r.pairnum();
-		id=r.numericID;
+		id=r.numericID;//(rnum==1 && r.mate!=null ? r.mate.numericID : r.numericID);
+//		assert(rnum==0) : id;
 		bbchrom=r.chrom;
 		bbstart=r.start;
 		int bbstop=r.stop;
@@ -158,6 +175,22 @@ public class CustomHeader{
 			stop=bbstop-bbstart;
 		}
 		insert=(r.mate==null ? 0 : r.insertSizeMapped(false));
+		// Historical round-trip check using the earlier Header representation.
+//		String s=toString();
+//		Header h=new Header("SYN_"+s, rnum);
+//		String s2=h.toString();
+//		assert(rnum==h.rnum) : s+"\n"+s2;
+//		assert(id==h.id) : s+"\n"+s2;
+//		assert(start==h.start) : s+"\n"+s2;
+//		assert(stop==h.stop) : s+"\n"+s2;
+//		assert(insert==h.insert) : s+"\n"+s2;
+//		assert(strand==h.strand) : s+"\n"+s2;
+//		
+//		assert(bbstart==h.bbstart) : s+"\n"+s2;
+//		assert(bbstop==h.bbstop) : s+"\n"+s2;
+//		assert(bbchrom==h.bbchrom) : s+"\n"+s2;
+//		
+//		assert(rname.equals(h.rname)) : rname+"\n"+h.rname;
 	}
 	
 	/*--------------------------------------------------------------*/
@@ -180,6 +213,8 @@ public class CustomHeader{
 	 * @return The same builder
 	 */
 	public ByteBuilder appendTo(ByteBuilder bb){
+//		if(rnum==0){bb.append("SYN_");}
+//		bb.append(rnum);
 		bb.append(id);
 		bb.append('_').append(start);
 		bb.append('_').append(stop);
@@ -214,7 +249,7 @@ public class CustomHeader{
 		}
 
 		ByteBuilder sb=new ByteBuilder();
-		if(r.id==null){
+		if(r.id==null /*|| DELETE_OLD_NAME*/){
 			sb.append(r.numericID);
 		}else{
 			sb.append(r.id);

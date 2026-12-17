@@ -5,6 +5,8 @@ import shared.Random;
 /**
  * Monte Carlo simulation for analyzing product distribution and placement of
  * random float triples within constrained ranges.
+ * Estimates how a Palworld Pal's HP, Attack, and Defense talent rolls rank together
+ * by comparing their combined multiplier with random rolls.
  *
  * Performs probabilistic simulations to calculate placement metrics for
  * three-dimensional product spaces, comparing base input values against

@@ -50,6 +50,11 @@ public class ReadComparatorTopological extends ReadComparator{
 
 		//FIXED sort/ReadComparatorTopological#001: primary length precedes
 		//optional mate keys; mixed mate presence gets a total order.
+		//The old comparison skipped mates unless both were present. With identical primary reads,
+		//A and C compared by mate bases (A>C), while mateless B compared to each by numeric ID
+		//(A<B<C). Homogeneous paired or single input masked the cycle.
+		//On detecting the cycle, TimSort could throw "Comparison method violates its general contract!"
+		//ReadComparatorContractTest preserves the example.
 		if(compareMates){
 			if(r1.mate==null || r2.mate==null){
 				if(r1.mate==null && r2.mate!=null){return 1;}

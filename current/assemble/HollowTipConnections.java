@@ -58,7 +58,8 @@ public final class HollowTipConnections{
 	/*----------------       Evidence loading       ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** Counts eligible span occurrences from one read; overlapping windows are not deduplicated. */
+	/** Counts eligible span occurrences from one read; overlapping windows are not deduplicated.
+	 * All bases must be defined, including the interior omitted from the outer-arm key. */
 	public void addRead(final byte[] bases){
 		if(discovered){throw new IllegalStateException("Evidence cannot change after connection discovery.");}
 		if(bases==null){throw new IllegalArgumentException("Read bases must not be null.");}

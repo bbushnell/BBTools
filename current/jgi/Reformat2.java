@@ -763,7 +763,8 @@ public class Reformat2 implements Accumulator<Reformat2.ProcessThread>{
 		}
 	}
 
-	/** Counts fragments, individual reads and bases after skipping within the raw-input quota. */
+	/** Counts fragments, individual reads and bases after skipping within the raw-input quota.
+	 * Adapted from ReformatReads. */
 	private long[] countReads(long maxReads){
 		if(ffin1.stdio()){
 			throw new RuntimeException("Can't precount reads from standard in, only from a file.");
@@ -803,7 +804,8 @@ public class Reformat2 implements Accumulator<Reformat2.ProcessThread>{
 		return new long[]{count, count2, bases};
 	}
 
-	/** Collects individual read lengths under the input quota for length-prioritized selection. */
+	/** Collects individual read lengths under the input quota for length-prioritized selection.
+	 * Adapted from ReformatReads. */
 	private SuperLongList makeLengthHist(long maxReads){
 		if(ffin1.stdio()){
 			throw new RuntimeException("Can't precount reads from standard in, only from a file.");

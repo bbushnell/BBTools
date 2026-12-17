@@ -50,7 +50,7 @@ public class StringCount implements Comparable<StringCount>{
 		return name.hashCode();
 	}
 
-	/** Returns {@code name\tlength\treads\tbases}. */
+	/** Returns the tab-separated fields {@code name\tlength\treads\tbases}. */
 	@Override
 	public final String toString(){
 		return name+"\t"+length+"\t"+reads+"\t"+bases;

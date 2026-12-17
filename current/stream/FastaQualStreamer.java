@@ -41,6 +41,7 @@ public class FastaQualStreamer implements Streamer{
 	 * @throws RuntimeException If the reader reports failure
 	 */
 	public static void main(final String[] args){
+		// Usage: java stream.FastaQualStreamer reads.fa reads.qual
 		final Timer t=new Timer();
 		final String faName=args[0];
 		final String qualName=args[1];
@@ -133,6 +134,7 @@ public class FastaQualStreamer implements Streamer{
 		try{
 			try{
 				//[stream/FastaQualStreamer#001,#004] Retain BOTH backend flags without clearing a prior error.
+				//Either backend may report truncated or corrupt input.
 				if(bfFa!=null){errorState|=bfFa.close(); bfFa=null;}
 			}finally{
 				if(bfQual!=null){errorState|=bfQual.close(); bfQual=null;}
@@ -341,6 +343,7 @@ public class FastaQualStreamer implements Streamer{
 				}
 
 				//For speed, records are assumed to correspond by order; header names are not checked.
+				//A loose check on ID length or content could go here.
 
 				// 4. Process Qual Scores
 				bbQuals.clear();

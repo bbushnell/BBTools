@@ -18,7 +18,8 @@ import java.util.zip.GZIPInputStream;
  *   bits 6-7: quality bin index for cluster B
  *
  * Quality bin indices are remapped to Phred scores via the header's
- * qscoreRemap table. A 4-bit cluster nibble of zero indicates a no-call for
+ * qscoreRemap table. In the NovaSeq RTA3 example with scores 0, 12, 23
+ * and 37, bin 2 maps to Phred 23. A 4-bit cluster nibble of zero indicates a no-call for
  * that cluster and emits base N with Phred 0.
  *
  * @author Chloe

@@ -185,7 +185,7 @@ public final class ResidualDeferralTest{
 	/** Returns the short name for the expected source phase. */
 	private static String phaseName(final boolean fixed){return fixed ? "fixed" : "baseline";}
 
-	/** Resets Matrix output remapping so this fixture uses literal 0/1 targets. */
+	/** Disables Matrix output remapping to preserve the targets supplied by each test case. */
 	private static void resetMatrixStatics(){
 		Matrix.convertTo01=false;
 		Matrix.targetOutputRangeMin=0;

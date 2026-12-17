@@ -133,6 +133,7 @@ final class ShredKmer{
 	}
 
 	/** Copies one nonempty interval and its qualities into a result record.
+	 * Each input base and its quality, when present, is copied into exactly one piece.
 	 * Coordinates are half-open internally and inclusive in the output header.
 	 * Positive taxonomic IDs are appended; no tag is added for zero or negative IDs.
 	 * The generated-record counter supplies the output numeric ID before incrementing.

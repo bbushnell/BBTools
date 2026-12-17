@@ -65,7 +65,7 @@ public class StringNum implements Comparable<StringNum>, Serializable{
 	/*----------------           ToString           ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** Returns {@code s} and {@code n} separated by one tab. */
+	/** Returns {@code s} and {@code n} separated by one tab: {@code string\tnumber}. */
 	@Override
 	public String toString(){
 		return s+"\t"+n;
@@ -75,6 +75,7 @@ public class StringNum implements Comparable<StringNum>, Serializable{
 	/*----------------           Equality           ----------------*/
 	/*--------------------------------------------------------------*/
 
+	/** Combines the label hash with the low 31 bits of the count using XOR. */
 	@Override
 	public int hashCode(){
 		return ((int)(n&Integer.MAX_VALUE))^(s.hashCode());

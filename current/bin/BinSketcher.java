@@ -251,7 +251,8 @@ public class BinSketcher extends BinObject implements Accumulator<BinSketcher.Pr
 			for(int i=from; i<contigs.size() && i<to; i+=threads) {
 				Sketchable c=contigs.get(i);
 				synchronized(c) {
-					Sketch sketch=c.toSketch(smm, dummy);
+					Sketch sketch=c.toSketch(smm, dummy);//Can be null
+//					assert(sketch!=null) : "Handle null sketches.";//Handled!
 					if(!send){continue;}
 					if(sketch==null){
 						c.setFrom(null);

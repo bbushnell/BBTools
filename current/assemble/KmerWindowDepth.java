@@ -312,7 +312,8 @@ public final class KmerWindowDepth{
 		}else{sourceTables=null;}
 	}
 
-	/** Recognizes canonical names and existing physical aliases for evidence inclusion checks. */
+	/** Recognizes canonical names and existing physical aliases for evidence inclusion checks.
+	 * A second hard link to the self-seed file counts as a second occurrence. */
 	private static boolean sameFile(final String a, final String b){
 		assert(a!=null && b!=null) : "The evidence inclusion check requires two real file names.";
 		try{

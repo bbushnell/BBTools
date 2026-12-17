@@ -397,6 +397,7 @@ public final class IntLongHashMap2 implements Serializable{
 		assert(size>=sizeLimit);
 		//grow 2x: double the LOGICAL pow2 capacity (keys.length-extra==pow2), not keys.length (=pow2+extra).
 		//keys.length*2L overshot the power-of-2 boundary and rounded up to 4*pow2 -> fixed [map/IntLongHashMap2#002].
+		//Carryover from prime-modulo sizing (Brian).
 		resize((keys.length-extra)*2L);
 	}
 

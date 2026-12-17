@@ -382,6 +382,25 @@ public class PrintTaxonomy{
 		return sb.toString();
 	}
 
+	// Historical counting variants: substitute the unknown node, walk to the requested level and increment it.
+//	void printTaxCounts(String name, final TextStreamWriter tsw){
+//		TaxNode tn=null;
+//		tn=tree.getNode(name);
+//		if(tn==null){tn=tree.getNodeByName(name);}
+//		if(tn==null){tn=unknown;}
+//		while(tn!=null && tn.id!=tn.pid && tn.level<taxLevel){tn=tree.getNode(tn.pid);}
+//		if(tsw!=null)tsw.println(tn.name);
+//		tn.incrementRaw(1);
+//	}
+
+	// Variant for an already resolved node.
+//	void printTaxCounts(TaxNode tn, final TextStreamWriter tsw){
+//		if(tn==null){tn=unknown;}
+//		while(tn!=null && tn.id!=tn.pid && tn.level<taxLevel){tn=tree.getNode(tn.pid);}
+//		if(tsw!=null)tsw.println(tn.name);
+//		tn.incrementRaw(1);
+//	}
+
 	/** Resolves a sequence name to one or more taxonomy nodes and prints a full hierarchy for each hit.
 	 * Unresolved names print a not-found message rather than using {@link #unknown}.
 	 * @param name sequence name or identifier, with or without FASTA/FASTQ prefix markers
@@ -507,6 +526,32 @@ public class PrintTaxonomy{
 	}
 
 
+	// Earlier StringBuilder renderer for level, ID and name.
+//	public static void printTaxonomy(TaxNode tn, final StringBuilder sb, final TaxTree tree, final int maxLevel, boolean skipNonCanonical){
+//		final int maxLevelE=maxLevel<0 ? maxLevel : TaxTree.levelToExtended(maxLevel);
+//		assert(tn!=null);
+////		tsw.print("\n");
+//		do{
+//			if(!tn.cellularOrganisms() && (!skipNonCanonical || tn.isSimple())){
+//				sb.append(tn.levelStringExtended(false)+"\t"+tn.id+"\t"+tn.name+"\n");
+//			}
+//			tn=tree.getNode(tn.pid);
+//		}while(tn!=null && tn.id!=tn.pid && tn.levelExtended<=maxLevelE);
+//	}
+
+	// Earlier writer renderer; skipNonCanonical was supplied by the surrounding implementation.
+//	public static void printTaxonomy(TaxNode tn, final TextStreamWriter tsw, final TaxTree tree, final int maxLevel){
+//		final int maxLevelE=maxLevel<0 ? maxLevel : TaxTree.levelToExtended(maxLevel);
+//		assert(tn!=null);
+////		tsw.print("\n");
+//		do{
+//			if(!skipNonCanonical || tn.isSimple()){
+//				tsw.println(tn.levelStringExtended(false)+"\t"+tn.id+"\t"+tn.name);
+//			}
+//			tn=tree.getNode(tn.pid);
+//		}while(tn!=null && tn.id!=tn.pid && tn.levelExtended<=maxLevelE);
+//	}
+
 	/**
 	 * Appends tab-delimited level, taxID, and name rows while traversing a node
 	 * toward the root. Always considers the starting node; {@code maxLevel}
@@ -596,7 +641,10 @@ public class PrintTaxonomy{
 	/** Skip non-canonical, non-simple taxonomy nodes when building hierarchies. */
 	boolean skipNonCanonical=false;
 
-	/** Zero-based column index for tab-delimited translation, or -1 to resolve each full line. */
+	/** Zero-based column index for tab-delimited translation, or -1 to resolve each full line.
+	 * The original column=1 example (TAB denotes a tab) replaces the middle identifier:
+	 * <pre>read1 TAB gi|944259871|gb|KQL24128.1| TAB score:42
+	 * read1 TAB k__Viridiplantae;p__Streptophyta;... TAB score:42</pre> */
 	int keyColumn=-1;
 
 	/*--------------------------------------------------------------*/

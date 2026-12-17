@@ -152,7 +152,8 @@ public class KCountArray7MT extends KCountArray{
 		throw new RuntimeException("Not allowed for this class.");
 	}
 	
-	/** Hashes the first row of each key before queueing all row increments. */
+	/** Replaces each supplied key with its first-row hash before locking the buffers,
+	 * then queues all row increments under that lock. */
 	@Override
 	public void increment(long[] keys){
 		for(int i=0; i<keys.length; i++){

@@ -20,7 +20,8 @@ import stream.ConcurrentGenericReadInputStream;
 import stream.FastaReadInputStream;
 
 /**
- * Merges multiple alignment files by sequentially copying nonempty lines from each input.
+ * Merges multiple SAM files while filtering out invalid entries.
+ * Copies nonempty lines from each input sequentially.
  *
  * Header handling is one global state across the run. Lines beginning with '@' are written
  * to the main output only until the first non-header line is processed from any input;

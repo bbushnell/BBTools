@@ -134,7 +134,7 @@ public class CopyFiles2{
 		}
 		if(!valid){return;}
 		//The historical four-megabyte threshold is inactive; all selected TSV inputs qualify.
-		if(abs.endsWith(".tsv")){
+		if(abs.endsWith(".tsv")/* && in.length()>4000000*/){
 			out=new File(out.getAbsolutePath()+".zip");
 			//Keep the early base-path skip above, and also check the actual ZIP destination.
 			if(out.exists()){
@@ -143,6 +143,9 @@ public class CopyFiles2{
 			}
 		}
 		//A historical .bz2-to-.zip naming alternative remains inactive.
+//		if(abs.endsWith(".bz2")){
+//			out=new File(out.getAbsolutePath().replace(".bz2", ".zip"));
+//		}
 		System.out.println("Copying file to "+out.getAbsolutePath());
 		ReadWrite.copyFile(in.getAbsolutePath(), out.getAbsolutePath());
 	}
@@ -152,6 +155,7 @@ public class CopyFiles2{
 	/*--------------------------------------------------------------*/
 
 	//Earlier input profiles used F:\UTSW_batch_1 and F:\UTSW_batch_2.
+//	public static String[] inRoots={"F:\\UTSW_batch_1\\", "F:\\UTSW_batch_2\\"};
 	/** Mutable Windows input profile, replaced by main when paths are supplied. */
 	public static String[] inRoots={"F:\\UTSW_second_set\\"};
 	/** Mutable destination shared by all configured input roots. */

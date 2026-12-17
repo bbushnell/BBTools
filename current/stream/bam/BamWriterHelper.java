@@ -184,7 +184,8 @@ public class BamWriterHelper{
 	 */
 	public void writeString(String s) throws IOException{out.write(s.getBytes("US-ASCII"));}
 
-	/** Writes Float.floatToIntBits output as a little-endian 32-bit field.
+	/** Write a 32-bit IEEE float in little-endian format.
+	 * Writes the IEEE 754 binary32 representation returned by Float.floatToIntBits.
 	 * Uses that conversion's NaN handling rather than preserving every raw NaN payload.
 	 * @param val Floating-point value to encode
 	 * @throws IOException If a delegated stream write fails

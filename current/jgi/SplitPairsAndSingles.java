@@ -40,9 +40,10 @@ public final class SplitPairsAndSingles{
 	/*--------------------------------------------------------------*/
 
 	/**
+	 * Program entry point for splitting paired and single reads.
 	 * Parses arguments, runs the selected split or repair mode, and closes the
 	 * redirected status stream after normal processing returns.
-	 * @param args Command-line arguments
+	 * @param args Command-line arguments specifying input/output files and processing options
 	 */
 	public static void main(String[] args){
 		SplitPairsAndSingles x=new SplitPairsAndSingles(args);
@@ -53,10 +54,12 @@ public final class SplitPairsAndSingles{
 	}
 	
 	/**
-	 * Parses input/output paths, trimming options, name-handling flags, and the
-	 * mutually exclusive fix-interleaving and repair modes; expands # read-pair
-	 * path templates; and selects the stream interleaving state for the mode.
-	 * @param args Command-line arguments
+	 * Constructs a new SplitPairsAndSingles processor with command-line arguments.
+	 * Parses arguments to configure input/output files, quality trimming parameters,
+	 * and processing modes (standard, fix interleaving, or repair). Also handles name
+	 * flags, expands # read-pair path templates, and selects the stream interleaving
+	 * state for the mode. Fix interleaving and repair are mutually exclusive.
+	 * @param args Command-line arguments including file paths and options
 	 */
 	public SplitPairsAndSingles(String[] args){
 
@@ -236,8 +239,9 @@ public final class SplitPairsAndSingles{
 	/*--------------------------------------------------------------*/
 
 	/**
-	 * Runs the selected processing mode, records elapsed time, and reports input,
-	 * routed-output, paired-read, singleton-read, and trimming counters.
+	 * Invokes the appropriate processing mode, measures execution time, and reports
+	 * processing statistics including input/output counts and trimming results.
+	 * Output counters include reads routed as pairs and as singletons.
 	 */
 	public void process(){
 		
@@ -271,9 +275,10 @@ public final class SplitPairsAndSingles{
 	}
 	
 	/**
-	 * Opens a single or dual input stream and optional pair/singleton output
-	 * streams, then dispatches to standard splitting, adjacency repair, or
-	 * name-prefix repair.
+	 * Sets up input and output streams and delegates to the appropriate processing method.
+	 * Two-file name repair uses DualCris. The paired-state query supplies the verbose
+	 * diagnostic. Pair and singleton output streams are optional. Calls process3,
+	 * process3_fixInterleaving, or process3_repair based on mode.
 	 */
 	private void process2(){
 		final ConcurrentReadInputStream cris;
@@ -308,6 +313,7 @@ public final class SplitPairsAndSingles{
 			outstream.println("Started output stream.");
 		}
 		
+//		assert(false) : out1+", "+out2+", "+outsingle;
 		if(fixInterleaving){
 			process3_fixInterleaving(cris, ros, rosb);
 		}else if(repair){
@@ -327,9 +333,10 @@ public final class SplitPairsAndSingles{
 	/*--------------------------------------------------------------*/
 
 	/**
-	 * Standard mode: sends each input read and its current mate through
-	 * processPair(), which may trim, minlen-filter, and route reads to the paired
-	 * or singleton output buffers.
+	 * Standard processing mode that splits paired and single reads.
+	 * Sends each input read and its current mate through processPair(), which applies
+	 * optional trimming and length filters and routes reads to the paired or singleton
+	 * output buffers.
 	 *
 	 * @param cris Concurrent read input stream
 	 * @param ros Output stream for paired reads, or null to count only
@@ -373,11 +380,11 @@ public final class SplitPairsAndSingles{
 	}
 	
 	/**
-	 * Fix-interleaving mode: compares adjacent read names, sends matched pairs
-	 * through processPair(), and sends each unmatched previous read through
-	 * processPair() as a singleton candidate.
+	 * Interleaving repair mode that tests pair names to determine proper pairing
+	 * between adjacent reads. Sends matched pairs through processPair(), and sends
+	 * each unmatched previous read through processPair() as a singleton candidate.
 	 *
-	 * @param cris Concurrent read input stream containing interleaved reads
+	 * @param cris Sequential input that may contain improperly interleaved or unmatched reads
 	 * @param ros Output stream for repaired paired reads, or null to count only
 	 * @param rosb Output stream for singleton reads, or null to count only
 	 */
@@ -395,6 +402,7 @@ public final class SplitPairsAndSingles{
 			for(int i=0; i<reads.size(); i++){
 				
 				current=reads.get(i);
+//				if(verbose){System.err.println("Fetched "+current);}
 				
 				if(prev!=null){
 					boolean b=FASTQ.testPairNames(prev, current, allowIdenticalPairNames);
@@ -413,6 +421,7 @@ public final class SplitPairsAndSingles{
 				current=null;
 			}
 			
+//			if(verbose){System.err.println("Pending read: "+prev);}
 			cris.returnList(ln);
 			ln=cris.nextList();
 			reads=(ln!=null ? ln.list : null);
@@ -454,10 +463,11 @@ public final class SplitPairsAndSingles{
 	/*--------------------------------------------------------------*/
 
 	/**
-	 * Dual-input repair mode: calls repair() on both mates in each input batch,
-	 * bypasses processPair() trimming and minlen filtering, returns pair-presence
-	 * flags to the DualCris, and writes any final unmatched reads from pairMap in
-	 * insertion order as singletons.
+	 * Repair mode for dual input streams that matches reads by name prefix.
+	 * Calls repair() on both mates in each input batch, using a LinkedHashMap to
+	 * store unpaired reads temporarily. Bypasses processPair() trimming and minlen
+	 * filtering, and returns pair-presence flags to DualCris before outputting
+	 * remaining singletons at the end in insertion order if a writer is configured.
 	 *
 	 * @param cris Dual concurrent read input stream
 	 * @param ros Output stream for repaired paired reads, or null to count only
@@ -521,9 +531,11 @@ public final class SplitPairsAndSingles{
 	}
 	
 	/**
-	 * Single-input repair mode: calls repair() on each read and its current mate,
-	 * bypasses processPair() trimming and minlen filtering, and writes any final
-	 * unmatched reads from pairMap in insertion order as singletons.
+	 * Repair mode for single input stream that matches reads by name prefix.
+	 * Calls repair() on each read and its current mate, using a LinkedHashMap to
+	 * store unpaired reads temporarily. Bypasses processPair() trimming and minlen
+	 * filtering before outputting remaining singletons at the end in insertion
+	 * order if a writer is configured.
 	 *
 	 * @param cris Concurrent read input stream
 	 * @param ros Output stream for repaired paired reads, or null to count only
@@ -584,9 +596,11 @@ public final class SplitPairsAndSingles{
 	/*--------------------------------------------------------------*/
 
 	/**
-	 * Counts and optionally trims a read with its mate; qtrim-dependent addcolon
-	 * handling uses contains() before appending 1:/2: display suffixes. Retained
-	 * reads are routed to paired or singleton buffers when those buffers are open.
+	 * Processes a single read pair or singleton, applying optional quality trimming
+	 * and length filtering. During trimming, addcolon uses contains() before appending
+	 * 1:/2: display suffixes. Routes reads to paired output if both pass filters and
+	 * to single output if only one passes. Shorter reads are discarded. Counts retained
+	 * reads even when the corresponding output buffer is absent.
 	 *
 	 * @param r1 Non-null first read in the pair
 	 * @param r2 Second read in the pair, or null for a singleton
@@ -661,12 +675,13 @@ public final class SplitPairsAndSingles{
 	}
 	
 	/**
-	 * Counts a read for repair mode, skips secondary/supplementary SAM records,
-	 * parses its existing name prefix and mate number, and pairs it with any prior
-	 * unmatched read stored under that parsed key. addcolon appends a missing
-	 * display suffix after the map key is derived.
+	 * Attempts to repair a read by matching its parsed name prefix. Counts the
+	 * input and skips secondary or supplementary SAM records. Parses read names
+	 * to determine pair numbers when SAM flags are absent, and stores unpaired
+	 * reads by prefix. A prior read under the same key is paired with this one.
+	 * addcolon appends a missing display suffix after the map key is derived.
 	 *
-	 * @param r Read to repair, or null
+	 * @param r Read to repair (may be null)
 	 * @return Paired read if a key match was found; null for null reads, skipped
 	 * secondary/supplementary SAM records, newly stored unmatched reads, or unnamed
 	 * reads when assertions are disabled
@@ -731,6 +746,7 @@ public final class SplitPairsAndSingles{
 		}
 		
 		Read old=pairMap.remove(prefix);
+//		System.out.println("Processing:\n"+r+"\n"+old+"\n"+readsIn+", "+readsOut+", "+pairsOut);
 		
 		if(old==null){
 			pairMap.put(prefix, r);
@@ -762,73 +778,73 @@ public final class SplitPairsAndSingles{
 	private String out1=null, out2=null;
 	/** Output file path for singleton reads. */
 	private String outsingle=null;
-	/** Maximum number of reads to process; -1 means unlimited. */
+	/** Maximum number of reads to process (-1 for unlimited). */
 	private long maxReads=-1;
 	/** Checked by process() after normal processing; not set internally. */
 	public boolean errorState=false;
 	
-	/** Input reads counted before mode-specific repair exclusions. */
+	/** Total number of input reads processed, counted before mode-specific repair exclusions. */
 	long readsIn=0;
-	/** Input bases counted before mode-specific repair exclusions. */
+	/** Total number of input bases processed, counted before mode-specific repair exclusions. */
 	long basesIn=0;
-	/** Retained paired plus singleton reads routed by this tool. */
+	/** Total number of reads routed to paired or singleton output, even when no writer is open. */
 	long readsOut=0;
-	/** Bases in retained paired plus singleton reads. */
+	/** Total number of bases in reads routed to paired or singleton output. */
 	long basesOut=0;
-	/** Retained reads routed as pairs; this counts reads, not pairs. */
+	/** Number of reads routed as properly paired. Counts individual reads even without a paired writer. */
 	long pairsOut=0;
-	/** Bases in retained reads routed as pairs. */
+	/** Number of bases in reads routed as properly paired. */
 	long pairBasesOut=0;
-	/** Retained reads routed as singletons. */
+	/** Number of reads routed as singletons. */
 	long singlesOut=0;
-	/** Bases in retained singleton reads. */
+	/** Number of bases in reads routed as singletons. */
 	long singleBasesOut=0;
-	/** Reads that lost at least one base to quality trimming. */
+	/** Number of reads that underwent quality trimming and lost at least one base. */
 	long readsTrimmed=0;
-	/** Bases removed by quality trimming. */
+	/** Number of bases removed by quality trimming. */
 	long basesTrimmed=0;
 
-	/** Unmatched repair-mode reads, keyed by parsed name prefix. */
+	/** LinkedHashMap for storing unpaired reads during repair mode operations, keyed by parsed name prefix. */
 	private final LinkedHashMap<String, Read> pairMap;
 
-	/** Phred quality score threshold for trimming. */
+	/** Quality score threshold for trimming (Phred scale). */
 	private float trimq=6;
-	/** Error rate derived from trimq. */
+	/** Error rate for trimming (derived from trimq). The parser converts the Phred threshold to an error probability. */
 	private final float trimE;
-	/** Minimum post-trim length to retain a read. */
+	/** Minimum read length after trimming to retain the read. */
 	private int minReadLength=20;
 	private final boolean qtrimLeft, qtrimRight;
 	
-	/** True in adjacent-pair repair mode. */
+	/** Flag indicating interleaving repair mode is enabled. This mode compares adjacent reads. */
 	private final boolean fixInterleaving;
-	/** True if identical read names may form a pair in fixInterleaving mode. */
+	/** Flag allowing identical read names for paired reads in interleaving repair mode. */
 	private final boolean allowIdenticalPairNames;
-	/** True in name-prefix repair mode. */
+	/** Flag indicating name-based read repair mode is enabled. Matching uses the parsed name prefix. */
 	private final boolean repair;
 
-	/** Parsed but currently unused slash-suffix display flag. */
+	/** Parsed but unused flag for slash notation (/1, /2) in read names. */
 	private boolean addslash=false;
-	/** True to append missing colon-suffix display text. */
+	/** Flag to add colon notation (1:, 2:) to read names when the display suffix is missing. */
 	private boolean addcolon=false;
 	
 	/** Output stream for status messages and statistics. */
 	private static PrintStream outstream=System.err;
-	/** True to overwrite existing files. */
+	/** Permission to overwrite existing files. */
 	public static boolean overwrite=true;
-	/** True to append to existing files. */
+	/** Permission to append to existing files. */
 	public static boolean append=false;
-	/** True to display processing speed statistics. */
+	/** Flag to display processing speed statistics. */
 	public static boolean showSpeed=true;
-	/** True for verbose debugging output. */
+	/** Flag for verbose debugging output. */
 	public static boolean verbose=false;
 	
-	/** Unused read-1 slash suffix constant. */
+	/** Slash notation suffix for first read in pair. Currently unused. */
 	private static final String slash1=" /1";
-	/** Unused read-2 slash suffix constant. */
+	/** Slash notation suffix for second read in pair. Currently unused. */
 	private static final String slash2=" /2";
-	/** Colon suffix for read 1. */
+	/** Colon notation suffix for first read in pair. */
 	private static final String colon1=" 1:";
-	/** Colon suffix for read 2. */
+	/** Colon notation suffix for second read in pair. */
 	private static final String colon2=" 2:";
 	
 }

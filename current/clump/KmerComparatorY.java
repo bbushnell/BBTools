@@ -16,6 +16,7 @@ public class KmerComparatorY extends KmerComparator2{
 	//(two-pass optical sort, one comparator per flowcell axis).
 	//opticalOnly=false skips only the coordinate tail; the shared
 	//kmer/strand/position prefix remains active.
+	//Lane, tile and y are subtracted directly; the differences fit in an int for normal bounded flowcell coordinates.
 	@Override
 	public int compare(ReadKey a, ReadKey b){
 //		assert(FlowcellCoordinate.spanTiles || Clump.forceSortXY);

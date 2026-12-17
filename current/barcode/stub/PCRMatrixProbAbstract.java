@@ -75,7 +75,7 @@ public abstract class PCRMatrixProbAbstract extends PCRMatrix{
 	@Override
 	public final void populateCounts(ArrayList<Barcode> list, long minCount){}
 
-	/** Empty probability-generation placeholder; normal stub construction is rejected. */
+	/** Empty placeholder for generating probabilities from count matrices; normal stub construction is rejected. */
 	@Override
 	public final void makeProbs(){}
 
@@ -83,7 +83,7 @@ public abstract class PCRMatrixProbAbstract extends PCRMatrix{
 	@Override
 	public final void initializeData(){}
 
-	/** Empty candidate-population placeholder; normal stub construction is rejected. */
+	/** Empty placeholder for populating data for unexpected barcodes; normal stub construction is rejected. */
 	@Override
 	public final void populateUnexpected(){}
 

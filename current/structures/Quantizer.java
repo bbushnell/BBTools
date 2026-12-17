@@ -9,6 +9,7 @@ import stream.Read;
 
 /**
  * Static, in-place remapping of numeric quality scores through configurable bins.
+ * Reducing the number of distinct quality scores can improve downstream compression.
  * Configuration is shared and unsynchronized; configure before concurrent use.
  * Sticky mode can reuse the preceding positive output when it is at least as
  * close to the original score as the selected positive bin. It starts afresh

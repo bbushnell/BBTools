@@ -26,6 +26,7 @@ import var2.Var;
  * Polyploid synthetic genome mutator used by {@link MutateGenome} when {@code ploidy!=1}.
  * Emits one mutated FASTA record per input record for haploid mode, or one record per
  * haplotype for polyploid mode, and can optionally record generated variants as VCF.
+ * The optional VCF documents introduced mutations for validation and analysis.
  * Supports both nucleotide and amino-acid inputs; amino records use the alternate mutation
  * path selected by {@link Read#aminoacid()}.
  *

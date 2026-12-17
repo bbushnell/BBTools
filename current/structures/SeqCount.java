@@ -44,6 +44,7 @@ public class SeqCount implements Comparable<SeqCount>, Cloneable{
 	/**
 	 * Stores the supplied array in canonical orientation.
 	 * The array is retained and canonized in place.
+	 * Use {@link #SeqCount(byte[], int, int)} to copy a slice before canonizing it.
 	 * @param bases_ Sequence bytes to retain and canonize.
 	 */
 	public SeqCount(byte[] bases_){

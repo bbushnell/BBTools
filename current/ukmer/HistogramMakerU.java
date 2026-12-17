@@ -23,8 +23,9 @@ public final class HistogramMakerU{
 	/*--------------------------------------------------------------*/
 
 	/**
-	 * Allocates a histogram and selects direct or worker processing from the configured
-	 * thread count and table count. Input table references must be non-null and stable.
+	 * Allocates a histogram. With more than two configured threads, it considers workers
+	 * and falls back to direct traversal if fewer than two workers would be used.
+	 * Input table references must be non-null and stable.
 	 *
 	 * @param tables Array of k-mer tables to process for histogram generation
 	 * @param histMax Nonnegative final bin index; histMax+1 must be an allocatable array length

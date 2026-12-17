@@ -690,7 +690,7 @@ public class ScannerThread extends Thread{
 	private final ArrayBlockingQueue<JobData> workerQueue;
 	/** Queue for aggregate requests to the optional launch thread. */
 	private final ArrayBlockingQueue<JobData> launchQueue;
-	/** Timing checkpoints for historical scanner profiling. */
+	/** Performance profiler with 13 timing checkpoints. */
 	final Profiler mprof=new Profiler("M", 13);
 
 	/** Whether candidates run training before validation. */

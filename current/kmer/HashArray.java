@@ -344,6 +344,7 @@ public abstract class HashArray extends AbstractKmerTable{
 	/**
 	 * Sets the thread owner for a k-mer at a specific cell.
 	 * Raises the owner with compare-and-set; concurrent lower claims do not reduce it.
+	 * After a failed update, rereads the owner and retries only if it is still below newOwner.
 	 * Requires initialized ownership storage and a stable key-to-cell mapping.
 	 * This does not lock the key/value arrays or exclude resizing.
 	 *

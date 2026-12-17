@@ -101,6 +101,9 @@ public class MultiBitSet extends AbstractBitSet{
 	public void increment(int x, int amt){
 		assert(amt>0);
 		//Fixed boundary [map/MultiBitSet#001]: x==capacity would access padding or the next cell.
+		//The old x<=capacity assertion allowed a phantom element in the final cell, counted by cardinality().
+		//At a multiple of 16, the next cell is out of bounds unless the array has spare storage.
+		//The assertion was tightened in RawBitSet too.
 		assert(x>=0 && x<capacity);
 		final int cell=x/elementsPerCell;
 		final int element=x&modulus;

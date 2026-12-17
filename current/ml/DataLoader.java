@@ -223,6 +223,7 @@ public class DataLoader{
 	/**
 	 * Balances the first output around {@code mult*max(pos,neg)} by appending minority-class
 	 * examples with independent target arrays and shared input/weight arrays, then shuffles them.
+	 * With both classes present, {@code mult=1.0} targets equal class counts.
 	 * Later splits, including exclusive splits, can place repeated examples on both sides.
 	 */
 	private static void balance(ArrayList<float[]> inputList, ArrayList<float[]> outputList, ArrayList<float[]> weightList, float mult){

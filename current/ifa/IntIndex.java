@@ -6,6 +6,8 @@ import structures.IntList;
 
 /**
  * Forward, unmasked k-mer position index with a dormant candidate-search API.
+ * Builds a hash map from k-mers to their positions in a reference sequence
+ * for efficient lookup of candidate alignment sites from query k-mers.
  * Every fully defined reference window is indexed; positions are zero-based
  * starts in ascending order. Ambiguous bases break consecutive valid windows.
  * The constructor consumes the reference without retaining or modifying it.
@@ -20,7 +22,7 @@ public class IntIndex{
 
 	/**
 	 * Builds the forward position map; no middle masking or stride is applied.
-	 * @param ref Non-null ASCII reference bases; map capacity is twice its length
+	 * @param ref Non-null ASCII reference bases; the requested initial map size is twice the reference length
 	 * @param k_ K-mer length, expected to be 1 through 15 for the int encoding
 	 */
 	public IntIndex(byte[] ref, int k_){
@@ -31,6 +33,7 @@ public class IntIndex{
 
 	/**
 	 * Appends each fully defined window's start to its two-bit encoded key's list.
+	 * The rolling key shifts left two bits for each new base and masks off bases older than k.
 	 * References shorter than k add no positions. Uses AminoAcid's base table,
 	 * including its lowercase and U handling; negative table entries reset the run.
 	 * @param ref Reference bases, read only during construction

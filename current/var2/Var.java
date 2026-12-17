@@ -810,7 +810,9 @@ public class Var implements Comparable<Var>, Serializable, Cloneable {
 	}
 
 	/**
-	 * Compares this variant to another for sorting.
+	 * Sorts by scaffold number, start (one position earlier for deletions), numeric variant
+	 * type, stop position, then allele. Longer alleles sort first; equal-length alleles
+	 * are compared byte by byte.
 	 * 
 	 * @param v Variant to compare against
 	 * @return Negative, zero, or positive for less than, equal, or greater than
@@ -829,7 +831,7 @@ public class Var implements Comparable<Var>, Serializable, Cloneable {
 	}
 
 	/**
-	 * Compares two byte arrays lexicographically.
+	 * Sorts longer arrays first and compares equal-length arrays in ascending signed-byte order.
 	 * Used for allele comparison in variant sorting.
 	 * 
 	 * @param a First byte array

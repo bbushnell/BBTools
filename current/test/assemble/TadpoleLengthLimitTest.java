@@ -38,7 +38,9 @@ import ukmer.KmerTableSetU;
  */
 public final class TadpoleLengthLimitTest{
 
-	/** Accepts k, ownership, case and outdir; caller=direct|table|read defaults to direct. */
+	/** Accepts k=31|63, ownership=t|f, case=cap|dead-end|owner-at-cap and outdir=NEW.
+	 * caller=direct|table|read defaults to direct. The owner-at-cap case requires
+	 * ownership=t and caller=direct. */
 	public static void main(final String[] args) throws Exception{
 		final PreParser pp=new PreParser(args, TadpoleLengthLimitTest.class, false);
 		try{

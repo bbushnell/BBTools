@@ -81,6 +81,7 @@ public class Lineage{
 	 *
 	 * @param line_ Semicolon-delimited lineage string to parse
 	 * @return TaxID of the last uniquely resolved field, or -1 if none resolves
+	 * @throws NullPointerException if a rank prefix is unrecognized
 	 */
 	public int parse(String line_){
 		return parse(line_, TaxTree.getTree());

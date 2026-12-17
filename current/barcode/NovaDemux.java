@@ -492,7 +492,7 @@ public class NovaDemux {
 			System.err.println("Using client-server mode for barcode analysis.");
 			DemuxData dd=new DemuxData(barcodeLength1, barcodeLength2, barcodeDelimiter);
 			dd.hdistSum=PCRMatrix.hdistSum0;
-			//[barcode/DemuxData#001] encode checks order and sorts a copied list when needed;
+			//[barcode/DemuxData#001] With ENSURE_SORTED enabled, encode checks order and sorts a copy when needed;
 			//this borrowed counts collection can retain its map or input-file order.
 			dd.codeCounts=counts;
 			dd.expectedList=expectedSet;
@@ -808,6 +808,7 @@ public class NovaDemux {
 			final ConcurrentReadOutputStream rosu, final NovaDemuxOutput modern){
 		if(modern!=null){
 			errorState|=modern.close(expectedSet, symbolRemap, writeEmptyFiles);
+			//Adjust statistics to reflect that residuals did not get demultiplexed
 			readsOut-=modern.residualReads();
 			basesOut-=modern.residualBases();
 		}

@@ -563,6 +563,7 @@ public class Clumpify{
 	 * KmerSort.nameSort, including identical names. Unmatched names are rejected because
 	 * two mate outputs have no singleton destination. Owns and closes both streams;
 	 * failure propagates before process can delete the original input files.
+	 * Submitted lists and linked reads are not reused.
 	 */
 	private void writeSortedPairs(String sorted, String out1, String out2){
 		assert(out1!=null && out2!=null) : "Global mate restoration needs both mate-output filenames";

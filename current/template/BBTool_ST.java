@@ -37,8 +37,9 @@ public abstract class BBTool_ST{
 	/*--------------------------------------------------------------*/
 	
 	/**
-	 * Code entrance from the command line.
-	 * Concrete subclasses must provide their own main method.
+	 * Entry point placeholder. A concrete tool supplies its own static main method.
+	 * Use the commented example below as a guide, with the concrete subclass in
+	 * place of {@code BBTool_ST}.
 	 * @param args Command line arguments
 	 */
 	public static void main(String[] args){

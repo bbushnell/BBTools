@@ -10,7 +10,8 @@ import stream.Read;
  */
 public final class ZMWSelectionTest{
 
-	/** Runs the eighteen baseline observations and two mutable-ID/positive-pass controls.
+	/** Runs fifteen selection cases, two ID cases and one invalid-pass estimate,
+	 * followed by the mutable-ID and positive-pass controls.
 	 * @param args No arguments are accepted
 	 */
 	public static void main(String[] args){

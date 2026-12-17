@@ -1438,7 +1438,7 @@ public class Binner extends BinObject implements Accumulator<Binner.CompareThrea
 		 * Marks poorly fitting contigs for removal, including those that score
 		 * at least 12.5% better against another cluster.
 		 * @param clust Cluster to purify
-		 * @return Number of contigs reassigned
+		 * @return Number of contigs marked for removal or reassignment
 		 */
 		private int purifyCluster(Cluster clust) {
 			int changes=0;

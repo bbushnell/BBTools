@@ -16,7 +16,8 @@ import structures.ListNum;
  * Formats selected records on the caller's thread, then writes the batch's
  * FASTA buffer followed by its QUAL buffer. The two writes are not atomic.
  * Intended for direct construction in a single-producer context; WriterFactory
- * does not select this class. Batch IDs are ignored: writeReads serializes calls
+ * does not select this class. LightweightWriterFactory also uses it for caller-thread
+ * FASTA output with a separate QUAL file. Batch IDs are ignored: writeReads serializes calls
  * in lock-acquisition order, without ID-based reordering. That serialization
  * alone is not a contract for concurrent use of every lifecycle method.
  * @author Collei, Brian Bushnell

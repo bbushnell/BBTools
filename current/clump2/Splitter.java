@@ -54,6 +54,11 @@ class Splitter{
 					//single-var path cannot reach it because major=consensus is non-empty. splitAndAdd now leaves
 					//one-sided splits unappended so the original advances to out here without a looping copy or a
 					//work-list index skip that can skip a real pending sibling.
+					//Clumpify2 inherited this fix from the original clump package.
+					//With list==[clump] (the case Brian saw), the old i++ skipped the copy at i+1.
+					//With pending siblings, the copy went to the end and i++ skipped the next sibling instead.
+					//It missed targeted per-allele correction, but CORRECT mode still emitted the original
+					//reads: corrections were made in place on the shared Read objects. Sonnet verified the old case.
 					assert(added==1);
 					out.add(clump);
 				}

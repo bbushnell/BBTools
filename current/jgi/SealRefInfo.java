@@ -13,9 +13,11 @@ import structures.IntList;
 
 
 /**
- * Holds reference names, scaffold names, and reference-statistics counters.
+ * Manages reference information and statistics tracking for Seal operations.
+ * Holds reference names, scaffold names, and read, fragment, and base counters.
  * Reference files are normalized during construction; scaffold names, scaffold
- * data, lengths, kmer counts, and counters are populated externally.
+ * data, lengths, kmer counts, and counters are populated externally. The caller
+ * must populate the scaffold counters before writing stats.
  * Slot 0 in the scaffold and reference arrays is fake so real records can start at 1.
  * @author Brian Bushnell
  */
@@ -30,8 +32,8 @@ public class SealRefInfo {
 	 * The reference list must be non-null, is borrowed directly, and is rewritten
 	 * in place after resolving built-in names and expanding file lists. Literal
 	 * references are retained as provided; any non-null literal array adds a
-	 * reference entry, even when it is empty. Fake slot-0 scaffold/reference
-	 * records are added to maintain 1-based indexing for real entries.
+	 * reference entry, even when it is empty.
+	 * Adds fake first entries to maintain 1-based indexing for real scaffolds and references.
 	 *
 	 * @param refs_ Mutable list of reference file paths or built-in reference names
 	 * @param literals_ Array of literal sequences to use as references
@@ -223,7 +225,8 @@ public class SealRefInfo {
 	}
 	
 	/**
-	 * Writes reference statistics in BBSplit output format.
+	 * Writes reference statistics in BBSplit output format, including percentage
+	 * and megabase calculations.
 	 * Returns without side effects when fname is null. Uses the same contiguous or
 	 * coalesced per-reference scaffold layout as writeRefStats. Unambiguous read
 	 * percentages are {@code reads*100/max(1, totalReads)}, unambiguous megabases
@@ -292,7 +295,7 @@ public class SealRefInfo {
 	
 	/** Scaffold names indexed by scaffold ID (ID 0 is reserved/fake) */
 	final ArrayList<String> scaffoldNames=new ArrayList<String>();
-	/** Reference names; index 0 is a fake null slot */
+	/** Reference file names. Index 0 holds a reserved null, and an optional literal entry follows the file names. */
 	final ArrayList<String> refNames=new ArrayList<String>();
 	/** Number of scaffold entries assigned to each reference name */
 	final int[] refScafCounts;

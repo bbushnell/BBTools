@@ -3,9 +3,22 @@ package fun;
 import java.util.Arrays;
 
 /**
- * Counts primes using a segmented odd-only sieve. Repeating bit masks remove
- * multiples of primes through 61. For each larger sieving prime, an array
- * tracks the next multiple to clear as the sieve advances between segments.
+ * Counts primes using a segmented odd-only sieve.
+ *
+ * The original design notes recorded here were:
+ * Commander's algorithm:
+ * - Odd-only: position i = number 2*i + 3
+ * - For each prime p, a "wheel" of p longs. The pattern of p's multiples in
+ *   64-position chunks repeats every p longs. Apply via AND — one op per long.
+ * - Small primes combined into product wheels (3*5*7*11 = 1155, 13*17 = 221)
+ * - Medium primes get individual wheels (19..61, p longs each)
+ * - Large primes tracked via min-heap: entry = (next_odd_composite, prime)
+ *   Only relevant starting at prime^2. Checked per-candidate in surviving bits.
+ * - Primes under sqrt(max) NOT stored in the sieve data structure.
+ *
+ * Repeating bit masks remove multiples of odd primes through 61.
+ * In this implementation, bigPrimes stores the sieving primes above 61 through
+ * sqrt(max). nextHit stores each prime's next multiple for direct marking.
  */
 public class FindPrimes {
 

@@ -15,10 +15,10 @@ import shared.Random;
 /**
  * Baseline and fixed controls for GreedyBarCodeFinder randomized scratch reuse.
  * <p>
- * Baseline mode exercises only the current four-argument wrapper and public
- * find(int) path.  Fixed mode is the only mode that resolves the future
+ * Baseline mode exercises only the four-argument wrapper and public
+ * find(int) path.  Fixed mode is the only mode that resolves the
  * five-argument helper, so baseline runs cannot pass because a repaired helper
- * is present or fail because it is still absent.
+ * is present or fail because it is absent.
  *
  * @author Jean
  */
@@ -54,7 +54,7 @@ public final class GreedyBarCodeFinderAllocationTest{
 		checkFind(8, 99, 0, 0);
 	}
 
-	/** Checks future fixed helper behavior with hand-derived scripted shuffles. */
+	/** Checks fixed helper behavior with hand-derived scripted shuffles. */
 	private void fixed() throws Exception{
 		baseline();
 		final Method helper=GreedyBarCodeFinder.class.getDeclaredMethod("test",
@@ -212,13 +212,13 @@ public final class GreedyBarCodeFinderAllocationTest{
 			" returned "+observed+" expected "+expected);
 	}
 
-	/** Invokes one future fixed helper run with a poisoned scratch array. */
+	/** Invokes one fixed helper run with a poisoned scratch array. */
 	private static void checkScriptedHelper(final Method helper, final int[] draws,
 			final int[] expectedScratch, final String[] expectedList) throws Exception{
 		checkScriptedHelper(helper, poisonedScratch(), draws, expectedScratch, expectedList);
 	}
 
-	/** Invokes one future fixed helper run and verifies draw, scratch and list oracles. */
+	/** Invokes one fixed helper run and verifies draw, scratch and list oracles. */
 	@SuppressWarnings("unchecked")
 	private static void checkScriptedHelper(final Method helper, final int[] scratch,
 			final int[] draws, final int[] expectedScratch, final String[] expectedList)

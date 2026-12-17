@@ -9,6 +9,7 @@ import java.util.concurrent.*;
 /**
  * Async disk accessor — uses AsynchronousFileChannel to submit all
  * first-probe reads at once. Sequential collision probes reuse the same channel.
+ * With 12-byte slots, neighboring probes often fall on the same 4 KiB page.
  *
  * @author Brian Bushnell, Chloe
  */

@@ -315,6 +315,7 @@ public class FastqStreamerST implements Streamer{
 					break;
 				}
 				//[stream/FastqStreamerST#007] Normalize +description only; preserve invalid prefixes for the decoder assertion.
+				// For example, xx passes through unchanged and fails the assertion if the record is retained and decoded with -ea.
 				if(plus!=null && plus.length>1 && plus[0]=='+'){plus=PLUS;}
 
 				bytes+=2*bases.length;

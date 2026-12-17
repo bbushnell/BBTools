@@ -190,7 +190,7 @@ class ReadKey implements Serializable, Comparable<ReadKey>{
 	}
 	
 	/** Uses non-containment key equality. Null returns false; a foreign non-null
-	 * type throws ClassCastException. Intended for homogeneous ReadKey collections. */
+	 * type throws ClassCastException. The direct cast avoids a separate instanceof check in homogeneous ReadKey collections. */
 	@Override
 	public boolean equals(Object b){
 		return equals((ReadKey)b, false);

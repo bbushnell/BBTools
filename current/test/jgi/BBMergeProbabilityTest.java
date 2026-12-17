@@ -118,7 +118,10 @@ public final class BBMergeProbabilityTest{
 		return list;
 	}
 
-	/** Reconstructs the original arrays exactly, including a possible C in all-N B. */
+	/** Reconstructs the original arrays exactly, including a possible C in all-N B.
+	 * For a covered single mismatch at uniform Q4, every matching factor cancels.
+	 * The product ratio is the mismatch probability divided by the match probability,
+	 * independent of mismatch position or overlap length; the expected helper result is its square root. */
 	private static Case original(final String name, final int length, final int mismatch, final int insert,
 			final boolean allN, final boolean missingA, final boolean missingB, final boolean discrepancy, final int region){
 		require(length>0 && mismatch<length, "Original fixture positions must fit their arrays.");

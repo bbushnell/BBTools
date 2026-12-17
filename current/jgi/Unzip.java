@@ -18,6 +18,8 @@ import shared.Timer;
 import shared.Tools;
 
 /**
+ * Decompresses compressed files using BBTools infrastructure.
+ * Supports gzip and bzip2 compressed files with streaming decompression.
  * Streams bytes from one input to one output using BBTools I/O handlers.
  * Input decompression and output compression depend on filename extensions and codec settings.
  * The copy loop handles byte chunks without parsing sequence records.
@@ -31,10 +33,10 @@ public class Unzip{
 	/*--------------------------------------------------------------*/
 
 	/**
-	 * Entry point for copying one byte stream through this class's BBTools I/O handlers.
-	 * Builds an Unzip instance, runs it, and closes a redirected status stream after
-	 * processing returns.
-	 * @param args command line arguments for parser dispatch
+	 * Entry point for copying one input to one output through BBTools I/O handlers.
+	 * Creates an Unzip instance, processes the input and output streams, and closes
+	 * a redirected status stream after processing returns normally.
+	 * @param args Command-line arguments including input and output file paths
 	 */
 	public static void main(String[] args){
 		//Start a timer immediately upon code entrance.
@@ -51,8 +53,9 @@ public class Unzip{
 	}
 
 	/**
-	 * Parses options, normalizes the input filename, checks file paths, tunes shared
-	 * input statics, and constructs the input/output FileFormat metadata.
+	 * Parses arguments, validates file paths, and initializes file formats.
+	 * Normalizes the input filename and configures compression, shared input settings,
+	 * and diagnostic output. The processing method opens the data streams.
 	 * The invalid= path stored during parsing is later converted to FileFormat
 	 * metadata but is not opened by this class.
 	 * @param args command line arguments for this invocation
@@ -93,12 +96,14 @@ public class Unzip{
 	/*--------------------------------------------------------------*/
 
 	/**
-	 * Parses first-equals key/value arguments into local options or the shared Parser.
+	 * Parses command-line arguments for byte-stream copying and codec selection.
+	 * Splits key/value arguments at the first equals sign and handles them locally
+	 * or delegates to the shared Parser.
 	 * Local options are invalid=, which stores the invalid-output path;
 	 * lines=, which updates maxLines without affecting the copy loop; and verbose=,
 	 * which is mirrored to related file-I/O diagnostics during parsing.
 	 * @param args command line argument strings
-	 * @return parser populated with common file and overwrite/append options
+	 * @return Configured Parser object with parsed settings for common file and overwrite/append options
 	 */
 	private Parser parse(String[] args){
 		Parser parser=new Parser();

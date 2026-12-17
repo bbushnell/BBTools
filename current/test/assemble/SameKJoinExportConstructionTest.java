@@ -37,7 +37,8 @@ import structures.ByteBuilder;
  */
 public final class SameKJoinExportConstructionTest{
 
-	/** Accepts the four original constructor cases or a named inject-* startup case, plus outdir=NEW. */
+	/** Accepts case=feature|pair|first-failure|second-failure or a named inject-* startup case,
+	 * plus outdir=NEW. */
 	public static void main(final String[] args) throws Exception{
 		final PreParser pp=new PreParser(args, SameKJoinExportConstructionTest.class, false);
 		try{

@@ -268,7 +268,7 @@ public class SamStreamer implements Streamer{
 		 */
 		void processInputThread(){
 			//[stream/SamStreamer#001 FIXED 2026-06-20]: the try/finally GUARANTEES oqs.poison() runs even when processBytes() throws
-			//(empty-line AIOOBE at L281/L344, or any read error), so the workers in getInput() + the consumer in getOutput() wake
+			//(empty-line AIOOBE on line[0], or any read error), so the workers in getInput() + the consumer in getOutput() wake
 			//instead of hanging forever; the catch records errorState so nextLines crashes LOUD via KillSwitch instead of silently
 			//truncating. Input-thread death leaves NO ordered gap (chunks 0..k all delivered, LAST reachable) so plain poison() suffices
 			//here (the worker side needs setFinished(true), see makeReads). Mirrors the greenlit BamStreamer#001.

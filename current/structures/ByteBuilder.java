@@ -626,6 +626,7 @@ public final class ByteBuilder implements Serializable, CharSequence{
 	 * decimal rounding. At 18 fraction digits, or for nonzero magnitudes below 1e-280 or
 	 * above 1e280, this method uses String.format with Locale.ROOT instead. Output always
 	 * uses a period as the decimal separator; the fallback can allocate temporary strings.
+	 * The fallback format is {@code String.format(java.util.Locale.ROOT, "%."+decimals+"e", num)}.
 	 * @param num Value to format.
 	 * @param decimals Mantissa fraction digits (0..18); 18 uses String.format to avoid long overflow.
 	 * @return This ByteBuilder for chaining.
@@ -904,7 +905,7 @@ public final class ByteBuilder implements Serializable, CharSequence{
 	/**
 	 * Appends quality scores by adding the supplied offset and narrowing to bytes.
 	 * @param x Quality score array (null is ignored)
-	 * @param offset Offset added to each score, normally the FASTQ ASCII offset
+	 * @param offset Offset added to each score, for example 33 for Phred+33 FASTQ
 	 * @return This ByteBuilder for chaining
 	 */
 	public ByteBuilder appendQuality(byte[] x, int offset){

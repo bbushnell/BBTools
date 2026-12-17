@@ -261,6 +261,8 @@ public class DemuxClient {
 				 * same segment from the previous pair. This decoder relies
 				 * on the server always writing every delimiter: one tab in
 				 * single-barcode mode and three in dual-barcode mode.
+				 * The decoder treats decoded segments as read-only, so repeated
+				 * fields can reuse the same bytes when the two holder arrays swap.
 				 *
 				 * A trailing empty field is load-bearing because Pair sorts
 				 * by value first, so adjacent lines often share the value

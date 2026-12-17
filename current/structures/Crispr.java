@@ -4,6 +4,7 @@ import repeat.Palindrome;
 import shared.Tools;
 
 /**
+ * Represents a CRISPR (Clustered Regularly Interspaced Short Palindromic Repeats) structure.
  * Mutable pair of inclusive repeat ranges in one sequence, with optional
  * palindrome annotations, scores and caller-maintained alignment counters.
  * Coordinates normally refer to a before b; the coordinate constructor checks

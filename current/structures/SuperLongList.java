@@ -165,6 +165,7 @@ public class SuperLongList {
 	/**
 	 * Returns the value at a count percentile, after the overflow list is sorted.
 	 * At percentile 1 the target is the exact integer count.
+	 * @param percentile Fraction from 0.0 to 1.0, inclusive.
 	 */
 	public long percentileValueByCount(double percentile){
 //		assert(sorted);
@@ -193,6 +194,7 @@ public class SuperLongList {
 	/**
 	 * Returns the value that crosses a cumulative-sum percentile, after the
 	 * overflow list is sorted. At percentile 1 the target is the exact integer sum.
+	 * @param percentile Fraction from 0.0 to 1.0, inclusive.
 	 */
 	public long percentileValueBySum(double percentile){
 //		assert(sorted);
@@ -221,6 +223,7 @@ public class SuperLongList {
 	/**
 	 * Returns the sum of the lowest values through a count percentile, after the
 	 * overflow list is sorted. At percentile 1 the target is the exact integer count.
+	 * @param percentile Fraction from 0.0 to 1.0, inclusive.
 	 */
 	public long percentileSumByCount(double percentile){
 //		assert(sorted);
@@ -258,6 +261,7 @@ public class SuperLongList {
 	 * Returns how many lowest values are needed to cross a cumulative-sum
 	 * percentile, after the overflow list is sorted. At percentile 1 the target
 	 * is the exact integer sum.
+	 * @param percentile Fraction from 0.0 to 1.0, inclusive.
 	 */
 	public long percentileCountBySum(double percentile){
 //		assert(sorted);

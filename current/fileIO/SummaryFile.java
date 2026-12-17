@@ -102,14 +102,24 @@ public class SummaryFile{
 					assert(false) : "No such file: "+refName;
 				}
 			}
+//			if(!refName.equals(source) && !Files.isSameFile(ref.toPath(), new File(source).toPath())){ //This is Java-7 specific.
+////				assert(false) : refName+", "+source+": "+(Files.isSameFile(ref.toPath(), new File(source).toPath()))+
+////						"\n"+ref.getCanonicalPath()+", "+new File(source).getCanonicalPath()+": "+(ref.getCanonicalPath().equals(new File(source).getCanonicalPath()));
+//				return false;
+//
+//			}
 			if(!refName.equals(source) && !ref.getCanonicalPath().equals(new File(source).getCanonicalPath())){
+//				assert(false) : refName+", "+source+": "+(Files.isSameFile(ref.toPath(), new File(source).toPath()))+
+//						"\n"+ref.getCanonicalPath()+", "+new File(source).getCanonicalPath()+": "+(ref.getCanonicalPath().equals(new File(source).getCanonicalPath()));
 				return false;
 				
 			}
 			if(bytes!=ref.length()){
+//				assert(false) : bytes+", "+ref.length();
 				return false;
 			}
 			if(modified!=ref.lastModified()){
+//				assert(false) : modified+", "+ref.lastModified();
 				return false;
 			}
 		}catch(Exception e){
@@ -131,6 +141,7 @@ public class SummaryFile{
 	public static boolean compare(final String summaryName, final String refName){
 		assert(refName!=null) : "Null reference file name.";
 		if(!new File(summaryName).exists()){
+//			assert(false);
 			return false;
 		}
 		SummaryFile sf=new SummaryFile(summaryName);

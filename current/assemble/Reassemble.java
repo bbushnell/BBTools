@@ -26,6 +26,8 @@ import tax.GiToTaxid;
  * Sequential per-file assembly avoids mixing those files in a single assembly;
  * it does not establish taxonomic correctness or eliminate within-file misassembly.
  * Positive IDs parsed from filenames or the first header are passed to Tadpole.
+ * For binning evaluation, this lets contigs inherit their input genome's label
+ * without mapping reads back to a coassembly, parsing SAM and renaming contigs.
  * Missing IDs are permitted and reported; labels are not resolved against a tree.
  *
  * <p>Input accepts comma-separated paths and one level of FASTA directory children.
@@ -284,7 +286,7 @@ public class Reassemble{
 			return;
 		}
 
-		// Concatenate using binary stream copying
+		// Buffered binary copy loop adapted from driver.ConcatenateFiles.
 		try(AssemblyOutput output=new AssemblyOutput(out)){
 			final byte[] buf=new byte[32768];  // 32KB buffer
 
@@ -388,9 +390,9 @@ public class Reassemble{
 
 		// Sparse-genome defaults precede explicit options, including aliases and combined mincount.
 		ArrayList<String> args=new ArrayList<String>();
-		args.add("mcs=1");
-		args.add("mce=1");
-		args.add("mincontig=1");
+		args.add("mcs=1"); // minCountSeed=1 for sparse genomes
+		args.add("mce=1"); // minCountExtend=1 for sparse genomes
+		args.add("mincontig=1"); // Initially keep contigs of any positive length.
 		args.addAll(tadpoleArgs);
 		args.add("in="+inputFile);
 		args.add("out="+outputFile);

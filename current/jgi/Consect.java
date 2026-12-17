@@ -32,8 +32,9 @@ import structures.ListNum;
 import tracker.ReadStats;
 
 /**
- * Builds a consensus from one original input source and multiple
- * error-corrected versions. A position is eligible when there are at least two
+ * Generates a consensus from multiple error correction results.
+ * Takes an original sequence and multiple error-corrected versions.
+ * A position is eligible when there are at least two
  * recognized base-number votes, all those votes agree, and every corrected read spans it.
  * Votes use {@link AminoAcid#baseToNumber}, including U/u as T; bases mapped
  * to negative values abstain. The original read length is retained.
@@ -59,7 +60,8 @@ public class Consect{
 	}
 
 	/**
-	 * Parses command-line arguments and validates the requested input and
+	 * Constructor that parses command-line arguments and initializes the consensus generator.
+	 * Validates the requested input and
 	 * output streams. The input list needs at least three sources/names:
 	 * the original reads followed by two or more corrected versions.
 	 *
@@ -175,6 +177,7 @@ public class Consect{
 	/*--------------------------------------------------------------*/
 
 	/**
+	 * Main processing method that creates consensus sequences from multiple inputs.
 	 * Creates input and output streams, processes lockstep read batches, closes
 	 * streams, and prints consensus statistics. Each input stream is asserted unpaired.
 	 *
@@ -237,13 +240,14 @@ public class Consect{
 			outstream.println(Tools.timeReadsBasesProcessed(t, readsProcessed, basesProcessed, 8));
 		}
 
-		//Throw an exception if there was an error in a thread
+		//Throw an exception after printing the summary if an input or output stream reported an error.
 		if(errorState){
 			throw new RuntimeException(getClass().getName()+" terminated in an error state; the output may be corrupt.");
 		}
 	}
 
 	/**
+	 * Core processing loop that reads batches of sequences and generates consensus.
 	 * Acquires batches in lockstep, modifies the original Read objects, passes
 	 * their original list to the optional writer, and returns consumed batch IDs
 	 * to the input streams. Matching batch IDs and list sizes are assumed rather
@@ -632,7 +636,7 @@ public class Consect{
 
 	/*--------------------------------------------------------------*/
 
-	/** Number of original Read objects processed during consensus generation. */
+	/** Number of reads processed during consensus generation, counting only the originals. */
 	protected long readsProcessed=0;
 	/** Sum of original read lengths processed during consensus generation. */
 	protected long basesProcessed=0;
@@ -665,10 +669,10 @@ public class Consect{
 	/*----------------         Final Fields         ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** Input descriptors in original-then-corrected source order. */
+	/** Input file format objects for all input files, in original-then-corrected source order. */
 	private final FileFormat[] ffin;
 
-	/** Output descriptor, or null when consensus output is disabled. */
+	/** Output file format object, or null when consensus output is disabled. */
 	private final FileFormat ffout;
 
 	/*--------------------------------------------------------------*/

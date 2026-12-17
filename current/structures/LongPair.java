@@ -2,6 +2,7 @@ package structures;
 
 /**
  * Mutable pair of public long values.
+ * For example, the values can represent a coordinate pair, range endpoints, or a key and value.
  * <p>
  * Current callers use {@code a}/{@code b} as paired counters, histogram entries
  * or count/key pairs.  Sorting is ascending by {@code a}, then {@code b},

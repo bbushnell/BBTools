@@ -44,7 +44,10 @@ public abstract class KCountArray implements Serializable{
 		return kca;
 	}
 		
-	/** Initializes packed-cell indexing for the legacy fixed-64-partition layout. */
+	/** Initializes packed-cell indexing for the legacy fixed-64-partition layout.
+	 * @param cells_ Cell count, a power of two except for KCountArray7MT. The requested
+	 *        cell count and width must provide at least one 32-bit word per partition.
+	 * @param cbits_ Bits per cell, a power of two from 1 through 32 */
 	protected KCountArray(final long cells_, int cbits_){
 		assert(cbits_<=32);
 		assert(Integer.bitCount(cbits_)==1);
@@ -74,7 +77,12 @@ public abstract class KCountArray implements Serializable{
 		}
 	}
 
-	/** Initializes packed-cell indexing for a caller-selected partition count. */
+	/** Initializes packed-cell indexing for a caller-selected partition count.
+	 * @param cells_ Cell count, a power of two except for KCountArray7MT, KCountArray7MTA
+	 *        and KCountArray8MT. The requested cell count and width must provide at least
+	 *        one 32-bit word per partition.
+	 * @param cbits_ Bits per cell, a power of two from 1 through 32
+	 * @param arrays_ Number of parallel arrays, a power of two */
 	protected KCountArray(final long cells_, int cbits_, int arrays_){
 		assert(cbits_<=32);
 		assert(Integer.bitCount(cbits_)==1);
@@ -151,7 +159,8 @@ public abstract class KCountArray implements Serializable{
 		throw new RuntimeException("This class "+getClass().getName()+" does not support decrement.");
 	}
 	
-	/** Smooths a center key by its left and right single-base neighborhoods. */
+	/** Smooths a center key by its left and right single-base neighborhoods.
+	 * @param k Packed key length, 1 through 32 bases (4 through 32 for canonical lookup) */
 	public final int readPrecise(long key, int k, boolean makeCanonical){
 		assert(k<=32);
 		int b=read(makeCanonical ? makeCanonical2(key, k) : key);
@@ -167,7 +176,8 @@ public abstract class KCountArray implements Serializable{
 //		return mid;
 	}
 	
-	/** Returns the minimum of a center key and its single-base neighborhoods. */
+	/** Returns the minimum of a center key and its single-base neighborhoods.
+	 * @param k Packed key length, 1 through 32 bases (4 through 32 for canonical lookup) */
 	public final int readPreciseMin(long key, int k, boolean makeCanonical){
 		assert(k<=32);
 		int b=read(makeCanonical ? makeCanonical2(key, k) : key);
@@ -483,7 +493,8 @@ public abstract class KCountArray implements Serializable{
 		return x;
 	}
 	
-	/** Returns whether a short key is greater than or equal to its reverse complement. */
+	/** Returns whether a short key is greater than or equal to its reverse complement.
+	 * @param k Packed key length, 4 through 32 bases */
 	public static final boolean isCanonical(long key, int k){
 		assert(k>3 && k<=32);
 		long b=AminoAcid.reverseComplementBinaryFast(key, k);
@@ -502,7 +513,8 @@ public abstract class KCountArray implements Serializable{
 	}
 	
 	
-	/** Returns a short key or its reverse complement, whichever is canonical. */
+	/** Returns a short key or its reverse complement, whichever is canonical.
+	 * @param k Packed key length, 4 through 32 bases */
 	public static final long makeCanonical2(final long key, final int k){
 		assert(k>3 && k<=32);
 		if(isCanonical(key, k)){return key;}

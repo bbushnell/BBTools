@@ -144,6 +144,7 @@ public class ApplyVarsToReference {
 				continue;
 			}
 			
+			// At the configured limit, skip length changes that would widen the cursor gap.
 			if(STAY_NEAR_REF && Tools.absdif(aloc, bloc)>=REF_LIMIT){
 				final int dif=v.lengthDif();
 				if((aloc<bloc && dif>0) || (aloc>bloc && dif<0)){continue;}

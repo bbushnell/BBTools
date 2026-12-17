@@ -32,7 +32,10 @@ import structures.ListNum;
 import tracker.ReadStats;
 
 /**
- * Demultiplexes reads into explicit name buckets or dynamic buckets derived from read IDs.
+ * Demultiplexes sequence reads by name patterns into separate output files.
+ * Separates reads based on prefixes, suffixes, or substrings in read identifiers.
+ * Supports delimiter-based parsing and flexible pattern matching modes.
+ * Buckets may be explicit or derived from read IDs.
  * Each root read's ID selects its bucket; its mate follows the root.
  * Routed counters can increase even when a selected bucket has no open writer.
  * Explicit names match first by substring or by prefix/suffix affixes probed longest-first;
@@ -432,7 +435,8 @@ public class DemuxByName{
 					}
 
 					if(al2!=null || als!=null){
-						//[JGI-150] Count routed reads and mates, not completed disk writes.
+						//[JGI-150] Count each routed read and mate once, for either bucket type.
+						//The counters measure routing even when the bucket has no open writer.
 						readsOut++;
 						basesOut+=initialLength1;
 						if(r2!=null){

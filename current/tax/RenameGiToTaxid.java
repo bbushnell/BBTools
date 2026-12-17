@@ -327,6 +327,61 @@ public class RenameGiToTaxid{
 	}
 
 
+	// Unused, inefficient two-pass alternative: collect the IDs before rewinding the input.
+//	public IntList getIds(ByteFile bf){
+//		IntList ids=new IntList();
+//
+//		int readsProcessedInner=0;
+//
+//		byte[] line=bf.nextLine();
+//		ByteBuilder bb=new ByteBuilder();
+//		while(line!=null){
+//			if(line.length>0 && line[0]=='>'){
+//				readsProcessedInner++;
+//				if(maxReads>0 && readsProcessedInner>maxReads){break;}
+//
+//				for(int i=1; i<line.length; i++){
+//					byte b=line[i];
+//					if(b==' ' || b=='.'){break;}
+//					else{bb.append(b);}
+//				}
+//				bb.append(',');
+//				if(bb.length()>100000){
+//					bb.setLength(bb.length()-1);
+//					int[] ret;
+//					if(mode==ACCESSION_MODE){
+//						ret=TaxClient.accessionToTaxidArray(bb.toString());
+//					}else if(mode==GI_MODE){
+//						ret=TaxClient.giToTaxidArray(bb.toString());
+//					}else{
+//						ret=TaxClient.headerToTaxidArray(bb.toString());
+//					}
+//					assert(ret!=null) : bb.toString();
+//					for(int i : ret){ids.add(i);}
+//					bb.clear();
+//				}
+//			}
+//			line=bf.nextLine();
+//		}
+//		if(bb.length()>0){
+//			bb.setLength(bb.length()-1);
+//			int[] ret;
+//			if(mode==ACCESSION_MODE){
+//				ret=TaxClient.accessionToTaxidArray(bb.toString());
+//			}else if(mode==GI_MODE){
+//				ret=TaxClient.giToTaxidArray(bb.toString());
+//			}else{
+//				ret=TaxClient.headerToTaxidArray(bb.toString());
+//			}
+//			assert(ret!=null) : bb.toString();
+//			for(int i : ret){ids.add(i);}
+//			bb.clear();
+//		}
+//
+//		bf.reset();
+//		return ids;
+//	}
+
 	/** Processes one local FASTA stream, resolving each header against the loaded {@link TaxTree}.
 	 * @param bf input file reader, closed on normal return
 	 * @param bsw primary output stream receiving valid records and, when {@link #keepAll} is true, invalid records

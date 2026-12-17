@@ -9,6 +9,8 @@ import shared.Timer;
 
 /**
  * Finds shortest paths in an undirected graph with nonnegative integer weights.
+ * Reads weighted edges from tab-delimited files and
+ * constructs bidirectional graphs for optimal path computation.
  *
  * Input format: source_node TAB target_node TAB weight
  *

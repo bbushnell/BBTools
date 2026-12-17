@@ -405,6 +405,7 @@ public class KmerTableSetU extends AbstractKmerTableSet{
 	/*--------------------------------------------------------------*/
 
 	/** Builds a growth schedule and allocates shards; requires no current table array.
+	 * The parsed hash mode selects explicit-key, resizable hash-only or fixed hash-only shards.
 	 * Uses the parsed initial-size request as a schedule lower bound; nonpositive requests
 	 * keep the scheduler default, and preallocation selects its maximum instead. */
 	@Override
@@ -885,6 +886,7 @@ public class KmerTableSetU extends AbstractKmerTableSet{
 	 * Fills counts for zero-based kmer-window starts in a base array.
 	 * The leftmost window uses bit 0; subsequent shifted windows test the bit
 	 * matching their actual start, preserving unmasked traversal when positions is null.
+	 * Tadpole.mergeOK uses this mask to query windows around the merge boundaries.
 	 */
 	@Override
 	public int fillSpecificCounts(byte[] bases, IntList counts, BitSet positions, final Kmer kmer){

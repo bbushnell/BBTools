@@ -634,12 +634,13 @@ public final class LongList{
 	/*----------------       Bulk Operations        ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** Sorts the live prefix in ascending order using Shared.sort. */
+	/** Sorts the live prefix in ascending order. Shared.sort can use parallel sorting
+	 * when enabled for the configured thread count and backing-array length. */
 	public void sort(){
 		if(size>1){Shared.sort(array, 0, size);}
 	}
 
-	/** Sorts the live prefix in ascending order using Arrays.sort. */
+	/** Sorts the live prefix in ascending order on one thread using Arrays.sort. */
 	public void sortSerial(){
 		if(size>1){Arrays.sort(array, 0, size);}
 	}

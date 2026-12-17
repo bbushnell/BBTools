@@ -615,6 +615,7 @@ public final class IntLongHashMap3 implements Serializable{
 		long size3=Long.highestOneBit(size2);//round-DOWN (no round-up) -> clean 2x growth (unlike IntHashMap2/IntLongHashMap2's 4x)
 		//The logical mask can exceed capped physical length, but hash32plus keeps the initial
 		//probe below SAFE_ARRAY_LEN; the mask itself need not be capped. [map/IntLongHashMap3#001]
+		//Verdict reached with Brian; escalation RETRACTED alongside IntHashMap3#001.
 		mask=(int)(size3-1);
 		size3=Math.min(size3+extra, Shared.SAFE_ARRAY_LEN);
 		if(size3<=old || size3>Shared.SAFE_ARRAY_LEN){//note: size3>SAFE_ARRAY_LEN is dead (Math.min just capped it)

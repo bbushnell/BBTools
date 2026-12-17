@@ -138,7 +138,7 @@ public class KmerNodeU1D extends KmerNodeU{
 	/**
 	 * Parameterless rebalance is unsupported; callers must pass reusable scratch storage.
 	 * @throws RuntimeException always
-	 * @deprecated use the package-private ArrayList overload instead
+	 * @deprecated use {@link KmerNodeU#rebalance(java.util.ArrayList)} with an empty scratch list
 	 */
 	@Deprecated
 	@Override
@@ -169,7 +169,7 @@ public class KmerNodeU1D extends KmerNodeU{
 
 	/**
 	 * Appends self/left/right text-byte scalar records to the caller-thread-exclusive
-	 * buffer, submitting jobs when it reaches or exceeds 16000 bytes; a nonpositive
+	 * buffer, submitting jobs under the writer monitor at 16000 bytes or more; a nonpositive
 	 * value prunes the whole current subtree, {@code true} may include quota
 	 * early-stop, and final-tail
 	 * submission plus writer completion are caller-owned.

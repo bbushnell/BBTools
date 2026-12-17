@@ -9,6 +9,9 @@ import simd.Vector;
 /** Correctness test for DDL public facade comparisons over realistic and edge inputs.
  * Verifies SIMD results match scalar baseline across random DynamicDemiLog arrays,
  * empty arrays, identical arrays, populated/empty pairs, and unsigned char values.
+ * <p>The original timing example used two 2,048-bucket sketches. It converted the buckets
+ * to short arrays before warmup, ran 10,000 warmup comparisons on each path, then timed
+ * one million scalar char-array comparisons and one million SIMD short-array comparisons separately.
  * @author Brian Bushnell, Ady, Sucrose
  * @date April 2026
  */

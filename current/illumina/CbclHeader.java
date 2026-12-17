@@ -11,7 +11,9 @@ import java.util.Map;
  * Parses a CBCL header containing quality remaps, ordered tile cluster counts,
  * per-tile compressed and uncompressed block sizes, and the non-PF-excluded
  * flag. Only version 1 headers with 2-bit bases and 2-bit quality bins are
- * supported.
+ * supported. The 12-byte little-endian prefix contains the version (2 bytes),
+ * header size (4), bits per basecall (1), bits per quality bin (1) and number
+ * of quality bins (4). Each bin's 4-byte boundary is followed by its 4-byte remapped score.
  *
  * @author Chloe
  * @date October 15, 2025

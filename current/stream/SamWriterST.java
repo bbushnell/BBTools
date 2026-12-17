@@ -39,6 +39,7 @@ public class SamWriterST implements Writer{
 	}
 
 	/**
+	 * Constructor with mate selection for separate paired output files.
 	 * Captures header-suppression settings and opens the selected output backend.
 	 * BAM uses ReadWrite's BAM backend; other output uses the descriptor's append and
 	 * subprocess settings. SAM header lines are submitted by start or a nonnull batch submission.

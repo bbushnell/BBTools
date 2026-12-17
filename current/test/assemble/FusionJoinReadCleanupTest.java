@@ -55,7 +55,8 @@ import shared.Shared;
  */
 public final class FusionJoinReadCleanupTest{
 
-	/** Accepts original parser cases or audit-valid, audit-gzip-failure, sample-valid,
+	/** Accepts parser cases valid, malformed, empty-allowed and empty-rejected,
+	 * or audit-valid, audit-gzip-failure, sample-valid,
 	 * sample-gzip-failure, or isolated plan-valid/plan-output-failure, with outdir=NEW.
 	 * plan-close-valid, plan-close-malformed, plan-close-eof-fault and
 	 * plan-close-finally-fault also use outdir=NEW.

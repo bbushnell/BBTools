@@ -13,6 +13,9 @@ import shared.Tools;
  * allele arrays; reuse avoids allocating another VarM, not all temporary allocation.
  * This class inherits Object's identity equality/hashCode rather than Var's value-key
  * semantics. A caller must coordinate mutation and avoid sharing partially refilled state.
+ * Var keeps its identity fields final for use as a map key. VarM omits the cached hash
+ * and keeps inexpensive primitive fields beyond the vector inputs so that other
+ * per-variant consumers, such as filters, can use the same record.
  *
  * <p>The parser follows the extended-statistics path of {@link VcfToVar#fromVCF}, including
  * its deletion-coordinate convention. The accessors were ported from Var; later changes
@@ -23,7 +26,9 @@ import shared.Tools;
  * reported that reusing one VarM per thread was measured
  * SLOWER than allocating a fresh Var per variant on the giab net9b set (~204M candidate variants, 16
  * workers): about <b>+5.7% CPU</b> in the NN-scoring path and about <b>+29% CPU</b> in the no-NN
- * filter path (CROSSOVER results bit-identical either way). Those runs favored allocating Var, so the
+ * filter path (CROSSOVER results bit-identical either way). The original explanation proposed
+ * escape analysis or inexpensive young-generation collection as reasons for the speed of
+ * short-lived Var allocation. Those runs favored allocating Var, so the
  * gradevcf reusevar flag and the pipeline overloads VectorUMP45.makeVector(VarM) and
  * VarFilter.passesFilter(VarM) were removed. VarM is kept only as a mutable parsed-variant building
  * block; re-add those overloads if a genuine consumer appears.

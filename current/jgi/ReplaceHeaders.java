@@ -282,7 +282,7 @@ public class ReplaceHeaders{
 		t.stop();
 		outstream.println(Tools.timeReadsBasesProcessed(t, readsProcessed, basesProcessed, 8));
 		
-		//Throw an exception if there was an error in a thread.
+		//Report errors from writing statistics or closing the streams.
 		if(errorState){
 			throw new RuntimeException(getClass().getName()+" terminated in an error state; the output may be corrupt.");
 		}

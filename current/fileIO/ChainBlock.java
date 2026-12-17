@@ -8,7 +8,7 @@ import dna.Gene;
 import shared.Shared;
 
 /**
- * Stores a chain header and its ungapped alignment chunks for legacy build conversion.
+ * Stores a UCSC chain header and its ungapped alignment chunks for legacy build conversion.
  * Header coordinates are parsed literally; {@link #toLines()} constructs inclusive
  * segments using the arithmetic documented there. The parser does not validate the
  * complete external format or reconcile header spans with chunk lengths and gaps.

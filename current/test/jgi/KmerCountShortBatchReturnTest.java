@@ -97,7 +97,7 @@ public final class KmerCountShortBatchReturnTest{
 				withReturnFailure(returnFailure));
 	}
 
-	/** processList failure plus a distinct returnList failure after the future fix. */
+	/** processList failure plus a distinct returnList failure in fixed mode. */
 	private static CaseSpec dualFailureDistinct(final boolean fixed){
 		final Throwable processingFailure=new RuntimeSentinel("process-distinct");
 		final Throwable returnFailure=new RuntimeSentinel("return-distinct");
@@ -111,7 +111,7 @@ public final class KmerCountShortBatchReturnTest{
 				withReturnFailure(returnFailure));
 	}
 
-	/** Error processList failure plus a distinct Error returnList failure after the future fix. */
+	/** Error processList failure plus a distinct Error returnList failure in fixed mode. */
 	private static CaseSpec dualErrorDistinct(final boolean fixed){
 		final Throwable processingFailure=new ErrorSentinel("process-error-distinct");
 		final Throwable returnFailure=new ErrorSentinel("return-error-distinct");
@@ -125,7 +125,7 @@ public final class KmerCountShortBatchReturnTest{
 				withReturnFailure(returnFailure));
 	}
 
-	/** processList failure plus the same returnList failure object after the future fix. */
+	/** processList failure plus the same returnList failure object in fixed mode. */
 	private static CaseSpec dualFailureSame(final boolean fixed){
 		final Throwable shared=new RuntimeSentinel("process-and-return-same");
 		return new CaseSpec("dual-failure-same",

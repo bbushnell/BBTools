@@ -194,7 +194,7 @@ public class FastqWriter implements Writer{
 	 * @param lines Nonnull batch of nonnull SAM lines; IDs follow addReads' contract
 	 */
 	@Override
-	public void addLines(final ListNum<SamLine> lines){
+	public void addLines(final ListNum<SamLine> lines){//Should be fairly fast
 		ArrayList<Read> reads=new ArrayList<Read>(lines.size());
 		for(SamLine sl : lines){
 			//STR-367: Preserve SAM mate identity before formatters select R1 or R2.
@@ -228,7 +228,7 @@ public class FastqWriter implements Writer{
 		return waitForFinish();
 	}
 
-	/** Force-finishes after external failure; queued output may be abandoned. */
+	/** Force-finish from an external pipeline failure without waiting for output. Queued output may be abandoned. */
 	@Override
 	public synchronized void finishError(){
 		errorState=true;
@@ -326,7 +326,7 @@ public class FastqWriter implements Writer{
 			setName("FastqWriter-"+(tid==0 ? "Output" : "Worker-"+tid));
 		}
 		
-		/** Runs one role; a failure records an error and releases queues before rethrowing. */
+		/** Called by start(). Runs one role; a failure records an error and releases queues before rethrowing. */
 		@Override
 		public void run(){
 			try{

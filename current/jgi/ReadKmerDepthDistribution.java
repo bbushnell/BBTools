@@ -270,6 +270,7 @@ public class ReadKmerDepthDistribution {
 		
 		
 		
+//		outstream.println("ForceInterleaved = "+stream.FASTQ.FORCE_INTERLEAVED);
 		if(threads<=0){
 			if(auto){THREADS=Shared.LOGICAL_PROCESSORS;}
 			else{THREADS=8;}
@@ -514,6 +515,7 @@ public class ReadKmerDepthDistribution {
 				assert(!out1.equalsIgnoreCase(in1) && !out1.equalsIgnoreCase(in1));
 				assert(out2==null || (!out2.equalsIgnoreCase(in1) && !out2.equalsIgnoreCase(in2)));
 
+//				assert(false) : out1+", "+out2;
 
 				FileFormat ff1=FileFormat.testOutput(out1, FileFormat.FASTQ, "attachment",
 						true, overwrite, append, ordered);
@@ -556,7 +558,7 @@ public class ReadKmerDepthDistribution {
 	 * @param cris Input stream for reading sequence data
 	 * @param kca K-mer count array for depth lookups
 	 * @param k K-mer length
-	 * @param maxReads Maximum reads to process
+	 * @param maxReads Unused here. The caller sets the read limit when opening the input stream.
 	 * @param rosKeep Output stream for filtered reads
 	 * @param histFile Output file for histogram data
 	 * @param overwrite Whether to overwrite existing files
@@ -576,6 +578,7 @@ public class ReadKmerDepthDistribution {
 		long basesTossed=0;
 		long readsTossed=0;
 		
+//		assert(false) : THREADS;
 		ProcessThread[] pta=new ProcessThread[THREADS];
 		for(int i=0; i<pta.length; i++){
 			pta[i]=new ProcessThread(cris, kca, k, rosKeep);
@@ -740,7 +743,8 @@ public class ReadKmerDepthDistribution {
 	/**
 	 * Locates and fixes spikes in a coverage profile that may be caused by
 	 * false positives in a bloom filter.
-	 * It could either be reduced to the max of the two flanking points or examined in more detail.
+	 * A high count flanked by two low counts may be a false positive. This method
+	 * replaces a qualifying interior spike with the larger flanking depth, treating each flank as at least one.
 	 * @param array An array of kmer counts for adjacent kmers in a read.
 	 */
 	private static void fixSpikes(int[] array){
@@ -856,6 +860,7 @@ public class ReadKmerDepthDistribution {
 	 * when it has the exact number of coverage positions. Null, null-base, and
 	 * too-short reads return {@code {0}}; windows interrupted by invalid bases
 	 * are initialized to {@code -1} before optional spike correction.
+	 * Computed profiles are analyzed for topology even when spike correction is disabled.
 	 *
 	 * @param r Input read to analyze
 	 * @param kca K-mer count array for depth lookups
@@ -917,6 +922,7 @@ public class ReadKmerDepthDistribution {
 	 * coverage positions. Null, null-base, and too-short reads return
 	 * {@code {0}}; windows interrupted by invalid bases are initialized to
 	 * {@code -1} before optional spike correction.
+	 * Computed profiles are analyzed for topology even when spike correction is disabled.
 	 *
 	 * @param r Input read to analyze
 	 * @param kca K-mer count array for depth lookups
@@ -1072,11 +1078,13 @@ public class ReadKmerDepthDistribution {
 
 				//Important to send all lists to output, even empty ones, to keep list IDs straight.
 				if(rosk!=null){
+//					System.err.println("Adding list "+ln.id+" of length "+keep.size());
 					rosk.add(keep, ln.id);
 				}
 				keep.clear();
 				
 				cris.returnList(ln);
+				//System.err.println("fetching list");
 				ln=cris.nextList();
 				reads=(ln!=null ? ln.list : null);
 			}
@@ -1111,27 +1119,34 @@ public class ReadKmerDepthDistribution {
 		 * Updates histogram bins with sorted coverage values.
 		 * Efficiently processes sorted coverage arrays by counting consecutive
 		 * equal values and updating histogram bins in batches.
+		 * Each nonnegative position contributes one count. Depths above the last bin
+		 * are counted in that bin. Negative entries are excluded.
 		 * @param cov Sorted coverage array (descending order)
 		 */
 		private final void incrementHistogramSorted(int[] cov){
 			if(hist==null || cov==null || cov.length==0){return;}
 			
 			
+//			outstream.println(Arrays.toString(cov));
 			//Cap the initial bin too, so the first clipped position is counted.
 			int last=Tools.min(cov[0], HIST_LEN-1);
 			long sum=0;
 			for(int x : cov){
+//				outstream.println("Processing "+x);
 				if(x<0){break;}
 				int y=Tools.min(x, HIST_LEN-1);
 				if(y==last){sum++;}
 				else if(sum>0){
+//					outstream.println("Incrementing "+last+" by "+sum);
 					if(last<hist.length){hist[last]+=sum;}
 					else{histogram_total.addAndGet(last, sum);}
 					sum=1;
 				}
 				last=y;
 			}
+//			outstream.println("Ended loop");
 			if(sum>0){
+//				outstream.println("Incrementing "+last+" by "+sum);
 				if(last<hist.length){hist[last]+=sum;}
 				else{histogram_total.addAndGet(last, sum);}
 			}
@@ -1191,11 +1206,11 @@ public class ReadKmerDepthDistribution {
 	private static int TARGET_DEPTH=50;
 	/** Parsed maximum depth; raised to at least target depth and not used by current selection */
 	private static int MAX_DEPTH=-1;
-	/** Threshold for the dormant depth calculation */
+	/** Minimum coverage a k-mer must have to enter the dormant depth calculation. */
 	private static int MIN_DEPTH=3;
-	/** Minimum count for the dormant depth calculation */
+	/** Minimum number of k-mers meeting MIN_DEPTH needed to calculate the dormant depth. */
 	private static int MIN_KMERS_OVER_MIN_DEPTH=10;
-	/** Percentile of coverage distribution used by the dormant depth calculation */
+	/** Percentile of qualifying k-mer depths used by the dormant depth calculation. */
 	private static float DEPTH_PERCENTILE=0.5f;
 	
 	

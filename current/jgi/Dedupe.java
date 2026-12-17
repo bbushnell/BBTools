@@ -3815,9 +3815,10 @@ public final class Dedupe {
 			return hits;
 		}
 		
-		/** Merges this worker's buffered units into the shared code map. Subset
-		 * membership has already been checked when buffering the units. Transfers
-		 * new buckets directly. For an existing bucket, counts matches and appends
+		/** Merges this worker's buffered units into the shared code map.
+		 * In subset mode, a unit must qualify before buffering. The first read's {@code code1},
+		 * with its sign bit cleared, must have remainder {@code subset} modulo {@code subsetCount}.
+		 * Transfers new buckets directly. For an existing bucket, counts matches and appends
 		 * nonmatching units as collisions. When affix indexing is enabled, adds
 		 * eligible affixes up to the per-key limit. Clears the worker's map and
 		 * temporary lists and resets its buffered base count.

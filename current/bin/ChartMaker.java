@@ -12,8 +12,8 @@ import fileIO.ByteStreamWriter;
  * @author Brian Bushnell
  */
 public class ChartMaker {
-	//=== Eru review 2026-06-20 (V3) === chart-data generators from BinStats; called by GradeBins (434/437/440) when the
-	//  hist/ccplot/contamHist output flags are set.
+	//=== Eru review 2026-06-20 (V3) === chart-data generators from BinStats; called by GradeBins when the
+	//  hist/ccplot/contamHist output flags are set. The first two share a sorted copy; the contamination histogram needs no sort.
 	//VERIFIED SAFE [traced — considered AIOOBE, REFUTED]: writeContamHist indexes count/size[1001] by (int)(b.contam*1000)
 	//  with NO clamp, but Bin.contam=(sum-maxSize)/sum is in [0,1] (maxSize<=sum) -> index in [0,1000], and the arrays are
 	//  sized 1001 EXACTLY for that -> no out-of-bounds. (NaN at sum==0 -> (int)NaN=0 -> bin 0, also safe.)

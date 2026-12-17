@@ -7,11 +7,12 @@ import shared.Tools;
 import structures.SuperLongList;
 
 /**
- * Aggregates the scalar-value histograms supplied by stable k-mer tables.
- * In count-valued tables, bin c counts distinct keys having count c. The dense
- * API clips values at histMax; the raw API preserves values supplied by each
- * table's SuperLongList traversal. List-valued backends define their own scalar
- * view. The caller must exclude table mutations during traversal.
+ * Creates k-mer frequency histograms from hash tables with multi-threaded and
+ * single-threaded processing strategies.
+ * In count-valued tables, bin c counts distinct keys having count c. In the dense
+ * API, values at or above histMax accumulate in the last bin. The raw API preserves
+ * values supplied by each table's SuperLongList traversal. List-valued backends
+ * define their own scalar view. The caller must exclude table mutations during traversal.
  * Worker failures are propagated after all workers terminate, without returning
  * a partial histogram.
  *
@@ -25,7 +26,8 @@ public final class HistogramMaker{
 	/*--------------------------------------------------------------*/
 
 	/**
-	 * Allocates a histogram and selects direct or worker processing from the configured
+	 * Fills a histogram array with k-mer frequency counts from the provided tables.
+	 * Allocates the array and selects direct or worker processing from the configured
 	 * thread count and table count. Input table references must be non-null and stable.
 	 *
 	 * @param tables Array of k-mer tables to process
@@ -103,7 +105,9 @@ public final class HistogramMaker{
 	}
 
 	/**
-	 * Uses private accumulators and reduces them only after every worker succeeds.
+	 * Distributes table processing across worker threads and accumulates results.
+	 * Workers claim tables with a shared atomic counter. Only the calling thread
+	 * combines their private accumulators, after every worker succeeds.
 	 * Caps workers at 32 and half the table count rounded up; configured counts above 20
 	 * are halved first. Falls back to direct traversal if fewer than two workers result.
 	 * Interrupted joins are logged and retried.
@@ -122,7 +126,7 @@ public final class HistogramMaker{
 		for(int i=0; i<threads; i++){array[i]=new FillThread(tables, histMax, next);}
 		for(int i=0; i<threads; i++){array[i].start();}
 
-		//Join every worker before propagating a failure or reducing its private accumulator.
+		//Wait for completion of all threads before propagating a failure or reducing the private accumulators.
 		final long[] ca=new long[histMax+1];
 		Throwable failure=null;
 		for(FillThread pt : array){
@@ -137,9 +141,11 @@ public final class HistogramMaker{
 				}
 			}
 
+			//Track whether any threads failed
 			if(failure==null){failure=pt.failure;}
 		}
 		rethrowFailure(failure);
+		//Accumulate per-thread statistics
 		for(FillThread pt : array){
 			pt.sll.addTo(ca);
 			pt.sll=null;

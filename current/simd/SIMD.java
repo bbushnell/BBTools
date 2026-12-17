@@ -343,7 +343,8 @@ final class SIMD{
 		}
 	}
 
-	/** Stores one weighted error sum per cell using vector and residual passes.
+	/** Stores one weighted error sum per cell. The first pass groups vector work across all cells;
+	 * the second finishes any remaining scalar terms for each cell.
 	 * Updates eTotalOverOut without changing a or bb. The facade owns policy gating.
 	 * @param layer Cells receiving the computed error sums
 	 * @param a Error terms shared by the dot products

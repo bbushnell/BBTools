@@ -155,7 +155,9 @@ public class KCountArray8MT extends KCountArray{
 		throw new RuntimeException("Not allowed for this class.");
 	}
 	
-	/** Queues increments only for keys whose prefilter cell is saturated. */
+	/** With no prefilter, replaces every supplied key with its first-row hash. With a
+	 * prefilter, compacts the hashes of keys with saturated cells into the front of the
+	 * supplied array. Both paths hash before locking the buffers to queue increments. */
 	@Override
 	public void increment(long[] keys){
 		if(prefilter==null){

@@ -44,6 +44,7 @@ final class RenamerPaths {
 			if(!ReadWrite.isCompressed(name) && !forceBam && !FileFormat.isBamFile(name)){return;}
 		}
 		File literal=new File(name);
+		// Raw output translates bars; some compressor backends use the literal filename.
 		File raw=new File(name.replace('|', '_'));
 		try{
 			checkFile(literal);

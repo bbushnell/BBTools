@@ -14,6 +14,7 @@ import structures.IntList3;
  * with a victim cache for collisions, plus an IntList3 for multi-value entries.
  * IntList3 retains each list's logical length separately from its capacity.
  * Scalar cells avoid a list allocation; promoted cells reference live arrays.
+ * The victim forest uses multi-value {@link KmerNode2D} nodes.
  * Counting requires direct primary scalars and singleton victim values; it must
  * not be mixed with multi-value associations. Coordinate shared access through
  * the caller-managed lock.

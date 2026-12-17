@@ -130,6 +130,7 @@ public final class Info{
 
 				// JGI-216: Preserve a representable quotient when the product would overflow.
 				if(used>32 && used>MAX/r){//overflow
+//					System.out.println("***");
 					r=nextInfo(r, used, counts[num]);
 					if(r==MAX){return MAX;}
 					continue;
@@ -196,6 +197,7 @@ public final class Info{
 				used++;
 
 				if(used>32 && used>MAX/r){//overflow
+//					System.out.println("***");
 					r=nextInfo(r, used, counts[num]);
 					continue;// JGI-217: Let the loop update produce the exclusive endpoint.
 				}

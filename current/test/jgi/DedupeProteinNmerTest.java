@@ -24,7 +24,7 @@ import structures.ByteBuilder;
  * and reuse of caller scratch. The external recipe supplies exact bin oracles;
  * this fixture reports current behavior without baking in a proposed encoding.
  * It neither starts workers nor establishes ordinary-input reachability.
- * Bench mode times a periodic AAAACCCCGGGGTTTT input with setup outside the loop.
+ * Bench mode times a periodic AAAACCCCGGGGTTTT input with construction and binding outside the loop.
  * A power-of-two window count gives sixteen equally frequent four-mers; the
  * alanine-only bin stays at index zero across the old and proposed encodings.
  * @author Brian Bushnell, Shinobu
@@ -132,7 +132,8 @@ public final class DedupeProteinNmerTest{
 		return checksum;
 	}
 
-	/** The period has sixteen distinct four-mers, each normalized to 1/16, including AAAA at index zero. */
+	/** The period has sixteen distinct four-mers, each normalized to 1/16, including AAAA at index zero.
+	 * The helper must clear reusable scratch. */
 	private static void checkTimingProfile(final float[] values, final long[] scratch){
 		check(values.length==160000 && values[0]==0.0625f,
 			"The periodic input has exactly one AAAA window per sixteen, stored at bin zero");

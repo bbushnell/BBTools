@@ -344,9 +344,11 @@ public class RenameAndMux {
 			in1=path.replace("#", "1");
 		}
 
+		//Ensure input files can be read
 		if(!Tools.testInputFiles(false, true, in1, in2)){
 			throw new RuntimeException("\nCan't read some input files.\n");
 		}
+		//Ensure that no file was specified multiple times
 		if(!Tools.testForDuplicateFiles(true, in1, in2, out1, out2)){
 			throw new RuntimeException("\nSome file names were specified multiple times.\n");
 		}
@@ -361,6 +363,7 @@ public class RenameAndMux {
 				if(in2!=null){
 					FASTQ.FORCE_INTERLEAVED=FASTQ.TEST_INTERLEAVED=false;
 				}else if(!setInterleaved && out2!=null){
+					//With no explicit mode, two outputs select interleaved reads from this single input.
 					FASTQ.FORCE_INTERLEAVED=true;
 					FASTQ.TEST_INTERLEAVED=false;
 				}
@@ -376,7 +379,7 @@ public class RenameAndMux {
 				FASTQ.FORCE_INTERLEAVED=force;
 			}
 		}
-		cris.start();
+		cris.start(); //4567
 		if(verbose){outstream.println("Started cris");}
 		boolean paired=cris.paired();
 //		if(!ffin1.samOrBam()){outstream.println("Input is being processed as "+(paired ? "paired" : "unpaired"));}

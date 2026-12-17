@@ -38,7 +38,7 @@ public class A_SampleMT implements Accumulator<A_SampleMT.ProcessThread>{
 	/*--------------------------------------------------------------*/
 	
 	/**
-	 * Code entrance from the command line.
+	 * Creates and runs this template, then closes redirected diagnostics on normal return.
 	 * @param args command-line arguments
 	 */
 	public static void main(String[] args){
@@ -116,7 +116,9 @@ public class A_SampleMT implements Accumulator<A_SampleMT.ProcessThread>{
 	/*--------------------------------------------------------------*/
 	
 	/**
-	 * Parses command-line arguments and delegates standard flags to Parser.
+	 * Handles {@code verbose} and {@code ordered}, and shows where to add a custom
+	 * option in the {@code parse_flag_goes_here} branch. Delegates standard flags to
+	 * {@link Parser}.
 	 * @param args command-line arguments
 	 * @return Parser with recognized standard fields populated
 	 */
@@ -157,9 +159,10 @@ public class A_SampleMT implements Accumulator<A_SampleMT.ProcessThread>{
 	}
 	
 	/**
-	 * Replaces # symbols with 1 and 2 in paired input/output file paths.
-	 * Also validates that the required input and paired output paths are
-	 * consistently specified.
+	 * Expands paired paths such as {@code reads_#.fq} to {@code reads_1.fq}
+	 * and {@code reads_2.fq}. Input expansion requires an unspecified mate and
+	 * an absent literal input path. Output expansion requires an unspecified mate.
+	 * A primary input is required, and a second output requires a first.
 	 */
 	private void doPoundReplacement(){
 		//Do input file # replacement
@@ -211,7 +214,10 @@ public class A_SampleMT implements Accumulator<A_SampleMT.ProcessThread>{
 		}
 	}
 	
-	/** Configures FASTQ interleaving to match the input/output file counts. */
+	/** Configures {@code FASTQ.FORCE_INTERLEAVED} and {@code FASTQ.TEST_INTERLEAVED}.
+	 * Two inputs clear both flags even with an explicit interleaving option. With one
+	 * input and two outputs, forces interleaving and disables autodetection unless the
+	 * user set interleaving explicitly. Other cases preserve the settings. */
 	private void adjustInterleaving(){
 		//Adjust interleaved detection based on the number of input files
 		if(in2!=null){
@@ -236,7 +242,7 @@ public class A_SampleMT implements Accumulator<A_SampleMT.ProcessThread>{
 	}
 	
 	/** Enables ByteFile2 when neither BF1 nor BF2 is forced and more than two
-	 * threads are available. */
+	 * threads are available. Asserts that {@code FastaReadInputStream.settingsOK()} holds. */
 	private static void checkStatics(){
 		//Adjust the number of threads for input file reading
 		if(!ByteFile.FORCE_MODE_BF1 && !ByteFile.FORCE_MODE_BF2 && Shared.threads()>2){
@@ -373,7 +379,8 @@ public class A_SampleMT implements Accumulator<A_SampleMT.ProcessThread>{
 	}
 	
 	/**
-	 * Adds one completed worker's individual-read/base counters to the shared totals.
+	 * Adds one completed worker's individual-read and base counters to the shared totals.
+	 * Records an error in {@code errorState} if the worker did not report success.
 	 * @param pt completed worker containing statistics to accumulate
 	 */
 	@Override
@@ -388,8 +395,8 @@ public class A_SampleMT implements Accumulator<A_SampleMT.ProcessThread>{
 	}
 	
 	/**
-	 * Reports aggregate worker success to ThreadWaiter.
-	 * @return true if no worker has failed
+	 * Reports the error state recorded so far, including unsuccessful workers.
+	 * @return true if no error has been recorded
 	 */
 	@Override
 	public final boolean success(){return !errorState;}
@@ -409,7 +416,9 @@ public class A_SampleMT implements Accumulator<A_SampleMT.ProcessThread>{
 		}
 		
 		//Called by start()
-		/** Pulls and filters lists until the shared input stream is exhausted. */
+		/** Pulls and filters lists until the shared input stream is exhausted.
+		 * Provides customization points for preparation and cleanup around the loop.
+		 * Sets the success flag after processing completes normally. */
 		@Override
 		public void run(){
 			//Do anything necessary prior to processing
@@ -504,10 +513,11 @@ public class A_SampleMT implements Accumulator<A_SampleMT.ProcessThread>{
 		}
 		
 		/**
-		 * Placeholder processing hook; replace before using this template.
+		 * Replace this hook in a copy of the template to decide whether to emit a read pair.
 		 * @param r1 first read in the pair
 		 * @param r2 second read in the pair, or null for single-ended data
 		 * @return true if the reads should be emitted
+		 * @throws RuntimeException always in the supplied placeholder
 		 */
 		boolean processReadPair(final Read r1, final Read r2){
 			throw new RuntimeException("TODO: Implement this method."); //TODO

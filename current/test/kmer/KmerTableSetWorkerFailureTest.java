@@ -27,7 +27,8 @@ import stream.StreamerFactory;
  */
 public final class KmerTableSetWorkerFailureTest{
 
-	/** Runs a flush failure, a pre-interrupted caller, or the normal count control. */
+	/** Runs a final-flush failure, an ingestion-flush failure, a pre-interrupted caller,
+	 * or the normal count control. */
 	public static void main(String[] args) throws Exception{
 		if(args.length!=1 || !args[0].startsWith("case=")){
 			throw new IllegalArgumentException("Expected case=final-flush|ingestion-flush|interrupted|control.");

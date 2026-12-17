@@ -74,7 +74,7 @@ public final class RQCFilter3KhistFileListTest{
 		process.setAccessible(true);
 	}
 
-	/** Runs ordinary and Nextera modes against current-baseline oracles. */
+	/** Runs ordinary and Nextera modes against the selected baseline or fixed expectations. */
 	private void run() throws Exception{
 		final StringBuilder out=new StringBuilder("case\tnextera\tlistKhist"+
 			"\tlistPeaks\tloglogCommands\tcommandKhist\tcommandPeaks"+

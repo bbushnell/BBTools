@@ -30,6 +30,7 @@ public class FindFiles{
 	public static void main(String[] args){
 		String root=args[0];
 		//The historical dot-to-null conversion is inactive; both forms select the working directory.
+//		if(root.equals(".")){root=null;}
 		String prefix=args[1];
 		String suffix=(args[2].equals("null") ? null : args[2]);
 		String middle=null;

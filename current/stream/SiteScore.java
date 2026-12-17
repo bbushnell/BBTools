@@ -430,13 +430,17 @@ public final class SiteScore implements Comparable<SiteScore>, Cloneable, Serial
 		assert(terms>=11 && terms<=13) : "SiteScore requires eleven core fields and optional gaps/match fields; found "+terms+": "+s;
 		lp.reset();
 		final String first=lp.parseString();
-		int chrom=Integer.parseInt(first.charAt(0)=='*' ? first.substring(1) : first);//[SiteScore#002] Integer not Byte: toText/toBytes write the full int chrom; preserve large-chromosome native/SAM round trips.
+		//[SiteScore#002] toText/toBytes write the full int. Byte.parseByte threw NumberFormatException
+		//on chromosome IDs above 127, breaking .bread and SAM round trips through Read and SamLine.
+		int chrom=Integer.parseInt(first.charAt(0)=='*' ? first.substring(1) : first);
 		byte strand=Byte.parseByte(lp.parseString());
 		int start=Integer.parseInt(lp.parseString());
 		int stop=Integer.parseInt(lp.parseString());
 		boolean rescued=Integer.parseInt(lp.parseString())==1;
 //		[1, 1, 9397398, 9398220, 0, 00, 20, 8701, 9084, 0, 9084, 9397398~9397471~9398145~9398220]
 		int p=Integer.parseInt(lp.parseString(), 2);
+		// The old split-array diagnostic showed the raw sixth field alongside its decoded value:
+//		assert(false) : line[5]+"->"+p;
 		boolean perfect=(p&1)==1;
 		boolean semiperfect=(p&2)==2;
 		int hits=Integer.parseInt(lp.parseString());

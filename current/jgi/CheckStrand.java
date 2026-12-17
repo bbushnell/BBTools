@@ -162,8 +162,8 @@ public class CheckStrand{
 	}
 	
 	/**
-	 * Configures process-wide sketch parameters for 32-mers, explicit target
-	 * sketch sizing, read-count tracking, and sampling.
+	 * Configures process-wide sketch parameters for 32-mers, read-count tracking
+	 * and sampling. Disables both autosizing modes and sets an explicit target size.
 	 */
 	private void setSketchStatics(){
 		SketchObject.AUTOSIZE=false;
@@ -220,7 +220,8 @@ public class CheckStrand{
 //	}
 	
 	/**
-	 * Calculates the plus/minus mapping ratio from the optional reference.
+	 * Calculates the plus/minus mapping ratio using transcriptome kmers
+	 * from the optional reference.
 	 * @param canonTool SketchTool for canonical kmers.
 	 * @param fwdTool SketchTool for forward kmers.
 	 * @param canonSketch Read Sketch using canonical kmers.

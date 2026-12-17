@@ -510,7 +510,7 @@ public class CellNetParser{
 		return value;
 	}
 
-	/** Parses finite A48 node weights/biases with bounded unsigned payloads. */
+	/** Parses finite A48 node weights/biases with bounded unsigned payloads, including exact signed zero. */
 	private static float parseNodeFloat(final LineParser2 lp, final int precision){
 		lp.advance();
 		final int length=lp.currentFieldLength();

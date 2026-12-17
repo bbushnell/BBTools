@@ -299,7 +299,9 @@ public class SamToBamConverter implements Cloneable{
 	}
 
 	/**
-	 * Calculates the bin and operation count without changing the alignment.
+	 * Calculate bin and CIGAR operation count in one pass.
+	 * The scan counts operations and sums reference-consuming lengths without changing the alignment.
+	 * The caller encodes the CIGAR separately with appendCigar.
 	 * Nonpositive position returns bin 4680 and zero operations. A null/"*" CIGAR
 	 * has zero operations and uses a one-base interval at a positive position.
 	 * M, D, N, =, and X contribute to the mapped reference span; unmapped records

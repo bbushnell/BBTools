@@ -172,6 +172,7 @@ public final class LongList2{
 	/**
 	 * Returns a string representation showing all non-null entries with indices.
 	 * The complete backing arrays are printed, including INVALID spare slots.
+	 * Format: {@code [(index, [array_contents]), ...]}.
 	 */
 	@Override
 	public String toString(){

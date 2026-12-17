@@ -156,7 +156,7 @@ public final class RQCFilter3MousePathRoutingTest{
 			before+" after="+after);
 	}
 
-	/** Adds the order that exposes mousepath overwriting dogPath at RQCFilter3:401-402. */
+	/** Adds the order that exposed mousepath overwriting dogPath in the baseline (RQCFilter3 lines 401-402 at 15b864771). */
 	private static void addDogMouse(final List<String> args, final Path dog,
 			final Path mouse, final boolean includeMouse){
 		args.add("dogpath="+dog);
@@ -166,7 +166,7 @@ public final class RQCFilter3MousePathRoutingTest{
 		}
 	}
 
-	/** Adds the reverse order to keep the dog path healthy but the mouse path defaulted. */
+	/** Adds the reverse order, which preserved the dog path but left the mouse path at its default in the baseline. */
 	private static void addMouseDog(final List<String> args, final Path dog,
 			final Path mouse, final boolean includeMouse){
 		if(includeMouse){
@@ -176,13 +176,13 @@ public final class RQCFilter3MousePathRoutingTest{
 		args.add("dogpath="+dog);
 	}
 
-	/** Returns the literal dogPath oracle for current baseline or the fixed parser. */
+	/** Returns the literal dogPath oracle for the baseline or fixed parser. */
 	private String expectedDogPath(final Path dog, final Path mouse,
 			final boolean dogFirst, final boolean includeMouse){
 		return (!fixed && includeMouse && dogFirst ? mouse : dog).toString();
 	}
 
-	/** Returns the literal mousePath oracle for current baseline or the fixed parser. */
+	/** Returns the literal mousePath oracle for the baseline or fixed parser. */
 	private String expectedMousePath(final Path mouse, final boolean includeMouse){
 		return fixed && includeMouse ? mouse.toString() : data+"/mouse_genome/";
 	}

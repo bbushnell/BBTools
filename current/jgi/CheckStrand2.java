@@ -857,7 +857,12 @@ public class CheckStrand2 implements Accumulator<CheckStrand2.ProcessThread> {
 		return hasEvidence ? (plus ? "Plus" : "Minus") : "NA";
 	}
 
-	/** Returns four estimates for enabled binning, or null when binning is disabled. */
+	/**
+	 * Calculates strandedness statistics across genomic bins.
+	 * Analyzes strand bias in fixed-size windows across reference sequences.
+	 * @return Four estimates in report order (B, BN, BS, BNS), with {@code Double.NaN}
+	 * for unavailable estimates, or {@code null} when binning is disabled
+	 */
 	double[] binStrandedness(){
 		if(binMap==null){return null;}
 		BinStats stats=new BinStats();
@@ -865,7 +870,11 @@ public class CheckStrand2 implements Accumulator<CheckStrand2.ProcessThread> {
 		return stats.estimates();
 	}
 
-	/** Writes the same four bin estimates for each individual scaffold. */
+	/**
+	 * Outputs per-sequence strandedness statistics to a report file.
+	 * Writes the same four bin estimates for each individual scaffold.
+	 * @param fname Output file path for per-sequence report ({@code null} to skip)
+	 */
 	void binStrandednessPerSequence(String fname){
 		if(binMap==null || binMap.isEmpty() || fname==null){return;}
 		ByteStreamWriter bsw=ByteStreamWriter.makeBSW(fname, overwrite, append, true);

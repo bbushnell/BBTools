@@ -21,6 +21,9 @@ import structures.SetLoc;
 
 /**
  * Writer-based multi-destination output selected as mcrostype=7 by BufferedMultiCros.
+ * It is a BufferedMultiCros subclass for backwards-compatible use by NovaDemux and
+ * DemuxByName2 through BufferedMultiCros.make(). Per-name output uses Writer; the
+ * caller can still supply a ConcurrentReadOutputStream for unmatched reads.
  * Buffers reads by name, uses a size heap for opportunistic dumps, and bounds the number
  * of open per-name Writer instances. Retirement sorts a prefix of queue candidates by
  * logical timestamp; it is not a global least-recently-used search.

@@ -202,10 +202,14 @@ public final class ByteFile1old extends ByteFile {
 		if(!open){return errorState;}
 		open=false;
 		assert(is!=null);
+		// Historical close assertion.
+		//		assert(false) : name()+","+allowSubprocess();
 		errorState|=ReadWrite.finishReading(is, name(), ff.subprocess);
 
 		is=null;
 		lineNum=-1;
+		// Historical pushback cleanup alternative.
+		//		pushBack=null;
 		if(verbose){System.err.println("Closed "+this.getClass().getName()+" for "+name()+"; open="+open+"; errorState="+errorState);}
 		return errorState;
 	}
@@ -433,13 +437,27 @@ public final class ByteFile1old extends ByteFile {
 	 */
 	private int fillBuffer(){
 		if(bstart<bstop){//Shift end bytes to beginning
+			// Historical compaction diagnostics.
+			//			System.err.println("Shift: "+bstart+", "+bstop);
 			assert(bstart>0);
+			//			assert(bstop==buffer.length);
 			int extra=bstop-bstart;
 			for(int i=0; i<extra; i++, bstart++){
+				//				System.err.print((char)buffer[bstart]);
+				//System.err.print('.');
 				buffer[i]=buffer[bstart];
+				//				assert(buffer[i]>=slasher || buffer[i]==tab);
 				assert(buffer[i]!=slashn);
 			}
 			bstop=extra;
+			// Historical compaction trace and buffer-reset experiment.
+			//			System.err.println();
+
+			//			{//for debugging only
+			//				buffer=new byte[bufferlen];
+			//				bstop=0;
+			//				bstart=0;
+			//			}
 		}else{
 			bstop=0;
 		}
@@ -449,10 +467,20 @@ public final class ByteFile1old extends ByteFile {
 		int r=-1;
 		while(len==bstop){//hit end of input without encountering a newline
 			if(bstop==buffer.length){
+				// Historical buffer-growth assertion.
+				//				assert(false) : len+", "+bstop;
 				buffer=KillSwitch.copyOf(buffer, buffer.length*2);
 			}
 			try{
 				r=is.read(buffer, bstop, buffer.length-bstop);
+				// Historical scratch-array read and copy alternative.
+				//				byte[] x=new byte[buffer.length-bstop];
+				//				r=is.read(x);
+				//				if(r>0){
+				//					for(int i=0, j=bstop; i<r; i++, j++){
+				//						buffer[j]=x[i];
+				//					}
+				//				}
 			}catch(IOException e){//java.io.IOException: Stream Closed
 				errorState=true;// FIO-087: a later successful close must not hide a failed read.
 				//TODO: This should be avoided rather than caught.  It happens when a stream is shut down with e.g. "reads=100".
@@ -470,17 +498,28 @@ public final class ByteFile1old extends ByteFile {
 			}
 			if(r>0){
 				bstop=bstop+r;
-				//Historical scanner also recognized old-style Mac line endings; this implementation uses LF.
+				// Historical scalar scan alternative.
+				//				//while(len<bstop && (buffer[len]>slasher || buffer[len]==tab)){len++;}//Obsolete; handled old-style Mac convention
 
 				while(len<bstop && buffer[len]!=slashn){len++;}
-				//Historical Vector.find alternative: x0.85 for short sequences, x1.00 for 150bp FASTQ.
+				// Historical SIMD scan and timing note.
+				//				len=Vector.find(buffer, slashn, len, bstop); //x0.85 speed in simd mode for short sequences; x1.00 for 150bp fastq
 			}else{
 				len=bstop;
 				break;
 			}
 		}
 
+		// Historical refill traces.
+		//		System.err.println("After Fill: ");
+		//		printBuffer();
+		//		System.err.println();
+
+		//		System.out.println("Filled buffer; r="+r+", returning "+len);
 		assert(r==-1 || buffer[len]==slashn);
+		// Historical line-ending traces.
+		//		System.err.println("lasteol="+(lasteol=='\n' ? "\\n" : lasteol==slashr ? "\\r" : ""+(int)lasteol));
+		//		System.err.println("First="+(int)buffer[0]+"\nLastEOL="+(int)lasteol);
 		return len;
 	}
 

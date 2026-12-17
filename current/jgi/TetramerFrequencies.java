@@ -23,10 +23,13 @@ import structures.ByteBuilder;
 import structures.ListNum;
 
 /**
- * Counts canonical k-mers in sequence windows.
- * Defaults to tetramers (4-mers); reverse-complement pairs share one output column.
- * Supports raw counts, raw fractions, rounded GC-compensated counts,
- * and GC-compensated fractions that may not sum to 1 when GC groups are absent.
+ * Calculates k-mer frequencies in sequences using a sliding window approach.
+ * Processes reads to generate frequency profiles across sequence windows with
+ * configurable step size and window dimensions. Defaults to tetramers (4-mers).
+ * Reverse-complement pairs share one output column.
+ * Supports GC compensation and both count and frequency output formats.
+ * Output can use raw counts, raw fractions, rounded GC-compensated counts,
+ * or GC-compensated fractions that may not sum to 1 when GC groups are absent.
  * @author syao
  * @contributor Brian Bushnell
  */
@@ -42,10 +45,13 @@ public class TetramerFrequencies{
 
 		Timer t=new Timer();
 
+		//Create an instance of this class
 		TetramerFrequencies x=new TetramerFrequencies(args);
 
+		//Run the object
 		x.process(t);
 
+		//Close the print stream if it was redirected
 		Shared.closeStream(x.outstream);
 		
 		Shared.setThreads(oldThreads);
@@ -119,6 +125,8 @@ public class TetramerFrequencies{
 		inq=new ArrayBlockingQueue<Line>(threads+1);
 		
 		FileFormat ff=FileFormat.testOutput(out1, FileFormat.TEXT, null, true, true, false, true);
+		// initialize the class member ByteStreamWriter here, so no need of keep results in memory
+		// Workers still buffer each group of windows before submitting it.
 		bsw=new ByteStreamWriter(ff);
 		bsw.start();
 		
@@ -246,6 +254,7 @@ public class TetramerFrequencies{
 		bb.nl();
 	}
 	
+	// factor this out so we can work on reads
 	/**
 	 * Increments caller-owned canonical k-mer counts for bases[startidx,endidx)
 	 * without clearing them, and returns the same counts array. Resets the rolling
@@ -340,11 +349,13 @@ public class TetramerFrequencies{
 				e.printStackTrace();
 			}
 		}
+//		System.err.println("takeLine("+line.id+")");
 		return line;
 	}
 	
 	/** Enqueues line unless it is null, in which case this is a no-op. */
 	final void putLine(Line line){
+//		if(line!=null){System.err.println("putLine("+line.id+")");}
 		while(line!=null){
 			try{
 				inq.put(line);
@@ -358,12 +369,14 @@ public class TetramerFrequencies{
 	/** Constructs and starts print threads. */
 	private ArrayList<PrintThread> spawnThreads(){
 		
+		//Fill a list with PrintThreads
 		ArrayList<PrintThread> alpt=new ArrayList<PrintThread>(threads);
 		for(int i=0; i<threads; i++){
 			alpt.add(new PrintThread());
 		}
 		if(verbose){outstream.println("Spawned threads.");}
 		
+		//Start the threads
 		for(PrintThread pt : alpt){
 			pt.start();
 		}
@@ -375,9 +388,11 @@ public class TetramerFrequencies{
 	/** Joins all print threads. */
 	private void waitForFinish(ArrayList<PrintThread> alpt){
 		boolean allSuccess=true;
+		//Wait for completion of all threads
 		for(PrintThread pt : alpt){
 			while(pt.getState()!=Thread.State.TERMINATED){
 				try{
+					//Attempt a join operation
 					pt.join();
 				}catch(InterruptedException e){
 					e.printStackTrace();

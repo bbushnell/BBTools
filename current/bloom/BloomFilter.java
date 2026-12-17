@@ -500,6 +500,9 @@ public class BloomFilter implements Serializable{
 		final byte[] bases=r.bases;
 		final int kmers=r.length()-k+1;
 		//Large float-rounded budgets need the exact final count, without early rejection.
+		//Through 2^24 windows, n - round(fraction*n) bounds the low-window budget for
+		//any shorter defined-window count. Above 2^24, float rounding can make that
+		//budget decrease as n grows, so the longer count could reject a valid read.
 		if(kmers>0x1000000 || !(fraction>=0 && fraction<=1)){
 			final int maxLow=(kmers>0x1000000 ? Integer.MAX_VALUE : kmers-requiredHighCount(fraction, kmers));
 			return finishHighCountFraction(bases, thresh, fraction, maxLow, 0, 0, 0);

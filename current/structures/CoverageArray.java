@@ -411,6 +411,7 @@ public abstract class CoverageArray implements Serializable{
 	}
 
 	/** Sorts independent storage because toArray() can expose live coordinates.
+	 * Without a cached median, an empty touched range returns zero.
 	 * @return Median coverage depth while preserving coordinate order and touched bounds.
 	 */
 	public final int median(){

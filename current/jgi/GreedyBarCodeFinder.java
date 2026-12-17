@@ -12,10 +12,11 @@ import shared.Tools;
 /**
  * Estimates a lower bound on the number of DNA barcodes with the specified
  * hamming-distance constraint.
- * Performs one deterministic greedy scan over all possible k-mer sequences.
- * For nonnegative round counts, also runs the requested number of randomized
- * greedy trials and keeps the best observed result. Each selected barcode
- * differs from all others by at least the minimum hamming distance.
+ * Uses a greedy algorithm to select barcodes from all possible k-mer sequences,
+ * ensuring each selected barcode differs from all others by at least the minimum
+ * hamming distance. Includes both deterministic and randomized search strategies.
+ * Runs the deterministic scan once, then keeps the best result across that scan
+ * and any requested randomized trials.
  *
  * @author Brian Bushnell
  * @date Jul 10, 2014
@@ -85,8 +86,8 @@ public class GreedyBarCodeFinder{
 	}
 
 	/**
-	 * Allocates wrapper-owned shuffle scratch when caller scratch is nonnull,
-	 * ignoring caller-array length and leaving the caller array unchanged.
+	 * Allocates a local scratch for shuffle, leaving caller scratch unchanged. When
+	 * caller scratch is nonnull, the wrapper ignores its length and allocates space for every k-mer.
 	 *
 	 * @param k barcode length from 1..15
 	 * @param set null/non-null flag for helper scratch allocation
@@ -100,7 +101,8 @@ public class GreedyBarCodeFinder{
 	}
 
 	/**
-	 * Refills nonnull scratch to numeric order before default RNG selection, then
+	 * Refills supplied scratch, then uses the default RNG when randy is null. The helper
+	 * fills nonnull scratch in numeric order and
 	 * shuffles in place with nextInt(set.length-i) in increasing-index order.
 	 * Supplied lists are cleared and populated after shuffle; null lists are
 	 * allocated locally. Null RNGs are defaulted before null scratch fails.

@@ -13,8 +13,10 @@ import shared.Tools;
 import stream.SamLine;
 
 /**
- * Splits a SAM file into plus-strand, minus-strand, chimeric, and unmapped
- * output files by flag and reference/strand relationships.
+ * Splits SAM alignment files into four categories based on mapping properties.
+ * Separates reads into plus strand, minus strand, chimeric, and unmapped files.
+ * Processes paired-end alignments and categorizes based on strand orientation
+ * and mapping status.
  * <p>
  * SAM headers are copied to every enabled output as they are encountered.
  * Alignment records are routed as follows:

@@ -218,6 +218,7 @@ public class BinObject {
 		for(int i=0; i<bases.length; i++){
 			byte b=bases[i];
 			int x=AminoAcid.baseToNumberACGTother[b];
+			// Monomers use 0,1,2,3 plus 4 for undefined.
 			counts[1][x]++;
 			if(x<4){
 				kmer=((kmer<<2)|x);

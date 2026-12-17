@@ -43,7 +43,8 @@ public final class ReformatProcessorBoundaryTest{
 		System.out.println("REFORMAT_PROCESSOR_BOUNDARY_PASS phase="+(baseline ? "baseline" : "fixed")+" checks="+checks);
 	}
 
-	/** First names remain unchanged; only repeats acquire the existing second-occurrence suffix. */
+	/** The baseline increments the map's missing value (-1), giving the first name a _0 suffix.
+	 * The fixed processor preserves the first name and appends _2 to the first repeat. */
 	private static void singleNames(final boolean baseline){
 		final ReformatProcessor proc=processor(true);
 		final String[] input={"x", "x", "y"};

@@ -54,6 +54,7 @@ public class AdapterTracker {
 
 	private boolean looksLikePhix(Read r, int insert){
 		//BBMerge and TestFormat supply paired overlap candidates; either mate can identify PhiX.
+		//If the first read does not match, we dereference r.mate.bases. A single-end read would throw here.
 		return looksLikePhix(r.bases, insert) || looksLikePhix(r.mate.bases, insert);
 	}
 
@@ -118,8 +119,9 @@ public class AdapterTracker {
 			long t=lists[3].get(i);
 			long sum=(a+c+g+t);
 			max=Tools.max(max, sum);
-			//At low coverage, stop relative to the peak; after a peak over100, also require8 observations.
-			//Calls require over two-thirds support, plus an absolute margin at high coverage.
+			//Zero coverage ends the adapter signal. Below 10 observations, also stop if sum<=max/1000.
+			//After a peak over 100, stop below 8 observations. A base call then needs the usual
+			//two-thirds support plus a margin of 4 to keep stray reads from producing a consensus base.
 			if(sum==0 || (sum<10 && sum<=max/1000) || (max>100 && sum<8)){break;}
 			long thresh=(max>100 ? 4+(sum*2)/3 : (sum*2)/3);
 			if(a>thresh){

@@ -548,15 +548,15 @@ public class QuickBin extends BinObject implements Accumulator<QuickBin.ProcessT
 		return binMap;
 	}
 
-	/** Create read streams and process all data */
+	/** Loads input, clusters contigs and writes the requested outputs. */
 	void process(Timer t){
 
 		Timer t2=new Timer();
 
-		//CLEVER [verified in-file]: a coarse-to-fine gated binning cascade — load -> followEdges1 -> makeBinMap ->
-		//refineBinMap -> followEdges2 -> processResidue(+F/G) -> fuse -> recluster -> purify. Each stage is flag-gated
-		//and brackets binner.fast/slowComparisons with a before-snapshot + (after-before) delta into its own counter,
-		//giving per-phase comparison instrumentation; edge phases use a fresh local Oracle (400,446) so their counts
+		//CLEVER [verified in-file]: a coarse-to-fine binning cascade — load -> followEdges1 -> makeBinMap ->
+		//refineBinMap -> followEdges2 -> processResidue(+F/G) -> fuse -> recluster -> purify. Flags gate the optional stages.
+		//The comparison counters for refinement, residue and purification use a before-snapshot
+		//and an (after-before) delta. The edge phases in clusterContigs use a fresh local Oracle so their counts
 		//stay separate from binner's. (the ProcessThread read-loop below is unused.)
 		contigList=loader.loadData();
 		assert(isValid(contigList, false));
@@ -593,6 +593,8 @@ public class QuickBin extends BinObject implements Accumulator<QuickBin.ProcessT
 			depthFormat=trainingFormat(depthFormat.name().replace('|', '_'));
 		}
 		Oracle.dvHeaderWritten=append && hasDepthVectorData(depthFormat);
+		// Oracle.emitVector writes #dims with the first vector, when the width is known.
+		// Reset the flag so another run in this JVM writes its own header.
 		Oracle.dimsHeaderWritten=false;
 		try(TrainingOutput depth=new TrainingOutput(depthFormat);
 			TrainingOutput features=new TrainingOutput(trainingFormat(vectorOut))){

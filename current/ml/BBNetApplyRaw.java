@@ -17,7 +17,7 @@ import shared.Tools;
  * comparator that consumes both files.
  *
  * <p>Packaged copy of bbtools-dev {@code magqc_gpu_sweep/BBNetApply.java} (default
- * package at bbtools-dev {@code c26965b}), renamed so it does not collide with
+ * package, SHA-256 {@code 90c10fdd...} at bbtools-dev {@code c26965b}), renamed so it does not collide with
  * {@link BBNetApply} (the {@code #dims}-TSV runner). Behavior on valid input is
  * identical byte for byte; the BBTools-specific changes are the package, the usage
  * failure (throws instead of {@code System.exit}), an unreadable-file preflight

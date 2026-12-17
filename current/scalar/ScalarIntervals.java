@@ -170,6 +170,8 @@ public class ScalarIntervals{
 				FileFormat ffin=FileFormat.testInput(in.get(i), FileFormat.FASTA, null, true, true);
 				ScalarData data=toIntervals(ffin, window, interval, minlen, breakOnContig, maxReads);
 				//scalar/ScalarIntervals#001: header and printName are distinct, ordered arguments.
+				//When swapped, printname=t enabled the header line and the first-file header flag
+				//controlled the Name column. Equal flag values hid the swap.
 				data.print(bsw, header && i==0, printName, printPos, interval);
 				System.err.print(data.mean(true, ffin.name()));
 				System.err.print(data.stdev(true, ffin.name()));
@@ -209,6 +211,7 @@ public class ScalarIntervals{
 		try{return toIntervals(cris, window, interval, minlen, tid, breakOnContig, maxReads);}
 		finally{
 			//scalar/ScalarIntervals#002: a failed close must reach the API caller too.
+			//Previously a local error flag hid the serial input failure from the caller.
 			final boolean failed=ReadWrite.closeStreams(cris);
 			errorState|=failed;
 			if(failed){throw new RuntimeException("Error reading scalar input: "+ff.name());}

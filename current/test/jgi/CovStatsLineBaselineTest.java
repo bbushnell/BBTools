@@ -29,6 +29,7 @@ import parse.Parse;
  * Input-close uses two fresh fixture JVMs for controlled original-main injection, not native-file CLI failure.
  * Arithmetic uses literal read-count/scalar controls and eight small real CLI children in both phases.
  * Input-cleanup uses six isolated original-main children to check primary failure, close state and suppression.
+ * Median checks direct aggregation, merger output and filter input against literal baseline and fixed expectations.
  * Fixed aggregation oracles use the approved unavailable median/deviation contract;
  * numeric singleton values and historical baseline expectations remain separate.
  * Baseline records current defects; fixed retains the six cases and adds separately
@@ -37,7 +38,8 @@ import parse.Parse;
  */
 public final class CovStatsLineBaselineTest{
 
-	/** Requires baseline/fixed and a new outdir; controlled child modes remain isolated. */
+	/** Requires baseline/fixed and a new outdir. The fixture creates its own inputs and leaves user files alone.
+	 * Controlled child modes remain isolated. */
 	public static void main(final String[] args) throws Exception{
 		String phase=null, directory=null, scope="header";
 		for(final String arg : args){
@@ -851,7 +853,8 @@ public final class CovStatsLineBaselineTest{
 		mergeOutputCloseFailure(Files.createDirectory(root.resolve("outputclose-dev-full")), launcher, devFull, fixed);
 	}
 
-	/** The two-row control retains all fields except the approved unavailable merged summaries. */
+	/** The two-row baseline sums the medians and retains the first row's Std_Dev.
+	 * The fixed output marks both summaries unavailable and preserves the other fields. */
 	private static void mergeOutputCloseNormal(final Path work, final Path launcher, final boolean fixed) throws Exception{
 		final Path input=outputCloseInput(work), output=work.resolve("output.tsv");
 		final String expected=outputCloseExpected(fixed);
@@ -926,7 +929,8 @@ public final class CovStatsLineBaselineTest{
 		}
 	}
 
-	/** Every successful add makes both summaries unavailable while leaving the source row unchanged. */
+	/** A successful add in the fixed phase makes the pooled median and deviation unavailable.
+	 * Both phases leave the source row unchanged. */
 	private static void directMedianAdd(final Path root, final boolean zero, final boolean fixed) throws Exception{
 		final Path work=Files.createDirectory(root.resolve(zero ? "median-add-zero" : "median-add-positive"));
 		final String first=zero ? MEDIAN_ZERO_FIRST : MEDIAN_FIRST;
@@ -1059,7 +1063,8 @@ public final class CovStatsLineBaselineTest{
 		check("ctg".equals(row.id) && metricsMatch(row), "Unchanged direct metrics differ; inspect "+work);
 	}
 
-	/** Captures the wrong acceptance and repaired rejection of the same one-thousand-base contig. */
+	/** The baseline accepts the one-thousand-base contig because it ignores the producer's Under_* column.
+	 * The fixed filter recognizes the column and rejects the same contig. */
 	private static void filter(final Path root, final Path launcher, final boolean control, final boolean fixed) throws Exception{
 		final Path work=Files.createDirectory(root.resolve(control ? "filter-control" : "filter-under"));
 		final StringBuilder sequence=new StringBuilder(1000);

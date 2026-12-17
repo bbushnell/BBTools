@@ -17,6 +17,8 @@ import structures.ListNum;
  * Buffered, condensed FASTA block reader used by the FastaStreamer2 readers.
  * The primary API, nextLine(IntList), returns a newly allocated backing array and
  * records the meaningful header/sequence newline positions in the supplied list.
+ * For ordinary complete records the data starts with {@code >}. Each header and each
+ * joined sequence ends with a newline, giving two newlines per record.
  * Physical sequence lines are joined and a terminal CR is removed from each line;
  * the backing-array capacity can exceed the meaningful output length.
  * The no-argument compatibility API trims that array but discards the boundaries.

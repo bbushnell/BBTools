@@ -203,6 +203,7 @@ public class MultiCros4 extends BufferedMultiCros{
 		long x=dumpAll();
 		while(!streamQueue.isEmpty()){retire(1);}
 		//STR244: a retiring destination may retain roots added after retirement began.
+		//Its name has already left streamQueue, so retiring the active names alone can miss those roots.
 		//Start the final pass with every destination CLOSED and no earlier retirement in flight.
 		awaitRetirements();
 		x+=dumpAll();
@@ -287,7 +288,7 @@ public class MultiCros4 extends BufferedMultiCros{
 		assert(retCount==1); //For now
 		final long time0=System.nanoTime(), time1, time2, time3, time4;
 		
-		//Select the first name in the queue, which is the least-recently-used.
+		//Select the first active name in creation or reopen order; accesses to an open stream leave it in place.
 		String name=streamQueue.removeFirst();
 		Buffer b=bufferMap.get(name);
 		
@@ -563,14 +564,14 @@ public class MultiCros4 extends BufferedMultiCros{
 			
 //			assert(!streamQueue.contains(name));//slow
 			
-			//Active streams should never exceed maxStreams
+			//Active queue entries should never exceed maxOpenStreams. Retiring outputs still hold tokens.
 			assert(streamQueue.size()<=maxOpenStreams) : "Too many streams: "+streamQueue+", "+maxStreams;
 			if(streamQueue.size()>=maxOpenStreams){
 				//Too many open streams; retire one.
 				retire(1);
 			}
 			time1=System.nanoTime();
-			//After retire, open streams must be less than maxStreams
+			//After retirement, the queue must have fewer than maxOpenStreams active entries.
 			assert(streamQueue.size()<maxOpenStreams) : "Too many streams: "+streamQueue+", "+maxStreams;
 			assert(token==null);
 			Token t=null;
@@ -773,6 +774,7 @@ public class MultiCros4 extends BufferedMultiCros{
 			if(verbose){System.err.println("Exit retire("+b.name+"); ros="+(b.currentRos!=null)+
 					", streamQueue="+streamQueue);}
 			//STR245: reopening must observe CLOSED and an absent old token together.
+			//Otherwise a reopen can reach the token==null assertion while the old token is still attached.
 			final Token t;
 			synchronized(b){
 				b.setState(CLOSED);

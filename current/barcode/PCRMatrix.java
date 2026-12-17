@@ -133,7 +133,8 @@ public abstract class PCRMatrix{
 	/*--------------------------------------------------------------*/
 
 	/**
-	 * Parses static configuration parameters for PCRMatrix classes.
+	 * Parses static configuration parameters for PCRMatrix classes, including
+	 * {@code localcounts}, {@code coding} and {@code matrixtype}.
 	 * Also updates shared demultiplexing configuration and delegates subclass flags to both
 	 * Hamming and optional parsers. Call during setup, not concurrently with matrix work.
 	 *
@@ -291,7 +292,7 @@ public abstract class PCRMatrix{
 			return observed.compareTo(b.observed);
 		}
 
-		/** Writes observed name, assigned name, count and distance; probability is not emitted.
+		/** Writes observed name, assigned name, count and distance as tab-separated fields; probability is not emitted.
 		 * @return ByteBuilder containing formatted output */
 		public ByteBuilder toBytes(){
 			ByteBuilder bb=new ByteBuilder();

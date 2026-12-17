@@ -149,7 +149,7 @@ public class CoverageArray3A extends CoverageArray{
 	}
 
 	/**
-	 * Formats the full logical length.
+	 * Formats the full logical length as {@code [val1, val2, val3, ...]}.
 	 * @return String representation of all logical coverage values.
 	 */
 	@Override

@@ -27,7 +27,8 @@ public class Matrix{
 
 	/*--------------------------------------------------------------*/
 
-	/** Computes output statistics over all cells; asserts that the observed minimum is below the maximum. */
+	/** Computes the observed minimum, maximum, mean, range and midpoint across all output cells.
+	 * Asserts that the minimum is below the maximum. */
 	void detectRange(){
 		outputMin=Float.MAX_VALUE;
 		outputMax=-Float.MAX_VALUE;

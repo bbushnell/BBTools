@@ -7,6 +7,8 @@ import shared.KillSwitch;
 
 /**
  * Dynamic list of live long arrays with independent valid-length tracking.
+ * Originally designed for HashArrayHybridFast as an alternative to keeping a
+ * separate LongList object for every set of values.
  * Tracks only the leftmost valid values in each entry; spare capacity should
  * contain INVALID when callers grow an entry through insertIntoList().
  * Assumes each entry is a set with additions either ascending or unique,

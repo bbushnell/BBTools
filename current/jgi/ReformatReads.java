@@ -1402,7 +1402,7 @@ public class ReformatReads {
 	 * @param r Read to test
 	 * @param minId Minimum identity threshold (0-1)
 	 * @param maxId Maximum identity threshold (0-1)
-	 * @param requireMapped Whether unmapped reads should be rejected
+	 * @param requireMapped Whether the minimum-identity filter rejects a nonperfect read that still lacks a match string after checking its SAM record
 	 * @return true if read passes both identity filters
 	 */
 	public static final boolean passesIDFilter(Read r, float minId, float maxId, boolean requireMapped){
@@ -1416,7 +1416,7 @@ public class ReformatReads {
 	 *
 	 * @param r Read to test
 	 * @param minId Minimum identity threshold (0-1)
-	 * @param requireMapped Whether unmapped reads should be rejected
+	 * @param requireMapped Whether to reject a nonperfect read with no available match string when a positive minimum identity is required
 	 * @return true if read identity meets minimum threshold
 	 */
 	public static final boolean passesMinIDFilter(Read r, float minId, boolean requireMapped){
@@ -1453,7 +1453,7 @@ public class ReformatReads {
 	 * required.
 	 *
 	 * @param r Read to evaluate
-	 * @param requireMapped Whether unmapped reads should be rejected
+	 * @param requireMapped Whether to reject a nonperfect read that still lacks a match string after checking its SAM record
 	 * @return true if read passes all configured edit-statistic filters
 	 */
 	public final boolean passesEditFilter(Read r, boolean requireMapped){

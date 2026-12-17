@@ -2705,7 +2705,7 @@ public final class BBIndexPacBio extends AbstractIndex {
 
 	/**
 	 * Sets the fraction of most frequent k-mers to exclude from searches.
-	 * Adjusts search thresholds based on genome repetitiveness.
+	 * Adjusts the hit-list length thresholds based on genome repetitiveness.
 	 * Lower values are slower but more thorough.
 	 * @param f Finite fraction in [0,1) whose derived filtering percentiles are nonnegative
 	 * @throws IllegalArgumentException If f would produce an invalid histogram index;

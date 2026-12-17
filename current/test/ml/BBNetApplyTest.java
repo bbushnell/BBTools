@@ -31,6 +31,8 @@ import java.util.stream.Stream;
  * queued writer exits. The {@code magqc.readwrite} property selects the expected
  * outcome only; it does not change the implementation. Its default records the
  * observed close-error result, while {@code patched} requires rejection.</p>
+ * <p>Historical runs used {@code scripts/ml_gate_tools_staging_v1.sh} to put the
+ * one-line upstream fix first on the classpath.</p>
  *
  * <p>Run with assertions on: {@code java -ea [-Dmagqc.readwrite=patched] test.ml.BBNetApplyTest}</p>
  *

@@ -35,7 +35,7 @@ public class SimpleHttpServer{
 	public static void main(String[] args) throws IOException{
 		final HttpServer server=HttpServer.create(new InetSocketAddress(port), 0);
 		server.createContext("/", new GetHandler());
-		server.setExecutor(null);
+		server.setExecutor(null); // uses the default executor
 		server.start();
 	}
 
@@ -52,12 +52,14 @@ public class SimpleHttpServer{
 		/**
 		 * Writes a UTF-8 JSON object and closes the exchange even if writing fails.
 		 * The historical handler accepts any HTTP method and does not read its body.
+		 * Expects URLs in format "/key/value" and responds with a JSON object.
 		 * @param exchange Incoming exchange owned and closed by this handler
 		 * @throws IOException If sending headers or the response body fails
 		 */
 		@Override
 		public void handle(HttpExchange exchange) throws IOException{
 			try{
+				//String query = exchange.getRequestURI().getQuery(); //the KEY=VAL&KEY=VAL params in URL
 				String paramsText=exchange.getRequestURI().toString();
 				if(paramsText.startsWith("/")){paramsText=paramsText.substring(1);}
 				// Fixed [server/SimpleHttpServer#001]: remove the final slash, not the prefix.
@@ -66,6 +68,7 @@ public class SimpleHttpServer{
 				final Map<String, String> fields=new LinkedHashMap<String, String>();
 				if(params.length==2){
 					fields.put(params[0], params[1]);
+					// fill in other data here
 					// Deliberate mock values; preserve replacement of these requested keys.
 					fields.put("tax_id", "654321");
 					fields.put("organism", "e. coli");
@@ -85,6 +88,7 @@ public class SimpleHttpServer{
 					first=false;
 				}
 				json.append('}');
+				//String response = "{\"name\": \"a json string\"}";
 				final byte[] response=json.toString().getBytes(StandardCharsets.UTF_8);
 				exchange.getResponseHeaders().set("Content-Type", "application/json; charset=UTF-8");
 				exchange.sendResponseHeaders(200, response.length);

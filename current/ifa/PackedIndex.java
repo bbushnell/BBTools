@@ -5,6 +5,7 @@ import dna.AminoAcid;
 
 /**
  * Forward masked k-mer index with packed counts and contiguous position lists.
+ * Repeated keys share a single contiguous positions array.
  * Missing keys return {@code -1L}. A singleton stores its zero-based reference
  * start in the high 32 bits and 1 in the low bits. For repeated keys, the high
  * bits store an offset into {@link #positions} and the low bits store the count.

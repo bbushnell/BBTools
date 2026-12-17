@@ -286,7 +286,8 @@ public final class ReadCounterExtraInputTest{
 			lastTable=table;
 		}
 
-		/** Records each cumulative call table and marks a pass complete only after its last input. */
+		/** Records each cumulative call table and marks a pass complete only after its last input.
+		 * Each call has fixed expected depths and occupancy; a collision that changes either fails the check. */
 		private void after(final KCountArray table, final KCountArray counted) throws Exception{
 			final boolean exact=saveTable(table, dir.resolve("call"+calls+"-table.tsv"),
 					result, "call"+calls, spec.expectedAfterCalls[calls-1], spec.absentSequences);

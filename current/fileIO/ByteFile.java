@@ -62,9 +62,11 @@ public abstract class ByteFile{
 	}
 	
 	/**
-	 * Creates a reader with explicit type selection. An allowed explicit type
-	 * takes priority over global force flags. Type 0 or an unavailable explicit
-	 * type uses forced/automatic selection; automatic selection can choose BF4.
+	 * Creates a ByteFile instance with explicit type selection.
+	 * When allowed, type 1 selects ByteFile1, type 2 selects ByteFile2, and likewise
+	 * for types 3 and 4. An allowed explicit type takes priority over global force flags.
+	 * Type 0 or an unavailable explicit type uses the forced mode if set, otherwise
+	 * automatic selection based on system resources and settings. Automatic selection can choose BF4.
 	 *
 	 * @param ff The FileFormat describing the input file
 	 * @param type Implementation type (0=auto, 1-4=ByteFile1-4)
@@ -175,6 +177,7 @@ public abstract class ByteFile{
 	
 	/**
 	 * Consumes and counts remaining lines, then requests reset from the backend.
+	 * Counting retains only the current line instead of accumulating the returned lines.
 	 * Requires a reset-capable reader to restore subsequent reading; not every reader
 	 * selected by the factory supports that operation. Does not check a close-error flag.
 	 * @return Number of lines consumed from the current position

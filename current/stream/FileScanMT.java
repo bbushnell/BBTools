@@ -44,7 +44,7 @@ public final class FileScanMT{
 		String fname=args[0];
 		while(fname.startsWith("-")){fname=fname.substring(1);}
 		if(fname.startsWith("in=")){fname=fname.substring(3);}
-		int threads=1;
+		int threads=1;//Math.min(2, Shared.threads());
 		BgzfSettings.READ_THREADS=Tools.mid(1, 18, Shared.threads());
 		for(int i=1; i<args.length; i++){
 			String arg=args[i];
@@ -110,6 +110,7 @@ public final class FileScanMT{
 		try{fqs.read(readThreads);}
 		catch(IOException e){
 			e.printStackTrace();
+			//throw new RuntimeException(e);
 			return null;
 		}finally{BgzfSettings.READ_THREADS=oldZT;}
 		long[] ret=new long[]{fqs.totalLines, fqs.totalBytes};
@@ -136,7 +137,8 @@ public final class FileScanMT{
 	 */
 	void read(int threads) throws IOException{
 		final InputStream is=ReadWrite.getInputStream(ff.name(), false, false);
-		threads=(threads<1 ? Math.min(2, Shared.threads()) : threads);//Automatic scan-worker cap is two.
+		//Automatic scan-worker cap is two. The original tuning note said "Peaks at 2".
+		threads=(threads<1 ? Math.min(2, Shared.threads()) : threads);
 		final ArrayList<ScanThread> alst=new ArrayList<ScanThread>(threads);
 		
 		for(int i=0; i<threads; i++){
@@ -202,7 +204,7 @@ public final class FileScanMT{
 			//Parallel-scan invariant: the synchronized(is) read is the ONLY shared access; each thread reads a
 			//DISTINCT chunk into its own 1MiB buffer, then counts '\n' using Vector's selected path outside the lock. The chunks
 			//partition the stream exactly -> sum of per-thread linesT/bytesT == total newlines/bytes. The lock
-			//serializes only the reads, leaving counting of the private chunks outside the lock.
+			//serializes only the reads, not the counting (the parallel win).
 			synchronized(is){
 				int len=0;
 				while(len<buffer.length){

@@ -128,8 +128,9 @@ public class SampleCondenser {
 	 * Merges the lowest-cost pair until the target column count is reached, then
 	 * sums the grouped columns for every contig. By default the cost uses cosine
 	 * distance on raw depths and the combined magnitude of the two samples.
-	 * Requires BinObject.invSampleDepthSum (fill via loader.calcDepthSum first);
-	 * re-runs calcDepthSum on the condensed columns before returning.
+	 * Log-normalized cosine requires BinObject.sampleDepthSum and BinObject.invSampleDepthSum
+	 * (fill via loader.calcDepthSum first). After condensation, this method re-runs
+	 * calcDepthSum on the condensed columns before returning.
 	 */
 	public void condense(ArrayList<Contig> contigs, int target){
 		final int current=loader.numDepths;
@@ -219,10 +220,13 @@ public class SampleCondenser {
 			magnitudes[bestI]+=magnitudes[bestJ];
 			entropy[bestI]=calcSampleEntropy(proxyMatrix[bestI]);
 
+			// For unfloored inverse factors scale/sumI and scale/sumJ, the harmonic update
+			// (invI*invJ)/(invI+invJ) gives scale/(sumI+sumJ).
 			// Floor the denominator after adding the actual totals, including zero-depth libraries.
 			if(logNormCosine){
 				groupDepthSums[bestI]+=groupDepthSums[bestJ];
 				double normalization=libraryScale/Math.max(1, groupDepthSums[bestI]);
+				// Only the merged group needs a new log-proxy row.
 				logProxyMatrix[bestI]=transformToLog(proxyMatrix[bestI], normalization);
 			}
 

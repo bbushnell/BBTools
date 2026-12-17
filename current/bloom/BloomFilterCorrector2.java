@@ -653,6 +653,7 @@ public class BloomFilterCorrector2 extends BloomFilterCorrector{
 		final int dk=d;
 
 		//BLM204: use dense window positions, not base length or the count of valid windows.
+		//LongList.get returns zero past the last stored window, and zero is a valid lookup key.
 		if(ak-width>=0 && ak+width<kmerCount){
 			int min=getCountAt(kmers, ak);
 			for(int i=ak-width+1; i<ak; i++){min=Tools.min(min, getCountAt(kmers, i));}

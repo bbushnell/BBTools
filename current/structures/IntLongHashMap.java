@@ -230,7 +230,7 @@ public final class IntLongHashMap{
 	/**
 	 * Increments the value for the specified key by the given amount, using
 	 * unchecked long arithmetic. Creates a new mapping with the increment value
-	 * if the key is absent.
+	 * if the key is absent. The map grows if insertion takes its size above the load limit.
 	 *
 	 * @param key Key to increment.
 	 * @param incr Increment amount.

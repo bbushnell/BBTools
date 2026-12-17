@@ -128,6 +128,7 @@ public class FastaStreamer implements Streamer{
 	}
 
 	/** Attempts backend cleanup, then forced output finish even if cleanup throws.
+	 * This emergency-abort path lets workers blocked on output wake when their consumer exits early.
 	 * This does not join workers or guarantee cancellation/terminal delivery.
 	 * Producer completion uses backend-only cleanup and ordinary poison instead.
 	 */
@@ -228,6 +229,7 @@ public class FastaStreamer implements Streamer{
 		boolean completed=false;
 		try{
 			if(bf!=null){
+				//Fold the reader's error state (truncated/corrupt input) so it isn't silently dropped at the streamer boundary.
 				final boolean error=bf.close();
 				if(error){errorState=true;}
 				bf=null;
@@ -303,7 +305,9 @@ public class FastaStreamer implements Streamer{
 		 */
 		void processBytes(){
 			//[stream/FastaStreamer#001 FIXED 2026-06-21] Input failure must record status and attempt ordinary poison.
-			//Input jobs retain their ordered IDs; worker failures need force-finish for their undelivered gaps.
+			//Input-thread failure leaves no ordered gap: submitted chunks have consecutive IDs, so LAST is reachable.
+			//A worker can fail after taking a chunk and leave its ID undelivered; that path needs force-finish.
+			//The June 21 fix followed the SamStreamer/FastqStreamer/BamWriter#001 pattern.
 			//The catch records errorState so nextList fails loudly. Cleanup and poison may block or throw;
 			//nested finally preserves the poison attempt, not a universal wakeup guarantee.
 			try{
@@ -500,6 +504,8 @@ public class FastaStreamer implements Streamer{
 
 					// Parse lines into reads using ByteBuilder
 					//STR-072/IO021: Honor trd consistently with legacy FASTA (Brian, 2026-09-29).
+					//If one reader keeps the full ">header desc" and another trims it, consumers
+					//can key maps differently across input paths for the same FASTA record.
 					//CutGff2 also trims locally after its 2026-09-09 lookup-miss report; Read.FIX_HEADER is separate.
 					ArrayList<Read> allReads=new ArrayList<Read>();
 					byte[] header=null;

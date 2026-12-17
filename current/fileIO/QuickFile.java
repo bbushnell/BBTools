@@ -168,6 +168,7 @@ public class QuickFile{
 		if(!open){return errorState;}
 		open=false;
 		assert(is!=null);
+//		assert(false) : name()+","+allowSubprocess();
 		errorState|=ReadWrite.finishReading(is, name(), ff.subprocess);
 		is=null;
 		lineNum=-1;
@@ -185,16 +186,31 @@ public class QuickFile{
 	 * @return Payload bytes, or null after exhaustion/closure
 	 */
 	public byte[] nextLine(){
+//		if(pushBack!=null){
+//			byte[] temp=pushBack;
+//			pushBack=null;
+//			return temp;
+//		}
 		if(verbose){System.err.println("Reading line "+this.getClass().getName()+" for "+name()+"; open="+open+"; errorState="+errorState);}
 		if(!open || is==null){
 			if(Shared.WINDOWS){System.err.println("Attempting to read from a closed file: "+name());}
 			return null;
 		}
+//		System.out.println("\nCalled nextLine() for line "+lineNum);
+//		System.out.println("A: bstart="+bstart+", bstop="+bstop);
+
+		//if(bstart<bstop && lasteol==slasher && buffer[bstart]==slashn){bstart++;}
+//		assert(bstart>=bstop || (buffer[bstart]!=slashn)/*buffer[bstart]>slasher || buffer[bstart]==slashn*/);
 		int nlpos=bstart;
+//		System.out.println("B: bstart="+bstart+", bstop="+bstop+", nlpos="+nlpos);
+//		while(nlpos<bstop && (buffer[nlpos]>slasher || buffer[nlpos]==tab)){nlpos++;}
 		while(nlpos<bstop && buffer[nlpos]!=slashn){nlpos++;}
+//		System.out.println("C: bstart="+bstart+", bstop="+bstop+", nlpos="+nlpos);
 		if(nlpos>=bstop){
 			nlpos=fillBuffer();
+//			System.out.println("Filled buffer.");
 		}
+//		System.out.println("D: bstart="+bstart+", bstop="+bstop+", nlpos="+nlpos);
 		if(nlpos<0 || bstop<1){
 			close();
 			return null;
@@ -205,11 +221,13 @@ public class QuickFile{
 		final int limit=(nlpos>bstart && buffer[nlpos-1]==slashr) ? nlpos-1 : nlpos;
 		if(bstart==limit){//Empty line.
 			bstart=nlpos+1;
+//			System.out.println("E: bstart="+bstart+", bstop="+bstop+", nlpos="+nlpos+", returning='"+printNL(blankLine)+"'");
 			return blankLine;
 		}
 		byte[] line=KillSwitch.copyOfRange(buffer, bstart, limit);
 		assert(line.length>0) : bstart+", "+nlpos+", "+limit;
 		bstart=nlpos+1;
+//		System.out.println("F: bstart="+bstart+", bstop="+bstop+", nlpos="+nlpos+", returning='"+printNL(line)+"'");
 		return line;
 	}
 	
@@ -224,13 +242,25 @@ public class QuickFile{
 	 */
 	private int fillBuffer(){
 		if(bstart<bstop){//Shift end bytes to beginning
+//			System.err.println("Shift: "+bstart+", "+bstop);
 			assert(bstart>0);
+//			assert(bstop==buffer.length);
 			int extra=bstop-bstart;
 			for(int i=0; i<extra; i++, bstart++){
+//				System.err.print((char)buffer[bstart]);
+				//System.err.print('.');
 				buffer[i]=buffer[bstart];
+//				assert(buffer[i]>=slasher || buffer[i]==tab);
 				assert(buffer[i]!=slashn);
 			}
 			bstop=extra;
+//			System.err.println();
+
+//			{//for debugging only
+//				buffer=new byte[bufferlen];
+//				bstop=0;
+//				bstart=0;
+//			}
 		}else{
 			bstop=0;
 		}
@@ -239,11 +269,19 @@ public class QuickFile{
 		int r=-1;
 		while(len==bstop){//hit end of input without encountering a newline
 			if(bstop==buffer.length){
+//				assert(false) : len+", "+bstop;
 				buffer=KillSwitch.copyOf(buffer, buffer.length*2);
 			}
 			r=-1;//A failed read must not reuse the preceding byte count (FIO-059).
 			try{
 				r=is.read(buffer, bstop, buffer.length-bstop);
+//				byte[] x=new byte[buffer.length-bstop];
+//				r=is.read(x);
+//				if(r>0){
+//					for(int i=0, j=bstop; i<r; i++, j++){
+//						buffer[j]=x[i];
+//					}
+//				}
 			}catch(IOException e){
 				errorState=true;
 				e.printStackTrace();
@@ -251,13 +289,21 @@ public class QuickFile{
 			}
 			if(r>0){
 				bstop=bstop+r;
+//				while(len<bstop && (buffer[len]>slasher || buffer[len]==tab)){len++;}
 				while(len<bstop && buffer[len]!=slashn){len++;}
 			}else{
 				len=bstop;
 				break;
 			}
 		}
+//		System.err.println("After Fill: ");
+//		printBuffer();
+//		System.err.println();
+
+//		System.out.println("Filled buffer; r="+r+", returning "+len);
 		assert(r==-1 || buffer[len]==slashn);
+//		System.err.println("lasteol="+(lasteol=='\n' ? "\\n" : lasteol==slashr ? "\\r" : ""+(int)lasteol));
+//		System.err.println("First="+(int)buffer[0]+"\nLastEOL="+(int)lasteol);
 		return len;
 	}
 	

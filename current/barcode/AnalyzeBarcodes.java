@@ -148,7 +148,7 @@ public class AnalyzeBarcodes{
 	}
 
 	/**
-	 * Adds or removes supported compression extensions from the input path.
+	 * When extension correction is enabled, tries adding or removing .gz or .bz2 to locate the input.
 	 * The barcode-statistics input is required.
 	 */
 	private void fixExtensions(){
@@ -273,7 +273,7 @@ public class AnalyzeBarcodes{
 
 	/**
 	 * Prints one-sided expected-barcode totals and the count of reads where each
-	 * expected barcode appeared in an unexpected pair.
+	 * expected barcode appeared in an unexpected pair. Output columns are tab-separated.
 	 *
 	 * @param bs BarcodeStats containing the barcode count data
 	 * @param bsw ByteStreamWriter for output file writing

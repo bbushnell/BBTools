@@ -160,7 +160,8 @@ public final class BBMergeExpectedMismatchesCallerTest{
 		if(reference!=null && spec.profile.equals("N")){comparePacket(spec, work, merged.size(), truth);}
 	}
 
-	/** Equal lengths isolate JGI086 from the geometry repair: baseline merges, fixed rejects.
+	/** Equal lengths isolate the worker's efilter from the geometry repair (JGI086).
+	 * The baseline ignores efilter and merges the pair. The fixed worker rejects it.
 	 * The historical witness remains counted within E-G3 in both phases, not as an eleventh family. */
 	private void ignoredFilterWitness(final Path control) throws Exception{
 		ignoredFilterWitnesses++;

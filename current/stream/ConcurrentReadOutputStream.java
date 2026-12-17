@@ -85,7 +85,7 @@ public abstract class ConcurrentReadOutputStream{
 	 */
 	public static ConcurrentReadOutputStream getStream(FileFormat ff1, FileFormat ff2, String qf1, String qf2,
 			int rswBuffers, CharSequence header, boolean useSharedHeader, final boolean mpi, final boolean keepAll){
-		//MPI path: rank 0 builds the real local ConcurrentGenericReadOutputStream; other ranks get null. Both wrap in ConcurrentReadOutputStreamD (the distributed cros). Non-MPI (else branch) returns the generic cros directly.
+		//Legacy distributed path (mpi with Shared.USE_CRISMPI disabled): rank 0 builds the real local ConcurrentGenericReadOutputStream; other ranks get null. Both wrap in ConcurrentReadOutputStreamD (the distributed cros). Non-MPI (else branch) returns the generic cros directly.
 		if(mpi){
 			final int rank=Shared.MPI_RANK;
 			final ConcurrentReadOutputStream cros0;

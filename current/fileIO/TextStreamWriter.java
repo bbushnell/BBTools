@@ -130,9 +130,13 @@ public class TextStreamWriter extends Thread{
 		if(verbose){System.err.println("processing jobs");}
 		while(job!=null && job!=POISON2){
 			if(!job.isEmpty()){
+				// Historical batch and entry traces.
+//				if(verbose){System.err.println("writing job of size "+job.size());}
 				for(final CharSequence cs : job){
+//					if(verbose){System.err.println("writing cs of size "+cs.length());}
 					assert(cs!=POISON);
 					myWriter.print(cs);
+//					if(verbose){System.err.println("printing "+cs);}
 				}
 			}
 
@@ -147,6 +151,8 @@ public class TextStreamWriter extends Thread{
 			}
 		}
 		if(verbose){System.err.println("null/poison job");}
+		// Historical shutdown assertion.
+//		assert(false);
 		open=false;
 		if(verbose){System.err.println("call finish writing");}
 		errorState=ReadWrite.finishWriting(myWriter, myOutstream, fname, allowSubprocess)|errorState;
@@ -214,8 +220,15 @@ public class TextStreamWriter extends Thread{
 				" was never supplied; "+map.size()+" buffered entr(ies) would be lost. "+
 				"Every key passed to writeOrdered() must be contiguous from 0 and supplied exactly once.");
 		}
+		// Historical buffer trace.
+//		if(verbose){System.err.println("adding buffer: "+buffer.size());}
 		addJob(buffer);
 		buffer=null;
+		// Historical shutdown diagnostics.
+//		System.err.println("Poisoned!");
+//		assert(false);
+
+//		assert(false) : open+", "+this.getState()+", "+started;
 
 		open=false;
 		addJob(POISON2);
@@ -259,6 +272,15 @@ public class TextStreamWriter extends Thread{
 		if(verbose){System.err.println("Got job "+(j==null ? "null" : j.size()));}
 
 		assert(started) : "Wait for start() to return before using the writer.";
+		// Historical startup wait. The live path requires start() to return first.
+//		while(!started || this.getState()==Thread.State.NEW){
+//			try {
+//				this.wait(20);
+//			} catch (InterruptedException e) {
+//				// TODO Auto-generated catch block
+//				e.printStackTrace();
+//			}
+//		}
 
 		boolean success=false;
 		while(!success){
@@ -283,6 +305,9 @@ public class TextStreamWriter extends Thread{
 	 * @param cs Text whose contents must remain unchanged until writing finishes */
 	public void print(CharSequence cs){
 		if(cs==null){cs="null";}
+		// Historical character-buffer traces.
+//		System.err.println("Added line '"+cs+"'");
+//		System.err.println("Adding "+cs.length()+" chars.");
 		assert(open) : cs;
 		buffer.add(cs);
 		bufferLen+=cs.length();
@@ -298,6 +323,9 @@ public class TextStreamWriter extends Thread{
 	 * @param cs Bytes to retain unchanged until writing finishes */
 	public void print(byte[] cs){
 		if(cs==null){cs="null".getBytes();}
+		// Historical byte-buffer traces.
+//		System.err.println("Added line '"+cs+"'");
+//		System.err.println("Adding "+cs.length()+" chars.");
 		assert(open) : cs;
 		buffer.add(new ByteBuilder(cs));
 		bufferLen+=cs.length;
@@ -343,6 +371,8 @@ public class TextStreamWriter extends Thread{
 		map.put(key, cs);
 
 		while(map.containsKey(nextKey)){
+			// Historical trace from the earlier list implementation.
+			//		System.err.println("Writing list "+first.get(0).numericID);
 			CharSequence value=map.remove(nextKey);
 			print(value);
 			nextKey++;

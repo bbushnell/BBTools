@@ -20,13 +20,14 @@ import ukmer.KmerNodeU;
 import ukmer.KmerTableSetU;
 
 /**
- * Baselines long-k {@link KmerCountExact#intersectionST_first} reference-only
- * matrix axes through public KmerTableSetU loading.
+ * Checks legacy and corrected long-k {@link KmerCountExact#intersectionST_first} reference-only
+ * matrix axes through public KmerTableSetU loading. Fixed mode reuses the
+ * literal and collision fixtures from the legacy run.
  * @author Jean
  */
 public final class KmerCountExactIntersectionTest{
 
-	/** Generates fixtures, loads ordinary public table sets and checks six cases. */
+	/** Generates or reuses fixtures, loads ordinary public table sets and checks six cases. */
 	public static void main(final String[] args) throws IOException{
 		Path dir=null;
 		Path fixtureDir=null;

@@ -224,6 +224,7 @@ public class KmerComparator implements Comparator<Read>{
 					topCount=count;
 					// Keep the actual selected quality probability so a later qualifying
 					// k-mer can replace a below-threshold fallback with a lower hash.
+					// Without a count table, minProb=0 leaves all valid probabilities eligible, so the largest hash wins.
 					topProb=prob;
 					key.set(kmax, i, (kmax!=kmer));
 				}

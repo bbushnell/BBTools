@@ -576,7 +576,7 @@ public class ScalarData implements Comparable<ScalarData>{
 		int readCount=0;
 		try{
 			byte[] line=bf.nextLine();
-			//Parse @SQ headers for contig lengths.
+			//Parse @SQ\tSN:name\tLN:length for the contig name and the length used to calculate depth.
 			while(line!=null && Tools.startsWith(line, '@')){
 				String lineStr=new String(line);
 				if(lineStr.startsWith("@SQ")){
@@ -609,7 +609,7 @@ public class ScalarData implements Comparable<ScalarData>{
 					int flag=Integer.parseInt(parts[1]);
 					String rname=Tools.trimToWhitespace(parts[2]);
 					String cigar=parts[5];
-					if((flag&4)==0){
+					if((flag&4)==0){//Skip unmapped reads (FLAG & 4).
 						int alignedBases=calculateAlignedBases(cigar);
 						if(alignedBases>0 && bpMap.contains(rname)){
 							bpMap.put(rname, bpMap.get(rname)+alignedBases);

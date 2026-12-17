@@ -396,9 +396,9 @@ public class CountBarcodes2 {
 					System.err.println("Using client-server mode for barcode analysis.");
 					DemuxData dd=new DemuxData(bs.length1, bs.length2, bs.delimiter);
 					dd.hdistSum=PCRMatrix.hdistSum0;
-//FIXED [barcode/DemuxData#001] (call-site): this HashMap view used to send unsorted
-//counts; DemuxData.encode() now detects disorder and sorts a copied list before
-//delta encoding the request.
+					//FIXED [barcode/DemuxData#001]: Counts can arrive out of order.
+					//With ENSURE_SORTED enabled, DemuxData.encode() detects disorder and
+					//sorts a copy before delta encoding the request.
 					dd.codeCounts=counts;
 					dd.expectedList=new LinkedHashSet<String>(bs.expectedCodeMap.keySet());
 					DemuxClient client=new DemuxClient();

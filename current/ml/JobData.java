@@ -39,6 +39,14 @@ public class JobData{
 			boolean backprop_, final float weightMult_, final boolean sort_, final boolean doCopy_,
 			ArrayList<Sample> list_, Sample[] set_, ReentrantReadWriteLock setLock_, final int jid_, final int jpe_){
 
+//		if(jid_>-1) {
+//			System.err.println("Called  new JobData("+(net_==null ? "null" : ""+net_.dims)+", "+
+//					jrq_+", "+epoch_+", "+maxSamples_+", "+alpha_+", "+backprop_+", "+
+//					sort_+", "+(list_==null ? "null" : ""+list_.size())+", "+set_+", "+jid_+")");
+//
+//			System.err.println("JD: maxSamples_="+maxSamples_+", list_="+
+//					(list_==null ? "null" : ""+list_.size()));
+//		}
 		immutableNet=net_;
 		jobResultsQueue=jrq_;
 		

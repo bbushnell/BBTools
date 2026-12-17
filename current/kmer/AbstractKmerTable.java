@@ -616,6 +616,7 @@ public abstract class AbstractKmerTable implements KmerTableInterface{
 
 	/**
 	 * Allocates independent table shards with at most two workers and joins them all.
+	 * Earlier measurements found no speedup from parallel allocation for the ARRAY type.
 	 * Workers take disjoint strided indices. A missing shard after termination causes
 	 * an exception; worker exceptions themselves are not forwarded with their cause.
 	 * @param ways Number of table shards to allocate
@@ -640,7 +641,9 @@ public abstract class AbstractKmerTable implements KmerTableInterface{
 
 		{
 			shared.Timer tm=new shared.Timer();
-			final int t=Tools.max(1, Tools.min(Shared.threads(), 2, ways)); //More than 2 still improves allocation time, but only slightly; ~25% faster at t=4.
+			// Earlier timing note for worker counts above the current limit.
+			// More than 2 still improves allocation time, but only slightly; ~25% faster at t=4.
+			final int t=Tools.max(1, Tools.min(Shared.threads(), 2, ways));
 			final AllocThread[] allocators=new AllocThread[t];
 			for(int i=0; i<t; i++){
 				allocators[i]=new AllocThread(tableType, schedule, i, t, mask, tables);

@@ -812,7 +812,7 @@ public class BubblePopperUnitTest{
 		list.add(edge);
 	}
 
-	/** Converts fixture sequence bytes using the JVM default charset. */
+	/** Decodes the ASCII fixture sequences with the JVM default charset for assertions and graph signatures. */
 	private static String sequence(Contig c){return new String(c.bases);}
 
 	/** Serializes contig state and owned edges after destructive pop attempts. */

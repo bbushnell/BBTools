@@ -8,6 +8,9 @@ import java.util.ArrayList;
  * deterministic caller-supplied parameters.  Input standardization
  * {@code (x-mean)/sd} is folded into the hidden weights and biases, so the
  * resulting net consumes raw inputs.
+ * This exporter lives in ml to access package-private CellNet and Cell internals.
+ * It was written for cardinality.BigNetToBBNet to serialize ComplexityFarm.BigNet
+ * window-complexity nets in standard BBTools ml format.
  *
  * @author Amber
  * @date July 2026
@@ -24,7 +27,7 @@ public class BBNetExporter{
 	 * @param b2 output bias
 	 * @param mean per-feature means to fold into the hidden layer, [D]
 	 * @param sd per-feature standard deviations to fold into the hidden layer, [D]
-	 * @param finalType {@link Function} type constant for the output cell
+	 * @param finalType {@link Function} type constant for the output cell, for example {@code Function.RSLOG}
 	 * @return a fresh dense network whose first layer accepts unnormalized inputs
 	 */
 	public static CellNet export(double[][] w1, double[] b1, double[] w2,

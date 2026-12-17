@@ -188,6 +188,8 @@ public final class LiveBranchCorpus{
 		}
 		final double left=squares*unique, right=observations*observations*(1-1e-12);
 		// ASM034: overflow implies unique>=1 and observations>=unique; both ratios stay finite.
+		// With unique=2 and observations=squares=1e308, both products overflow.
+		// The ratio comparison still rejects this impossible population.
 		// Empty populations retain the finite-product path, avoiding division by zero.
 		final boolean invalid=Double.isFinite(left) && Double.isFinite(right) ? left<right :
 				squares/observations<(observations/unique)*(1-1e-12);

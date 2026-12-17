@@ -60,6 +60,8 @@ public class KmerProb {
 	}
 	
 	/** Looks up the probability that two sequences came from the same genome.
+	 * The original calibration notes record 5,000 bacterial genomes with less than
+	 * 95% ANI and about 700 million pairs.
 	 * Call {@link #load()} before the first lookup.
 	 * @param length Length of the shorter sequence in bases
 	 * @param dif Nonnegative tetramer-frequency cosine difference, binned in steps of 1/1024

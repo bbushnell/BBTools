@@ -46,7 +46,7 @@ public class HMMSearchReport{
 		//Create an instance of this class
 		HMMSearchReport x=new HMMSearchReport(args);
 		
-		//Run the object
+		//Run the object and close the print stream if it was redirected.
 		try{x.process(t);}finally{Shared.closeStream(x.outstream);}
 	}
 	
@@ -57,6 +57,7 @@ public class HMMSearchReport{
 	 * @param args Command-line arguments including input file path
 	 */
 	public HMMSearchReport(String[] args){
+		//Preparse block for help, config files, and outstream
 		PreParser pp=new PreParser(args, null, false);
 		outstream=pp.outstream;
 		try{
@@ -64,6 +65,7 @@ public class HMMSearchReport{
 			overwrite=parser.overwrite;
 			append=parser.append;
 			if(parser.in1==null){throw new IllegalArgumentException("At least one input file is required.");}
+			//Add or remove .gz or .bz2 as needed
 			String in=Tools.fixExtension(parser.in1.trim().replace('\\', '/'));
 			ffin=FileFormat.testInput(in, FileFormat.TXT, null, true, true);
 			ffout=FileFormat.testOutput(parser.out1, FileFormat.TXT, null, true, overwrite, append, false);
@@ -82,7 +84,7 @@ public class HMMSearchReport{
 	/**
 	 * Parses command-line arguments using shared Parser framework.
 	 * Handles verbose flag configuration and validates all parameters.
-	 * Unknown parameters trigger assertion errors for debugging.
+	 * Unknown parameters throw IllegalArgumentException.
 	 *
 	 * @param args Array of command-line arguments to parse
 	 * @return Configured Parser instance with parsed settings
@@ -112,7 +114,8 @@ public class HMMSearchReport{
 		return parser;
 	}
 	
-	/** Checks the paths used by the reader and writer before opening the report. */
+	/** Ensures the input file can be read and the output file, if supplied, can be written.
+	 * Rejects an output path that refers to the input file. */
 	private void checkFileExistence(){
 		final String in=ffin.name();
 		if(!Tools.testInputFiles(false, true, in)){throw new IllegalArgumentException("Cannot read input file "+in);}
@@ -178,7 +181,8 @@ public class HMMSearchReport{
 	/*----------------         Inner Methods        ----------------*/
 	/*--------------------------------------------------------------*/
 	
-	/** Emits one target, target length and model name per domain row, in input order. */
+	/** Skips blank and {@code #} comment lines. Adds every parsed line to the summary map.
+	 * Emits one target, target length and model name per domain row, in input order. */
 	private void processInner(ByteFile bf, ByteStreamWriter bsw){
 		for(byte[] raw=bf.nextLine(); raw!=null; raw=bf.nextLine()){
 			if(raw.length==0){continue;}

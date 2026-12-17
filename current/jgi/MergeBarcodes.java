@@ -26,10 +26,11 @@ import structures.ListNum;
 import tracker.ReadStats;
 
 /**
- * Prepends barcode bases and qualities to matching read IDs.
+ * Merges barcode sequences with read data by prepending barcode information to read IDs.
+ * Loads barcodes from a separate file and matches them to reads by read ID,
+ * adding barcode sequence and quality data to the read headers for downstream processing.
  * <p>
- * Barcode reads are loaded from a barcode file and keyed by ID up to the
- * first literal space.  Matching main reads receive a prefix of
+ * The lookup key is the ID up to the first literal space. Matching main reads receive a prefix of
  * {@code <barcode_bases>_<quality+33_chars>_} followed by the original main
  * read ID; paired mates receive the same prefix using the first mate's lookup
  * key.  Each barcode is removed after matching one read or read pair; duplicate
@@ -227,12 +228,15 @@ public class MergeBarcodes{
 			if(verbose){outstream.println("Started cris for barcodes");}
 			cris.start(); //4567
 		}
+//		final boolean paired=cris.paired();
+//		if(!ffbar.samOrBam()){outstream.println("Barcode input is being processed as "+(paired ? "paired" : "unpaired"));}
 		long readsProcessed=0;
 		long basesProcessed=0;
 
 		{
 			ListNum<Read> ln=cris.nextList();
 			ArrayList<Read> reads=(ln!=null ? ln.list : null);
+//			outstream.println("Fetched "+reads);
 
 			if(reads!=null && !reads.isEmpty()){
 				Read r=reads.get(0);
@@ -337,6 +341,7 @@ public class MergeBarcodes{
 		{
 			ListNum<Read> ln=cris.nextList();
 			ArrayList<Read> reads=(ln!=null ? ln.list : null);
+//			outstream.println("Fetched "+reads);
 
 			if(reads!=null && !reads.isEmpty()){
 				Read r=reads.get(0);
@@ -432,8 +437,8 @@ public class MergeBarcodes{
 
 	private boolean reverseComplementMate=false;
 	private boolean reverseComplement=false;
-	private boolean addslash=false; // Parsed but currently unused.
-	private boolean addcolon=false; // Parsed but currently unused.
+	private boolean addslash=false; // Parsed for compatibility; currently unused.
+	private boolean addcolon=false; // Parsed for compatibility; currently unused.
 
 	private long maxReads=-1; // Passed separately to barcode and main input streams.
 

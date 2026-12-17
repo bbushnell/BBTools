@@ -286,6 +286,7 @@ public class StreamerFactory{
 			if(Shared.threads()>8 && threads>1){
 				return new FastqStreamer(ff, threads, pairnum, maxReads);
 			}else{
+//				return new FastqStreamerST(ff, pairnum, maxReads);
 				return new FastqScanStreamer(ff, pairnum, maxReads);
 			}
 
@@ -333,6 +334,7 @@ public class StreamerFactory{
 		//Keep the distinction explicit so a general FASTA branch does not discard the quality path.
 		}else if(ff.fasta() && qf!=null){
 			threads=(threads<0 ? FastqStreamer.DEFAULT_THREADS : threads);
+//			return new FastaQualStreamer(ff, qf, pairnum, maxReads);
 			return new FastaQualStreamerZT(ff, qf, pairnum, maxReads);
 
 		}

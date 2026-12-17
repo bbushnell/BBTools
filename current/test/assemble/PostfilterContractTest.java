@@ -21,7 +21,8 @@ import shared.Shared;
  */
 public final class PostfilterContractTest{
 
-	/** Saves every result before failing; outdir must be new. Optional modes select thresholds or locale handling. */
+	/** Saves every result before failing; outdir must be new. Use thresholds=t for threshold cases or locales=t for locale cases.
+	 * The two modes are mutually exclusive. */
 	public static void main(final String[] args) throws Exception{
 		final PreParser pp=new PreParser(args, PostfilterContractTest.class, false);
 		try{

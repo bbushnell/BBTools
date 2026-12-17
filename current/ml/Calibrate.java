@@ -368,7 +368,8 @@ public class Calibrate{
 
 	/*---------- fit (Nelder-Mead on log-loss, in unconstrained space) ----------*/
 
-	/** Fits [K,a,b,c] from the requested starts; returns null only when no start improves the initial loss. */
+	/** Fits [K,a,b,c] by trying up to five fixed starting points, capped by restarts.
+	 * Returns null only when no start improves the initial loss. */
 	private float[] fit(Hist h){
 		float[] best=null;
 		double bestLoss=Double.MAX_VALUE;
@@ -384,7 +385,7 @@ public class Calibrate{
 		return best;
 	}
 
-	/** Maps unconstrained optimizer parameters to calibration constants; floating
+	/** Maps {@code [logit(K), ln(a), b, ln(c)]} to the calibration constants K, a, b and c. Floating
 	 * saturation can still reach exact 0/1 or infinities at extreme values. */
 	private static float[] toParams(double[] z){
 		final double K=1.0/(1.0+Math.exp(-z[0]));

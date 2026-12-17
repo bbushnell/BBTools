@@ -495,8 +495,8 @@ public class KExpand {
 	
 	/**
 	 * Processes all kmers in a read using packed rolling keys.
-	 * Generates forward and reverse complement kmers, applies mutations based on
-	 * configured edit distances.
+	 * Nucleotide reads use forward and reverse-complement kmers and the configured edit distances.
+	 * Protein reads contribute exact peptide windows in their input orientation.
 	 *
 	 * @param r Read to process for kmer extraction
 	 * @param skip Sampling rate (0/1=all kmers, 2=every other, etc.)
@@ -542,6 +542,7 @@ public class KExpand {
 				final long x2=symbolToComplementNumber0[b];
 //				assert(x!=x2) : x+", "+x2+", "+Character.toString((char)b)+"\n"+Arrays.toString(symbolToNumber0)+"\n"+Arrays.toString(symbolToComplementNumber);
 				kmer=((kmer<<bitsPerBase)|x)&mask;
+				//10000, 1111111111, 16, 16, 2, 10, 8
 				rkmer=((rkmer>>>bitsPerBase)|(x2<<shift2))&mask;
 				if(isFullyDefined(b)){len++;}else{len=0; rkmer=0;}
 				if(verbose){

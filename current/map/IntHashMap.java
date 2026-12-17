@@ -369,7 +369,8 @@ public final class IntHashMap extends AbstractIntHashMap implements Serializable
 		modulus=(int)newPrime;
 
 		final int size3=(int)(newPrime+extra);
-		// Near the int-array ceiling, pack more entries before a resize that can no longer double safely.
+		// At roughly 1.6 billion cells the next doubling would overflow Integer.MAX_VALUE.
+		// Raise the effective load factor to at least 0.80 to pack more entries into this table.
 		final float lf=(size3<0x60000000 ? loadFactor : Math.max(loadFactor, 0.80f));
 		sizeLimit=(int)(modulus*lf);
 		final int[] oldK=keys;

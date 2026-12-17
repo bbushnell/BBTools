@@ -29,6 +29,7 @@ import tracker.ReadStats;
 /**
  * Extracts reads with requested zero-based numeric IDs.  IDs may be listed
  * individually, as inclusive ranges, or both, comma-delimited with {@code id=}.
+ * Supported inputs include FASTA and FASTQ.
  * If a requested root has a mate, the mate is emitted to {@code out2} when set,
  * otherwise immediately after the root in the same output stream.
  *

@@ -42,6 +42,7 @@ public class StressTest {
 		Stats stats=new Stats();
 		Timer t=new Timer();
 
+		// Repeated queries to simulate your batching
 		for(long i=0; i<config.iterations; i++){
 			pending.addLast(client.sendAsync(request, HttpResponse.BodyHandlers.discarding())
 					.thenApply(response -> Integer.valueOf(response.statusCode())));

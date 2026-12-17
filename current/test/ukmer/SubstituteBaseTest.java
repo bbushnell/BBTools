@@ -10,10 +10,13 @@ import dna.AminoAcid;
  * then compares restoration with the untouched original, including lazy caches.
  * Covers packed lengths32,33,63,64,95,127 and symmetric lengths62,93; it does not
  * exhaust every possible input sequence or layout setting. Same-base edits are included.
+ * Both layouts are tested because substituteBase derives word and bit positions
+ * from k, perWordK and kbig.
  * This is the committed Item3c/Fix3 regression invoked by dev/substitutebasetest.sh;
  * the earlier scratch-only description was incorrect, as Noelle noted.
  * Use a fresh JVM: counters are cumulative and normal completion sets PACKED=true
  * rather than restoring its incoming value. Failure throws after printing details.
+ * When run from the shell, the exit status is authoritative.
  */
 public class SubstituteBaseTest{
 

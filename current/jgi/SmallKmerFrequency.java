@@ -12,9 +12,11 @@ import stream.Read;
 import template.BBTool_ST;
 
 /**
- * Generates small-k canonical kmer-frequency profiles for each read.
- * Ambiguous bases break the active kmer window, and entries are attached to
- * each read in descending count order, with optional count labels.
+ * Generates small-k k-mer frequency profiles for reads and writes the top hits
+ * when output is configured.
+ * Builds canonical k-mer indices, counts occurrences, and formats results per read.
+ * Ambiguous bases break the active k-mer window. Each read's attachment lists
+ * entries in descending count order, with optional count labels.
  * @author Brian Bushnell
  * @date Feb 19, 2015
  */
@@ -44,8 +46,8 @@ public class SmallKmerFrequency extends BBTool_ST{
 	}
 
 	/**
-	 * Parses arguments, builds the canonical kmer index and count storage, and
-	 * prepares attachment-output metadata.
+	 * Parses arguments, builds k-mer index and count arrays, and prepares
+	 * attachment-output metadata. The index maps k-mers to canonical count slots.
 	 * @param args Command-line arguments
 	 */
 	public SmallKmerFrequency(String[] args){
@@ -83,6 +85,7 @@ public class SmallKmerFrequency extends BBTool_ST{
 	 * @param a Argument key
 	 * @param b Argument value
 	 * @return true if the argument was handled
+	 * @see BBTool_ST#parseArgument(String, String, String)
 	 */
 	@Override
 	public boolean parseArgument(String arg, String a, String b){
@@ -100,8 +103,10 @@ public class SmallKmerFrequency extends BBTool_ST{
 	}
 	
 	/**
-	 * Creates independent canonical kmer profiles for each read in a pair and
-	 * attaches ID-first results without line terminators.
+	 * Creates k-mer frequency profiles for each read in a pair and attaches results.
+	 * Counts canonical k-mers, sorts by frequency, and emits top entries with optional counts.
+	 * Each read gets its own ID-first attachment without a line terminator, with up
+	 * to {@code display} positive-count entries.
 	 * @param r1 First read (may be null)
 	 * @param r2 Second read (may be null)
 	 * @return true on success
@@ -146,8 +151,9 @@ public class SmallKmerFrequency extends BBTool_ST{
 	}
 	
 	/**
-	 * Generates a canonical kmer count array for a sequence.  Ambiguous bases
-	 * reset the rolling key and length without clearing counts already observed.
+	 * Generates a canonical k-mer count array for a sequence.
+	 * Ambiguous bases reset the rolling key and length without clearing counts
+	 * already observed.
 	 * @param bases Input bases
 	 * @param array_ Reusable count array (allocated if null)
 	 * @param clear Whether to zero the array before counting
@@ -181,16 +187,16 @@ public class SmallKmerFrequency extends BBTool_ST{
 		return array;
 	}
 	
-	/** Satisfies the BBTool_ST startup hook; no subclass work is needed. */
+	/** Subclass hook for startup (no-op). Satisfies the BBTool_ST startup hook. */
 	@Override
 	protected void startupSubclass(){}
 	
-	/** Satisfies the BBTool_ST shutdown hook; no subclass work is needed. */
+	/** Subclass hook for shutdown (no-op). Satisfies the BBTool_ST shutdown hook. */
 	@Override
 	protected void shutdownSubclass(){}
 	
 	/**
-	 * Satisfies the BBTool_ST stats hook; no subclass stats are emitted.
+	 * Subclass hook for stats reporting (no-op). No subclass stats are emitted.
 	 * @param t Timer tracking execution
 	 * @param readsIn Reads processed
 	 * @param basesIn Bases processed
@@ -231,8 +237,8 @@ public class SmallKmerFrequency extends BBTool_ST{
 	}
 	
 	/**
-	 * Builds a raw-encoded kmer-to-index map, placing forward kmers and their
-	 * reverse complements in the same dense counter slot.
+	 * Builds canonical index mapping for all k-mers of length n, pairing forward and reverse complements.
+	 * Both raw encodings map to the same dense counter slot.
 	 * @param n Kmer length
 	 * @return Mapping from raw-encoded kmer value to canonical index
 	 */
@@ -253,7 +259,10 @@ public class SmallKmerFrequency extends BBTool_ST{
 		return array;
 	}
 	
-	/** Requests shared-header handling from the output factory. */
+	/**
+	 * Requests shared-header handling from the output factory.
+	 * @return true
+	 */
 	@Override
 	protected final boolean useSharedHeader(){return true;}
 	

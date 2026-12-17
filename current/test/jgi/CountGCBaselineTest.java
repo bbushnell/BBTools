@@ -590,7 +590,7 @@ public final class CountGCBaselineTest{
 				"Java gzip backend flags differed: "+result.snapshot);
 	}
 
-	/** Proves the current public pigz route can ignore a decoder process failure. */
+	/** The baseline CountGC exits successfully when the pigz decoder fails. The fixed tool reports the failure and exits 1. */
 	private static void checkExternalPigzCompletion(final Path scratch,
 			final boolean baseline) throws Exception{
 		final Path launcher=Paths.get("countgc.sh").toAbsolutePath().normalize();
