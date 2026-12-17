@@ -34,6 +34,7 @@ public class CladeContext {
 		this.banSelf = other.banSelf;
 		this.caprecords = other.caprecords;//[clade/CladeContext#001] FIXED - copy ctor omitted caprecords (a later-added field); a cloned context would silently revert the record cap to MAX_VALUE. Latent: copy ctor currently has no callers (CladeServer uses new CladeContext() + parseRequestBody). Added for correctness.
 		this.normalSearch = other.normalSearch;
+		this.useSsuIndex = other.useSsuIndex;
 	}
 	
 
@@ -75,6 +76,8 @@ public class CladeContext {
 				banSelf=Parse.parseBoolean(value);
 			}else if(key.equals("caprecords")){
 				caprecords=Integer.parseInt(value);
+			}else if(key.equals("ssuindex")){
+				useSsuIndex=Parse.parseBoolean(value);
 			}else if(key.equals("normalsearch")){
 				normalSearch=Parse.parseBoolean(value);
 			}
@@ -117,6 +120,9 @@ public class CladeContext {
 
 	/** Use the normal reranking path instead of exact legacy first-hit search */
 	public boolean normalSearch = false;
+
+	/** Permit nominations from the resident server SSU index for this request. */
+	public boolean useSsuIndex = true;
 
 	private static final int NORMAL_HEAP=50;
 }

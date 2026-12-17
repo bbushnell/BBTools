@@ -13,10 +13,10 @@ import tax.TaxTree;
  * The display list is the union of:
  *   - Top X records by kmer distance (k5dif or 2*k4dif)
  *   - Top X records by DDL sketch similarity (matches * wkid)
- *   - Top 1 record by SSU ANI
+ *   - References nominated by the 16S/18S index, plus the best exact SSU alignment
  * Deduplicated by TID, sorted by composite score.
  *
- * @author Chloe
+ * @author Chloe, Zhongli
  */
 public class QueryResult {
 
@@ -49,9 +49,22 @@ public class QueryResult {
 			int recordsToGenerate, int recordsToDisplay, boolean showRecords,
 			IDAligner ssa, int maxSketchHits, boolean useSharedTree){
 
-		QueryResult qr=new QueryResult();
 		ArrayList<Comparison> all=useSharedTree ? index.findBest(query, maxHits, maxSketchHits) :
 			index.findBest(query, maxHits, maxSketchHits, false);
+		return rank(all, recordsToGenerate, recordsToDisplay, showRecords, ssa, maxSketchHits);
+	}
+
+	/** Normal server search with the options of this request. */
+	static QueryResult build(Clade query, CladeIndex index, CladeContext context, IDAligner ssa){
+		final int sketchHits=context.sketchHits();
+		ArrayList<Comparison> all=index.findBest(query, context.searchDepth(), sketchHits, false,
+			context.useSsuIndex, context.banSelf || CladeIndex.banSelf);
+		return rank(all, context.recordsToGenerate(), context.hits, false, ssa, sketchHits);
+	}
+
+	private static QueryResult rank(ArrayList<Comparison> all, int recordsToGenerate,
+			int recordsToDisplay, boolean showRecords, IDAligner ssa, int maxSketchHits){
+		QueryResult qr=new QueryResult();
 
 		if(all==null || all.isEmpty()){
 			qr.displayList=all;
@@ -69,7 +82,7 @@ public class QueryResult {
 		for(Comparison c : all){
 			if(c.ref==null) continue;
 			if(c.isSketchHit) sketchHits.add(c);
-			else cladeHits.add(c);
+			else if(!c.isSsuIndexOnly) cladeHits.add(c);
 		}
 
 		// Sort clade hits by effective k5dif (lower = better match)
@@ -78,7 +91,7 @@ public class QueryResult {
 		// Sort sketch hits by matches*wkid (higher = better match)
 		sketchHits.sort((a, b) -> Float.compare(sketchScore(b), sketchScore(a)));
 
-		// Collect kept entries: union of top X kmer, top X sketch, top 1 SSU
+		// Collect the per-source nominees and the best aligned SSU.
 		LinkedHashMap<Integer, Comparison> kept=new LinkedHashMap<Integer, Comparison>();
 
 		// Top clade hits by kmer
@@ -110,6 +123,11 @@ public class QueryResult {
 			qr.topSketchTID=cladeHits.get(0).sketchTaxID;
 		}
 
+		// A reference can be nominated by multiple sources. Keep the original comparison and its metrics.
+		for(Comparison c : all){
+			if(c.ssuIndexMatches>0){kept.putIfAbsent(c.ref.taxID, c);}
+		}
+
 		// Top 1 SSU hit
 		Comparison bestSSU=null;
 		for(Comparison c : all){
@@ -128,7 +146,7 @@ public class QueryResult {
 		ArrayList<Comparison> display=new ArrayList<Comparison>(kept.values());
 		final Clade fTopClade=topCladeRef;
 		final Clade fTopSketch=topSketchRef;
-		//CLEVER [verified in-file]: display list is a UNION of three rankings (top-X by kmer dist, top-X by DDL sketch matches*wkid, top-1 by SSU ANI), deduped by taxID via LinkedHashMap, then sorted by compositeScore. ALL sorts here use Float.compare (NaN-safe -- NaN sorts as max, consistently) unlike Comparison.compareTo's raw `<`, so a NaN dif won't break the sort contract.
+		//CLEVER [verified in-file]: display list is a union of spectra, genome sketch and SSU index nominees plus the best exact SSU alignment, deduped by taxID via LinkedHashMap, then sorted by compositeScore. ALL sorts here use Float.compare (NaN-safe -- NaN sorts as max, consistently) unlike Comparison.compareTo's raw `<`, so a NaN dif won't break the sort contract.
 		//Computed ONCE per hit rather than inside the comparator, which previously re-derived
 		//it O(n log n) times (each call does several sqrt/log); also makes it available to print
 		//and to feed a ranking model.

@@ -67,6 +67,8 @@ heap=1          Number of intermediate comparison results to store during
 printqtid=f     Print query TaxID if present in sequence headers.  Useful for
                 benchmarking when query sequences have known taxonomic labels
                 in the format 'tid_1234' or similar.
+ssuindex=t      Use the server's SSU index for queries carrying 16S or 18S.
+                Set f to bypass SSU index nominations for this request.
 banself=f       Ban self-matches by ignoring records with the same TaxID as
                 the query.  Makes the program behave as if that organism is
                 not in the reference database.  Useful for testing accuracy.

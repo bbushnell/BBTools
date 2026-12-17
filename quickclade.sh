@@ -66,6 +66,9 @@ steps=6         Only search up to this many GC intervals (of 0.01) away from
                 the query GC.
 callssu=t       Call 16S and 18S for alignment to reference SSU.  Slightly
                 slower.  Affects top hit ordering.
+ssuindex=t      Use matching 16S or 18S sequences to nominate additional
+                reference organisms. Uses the sketchhits search depth.
+                Requires SSU data. Set f to use the previous candidate sources.
 useranking=t    Use the neural-network ranker to reorder results (default: on
                 when a DDL sketch database is loaded).  The ranking net
                 improves species-level accuracy by 3-9% over the heuristic

@@ -65,6 +65,8 @@ format=human    Default output format.  Options are 'human' for readable
                 output with detailed information, or 'oneline'/'machine' for
                 tab-delimited format suitable for parsing.  Clients can
                 specify format preferences in their requests.
+ssuindex=t      Build the 16S/18S candidate index from loaded reference sequences.
+                Clients can disable SSU nominations per request with ssuindex=f.
 banself=f       Default setting for banning self-matches.  When true, ignores
                 records with the same TaxID as the query, useful for accuracy
                 testing.  Clients can override this per request.

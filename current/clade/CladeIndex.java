@@ -62,6 +62,8 @@ public class CladeIndex implements Cloneable {
 			Comparison.maxK=Clade.MAXK=Integer.parseInt(b);
 		}else if(a.equalsIgnoreCase("callSSU") || a.equalsIgnoreCase("ssu")){
 			Clade.callSSU=Parse.parseBoolean(b);
+		}else if(a.equalsIgnoreCase("ssuindex")){
+			USE_SSU_INDEX=Parse.parseBoolean(b);
 		}else if(a.equals("aligner") || a.equals("idaligner")){
 			GeneCaller.useIDAligner=(b==null || !("f".equals(b) || "false".equals(b)));
 			if(GeneCaller.useIDAligner) {idaligner.Factory.setType(b);}
@@ -223,10 +225,24 @@ public class CladeIndex implements Cloneable {
 	/** False uses cached-lineage sketch LCA, independent of unrelated loaded taxonomy. */
 	public ArrayList<Comparison> findBest(final Clade c, final int maxHits, final int sketchHits,
 			final boolean useSharedTree) {
+		return findBest(c, maxHits, sketchHits, useSharedTree, USE_SSU_INDEX);
+	}
+
+	public ArrayList<Comparison> findBest(final Clade c, final int maxHits, final int sketchHits,
+			final boolean useSharedTree, final boolean useSsuIndex) {
+		return findBest(c, maxHits, sketchHits, useSharedTree, useSsuIndex, banSelf);
+	}
+
+	/** The SSU self filter can be stronger for an individual server request. */
+	public ArrayList<Comparison> findBest(final Clade c, final int maxHits, final int sketchHits,
+			final boolean useSharedTree, final boolean useSsuIndex, final boolean banSelfForSsu) {
 		normalizeQueryDDL(c);//Fold an oversized query sketch down to the DB resolution (fold queries, never the DB).
 		ArrayList<Comparison> results=findBestCladesOnly(c, maxHits);
 		if(ddlIndex!=null){
 			addSketchInfo(results, c, sketchHits, useSharedTree);
+		}
+		if(useSsuIndex && ssuIndex!=null && Clade.callSSU){
+			addSsuCandidates(results, c, sketchHits, banSelfForSsu);
 		}
 		return results;
 	}
@@ -415,6 +431,7 @@ public class CladeIndex implements Cloneable {
 
 	static boolean USE_SKETCHES=true;
 	static boolean USE_SKETCH_INDEX=true;//default 'slow' mode (was false)
+	static boolean USE_SSU_INDEX=true;
 	static int maxSketchHits=5;
 	static int minSketchMatches=5;
 	static int ddlLoadThreads=0;
@@ -426,6 +443,7 @@ public class CladeIndex implements Cloneable {
 		+"?refseqSketchDDL_k25e5b2048.tsv.gz,?refseqSketchDDL_k25e5b2048_merged.tsv.gz";
 
 	DDLIndexBase ddlIndex;
+	private SsuCandidateIndex ssuIndex;
 	ArrayList<DDLRecord> sketchRecords;
 	ConcurrentHashMap<Integer, Clade> cladeMap;
 
@@ -528,6 +546,38 @@ public class CladeIndex implements Cloneable {
 				String.format("%.3f", elapsed/1e9)+" seconds.");}
 	}
 
+	/** Build once, after the reference sequences and the genome DDL configuration are loaded. */
+	void finishSsuIndex(){
+		if(!USE_SSU_INDEX || !Clade.callSSU || ssuIndex!=null){return;}
+		final long start=System.nanoTime();
+		final int threads=indexThreads>0 ? indexThreads : Math.min(Shared.threads(), 32);
+		ssuIndex=new SsuCandidateIndex(allClades(), threads);
+		if(showLoading){
+			System.err.println("Built SSU index for "+ssuIndex.size()+" clades ("+
+				ssuIndex.size16()+" 16S, "+ssuIndex.size18()+" 18S) in "+
+				String.format("%.3f", (System.nanoTime()-start)/1e9)+" seconds.");
+		}
+	}
+
+	private void addSsuCandidates(ArrayList<Comparison> results, Clade query, int limit, boolean banSelfForSsu){
+		for(SsuCandidateIndex.Hit hit : ssuIndex.topHits(query, limit, banSelfForSsu)){
+			Comparison candidate=null;
+			for(Comparison comp : results){
+				if(comp.ref==hit.ref){
+					candidate=comp;
+					break;
+				}
+			}
+			if(candidate==null){
+				candidate=new Comparison(query, hit.ref);
+				if(Clade.MAKE_DDLS){candidate.compareDDL();}
+				candidate.isSsuIndexOnly=true;
+				results.add(candidate);
+			}
+			candidate.ssuIndexMatches=hit.matches;
+		}
+	}
+
 	public void addSketchInfo(ArrayList<Comparison> results, Clade query){
 		addSketchInfo(results, query, maxSketchHits);
 	}
@@ -539,7 +589,7 @@ public class CladeIndex implements Cloneable {
 	/** False uses cached-lineage sketch LCA, independent of unrelated loaded taxonomy. */
 	public void addSketchInfo(ArrayList<Comparison> results, Clade query, final int maxSketchHits,
 			final boolean useSharedTree){
-		if(ddlIndex==null || query.ddl==null){return;}
+		if(ddlIndex==null || query.ddl==null || maxSketchHits<1){return;}
 		//The DDL index is sized to the DB bucket count; a query at a different resolution (an undersized
 		//sketch that findBest could not fold) would index out of range in DDLIndex.query. Skip the sketch
 		//lookup on a size mismatch rather than throwing AIOOBE.

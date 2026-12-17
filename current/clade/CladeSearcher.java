@@ -533,6 +533,7 @@ public class CladeSearcher extends CladeObject implements Accumulator<CladeSearc
 			if(blPath!=null){DynamicDemiLog.loadBlacklist(blPath, Clade.DDL_K);}
 		}
 
+		final boolean requestSsuIndex=CladeIndex.USE_SSU_INDEX && Clade.callSSU;
 		boolean sketchesWanted=CladeIndex.USE_SKETCHES;
 		checkSketchFile();
 
@@ -604,6 +605,7 @@ public class CladeSearcher extends CladeObject implements Accumulator<CladeSearc
 			loadQueries(serverMode);
 			if(index!=null && sketchRecords!=null){index.finishSketches(sketchRecords);}
 		}
+		if(index!=null){index.finishSsuIndex();}
 		
 		ArrayList<Object> results;
 		t.start();
@@ -611,7 +613,7 @@ public class CladeSearcher extends CladeObject implements Accumulator<CladeSearc
 		final int maxHits=CladeIndex.heapSize;
 		if(serverMode) {
 			String s=SendClade.sendClades(queries, serverAddress, format==MACHINE,
-				maxHitsToPrint, true, CladeIndex.banSelf, CladeIndex.heapSize, false, caprecords);
+				maxHitsToPrint, true, CladeIndex.banSelf, CladeIndex.heapSize, false, caprecords, requestSsuIndex);
 			if(format==MACHINE){
 				String header=Comparison.machineHeader(printQTID)+"\n";
 				s=(s!=null ? header+s : header);
@@ -820,6 +822,7 @@ public class CladeSearcher extends CladeObject implements Accumulator<CladeSearc
 		cs.loadIndex();
 		cs.loadSketches();
 		if(cs.index!=null && cs.sketchRecords!=null){cs.index.finishSketches(cs.sketchRecords);}
+		if(cs.index!=null){cs.index.finishSsuIndex();}
 		if(expectedBuckets>0 && (cs.index==null || cs.index.refDDLBuckets()!=expectedBuckets)){
 			final int observed=cs.index==null ? -1 : cs.index.refDDLBuckets();
 			throw new IllegalStateException("QuickClade sketch bucket mismatch: expected "+

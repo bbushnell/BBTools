@@ -158,6 +158,8 @@ public class SendClade extends CladeObject {
 				assert(hits > 0) : "Hits must be positive: " + hits;
 			}else if(a.equals("printqtid") || a.equals("qtid")){
 				printQTID=Parse.parseBoolean(b);
+			}else if(a.equalsIgnoreCase("ssuindex")){
+				useSsuIndex=Parse.parseBoolean(b);
 			}else if(a.equals("banself")){
 				banSelf=Parse.parseBoolean(b);
 			}else if(a.equals("heap")){
@@ -537,7 +539,7 @@ public class SendClade extends CladeObject {
 	
 	private String sendClades(Collection<Clade> clades) {
 		return sendClades(clades, address, oneline, hits,
-			printQTID, banSelf, heapSize, verbose, Integer.MAX_VALUE);
+			printQTID, banSelf, heapSize, verbose, Integer.MAX_VALUE, useSsuIndex);
 	}
 
 	/**
@@ -550,9 +552,15 @@ public class SendClade extends CladeObject {
 	 */
 	public static String sendClades(Collection<Clade> clades, String address, boolean oneline, int hits,
 			boolean printQTID, boolean banSelf, int heapSize, boolean verbose, int caprecords){
+		return sendClades(clades, address, oneline, hits, printQTID, banSelf, heapSize, verbose,
+			caprecords, CladeIndex.USE_SSU_INDEX && Clade.callSSU);
+	}
+
+	static String sendClades(Collection<Clade> clades, String address, boolean oneline, int hits,
+			boolean printQTID, boolean banSelf, int heapSize, boolean verbose, int caprecords, boolean useSsuIndex){
 			if(clades.size()<=MAX_CLADES_PER_BATCH) {
 				return sendBatch(clades, address, oneline, hits,
-					printQTID, banSelf, heapSize, verbose, caprecords);
+					printQTID, banSelf, heapSize, verbose, caprecords, useSsuIndex);
 			}
 			StringBuilder sb=new StringBuilder();
 			ArrayList<Clade> temp=new ArrayList<Clade>(MAX_CLADES_PER_BATCH);
@@ -560,14 +568,14 @@ public class SendClade extends CladeObject {
 				temp.add(c);
 				if(temp.size()>=MAX_CLADES_PER_BATCH) {
 					String s=sendBatch(temp, address, oneline, hits,
-						printQTID, banSelf, heapSize, verbose, caprecords);
+						printQTID, banSelf, heapSize, verbose, caprecords, useSsuIndex);
 					sb.append(s);
 					temp.clear();
 				}
 			}
 			if(temp.size()>0) {
 				String s=sendBatch(temp, address, oneline, hits,
-					printQTID, banSelf, heapSize, verbose, caprecords);
+					printQTID, banSelf, heapSize, verbose, caprecords, useSsuIndex);
 				sb.append(s);
 				temp.clear();
 			}
@@ -576,7 +584,7 @@ public class SendClade extends CladeObject {
 	
 	private String sendBatch(Collection<Clade> clades) {
 		return sendBatch(clades, null, oneline, hits,
-			printQTID, banSelf, heapSize, verbose, Integer.MAX_VALUE);
+			printQTID, banSelf, heapSize, verbose, Integer.MAX_VALUE, useSsuIndex);
 	}
 
 	/**
@@ -588,7 +596,7 @@ public class SendClade extends CladeObject {
 	 * @param tsw Unified output writer for server response
 	 */
 	private static String sendBatch(Collection<Clade> clades, String address, boolean oneline, int hits,
-			boolean printQTID, boolean banSelf, int heapSize, boolean verbose, int caprecords){
+			boolean printQTID, boolean banSelf, int heapSize, boolean verbose, int caprecords, boolean useSsuIndex){
 		if(clades==null || clades.isEmpty()){return null;}
 		assert(clades.size()<=MAX_CLADES_PER_BATCH) : clades.size()+">"+MAX_CLADES_PER_BATCH;
 		if(verbose){System.err.println("[" + new java.util.Date() + "] sendClades() called with " + clades.size() + " clades");}
@@ -596,7 +604,7 @@ public class SendClade extends CladeObject {
 
 		//Send to server
 		Timer t=new Timer();
-		byte[] message=toMessage(clades, oneline, hits, banSelf, printQTID, heapSize, caprecords);
+		byte[] message=toMessage(clades, oneline, hits, printQTID, banSelf, heapSize, caprecords, false, useSsuIndex);
 		if(verbose){
 			t.stopAndStart("toMessage bytes: "+message.length+", time:");
 			System.err.println("[" + new java.util.Date() + "] Sending " + clades.size() + " clades (" + message.length + " bytes) to " + address);
@@ -637,6 +645,12 @@ public class SendClade extends CladeObject {
 	 */
 	public static byte[] toMessage(Collection<Clade> clades, boolean oneline, int hits,
 			boolean printQTID, boolean banSelf, int heapSize, int caprecords, boolean normalSearch){
+		return toMessage(clades, oneline, hits, printQTID, banSelf, heapSize, caprecords,
+			normalSearch, CladeIndex.USE_SSU_INDEX && Clade.callSSU);
+	}
+
+	static byte[] toMessage(Collection<Clade> clades, boolean oneline, int hits, boolean printQTID,
+			boolean banSelf, int heapSize, int caprecords, boolean normalSearch, boolean useSsuIndex){
 		if(clades==null || clades.isEmpty()){return null;}
 		//Build message
 		ByteBuilder bb=new ByteBuilder();
@@ -649,6 +663,7 @@ public class SendClade extends CladeObject {
 		bb.append("heap=").append(heapSize).append('/');
 		if(caprecords<Integer.MAX_VALUE){bb.append("caprecords=").append(caprecords).append('/');}
 		if(normalSearch){bb.append("normalsearch=t/");}
+		if(!useSsuIndex){bb.append("ssuindex=f/");}
 		bb.append('\n');
 
 		//Add clades
@@ -807,6 +822,7 @@ public class SendClade extends CladeObject {
 	private boolean printQTID=false;
 	/** Ban self-matches */
 	private boolean banSelf=false;
+	private boolean useSsuIndex=true;
 	
 	/*--------------------------------------------------------------*/
 	/*----------------         Final Fields         ----------------*/

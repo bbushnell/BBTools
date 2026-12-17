@@ -168,6 +168,8 @@ public class CladeServer {
 			outstream.println("Loaded "+sketchRecords.size()+" sketches and built index in "+sketchTimer);
 		}
 
+		index.finishSsuIndex();
+
 		//Initialize the server
 		initializeServer();
 		if(verbose){
@@ -456,13 +458,13 @@ public class CladeServer {
 				for(Clade clade : clades){
 					ArrayList<Comparison> results;
 					if(context.normalSearch){
-						final QueryResult qr=QueryResult.build(clade, index, context.searchDepth(),
-							context.recordsToGenerate(), context.hits, false, ssa, context.sketchHits(), false);
+						final QueryResult qr=QueryResult.build(clade, index, context, ssa);
 						results=qr==null ? null : qr.displayList;
 					}else{
 						//Debug DDL state
 						//Use heap for search depth (larger window finds better candidates), hits for output limit
-						results=index.findBest(clade, context.searchDepth());
+						results=index.findBest(clade, context.searchDepth(), context.sketchHits(), true,
+							context.useSsuIndex, context.banSelf || CladeIndex.banSelf);
 					}
 					if(!context.normalSearch && ssa!=null){
 						for(Comparison comp : results){comp.align(ssa);}

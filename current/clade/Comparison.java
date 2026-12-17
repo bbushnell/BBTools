@@ -296,6 +296,8 @@ public class Comparison extends CladeObject implements Comparable<Comparison> {
 		sketchMatches=b.sketchMatches;
 		sketchLCA=b.sketchLCA;
 		isSketchHit=b.isSketchHit;
+		ssuIndexMatches=b.ssuIndexMatches;
+		isSsuIndexOnly=b.isSsuIndexOnly;
 		cachedConfidence=b.cachedConfidence;
 	}
 	
@@ -815,6 +817,10 @@ public class Comparison extends CladeObject implements Comparable<Comparison> {
 	int sketchMatches=-1;
 	int sketchLCA=-1;
 	boolean isSketchHit;
+	/** Matching 19-mer SSU sketch buckets. Positive only for an SSU index nominee. */
+	int ssuIndexMatches;
+	/** This comparison was first introduced by the SSU index, after both older sources ran. */
+	boolean isSsuIndexOnly;
 	float[] cachedConfidence;
 	/** Taxonomic levels matching cachedConfidence, since V1 caches 8 and V2 caches 9. */
 	int[] cachedLevels;
