@@ -455,6 +455,7 @@ public class CladeLoaderMF extends CladeObject implements Accumulator<CladeLoade
 	private static ArrayList<Clade> processReads(ConcurrentReadInputStream cris, 
 			EntropyTracker et, int minContig, boolean finish) {
 		ArrayList<Clade> out=new ArrayList<Clade>();
+		final GeneCaller caller=Clade.callSSU ? GeneTools.makeGeneCaller() : null;
 
 		//Grab the first ListNum of reads
 		ListNum<Read> ln=cris.nextList();
@@ -477,7 +478,7 @@ public class CladeLoaderMF extends CladeObject implements Accumulator<CladeLoade
 				Clade c=new Clade(tid, -1, r.id);
 				synchronized(c) {
 					if(tree!=null) {c.level=tree.toLevel(tid);}
-					c.add(r.bases, et);
+					c.add(r, et, caller);
 					if(finish) {c.finish();}
 				}
 				out.add(c);

@@ -82,9 +82,27 @@ public class DDLLoader {
 	 * @param k K-mer length
 	 * @return List of loaded records */
 	public static ArrayList<DDLRecord> loadFile(String path, int k){
-		final ArrayList<DDLRecord> records=new ArrayList<DDLRecord>();
 		final FileFormat ff=FileFormat.testInput(path, FileFormat.TEXT, null, false, true);
 		final ByteFile bf=ByteFile.makeByteFile(ff);
+		final ArrayList<DDLRecord> records;
+		try{
+			records=readRecords(bf, k, path);
+		}catch(RuntimeException | Error failure){
+			try{bf.close();}
+			catch(RuntimeException | Error closeFailure){
+				if(closeFailure!=failure){failure.addSuppressed(closeFailure);}
+			}
+			throw failure;
+		}
+		if(bf.close()){throw new IllegalStateException("Error reading DDL file "+path);}
+		if(Thread.currentThread().isInterrupted()){
+			throw new IllegalStateException("Interrupted while loading DDL file "+path, new InterruptedException(path));
+		}
+		return records;
+	}
+
+	private static ArrayList<DDLRecord> readRecords(ByteFile bf, int k, String path){
+		final ArrayList<DDLRecord> records=new ArrayList<>();
 		final LineParser1 lp=new LineParser1('\t');
 
 		long currentId=-1;
@@ -146,7 +164,6 @@ public class DDLLoader {
 			currentId=-1L; currentTid=-1; currentName=null; currentFile=null; currentOrigin=null; currentLineage=null;
 			currentBases=0; currentContigs=0; currentGC=-1; currentOffset=-1; currentHasKmers=false;
 		}
-		bf.close();
 		return records;
 	}
 

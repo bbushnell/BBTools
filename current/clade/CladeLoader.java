@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
@@ -350,29 +351,23 @@ public class CladeLoader extends CladeObject implements Accumulator<CladeLoader.
 			ConcurrentHashMap<Integer, Clade> map){
 		assert(fnames!=null && !fnames.isEmpty());
 
-		//Start DDL loading in parallel if a separate DDL file is specified
-		final ArrayList<ddl.DDLRecord> ddlRecords=new ArrayList<ddl.DDLRecord>();
-		Thread ddlThread=null;
-		if(ddlFile!=null){
-			ddlThread=new Thread("DDLLoader"){
-				@Override
-				public void run(){
-					ddlRecords.addAll(ddl.DDLLoaderMT.loadFile(ddlFile, Clade.DDL_K));
-				}
-			};
-			ddlThread.start();
+		final String sketchPath=ddlFile;
+		StartupJoin startup=new StartupJoin();
+		final FutureTask<ArrayList<ddl.DDLRecord>> ddlTask=sketchPath==null ? null :
+				startup.start("Clade-reference-DDL-loader", () -> ddl.DDLLoaderMT.loadFile(sketchPath, Clade.DDL_K));
+
+		try{
+			for(String fname : fnames) {
+				map=load(fname, map);
+				assert(map!=null);
+			}
+		}catch(RuntimeException | Error cause){
+			startup.record(cause);
 		}
 
-		//Loop through input files
-		for(String fname : fnames) {
-			map=load(fname, map);
-			assert(map!=null);
-		}
-
-		//Wait for DDL loading and attach to Clades by TID
-		if(ddlThread!=null){
-			try{ddlThread.join();}
-			catch(InterruptedException e){e.printStackTrace();}
+		final ArrayList<ddl.DDLRecord> ddlRecords=startup.await(ddlTask);
+		startup.finish();
+		if(ddlRecords!=null){
 			int attached=0;
 			for(ddl.DDLRecord rec : ddlRecords){
 				Clade c=map.get(rec.taxID);

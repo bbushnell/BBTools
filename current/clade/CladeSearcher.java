@@ -8,6 +8,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
@@ -238,27 +239,25 @@ public class CladeSearcher extends CladeObject implements Accumulator<CladeSearc
 
 	void loadSketches() {
 		if(serverMode || !CladeIndex.USE_SKETCHES){return;}
-		Timer t=(showLoading ? new Timer(outstream, false) : new Timer());
-		sketchRecords=new ArrayList<ddl.DDLRecord>();
+		Timer t=(showLoading ? new Timer(outstream, false) : null);
+		final ArrayList<ddl.DDLRecord> loaded=new ArrayList<>();
 		if(CladeIndex.sketchFile!=null){
 			if(showLoading){outstream.println("Loading sketch file "+CladeIndex.sketchFile);}
-			ArrayList<ddl.DDLRecord> records=ddl.DDLLoaderMT.loadFile(CladeIndex.sketchFile, Clade.DDL_K);
-			sketchRecords.addAll(records);
+			loaded.addAll(ddl.DDLLoaderMT.loadFile(CladeIndex.sketchFile, Clade.DDL_K));
 		}else{
-			String resourceDir=Data.RESOURCES();
-			java.io.File dir=new java.io.File(resourceDir);
-			if(!dir.isDirectory()){return;}
-			java.io.File[] files=dir.listFiles((d,name)->(name.endsWith(".ddl.gz") || name.endsWith(".ddl")
+			File dir=new File(Data.RESOURCES());
+			File[] files=dir.listFiles((d,name)->(name.endsWith(".ddl.gz") || name.endsWith(".ddl")
 					|| (name.contains("_ddl") && name.endsWith(".tsv.gz"))));
-			if(files==null || files.length==0){return;}
-			java.util.Arrays.sort(files, (a, b)->Long.compare(b.length(), a.length()));
-			for(java.io.File f : files){
-				if(showLoading){outstream.println("Loading sketch file "+f.getAbsolutePath());}
-				ArrayList<ddl.DDLRecord> records=ddl.DDLLoaderMT.loadFile(f.getAbsolutePath(), Clade.DDL_K);
-				sketchRecords.addAll(records);
+			if(files!=null){
+				java.util.Arrays.sort(files, (a, b)->Long.compare(b.length(), a.length()));
+				for(File f : files){
+					if(showLoading){outstream.println("Loading sketch file "+f.getAbsolutePath());}
+					loaded.addAll(ddl.DDLLoaderMT.loadFile(f.getAbsolutePath(), Clade.DDL_K));
+				}
 			}
 		}
-		if(showLoading){t.stop("Loaded "+sketchRecords.size()+" sketches in ");}
+		sketchRecords=loaded;
+		if(showLoading){t.stop("Loaded "+loaded.size()+" sketches in ");}
 	}
 
 	ArrayList<ddl.DDLRecord> sketchRecords;
@@ -571,20 +570,21 @@ public class CladeSearcher extends CladeObject implements Accumulator<CladeSearc
 			loadIndex();
 			loadSketches();
 		}else {
-			Thread tTree  = new Thread(() -> { if(useTree){CladeObject.loadTree(true);} });
-			Thread tIndex = new Thread(() -> loadIndex());
-			Thread tSketch = new Thread(() -> loadSketches());
-			tTree.start();
-			tIndex.start();
-			tSketch.start();
-			try{
-				tTree.join();
-				tIndex.join();
-				tSketch.join();
-			}catch(InterruptedException e){
-				KillSwitch.exceptionKill(e);
-				e.printStackTrace();
-			}
+			StartupJoin startup=new StartupJoin();
+			final FutureTask<?> treeTask=useTree ?
+					startup.start("QuickClade-taxonomy-loader", () -> CladeObject.loadTree(true)) : null;
+			final FutureTask<?> referenceTask=startup.start("QuickClade-reference-loader", () -> {
+				loadIndex();
+				return null;
+			});
+			final FutureTask<?> sketchTask=startup.start("QuickClade-sketch-loader", () -> {
+				loadSketches();
+				return null;
+			});
+			startup.await(treeTask);
+			startup.await(referenceTask);
+			startup.await(sketchTask);
+			startup.finish();
 		}
 		if(!serverMode && sketchRecords!=null && !sketchRecords.isEmpty()){
 			//Local mode: adopt the loaded sketch DB's bucket count into Clade.DDL_BUCKETS so query
@@ -597,15 +597,12 @@ public class CladeSearcher extends CladeObject implements Accumulator<CladeSearc
 				Clade.DDL_BUCKETS=dbBuckets;
 			}
 		}
+		if(!ata){loadQueries(serverMode);}
+		if(index!=null){index.finishReferenceIndexes(sketchRecords, parallelSetup);}
 		if(ata){
-			if(index!=null && sketchRecords!=null){index.finishSketches(sketchRecords);}
 			queries=(index==null ? new ArrayList<Clade>() : index.allClades());
 			if(showLoading){outstream.println("ata: comparing "+queries.size()+" reference clades against the reference set.");}
-		}else{
-			loadQueries(serverMode);
-			if(index!=null && sketchRecords!=null){index.finishSketches(sketchRecords);}
 		}
-		if(index!=null){index.finishSsuIndex();}
 		
 		ArrayList<Object> results;
 		t.start();
@@ -821,8 +818,7 @@ public class CladeSearcher extends CladeObject implements Accumulator<CladeSearc
 		}
 		cs.loadIndex();
 		cs.loadSketches();
-		if(cs.index!=null && cs.sketchRecords!=null){cs.index.finishSketches(cs.sketchRecords);}
-		if(cs.index!=null){cs.index.finishSsuIndex();}
+		if(cs.index!=null){cs.index.finishReferenceIndexes(cs.sketchRecords, cs.parallelSetup);}
 		if(expectedBuckets>0 && (cs.index==null || cs.index.refDDLBuckets()!=expectedBuckets)){
 			final int observed=cs.index==null ? -1 : cs.index.refDDLBuckets();
 			throw new IllegalStateException("QuickClade sketch bucket mismatch: expected "+

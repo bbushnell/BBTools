@@ -1,10 +1,13 @@
 package clade;
 
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.PriorityQueue;
 import java.util.Set;
 
@@ -48,27 +51,65 @@ final class SsuCandidateIndex {
 	int size18(){return marker18==null ? 0 : marker18.ordinals.length;}
 
 	List<Hit> topHits(Clade query, int limit, boolean banSelf){
-		if(limit<1){return Collections.emptyList();}
-		final int[] votes16=marker16==null ? null : marker16.votes(query.r16S);
-		final int[] votes18=marker18==null ? null : marker18.votes(query.r18S);
-		if(votes16==null && votes18==null){return Collections.emptyList();}
+		if(limit<1 || !query.hasSSU()){return Collections.emptyList();}
+		final List<CopyHits> copies=nominateCopies(query, limit, banSelf);
+		if(copies.size()==1){return copies.get(0).hits;}
 
-		// Each posting list is in resident ordinal order. Walk them together to give
-		// a dual-marker reference its strongest vote and only one place in the quota.
+		// Each copy has already used its own quota. Keep the strongest vote for
+		// each positive taxID and use resident identity for unassigned references.
+		Map<Integer, Hit> known=new HashMap<>();
+		Map<Clade, Hit> unknown=new IdentityHashMap<>();
+		for(CopyHits copy : copies){
+			for(Hit hit : copy.hits){
+				final int tid=hit.ref.taxID;
+				if(tid>0){known.merge(tid, hit, SsuCandidateIndex::strongerHit);}
+				else{unknown.merge(hit.ref, hit, SsuCandidateIndex::strongerHit);}
+			}
+		}
+		ArrayList<Hit> merged=new ArrayList<>(known.values());
+		merged.addAll(unknown.values());
+		merged.sort(BEST_FIRST);
+		return merged;
+	}
+
+	/** One result per physical copy, including copies with no matches or no reference table. */
+	List<CopyHits> nominateCopies(Clade query, int limit, boolean banSelf){
+		ArrayList<CopyHits> copies=new ArrayList<>();
+		nominateMarkerCopies(copies, query, true, marker16, limit, banSelf);
+		nominateMarkerCopies(copies, query, false, marker18, limit, banSelf);
+		return copies;
+	}
+
+	private void nominateMarkerCopies(ArrayList<CopyHits> copies, Clade query, boolean is16S,
+			MarkerIndex marker, int limit, boolean banSelf){
+		final int count=query.ssuCopyCount(is16S);
+		// Retain only top hits, so repeated sequences share bounded work and
+		// every physical copy still carries an independent marker-local ordinal.
+		Map<ByteBuffer, List<Hit>> cached=(count>1 && marker!=null && limit>0 ? new HashMap<>() : null);
+		for(int i=0; i<count; i++){
+			final byte[] bases=query.ssuCopy(is16S, i);
+			final List<Hit> hits=cached==null ? markerHits(query, marker, bases, limit, banSelf) :
+					cached.computeIfAbsent(ByteBuffer.wrap(bases),
+							key -> markerHits(query, marker, bases, limit, banSelf));
+			copies.add(new CopyHits(is16S, i, hits));
+		}
+	}
+
+	private List<Hit> markerHits(Clade query, MarkerIndex marker, byte[] bases, int limit, boolean banSelf){
+		if(marker==null || limit<1){return Collections.emptyList();}
+		final int[] votes=marker.votes(bases);
+		if(votes==null){return Collections.emptyList();}
+
 		PriorityQueue<Hit> best=new PriorityQueue<>(BEST_FIRST.reversed());
-		int pos16=0, pos18=0;
 		int groupOrdinal=-1, groupMatches=0;
-		for(int ordinal=0; ordinal<refs.length; ordinal++){
-			final int matches16=votes16!=null && pos16<votes16.length &&
-				marker16.ordinals[pos16]==ordinal ? votes16[pos16++] : 0;
-			final int matches18=votes18!=null && pos18<votes18.length &&
-				marker18.ordinals[pos18]==ordinal ? votes18[pos18++] : 0;
-			final int matches=Math.max(matches16, matches18);
+		for(int pos=0; pos<votes.length; pos++){
+			final int matches=votes[pos];
 			if(matches==0){continue;}
+			final int ordinal=marker.ordinals[pos];
 			final Clade ref=refs[ordinal];
 			if(ref==query || (banSelf && ref.taxID==query.taxID)){continue;}
-			// Positive taxIDs are contiguous, even if taxonomy remapping left
-			// multiple original objects. Unknown IDs do not identify a taxon.
+			// References are in taxID order. Duplicate positive taxIDs share one
+			// place in this copy's quota and unknown IDs keep their own places.
 			if(groupOrdinal>=0 && ref.taxID>0 && ref.taxID==refs[groupOrdinal].taxID){
 				if(matches>groupMatches){
 					groupOrdinal=ordinal;
@@ -84,7 +125,23 @@ final class SsuCandidateIndex {
 
 		ArrayList<Hit> hits=new ArrayList<>(best);
 		hits.sort(BEST_FIRST);
-		return hits;
+		return Collections.unmodifiableList(hits);
+	}
+
+	private static Hit strongerHit(Hit a, Hit b){
+		return BEST_FIRST.compare(a, b)<=0 ? a : b;
+	}
+
+	static final class CopyHits {
+		CopyHits(boolean is16S_, int ordinal_, List<Hit> hits_){
+			is16S=is16S_;
+			ordinal=ordinal_;
+			hits=hits_;
+		}
+
+		final boolean is16S;
+		final int ordinal;
+		final List<Hit> hits;
 	}
 
 	private void keep(PriorityQueue<Hit> best, int limit, int ordinal, int matches){

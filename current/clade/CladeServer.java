@@ -156,19 +156,20 @@ public class CladeServer {
 		refTimer.stop();
 		outstream.println("Loaded "+index.size()+" reference clades in "+refTimer);
 
-		//Load DDL sketch index for supplementary hits (matches CladeSearcher's local-mode chain)
+		// Load sketches before starting either index, since their header sets DDL metadata.
+		final Timer sketchTimer=new Timer();
+		ArrayList<ddl.DDLRecord> sketchRecords=null;
 		if(CladeIndex.USE_SKETCHES && CladeIndex.sketchFile!=null){
-			Timer sketchTimer=new Timer();
 			outstream.println("Loading sketch file: "+CladeIndex.sketchFile);
-			java.util.ArrayList<ddl.DDLRecord> sketchRecords=ddl.DDLLoaderMT.loadFile(CladeIndex.sketchFile, Clade.DDL_K);
-			index.finishSketches(sketchRecords);
+			sketchRecords=ddl.DDLLoaderMT.loadFile(CladeIndex.sketchFile, Clade.DDL_K);
 			//Record the loaded sketch resolution so the /bucketsize endpoint can advertise it to clients.
 			sketchBuckets=(sketchRecords.isEmpty() ? Clade.DDL_BUCKETS : sketchRecords.get(0).ddl.buckets);
-			sketchTimer.stop();
-			outstream.println("Loaded "+sketchRecords.size()+" sketches and built index in "+sketchTimer);
 		}
-
-		index.finishSsuIndex();
+		index.finishReferenceIndexes(sketchRecords, true);
+		if(sketchRecords!=null){
+			sketchTimer.stop();
+			outstream.println("Loaded "+sketchRecords.size()+" sketches and finished reference indexes in "+sketchTimer);
+		}
 
 		//Initialize the server
 		initializeServer();

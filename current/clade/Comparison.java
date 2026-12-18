@@ -1,7 +1,9 @@
 package clade;
 
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 
 import bin.SimilarityMeasures;
 import cardinality.DynamicDemiLog;
@@ -308,18 +310,32 @@ public class Comparison extends CladeObject implements Comparable<Comparison> {
 	 * @return true if alignment was performed (both Clades have rRNA sequences), false otherwise
 	 */
 	public final boolean align(IDAligner ssa){
-		final byte[] q, r;
 		ssudif=1;
 		if(query==null || ref==null) {return false;}
-		if(query.r16S!=null && ref.r16S!=null) {q=query.r16S; r=ref.r16S;}
-		else if(query.r18S!=null && ref.r18S!=null) {q=query.r18S; r=ref.r18S;}
-		else {return false;}
-		
-		float id=ssa.align(q, r);
+		final boolean is16S=(query.r16S!=null && ref.r16S!=null);
+		final byte[] r=is16S ? ref.r16S : ref.r18S;
+		if(r==null || (!is16S && query.r18S==null)) {return false;}
+
+		// Preserve the 16S-first marker choice. Within that marker, each distinct
+		// query sequence can improve the exact identity against the reference primary.
+		final byte[] primary=query.ssuCopy(is16S, 0);
+		float id=ssa.align(primary, r);
+		final int copies=query.ssuCopyCount(is16S);
+		if(copies>1 && id!=1f) {
+			HashSet<ByteBuffer> seen=new HashSet<>();
+			seen.add(ByteBuffer.wrap(primary));
+			for(int i=1; i<copies && id!=1f; i++) {
+				final byte[] bases=query.ssuCopy(is16S, i);
+				if(seen.add(ByteBuffer.wrap(bases))) {
+					final float identity=ssa.align(bases, r);
+					if(Float.isNaN(id) || identity>id) {id=identity;}
+				}
+			}
+		}
 		ssudif=1-id;
 		return id>0;
 	}
-	
+
 	/** Computes ANI, wkid, kid, and completeness from DDL bucket comparison.
 	 *  Only runs when both query and ref have DDL sketches. */
 	public final void compareDDL(){

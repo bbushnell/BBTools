@@ -1,6 +1,7 @@
 package ddl;
 
 import java.util.ArrayList;
+import java.util.concurrent.atomic.AtomicReference;
 
 import cardinality.DynamicDemiLog;
 import fileIO.ByteFile;
@@ -41,25 +42,48 @@ public class DDLLoaderMT {
 		@SuppressWarnings("unchecked")
 		final ArrayList<DDLRecord>[] allResults=new ArrayList[threads];
 		final Thread[] workers=new Thread[threads];
-		for(int i=0; i<threads; i++){
-			final ArrayList<DDLRecord> threadResults=new ArrayList<>();
-			allResults[i]=threadResults;
-			final int kk=k;
-			workers[i]=new Thread("DDLLoaderMT-"+i){
-				@Override
-				public void run(){
-					consume(queue, threadResults, kk);
+		final AtomicReference<Throwable> failure=new AtomicReference<>();
+		int started=0;
+		try{
+			for(int i=0; i<threads; i++){
+				final ArrayList<DDLRecord> threadResults=new ArrayList<>();
+				allResults[i]=threadResults;
+				workers[i]=new Thread(() -> {
+					try{consume(queue, threadResults, k);}
+					catch(RuntimeException | Error cause){abort(queue, failure, cause);}
+				}, "DDLLoaderMT-"+i);
+				workers[i].start();
+				started++;
+			}
+			produce(bf, queue, path, failure);
+		}catch(RuntimeException | Error cause){
+			abort(queue, failure, cause);
+		}
+
+		boolean interrupted=Thread.interrupted();
+		if(interrupted){abort(queue, failure, new InterruptedException(path));}
+		for(int i=0; i<started; i++){
+			while(workers[i].isAlive()){
+				try{workers[i].join();}
+				catch(InterruptedException cause){
+					interrupted=true;
+					abort(queue, failure, cause);
 				}
-			};
-			workers[i].start();
+			}
 		}
-
-		produce(bf, queue, path);
-
-		for(Thread w : workers){
-			try{w.join();}catch(InterruptedException e){e.printStackTrace();}
+		try{
+			if(bf.close()){abort(queue, failure, new IllegalStateException("Error reading DDL file "+path));}
+		}catch(RuntimeException | Error cause){
+			abort(queue, failure, cause);
 		}
-		bf.close();
+		if(interrupted){Thread.currentThread().interrupt();}
+		final Throwable cause=failure.get();
+		if(cause instanceof RuntimeException){throw (RuntimeException)cause;}
+		if(cause instanceof Error){throw (Error)cause;}
+		if(cause!=null || Thread.currentThread().isInterrupted()){
+			throw new IllegalStateException("Interrupted while loading DDL file "+path,
+					cause==null ? new InterruptedException(path) : cause);
+		}
 
 		final ArrayList<DDLRecord> merged=new ArrayList<>();
 		for(ArrayList<DDLRecord> results : allResults){
@@ -68,18 +92,29 @@ public class DDLLoaderMT {
 		return merged;
 	}
 
+	private static void abort(JobQueue<ListNum<ArrayList<byte[]>>> queue,
+			AtomicReference<Throwable> failure, Throwable cause){
+		if(failure.compareAndSet(null, cause)){
+			queue.poison(new ListNum<>(null, 0, true, false), true);
+		}else{
+			final Throwable first=failure.get();
+			if(first!=cause){first.addSuppressed(cause);}
+		}
+	}
+
 	private static final byte[] PREFIX_TID="#tid".getBytes();
 	private static final byte[] PREFIX_ID="#id".getBytes();
 	private static final byte[] PREFIX_EXPONENT="#exponent".getBytes();
 	private static final byte[] PREFIX_K="#k".getBytes();
 
 	private static void produce(ByteFile bf,
-			JobQueue<ListNum<ArrayList<byte[]>>> queue, String path){
+			JobQueue<ListNum<ArrayList<byte[]>>> queue, String path, AtomicReference<Throwable> failure){
 		long id=0;
 		ArrayList<ArrayList<byte[]>> bundle=new ArrayList<>(RECORDS_PER_BUNDLE);
 		ArrayList<byte[]> currentRecord=new ArrayList<>(12);
 
 		for(byte[] line=bf.nextLine(); line!=null; line=bf.nextLine()){
+			if(failure.get()!=null || Thread.currentThread().isInterrupted()){return;}
 			if(Tools.startsWith(line, PREFIX_EXPONENT, 0)){
 				LineParser1 hlp=new LineParser1('\t');
 				hlp.set(line);

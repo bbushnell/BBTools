@@ -67,6 +67,9 @@ format=human    Default output format.  Options are 'human' for readable
                 specify format preferences in their requests.
 ssuindex=t      Build the 16S/18S candidate index from loaded reference sequences.
                 Clients can disable SSU nominations per request with ssuindex=f.
+parallelindex   Overlap genome and SSU index builds by default when the
+                effective index thread budget is at least 8. Set parallelindex=t
+                to overlap eligible builds below 8, or parallelindex=f for serial builds.
 banself=f       Default setting for banning self-matches.  When true, ignores
                 records with the same TaxID as the query, useful for accuracy
                 testing.  Clients can override this per request.

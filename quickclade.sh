@@ -145,7 +145,10 @@ ddlloadthreads=auto  Number of threads for loading DDL sketch files.
                   DDL files load in parallel when multiple are present;
                   this controls the total thread budget across all files.
 comparethreads=auto  Number of threads for query comparisons.
-parallelsetup=t Load tree, reference index, and queries in parallel.
+parallelindex   Overlap genome and SSU index builds by default when the
+                effective index thread budget is at least 8. Set parallelindex=t
+                to overlap eligible builds below 8, or parallelindex=f for serial builds.
+parallelsetup=t Load taxonomy, reference spectra, and genome sketches in parallel.
                 Disable with parallelsetup=f for lower memory usage.
 
 Advanced Parameters (mainly for benchmarking):

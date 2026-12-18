@@ -2,9 +2,11 @@ package ddl;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 import cardinality.DynamicDemiLog;
@@ -57,24 +59,52 @@ public abstract class DDLIndexBase {
 			filledBuckets[i]=records.get(i).ddl.filledBuckets();
 		}
 
+		checkBuildInterrupt();
 		final int actualThreads=Math.min(threads, buckets);
 		if(actualThreads<2){
 			buildBucketRange(records, 0, buckets);
+			checkBuildInterrupt();
 			return;
 		}
 
-		ExecutorService executor=Executors.newFixedThreadPool(actualThreads);
-		ArrayList<Future<?>> futures=new ArrayList<>(actualThreads);
-		final int bucketsPerThread=(buckets+actualThreads-1)/actualThreads;
-		for(int t=0; t<actualThreads; t++){
-			final int bStart=t*bucketsPerThread;
-			final int bEnd=Math.min(bStart+bucketsPerThread, buckets);
-			futures.add(executor.submit(()->buildBucketRange(records, bStart, bEnd)));
+		final ExecutorService executor=Executors.newFixedThreadPool(actualThreads);
+		try{
+			ArrayList<Future<?>> futures=new ArrayList<>(actualThreads);
+			final int bucketsPerThread=(buckets+actualThreads-1)/actualThreads;
+			for(int bStart=0; bStart<buckets; bStart+=bucketsPerThread){
+				final int first=bStart, end=Math.min(first+bucketsPerThread, buckets);
+				futures.add(executor.submit(()->buildBucketRange(records, first, end)));
+			}
+			for(Future<?> f : futures){f.get();}
+		}catch(InterruptedException cause){
+			executor.shutdownNow();
+			Thread.currentThread().interrupt();
+			throw new IllegalStateException("Interrupted while building the DDL index", cause);
+		}catch(ExecutionException failure){
+			executor.shutdownNow();
+			final Throwable cause=failure.getCause();
+			if(cause instanceof RuntimeException){throw (RuntimeException)cause;}
+			if(cause instanceof Error){throw (Error)cause;}
+			throw new IllegalStateException("DDL index build failed", cause);
+		}finally{
+			executor.shutdown();
+			boolean interrupted=false;
+			while(!executor.isTerminated()){
+				try{executor.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS);}
+				catch(InterruptedException cause){
+					interrupted=true;
+					executor.shutdownNow();
+				}
+			}
+			if(interrupted){Thread.currentThread().interrupt();}
 		}
-		for(Future<?> f : futures){
-			try{f.get();}catch(Exception e){throw new RuntimeException(e);}
+		checkBuildInterrupt();
+	}
+
+	private static void checkBuildInterrupt(){
+		if(Thread.currentThread().isInterrupted()){
+			throw new IllegalStateException("Interrupted while building the DDL index", new InterruptedException());
 		}
-		executor.shutdown();
 	}
 
 	/** Populates this index's storage for buckets [bStart, bEnd) from all records. */

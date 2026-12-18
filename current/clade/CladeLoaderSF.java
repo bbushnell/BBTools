@@ -1,6 +1,7 @@
 package clade;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
@@ -108,6 +109,7 @@ public class CladeLoaderSF extends CladeObject implements Accumulator<CladeLoade
 			//Manual merge bypasses the taxID>0 assertion in Clade.add(Clade),
 			//which is designed for merging known-organism Clades.
 			Clade merged=new Clade(-1, -1, ff.simpleName());
+			ArrayList<Clade.SsuCopy> copies=new ArrayList<>();
 			for(ProcessThread pt : alpt) {
 				Clade partial=pt.partialClade;
 				if(partial.bases==0) {continue;}
@@ -119,9 +121,12 @@ public class CladeLoaderSF extends CladeObject implements Accumulator<CladeLoade
 				merged.incrementBases(partial.bases);
 				merged.contigs+=partial.contigs;
 				merged.addDDL(partial.ddl);
-				if(merged.r16S==null && partial.r16S!=null){merged.r16S=partial.r16S;}
-				if(merged.r18S==null && partial.r18S!=null){merged.r18S=partial.r18S;}
+				if(pt.ssuCopies!=null) {copies.addAll(pt.ssuCopies);}
 			}
+			// Restore input order before choosing a primary and assigning copy ordinals.
+			copies.sort(Comparator.comparingLong((Clade.SsuCopy copy) -> copy.contigOrdinal)
+					.thenComparingInt(copy -> copy.featureOrdinal));
+			merged.addSsuCopies(copies);
 			if(finish && merged.bases>0) {merged.finish();}//bases>0 skips truly-empty merges, but does NOT catch all-N (Clade.add counts N into bases) -- the zero-3mer NaN is guarded at the source now (Clade#002 in toFrequencies).
 			if(merged.bases>0) {result.add(merged);}
 		} else {
@@ -195,7 +200,8 @@ public class CladeLoaderSF extends CladeObject implements Accumulator<CladeLoade
 				for(Read r : ln) {
 					if(r.bases==null || r.bases.length<minContig) {continue;}
 					if(!perContig) {
-						partialClade.add(r, et, caller);
+						partialClade.add(r.bases, et);
+						ssuCopies=Clade.collectSsuCopies(r, caller, ssuCopies);
 					} else {
 						int taxID=CladeObject.resolveTaxID(r.id);
 						Clade c=new Clade(taxID<1 ? -1 : taxID, -1, r.id);
@@ -222,6 +228,7 @@ public class CladeLoaderSF extends CladeObject implements Accumulator<CladeLoade
 
 		/** Partial Clade accumulating k-mer counts in non-perContig mode */
 		Clade partialClade;
+		ArrayList<Clade.SsuCopy> ssuCopies;
 		/** Per-contig Clades produced in perContig mode */
 		final ArrayList<Clade> perContigClades=new ArrayList<Clade>();
 		/** numericIDs parallel to perContigClades, for sorting into input order */

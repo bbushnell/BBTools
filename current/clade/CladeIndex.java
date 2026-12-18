@@ -8,6 +8,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 
 import ddl.DDLIndexBase;
 import ddl.DDLRecord;
@@ -64,6 +65,8 @@ public class CladeIndex implements Cloneable {
 			Clade.callSSU=Parse.parseBoolean(b);
 		}else if(a.equalsIgnoreCase("ssuindex")){
 			USE_SSU_INDEX=Parse.parseBoolean(b);
+		}else if(a.equalsIgnoreCase("parallelindex")){
+			parallelIndexOverride=Parse.parseBoolean(b);
 		}else if(a.equals("aligner") || a.equals("idaligner")){
 			GeneCaller.useIDAligner=(b==null || !("f".equals(b) || "false".equals(b)));
 			if(GeneCaller.useIDAligner) {idaligner.Factory.setType(b);}
@@ -432,6 +435,8 @@ public class CladeIndex implements Cloneable {
 	static boolean USE_SKETCHES=true;
 	static boolean USE_SKETCH_INDEX=true;//default 'slow' mode (was false)
 	static boolean USE_SSU_INDEX=true;
+	private static final int MIN_AUTO_INDEX_THREADS=8;
+	private static Boolean parallelIndexOverride;
 	static int maxSketchHits=5;
 	static int minSketchMatches=5;
 	static int ddlLoadThreads=0;
@@ -499,9 +504,7 @@ public class CladeIndex implements Cloneable {
 
 	public void finishSketches(ArrayList<DDLRecord> externalRecords){
 		if(externalRecords!=null && !externalRecords.isEmpty()){
-			sketchRecords=externalRecords;
-			java.util.Collections.sort(sketchRecords);
-			attachSketchesToClades(cladeMap);
+			prepareSketches(externalRecords);
 			if(USE_SKETCH_INDEX){
 				buildSketchIndex();
 			}
@@ -510,6 +513,50 @@ public class CladeIndex implements Cloneable {
 
 	public void finishSketches(){
 		finishSketches(sketchRecords);
+	}
+
+	/** Completes the reference indexes before returning the startup result to callers. */
+	void finishReferenceIndexes(ArrayList<DDLRecord> records, boolean parallelSetup){
+		final int budget=Math.min(Shared.threads(), indexBuildThreads());
+		final Boolean override=parallelIndexOverride;
+		final boolean overlap=(override==null ? budget>=MIN_AUTO_INDEX_THREADS : override);
+		if(!parallelSetup || !overlap || budget<2 || !USE_SKETCH_INDEX ||
+				records==null || records.isEmpty() || !needsSsuIndex() || getClass()!=CladeIndex.class){
+			if(records!=null){finishSketches(records);}
+			finishSsuIndex();
+			return;
+		}
+
+		if(showLoading){
+			System.err.println("Building reference indexes concurrently ("+(budget-1)+" genome workers, 1 SSU worker).");
+		}
+		// SSU reads the settled resident list, taxIDs and markers. Genome preparation
+		// sorts a separate record list and only changes the residents' genome DDL field.
+		StartupJoin startup=new StartupJoin();
+		final FutureTask<SsuCandidateIndex> ssuTask=startup.start("QuickClade-SSU-index", () -> buildSsuIndex(1));
+		DDLIndexBase genome=null;
+		if(ssuTask!=null){
+			try{
+				prepareSketches(records);
+				genome=buildGenomeIndex(records, budget-1);
+			}catch(RuntimeException | Error failure){
+				startup.record(failure);
+			}
+		}
+		final SsuCandidateIndex ssu=startup.await(ssuTask);
+		startup.finish();
+		ddlIndex=genome;
+		ssuIndex=ssu;
+	}
+
+	private void prepareSketches(ArrayList<DDLRecord> records){
+		sketchRecords=records;
+		java.util.Collections.sort(sketchRecords);
+		attachSketchesToClades(cladeMap);
+	}
+
+	private static int indexBuildThreads(){
+		return indexThreads>0 ? indexThreads : Math.min(Shared.threads(), 32);
 	}
 
 	public void attachSketchesToClades(ConcurrentHashMap<Integer, Clade> cladeMap){
@@ -533,30 +580,39 @@ public class CladeIndex implements Cloneable {
 
 	public void buildSketchIndex(){
 		if(sketchRecords==null || sketchRecords.isEmpty()){return;}
-		long t0=System.nanoTime();
-		//Size the index to the DB's actual bucket count (as DDLCompare/SSUCompare/SSUServer do); the no-arg
-		//DDLIndex() hardcodes 4096, so a 32k-bucket sketch DB overflowed matrix[b] -> AIOOBE at DDLIndex.query.
-		final int ddlBuckets=sketchRecords.get(0).ddl.buckets;
-		ddlIndex=DDLIndexBase.create(ddlBuckets);
-		int it=indexThreads>0 ? indexThreads : Math.min(Shared.threads(), 32);
-		ddlIndex.addAll(sketchRecords, it);
-		long elapsed=System.nanoTime()-t0;
-		if(showLoading){System.err.println("Built sketch index with "+sketchRecords.size()+" entries, "+
-				ddlIndex.populatedCells()+" populated cells in "+
-				String.format("%.3f", elapsed/1e9)+" seconds.");}
+		ddlIndex=buildGenomeIndex(sketchRecords, indexBuildThreads());
+	}
+
+	private static DDLIndexBase buildGenomeIndex(ArrayList<DDLRecord> records, int threads){
+		final long start=System.nanoTime();
+		final DDLIndexBase built=DDLIndexBase.create(records.get(0).ddl.buckets);
+		built.addAll(records, threads);
+		if(showLoading){
+			System.err.println("Built sketch index with "+records.size()+" entries, "+
+					built.populatedCells()+" populated cells in "+
+					String.format("%.3f", (System.nanoTime()-start)/1e9)+" seconds.");
+		}
+		return built;
 	}
 
 	/** Build once, after the reference sequences and the genome DDL configuration are loaded. */
 	void finishSsuIndex(){
-		if(!USE_SSU_INDEX || !Clade.callSSU || ssuIndex!=null){return;}
+		if(needsSsuIndex()){ssuIndex=buildSsuIndex(indexBuildThreads());}
+	}
+
+	private boolean needsSsuIndex(){
+		return USE_SSU_INDEX && Clade.callSSU && ssuIndex==null;
+	}
+
+	private SsuCandidateIndex buildSsuIndex(int threads){
 		final long start=System.nanoTime();
-		final int threads=indexThreads>0 ? indexThreads : Math.min(Shared.threads(), 32);
-		ssuIndex=new SsuCandidateIndex(allClades(), threads);
+		final SsuCandidateIndex built=new SsuCandidateIndex(allClades(), threads);
 		if(showLoading){
-			System.err.println("Built SSU index for "+ssuIndex.size()+" clades ("+
-				ssuIndex.size16()+" 16S, "+ssuIndex.size18()+" 18S) in "+
+			System.err.println("Built SSU index for "+built.size()+" clades ("+
+				built.size16()+" 16S, "+built.size18()+" 18S) in "+
 				String.format("%.3f", (System.nanoTime()-start)/1e9)+" seconds.");
 		}
+		return built;
 	}
 
 	private void addSsuCandidates(ArrayList<Comparison> results, Clade query, int limit, boolean banSelfForSsu){

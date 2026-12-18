@@ -167,9 +167,9 @@ public class Clade extends CladeObject implements Comparable<Clade>{
 				final byte[] line=list.get(pos);
 				lp.set(line);
 				if(lp.startsWith("16S")) {
-					c.r16S=lp.parseByteArray(1);
+					c.readSsuCopy(true, lp.parseByteArray(1));
 				}else if(lp.startsWith("18S")) {
-					c.r18S=lp.parseByteArray(1);
+					c.readSsuCopy(false, lp.parseByteArray(1));
 				}else if(lp.startsWith("ddl")) {
 					if(lp.terms()>1){
 						char[] loaded=new char[lp.terms()-1];
@@ -287,8 +287,8 @@ public class Clade extends CladeObject implements Comparable<Clade>{
 				if(line==null || line.length==0 || line[0]=='#') {continue;}
 				lp.set(line);
 				switch(FLEX.lookup(line, 0, line.length)) {
-					case F_16S: c.r16S=lp.parseByteArray(1); break;
-					case F_18S: c.r18S=lp.parseByteArray(1); break;
+					case F_16S: c.readSsuCopy(true, lp.parseByteArray(1)); break;
+					case F_18S: c.readSsuCopy(false, lp.parseByteArray(1)); break;
 					case F_DDL:
 						if(lp.terms()>1) {
 							char[] loaded=new char[lp.terms()-1];
@@ -306,21 +306,85 @@ public class Clade extends CladeObject implements Comparable<Clade>{
 
 	public void add(Read r, EntropyTracker et, GeneCaller caller) {
 		add(r.bases, et);
-		if(caller==null || hasSSU() || r.length()<900) {return;}
+		addSsuCopies(collectSsuCopies(r, caller, null));
+	}
+
+	/** Collects each selected marker feature, including sequence-identical copies at different loci. */
+	static ArrayList<SsuCopy> collectSsuCopies(Read r, GeneCaller caller, ArrayList<SsuCopy> copies) {
+		if(caller==null || r.length()<900) {return copies;}
 		assert(callSSU);
 		ArrayList<Orf> genes=caller.callGenes(r);
-		if(genes==null || genes.isEmpty()) {return;}
-		for(Orf orf : genes) {
-			if(orf.is16S()) {
-				r16S=CallGenes.fetch(orf, r).bases;
-				return;
-			}else if(orf.is18S()) {
-				r18S=CallGenes.fetch(orf, r).bases;
-				return;
+		if(genes==null) {return copies;}
+		for(int i=0; i<genes.size(); i++) {
+			Orf orf=genes.get(i);
+			final boolean is16S=orf.is16S();
+			if(is16S || orf.is18S()) {
+				if(copies==null) {copies=new ArrayList<>();}
+				copies.add(new SsuCopy(is16S, CallGenes.fetch(orf, r).bases, r.numericID, i));
 			}
 		}
+		return copies;
 	}
-	
+
+	void addSsuCopies(ArrayList<SsuCopy> copies) {
+		if(copies==null) {return;}
+		for(SsuCopy copy : copies) {
+			if(primarySsu(copy.is16S)==null) {setPrimarySsu(copy.is16S, copy.bases);}
+			else {addExtraSsu(copy.is16S, copy.bases);}
+		}
+	}
+
+	/** The final row of each marker is the primary sequence, as in legacy readers. */
+	private void readSsuCopy(boolean is16S, byte[] bases) {
+		final byte[] primary=primarySsu(is16S);
+		if(primary!=null) {addExtraSsu(is16S, primary);}
+		setPrimarySsu(is16S, bases);
+	}
+
+	private byte[] primarySsu(boolean is16S) {return is16S ? r16S : r18S;}
+	private ArrayList<byte[]> extraSsu(boolean is16S) {return is16S ? extra16S : extra18S;}
+
+	private void setPrimarySsu(boolean is16S, byte[] bases) {
+		if(is16S) {r16S=bases;}
+		else {r18S=bases;}
+	}
+
+	private void addExtraSsu(boolean is16S, byte[] bases) {
+		ArrayList<byte[]> extra=extraSsu(is16S);
+		if(extra==null) {
+			extra=new ArrayList<>();
+			if(is16S) {extra16S=extra;}
+			else {extra18S=extra;}
+		}
+		extra.add(bases);
+	}
+
+	int ssuCopyCount(boolean is16S) {
+		final ArrayList<byte[]> extra=extraSsu(is16S);
+		return (primarySsu(is16S)==null ? 0 : 1)+(extra==null ? 0 : extra.size());
+	}
+
+	/** Copy ordinals are marker-local and start with the primary copy. */
+	byte[] ssuCopy(boolean is16S, int ordinal) {
+		final byte[] primary=primarySsu(is16S);
+		if(primary==null) {return extraSsu(is16S).get(ordinal);}
+		return ordinal==0 ? primary : extraSsu(is16S).get(ordinal-1);
+	}
+
+	static final class SsuCopy {
+		SsuCopy(boolean is16S_, byte[] bases_, long contigOrdinal_, int featureOrdinal_) {
+			is16S=is16S_;
+			bases=bases_;
+			contigOrdinal=contigOrdinal_;
+			featureOrdinal=featureOrdinal_;
+		}
+
+		final boolean is16S;
+		final byte[] bases;
+		final long contigOrdinal;
+		final int featureOrdinal;
+	}
+
 	public void add(byte[] seq, EntropyTracker et) {
 		addSequence(seq, et);
 	}
@@ -440,7 +504,7 @@ public class Clade extends CladeObject implements Comparable<Clade>{
 		return freqs;
 	}
 	
-	synchronized boolean hasSSU() {return r16S!=null | r18S!=null;}
+	synchronized boolean hasSSU() {return ssuCopyCount(true)>0 || ssuCopyCount(false)>0;}
 	
 	public synchronized void clear() {
 		finished=false;
@@ -453,7 +517,8 @@ public class Clade extends CladeObject implements Comparable<Clade>{
 		gc=entropy=gcCompEntropy=strandedness=hh=caga=0;
 		Tools.fill(counts, 0);
 		ddl=null;
-		r16S=r18S=null;//[clade/Clade#001] FIXED - clear() now resets SSU too; an emptied clade must carry no rRNA. Was latent (only reuse site CladeServer:499 doesn't set SSU; server extraction unimplemented at CladeServer:726) -- fixed proactively so it can't bite when that TODO lands. r16S/r18S are set only by add(Read,...) and never recomputed by finish(), unlike frequencies. Verified no reuse site relies on SSU surviving clear() (CladeLoaderSF:122-123 copies SSU during merge, a separate op).
+		r16S=r18S=null;
+		extra16S=extra18S=null;
 	}
 	
 	@Override
@@ -519,8 +584,7 @@ public class Clade extends CladeObject implements Comparable<Clade>{
 			int lines=10+counts.length-1;
 			if(domain>=0){lines++;}
 			if(ddl!=null){lines++;}
-			if(r16S!=null) {lines++;}
-			if(r18S!=null) {lines++;}
+			lines+=ssuCopyCount(true)+ssuCopyCount(false);
 			bb.append('#').tab().append(lines);
 			bb.tab().append(outputCoding==DECIMAL ? "DEC" : outputCoding==A48 ? "A48" :
 				outputCoding==OFFSET_DEC ? "DECo" : "A48o");
@@ -551,11 +615,21 @@ public class Clade extends CladeObject implements Comparable<Clade>{
 			bb.nl();
 		}
 		if(ddl!=null){bb.append("ddl\t"); ddl.toBytes(bb); bb.nl();}
-		if(r16S!=null) {bb.append("16S\t").append(r16S).nl();}
-		if(r18S!=null) {bb.append("18S\t").append(r18S).nl();}
+		appendSsuRows(bb, true);
+		appendSsuRows(bb, false);
 		return bb;
 	}
 	
+	private void appendSsuRows(ByteBuilder bb, boolean is16S) {
+		final String label=is16S ? "16S\t" : "18S\t";
+		final ArrayList<byte[]> extra=extraSsu(is16S);
+		if(extra!=null) {
+			for(byte[] bases : extra) {bb.append(label).append(bases).nl();}
+		}
+		final byte[] primary=primarySsu(is16S);
+		if(primary!=null) {bb.append(label).append(primary).nl();}
+	}
+
 	public boolean finished() {return finished;}
 	
 	public int taxID=-1;
@@ -570,6 +644,7 @@ public class Clade extends CladeObject implements Comparable<Clade>{
 
 	public byte[] r16S;
 	public byte[] r18S;
+	private ArrayList<byte[]> extra16S, extra18S;
 	public DynamicDemiLog ddl;
 
 	public void setBases(long x) {
