@@ -13,6 +13,8 @@ Usage:  analyzesketchresults.sh in=<file> out=<outfile>
 Parameters and their defaults:
 
 in=<file>           Required input file of Sketch results in 3column format.
+                    Generate BBSketch reports with format=3 printtaxid=t printcal=t.
+                    SSU is optional. A dot denotes missing SSU statistics.
 in2=<file>          Optional second input file of Sketch results in amino mode.
 out=stdout.txt      Output file for summary of per-tax-level averages.
 outaccuracy=<file>  Output file for accuracy results; requires query taxIDs and printcal.

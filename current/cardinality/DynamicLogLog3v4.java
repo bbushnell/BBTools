@@ -138,6 +138,7 @@ public final class DynamicLogLog3v4 extends CardinalityTracker {
 	public void add(DynamicLogLog3v4 log){
 		added+=log.added;
 		lastCardinality=-1;
+		microIndex|=log.microIndex;
 		if(maxArray!=log.maxArray){
 			final int newGlobalNLZ=Math.max(globalNLZ, log.globalNLZ);
 			for(int i=0; i<buckets; i++){
@@ -148,6 +149,7 @@ public final class DynamicLogLog3v4 extends CardinalityTracker {
 				final int nB=Math.max(0, Math.min(sB+(log.globalNLZ-newGlobalNLZ), 7));
 				writeBucket(i, Math.max(nA, nB));
 			}
+			if(newGlobalNLZ>globalNLZ){eeMask=log.eeMask;}
 			globalNLZ=newGlobalNLZ;
 			filledBuckets=0;
 			minZeroCount=0;

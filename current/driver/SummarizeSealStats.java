@@ -162,7 +162,7 @@ public class SummarizeSealStats {
 					String[] split=line.split("\t");
 					long count=Long.parseLong(split[1]);
 					long bases=Long.parseLong(split[3]);
-					if(pcount==0 || bases>pbases || (bases==pbases && count>pcount)){
+					if(pname==null || bases>pbases || (bases==pbases && count>pcount)){
 						pname=split[0];
 						ocount+=pcount;
 						obases+=pbases;
@@ -195,10 +195,11 @@ public class SummarizeSealStats {
 					String[] split=line.split("\t");
 					String[] name=split[0].toLowerCase().split(",");
 					String[] barcode=name[0].split("-");
+					validateNameFields(line, name, barcode);
 					
 					long count=Long.parseLong(split[1]);
 					long bases=Long.parseLong(split[3]);
-					if(pcount==0 || bases>pbases || (bases==pbases && count>pcount)){
+					if(pname==null || bases>pbases || (bases==pbases && count>pcount)){
 						name0=name;
 						barcode0=barcode;
 						pname=split[0];
@@ -237,6 +238,18 @@ public class SummarizeSealStats {
 				ppm=obases*1000000.0/tbases;
 			}else{
 				ppm=(obases==0 ? 0 : obases*1000000.0/(obases+pbases));
+			}
+		}
+
+		private void validateNameFields(String line, String[] name, String[] barcode){
+			if(ignoreSameTaxa && name.length<3){
+				throw new IllegalArgumentException("ignoresametaxa=t requires at least three comma-delimited name fields: "+line);
+			}
+			if(ignoreSameLocation && name.length<4){
+				throw new IllegalArgumentException("ignoresamelocation=t requires at least four comma-delimited name fields: "+line);
+			}
+			if(ignoreSameBarcode && barcode.length<2){
+				throw new IllegalArgumentException("ignoresamebarcode=t requires a two-part barcode before the first comma: "+line);
 			}
 		}
 		

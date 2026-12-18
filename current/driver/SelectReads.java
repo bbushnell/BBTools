@@ -1,7 +1,13 @@
 package driver;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+
 import fileIO.ByteFile;
 import fileIO.ByteStreamWriter;
+import fileIO.FileFormat;
 import fileIO.ReadWrite;
 import parse.LineParser1;
 import parse.Parse;
@@ -19,10 +25,8 @@ import stream.SamLine;
  */
 public final class SelectReads {
 	
-	public static void main(String[] args){
-		
-		assert(args.length>=2) : "Need 2 file names: <input> <output>";
-		assert(!args[0].equalsIgnoreCase(args[1])) : "File names must be different.";
+	public static void main(String[] args) throws IOException{
+		if(args.length<2){throw new IllegalArgumentException("Need 2 file names: <input> <output>");}
 		
 		ReadWrite.USE_PIGZ=ReadWrite.USE_UNPIGZ=true;
 		ReadWrite.setZipThreads(Shared.threads());
@@ -31,44 +35,62 @@ public final class SelectReads {
 		int minlen=1;
 		long reads=Long.MAX_VALUE;
 		char symbol='D';
-		if(args.length>2){symbol=(char)args[2].charAt(0);}
+		if(args.length>2){
+			if(args[2].isEmpty()){throw new IllegalArgumentException("Expected a CIGAR operation");}
+			symbol=args[2].charAt(0);
+		}
 		if(args.length>3){minlen=Integer.parseInt(args[3]);}
 		if(args.length>4){reads=Parse.parseKMG(args[4]);}
 		
-		symbol=Tools.toUpperCase(symbol);
-		//TODO: Possible bug [driver/SelectReads#001] LOW/dev (no .sh, no callers): these are SEQUENTIAL ifs, not else-if, so
-		//they CASCADE. cigar 'X' → 'S' (L40) then immediately 'S' → 'C' (L42), and a direct 'S' also → 'C'. The target index
-		//array below is {'M','S','D','I','C'}, where index 1 = 'S' (substitution). But NO input can ever produce a final 'S':
-		//both 'X' and 'S' collapse to 'C'. → substitution selection is UNREACHABLE; msdic[1] is never queryable. Intent is
-		//ambiguous (match-string 'S'=substitution vs cigar 'S'=softclip), so ESCALATE rather than blind-fix (else-if chain, or
-		//pick which 'S' wins). Dead dev tool → LOW.
-		if(symbol=='='){symbol='M';}
-		if(symbol=='X'){symbol='S';}
-		if(symbol=='N'){symbol='D';}
-		if(symbol=='S' || symbol=='H' || symbol=='P'){symbol='C';}
-
-		final int index=Tools.indexOf(new char[] {'M','S','D','I','C'}, symbol);
-		assert(index>=0) : "Symbol (3rd argument) must be M, S, D, I, C (for match string symbols) or M, =, X, D, N, I, S, H, P (for cigar symbols).";
-		
-		ByteFile tf=ByteFile.makeByteFile(args[0], true);
-		LineParser1 lp=new LineParser1('\t');
-		ByteStreamWriter tsw=new ByteStreamWriter(args[1], false, false, true);
-		tsw.start();
-		
-		for(byte[] line=tf.nextLine(); line!=null; line=tf.nextLine()){
-			if(line[0]=='@'){
-				tsw.println(line);
-			}else{
-				if((reads=reads-1)<0){break;}
-				SamLine sl=new SamLine(lp.set(line));
-				if(testLine(sl, minlen, index)){
-					tsw.println(line);
-				}
+		final int index=cigarIndex(Tools.toUpperCase(symbol));
+		final FileFormat output=FileFormat.testOutput(args[1], FileFormat.TEXT, null, true, true, false, false);
+		final Path destination=(output.stdio() || output.devnull()) ? null : Paths.get(output.name());
+		if(destination!=null && !Tools.isSpecialInputName(args[0])){
+			final Path input=Paths.get(args[0]);
+			if(input.toAbsolutePath().equals(destination.toAbsolutePath())
+					|| (Files.exists(input) && Files.exists(destination) && Files.isSameFile(input, destination))){
+				throw new IllegalArgumentException("Input and output must be different files: "+destination);
 			}
 		}
-		tf.close();
-		tsw.poisonAndWait();
-		
+		final ByteFile tf=ByteFile.makeByteFile(args[0], true);
+		final LineParser1 lp=new LineParser1('\t');
+		final ByteStreamWriter tsw;
+		try{
+			// Atomically reserve a new file before the writer opens it.
+			if(destination!=null){Files.createFile(destination);}
+			tsw=new ByteStreamWriter(output);
+		}catch(IOException | RuntimeException e){
+			tf.close();
+			throw e;
+		}
+		tsw.start();
+		final boolean error;
+		try{
+			for(byte[] line=tf.nextLine(); line!=null; line=tf.nextLine()){
+				if(line[0]=='@'){
+					tsw.println(line);
+				}else{
+					if((reads=reads-1)<0){break;}
+					SamLine sl=new SamLine(lp.set(line));
+					if(testLine(sl, minlen, index)){tsw.println(line);}
+				}
+			}
+		}finally{
+			error=tf.close()|tsw.poisonAndWait();
+		}
+		if(error){throw new IOException("Error selecting reads from "+args[0]+" into "+args[1]);}
+	}
+
+	/** Maps each CIGAR selector directly to its maximum-length statistic. */
+	private static int cigarIndex(char symbol){
+		switch(symbol){
+			case 'M': case '=': return 0;
+			case 'X': return 1;
+			case 'D': case 'N': return 2;
+			case 'I': return 3;
+			case 'C': case 'S': case 'H': case 'P': return 4;
+			default: throw new IllegalArgumentException("Unknown CIGAR operation: "+symbol);
+		}
 	}
 	
 	

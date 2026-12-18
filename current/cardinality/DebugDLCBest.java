@@ -15,13 +15,17 @@ public class DebugDLCBest{
 	/*--------------------------------------------------------------*/
 
 	public static void main(String[] args){
-		DynamicLogLog2.IGNORE_OVERFLOW=true;
 		long targetCard=600000;
 		for(String arg : args){
-			final String[] s=arg.split("=");
-			if(s[0].equals("card")){targetCard=Long.parseLong(s[1]);}
+			final String[] s=arg.split("=", 2);
+			if(s.length!=2 || !s[0].equals("card")){
+				throw new IllegalArgumentException("Expected card=<positive input count>: "+arg);
+			}
+			targetCard=Long.parseLong(s[1]);
 		}
+		if(targetCard<=0){throw new IllegalArgumentException("card must be positive: "+targetCard);}
 
+		DynamicLogLog2.IGNORE_OVERFLOW=true;
 		final DynamicLogLog2 dll=new DynamicLogLog2(2048, 31, 42, 0);
 		final FastRandomXoshiro rng=new FastRandomXoshiro(42);
 		for(long i=0; i<targetCard; i++){
@@ -32,22 +36,28 @@ public class DebugDLCBest{
 		dll.rawEstimates();
 		final int[] nlz=dll.nlzCounts;
 
+		final int empties=nlz[0];
+		int total=empties;
+		int lowestActive=-1;
+		int highestActive=-1;
+		for(int k=0; k+1<nlz.length; k++){
+			if(nlz[k+1]>0){
+				total+=nlz[k+1];
+				if(lowestActive<0){lowestActive=k;}
+				highestActive=k;
+			}
+		}
+		if(lowestActive<0){throw new IllegalStateException("No active register tiers after "+targetCard+" inputs");}
+
 		System.out.println("=== DLL2 Debug at trueCard="+targetCard+" ===");
 		System.out.println("B=2048, IGNORE_OVERFLOW="+DynamicLogLog2.IGNORE_OVERFLOW);
 		System.out.println();
 
 		// Print NLZ histogram
-		final int empties=nlz[0];
 		System.out.println("Empties (nlz[0]): "+empties);
-		int total=empties;
-		int lowestActive=-1;
-		int highestActive=-1;
-		for(int k=0; k<65; k++){
+		for(int k=lowestActive; k<=highestActive; k++){
 			if(nlz[k+1]>0){
 				System.out.println("  absNlz="+k+": "+nlz[k+1]+" buckets");
-				total+=nlz[k+1];
-				if(lowestActive<0){lowestActive=k;}
-				highestActive=k;
 			}
 		}
 		System.out.println("Total buckets: "+total);

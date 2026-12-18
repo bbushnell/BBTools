@@ -32,6 +32,9 @@ loglogtype=ddl  Estimator type:
                   bdll3     BankedDynamicLogLog3, banked 3-bit.
                   htb       HyperTwoBits, 2-bit threshold estimator.
                   (and others; see ddlcalibrate.sh for full list)
+                Use threads=1 for estimators without a merge implementation:
+                BCLL, CQuadTLL, CTTLL, DLL4m, ETTLL5, FLL2, PLL16c,
+                TTLL, TTLL3 and TTLL4.
 khist=<file>    Write approximate kmer depth histogram to this file.
                 Automatically enables count tracking.
 peaks=<file>    Write peak-calling output (genome size estimation) to this

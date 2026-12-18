@@ -67,6 +67,10 @@ public class CorrectionFactor{
 				if(ver>=5){return loadCardinalityCFTable(path, buckets, ver);}
 			}
 		}
+		cfTable=null;
+		cfKeys=null;
+		cfTableBuckets=0;
+		tableVersion=0;
 		FloatList[] lists=null;
 		FileFormat ff=FileFormat.testInput(path, null, false);
 		ByteFile bf=ByteFile.makeByteFile(ff, 1);
@@ -1070,8 +1074,12 @@ public class CorrectionFactor{
 
 	/** Loads the SBS table from the resource file. */
 	public static synchronized void loadSbsTable(){
+		SBS_CF_TABLE=null;
+		sbsBuckets=0;
 		String path=(sbsFile.indexOf('?')>=0 ? Data.findPath(sbsFile) : sbsFile);
 		if(path==null){return;} // silently skip if not found
+		File tableFile=new File(path);
+		if(!tableFile.canRead() || !tableFile.isFile()){return;}
 		FileFormat ff=FileFormat.testInput(path, null, false);
 		if(ff==null){return;}
 		ByteFile bf=ByteFile.makeByteFile(ff, 1);
@@ -1152,8 +1160,12 @@ public class CorrectionFactor{
 	/** Loads the SBS multiplier table. Same format as sum table.
 	 *  Silently skips if the resource file does not exist. */
 	public static synchronized void loadSbsMultTable(){
+		SBS_MULT_TABLE=null;
+		sbsMultBuckets=0;
 		String path=(sbsMultFile.indexOf('?')>=0 ? Data.findPath(sbsMultFile, false) : sbsMultFile);
 		if(path==null){return;}
+		File tableFile=new File(path);
+		if(!tableFile.canRead() || !tableFile.isFile()){return;}
 		FileFormat ff=FileFormat.testInput(path, null, false);
 		if(ff==null){return;}
 		ByteFile bf=ByteFile.makeByteFile(ff, 1);

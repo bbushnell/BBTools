@@ -78,9 +78,9 @@ public class DisplayParams implements Cloneable {
 		
 		String[] args=line.split(" ");
 		for(String arg : args){
-			String[] split=arg.split("=");
+			String[] split=arg.split("=", 2);
 			String a=split[0].toLowerCase();
-			String b=split.length>1 ? split[1] : null;
+			String b=split.length>1 && !split[1].isEmpty() ? split[1] : null;
 			if(b==null || b.equalsIgnoreCase("null")){b=null;} //Normally handled by PreParser, but not in this case.
 			while(a.startsWith("-")){a=a.substring(1);} //Strip leading hyphens
 			
@@ -107,7 +107,9 @@ public class DisplayParams implements Cloneable {
 	 */
 	public boolean parse(String arg, String a, String b){
 	
-		if(a.equals("chunk")){
+		if(a.equals("anifromwkid")){
+			if(!Parse.parseBoolean(b)){throw new IllegalArgumentException("anifromwkid=f is no longer supported; ANI uses weighted k-mer identity.");}
+		}else if(a.equals("chunk")){
 			chunkNum=Integer.parseInt(b);
 		}else if(a.equals("minhits")  || a.equals("hits")){
 			minHits=Integer.parseInt(b);
@@ -559,6 +561,9 @@ public class DisplayParams implements Cloneable {
 			if(postParsed){return;}
 			
 			if(makeTaxFilters){
+				if((banUnclassified || banVirus) && SketchObject.taxtree==null){
+					throw new IllegalArgumentException("A taxonomy tree is required for banunclassified or banvirus.");
+				}
 				if(taxFilterWhiteList!=null || taxFilterWhiteString!=null){
 					taxFilterWhite=new TaxFilter(SketchObject.taxtree, true);
 					taxFilterWhite.setLevel(taxLevelWhite, false);
@@ -1379,8 +1384,8 @@ public class DisplayParams implements Cloneable {
 		StringBuilder sb=new StringBuilder();
 		
 		//Numeric fields
-		if(printKID){sb.append("WKID\t");}
-		if(printWKID){sb.append("KID\t");}
+		if(printWKID){sb.append("WKID\t");}
+		if(printKID){sb.append("KID\t");}
 		if(printAni){sb.append(ani+"\t");}
 		if(printSSU()){sb.append("SSU\t");}
 		if(printSSULen){sb.append("SSULen\t");}
@@ -1462,8 +1467,9 @@ public class DisplayParams implements Cloneable {
 		}
 		
 //		sb.append(Tools.format("%.2f%%\t%.2f%%", 100*c.idMinDivisor(), 100*c.idMaxDivisor()));
+		final int start=bb.length();
 		if(printWKID){bb.append(100*c.wkid(), 2).append('%').tab();}
-		if(printKID){bb.append(100*c.kid(), 2).append('%');}
+		if(printKID){bb.append(100*c.kid(), 2).append('%').tab();}
 		
 //		if(printAni){sb.append(Tools.format("\t%.2f%%", 100*c.ani()));}
 //		if(printCompleteness){sb.append(Tools.format("\t%.2f%%", 100*c.completeness()));}
@@ -1471,71 +1477,74 @@ public class DisplayParams implements Cloneable {
 //		if(printContam2){sb.append(Tools.format("\t%.2f%%", 100*c.contam2Fraction()));}
 //		if(printUContam){sb.append(Tools.format("\t%.2f%%", 100*c.uContamFraction()));}
 		
-		if(printAni){bb.tab().append(100*c.ani(), 2).append('%');}
+		if(printAni){bb.append(100*c.ani(), 2).append('%').tab();}
 		if(printSSU()){
 			float id=100*c.ssuIdentity();
 			if(id>0){
-				bb.tab().append(id, 2).append(c.ssuType()==16 ? '%' : '*'); //This is where 16S and 18S are differentiated
+				bb.append(id, 2).append(c.ssuType()==16 ? '%' : '*').tab(); //This is where 16S and 18S are differentiated
 			}else{
-				bb.tab().append('.');
+				bb.append('.').tab();
 			}
 		}
 		if(printSSULen){
-			bb.tab().append(c.ssuLen());
+			bb.append(c.ssuLen()).tab();
 		}
-		if(printCompleteness){bb.tab().append(100*c.completeness(), 2).append('%');}
-		if(printContam){bb.tab().append(100*c.contamFraction(), 2).append('%');}
-		if(printContam2){bb.tab().append(100*c.contam2Fraction(), 2).append('%');}
-		if(printUContam){bb.tab().append(100*c.uContamFraction(), 2).append('%');}
-		if(printScore){bb.tab().append(c.scoreS());}
-		if(printEValue){bb.tab().append(Tools.format("%5.2e", c.eValue()));}
-		
-		if(printDepth){bb.tab().append(c.depthS(printActualDepth));}
-		if(printDepth2){bb.tab().append(c.depth2S(printActualDepth));}
-		if(printVolume){bb.tab().append(c.volumeS());}
-		if(printRefHits){bb.tab().append(c.avgRefHitsS());}
-		
-		if(printMatches){bb.tab().append(c.hits());}
-		if(printUnique){bb.tab().append(c.uHits());}
-		if(printUnique2){bb.tab().append(c.unique2());}
-		if(printUnique3){bb.tab().append(c.unique3());}
-		if(printNoHit){bb.tab().append(c.noHits());}
-		if(printLength){bb.tab().append( c.maxDivisor());}
-		if(printTaxID){bb.tab().append(tid>=SketchObject.minFakeID ? -1 : tid);}
-		if(printImg){bb.tab().append(c.imgID());}
+		if(printCompleteness){bb.append(100*c.completeness(), 2).append('%').tab();}
+		if(printContam){bb.append(100*c.contamFraction(), 2).append('%').tab();}
+		if(printContam2){bb.append(100*c.contam2Fraction(), 2).append('%').tab();}
+		if(printUContam){bb.append(100*c.uContamFraction(), 2).append('%').tab();}
+		if(printScore){bb.append(c.scoreS()).tab();}
+		if(printEValue){bb.append(Tools.format("%5.2e", c.eValue())).tab();}
+
+		if(printDepth){bb.append(c.depthS(printActualDepth)).tab();}
+		if(printDepth2){bb.append(c.depth2S(printActualDepth)).tab();}
+		if(printVolume){bb.append(c.volumeS()).tab();}
+		if(printRefHits){bb.append(c.avgRefHitsS()).tab();}
+
+		if(printMatches){bb.append(c.hits()).tab();}
+		if(printUnique){bb.append(c.uHits()).tab();}
+		if(printUnique2){bb.append(c.unique2()).tab();}
+		if(printUnique3){bb.append(c.unique3()).tab();}
+		if(printNoHit){bb.append(c.noHits()).tab();}
+		if(printLength){bb.append( c.maxDivisor()).tab();}
+		if(printTaxID){bb.append(tid>=SketchObject.minFakeID ? -1 : tid).tab();}
+		if(printImg){bb.append(c.imgID()).tab();}
 		if(printGBases){appendKMG(c.genomeSizeBases(), bb);}
 		if(printGKmers){appendKMG(c.genomeSizeKmers(), bb);}
 		if(printGSize){appendKMG(c.genomeSizeEstimate(), bb);}
 		if(printGSeqs){appendKMG(c.genomeSequences(), bb);}
-		if(printGC){bb.tab().append(c.gc(),3);}
+		if(printGC){bb.append(c.gc(),3).tab();}
 		
 		//Raw fields
-		if(printRefDivisor){bb.tab().append(c.refDivisor());}
-		if(printQueryDivisor){bb.tab().append(c.queryDivisor());}
-		if(printRefSize){bb.tab().append(c.refSize());}
-		if(printQuerySize){bb.tab().append(c.querySize());}
-		if(printContamHits){bb.tab().append(c.contamHits());}
+		if(printRefDivisor){bb.append(c.refDivisor()).tab();}
+		if(printQueryDivisor){bb.append(c.queryDivisor()).tab();}
+		if(printRefSize){bb.append(c.refSize()).tab();}
+		if(printQuerySize){bb.append(c.querySize()).tab();}
+		if(printContamHits){bb.append(c.contamHits()).tab();}
 		
 		//Text fields
-		if(printCommonAncestor){bb.tab().append(c.commonAncestor());}
-		if(printCommonAncestorLevel){bb.tab().append(c.commonAncestorLevel());}
-		if(printTaxName){bb.tab().append(c.taxName()==null ? "." : c.taxName());}
-		if(printRefFileName){bb.tab().append(c.fname()==null ? "." : c.fname());}
-		if(printOriginalName){bb.tab().append(c.name0()==null ? "." : c.name0());}
+		if(printCommonAncestor){bb.append(c.commonAncestor()).tab();}
+		if(printCommonAncestorLevel){bb.append(c.commonAncestorLevel()).tab();}
+		if(printTaxName){
+			String name=c.taxName();
+			if(name==null && !printOriginalName && !printRefFileName){name=c.name0();}
+			bb.append(name==null ? "." : name).tab();
+		}
+		if(printRefFileName){bb.append(c.fname()==null ? "." : c.fname()).tab();}
+		if(printOriginalName){bb.append(c.name0()==null ? "." : c.name0()).tab();}
 		if(printTax && SketchObject.taxtree!=null){
-			bb.tab();
 			TaxNode tn=null;
 			if(tid>0 && tid<SketchObject.minFakeID){
 				tn=SketchObject.taxtree.getNode(tid);
 			}
 
 			if(tn!=null){
-				bb.append(SketchObject.taxtree.toSemicolon(tn, SketchObject.skipNonCanonical, false));
+				bb.append(SketchObject.taxtree.toSemicolon(tn, SketchObject.skipNonCanonical, false)).tab();
 			}else{
-				bb.append('.');
+				bb.append('.').tab();
 			}
 		}
-		if(printTaxName && !printOriginalName && !printRefFileName && c.taxName()==null && c.name0()!=null){bb.tab().append(c.name0());} //Extra column
+		if(bb.length()>start){bb.setLength(bb.length()-1);}
 		
 		if(reset){bb.append(Colors.RESET);}
 		
@@ -1551,9 +1560,9 @@ public class DisplayParams implements Cloneable {
 	
 	void appendKMG(long value, ByteBuilder bb){
 		if(gSizeKMG){
-			bb.tab().append(toKMG(value));
+			bb.append(toKMG(value)).tab();
 		}else{
-			bb.tab().append(value);
+			bb.append(value).tab();
 		}
 	}
 	
@@ -1628,8 +1637,8 @@ public class DisplayParams implements Cloneable {
 			sb.append(complt, 3).append('\t');
 			sb.append(sea).append('\t');
 			sb.append(seb).append('\t');
-//			sb.append(ba).append('\t');
-//			sb.append(bb).append('\t');
+			sb.append(ba).tab();
+			sb.append(bb).tab();
 		}else{
 			sb.append(ani, 3).append('\t');
 			sb.append(sea).append('\t');
@@ -1745,12 +1754,12 @@ public class DisplayParams implements Cloneable {
 	}
 	
 	private boolean passesTaxFilter(Sketch sk){
-		if(taxFilterWhite==null && taxFilterBlack==null){return true;}
 		int id=sk.taxID;
 		if(id>0){
 			if(banUnclassified && SketchObject.taxtree.isUnclassified(id)){return false;}
 			if(banVirus && SketchObject.taxtree.isVirus(id)){return false;}
 		}
+		if(taxFilterWhite==null && taxFilterBlack==null){return true;}
 		String s=sk.name();
 		return passesTaxFilter(taxFilterWhite, id, s) && passesTaxFilter(taxFilterBlack, id, s);
 	}

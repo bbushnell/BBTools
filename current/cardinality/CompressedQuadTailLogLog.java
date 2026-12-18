@@ -111,7 +111,11 @@ public final class CompressedQuadTailLogLog extends CardinalityTracker {
 		final int tailIdx=(int)(Long.divideUnsigned(key, numBuckets)&(NUM_TAILS-1));
 
 		final long micro=(key>>>58)&0x3FL;
-		microIndex|=(1L<<micro);
+		final long microBit=1L<<micro;
+		if((microIndex&microBit)==0){
+			microIndex|=microBit;
+			invalidateEstimates();
+		}
 
 		final int reg=getReg(bucket);
 		final int localExp=(reg>>>EXP_SHIFT)&EXP_MASK;
@@ -130,8 +134,7 @@ public final class CompressedQuadTailLogLog extends CardinalityTracker {
 				if(ti==tailIdx){tail|=(1<<(HIST_LEN-1));}
 				combinedTails|=(tail<<(ti*HIST_LEN));
 			}
-			lastCardinality=-1;
-			lastSummarized=null;
+			invalidateEstimates();
 			setReg(bucket, (newLocalExp<<EXP_SHIFT)|combinedTails);
 			if(wasZeroExp){
 				numFloorBuckets--;
@@ -142,8 +145,7 @@ public final class CompressedQuadTailLogLog extends CardinalityTracker {
 			final int regBitPos=tailIdx*HIST_LEN+bitPos;
 			final int bitToSet=1<<regBitPos;
 			if((reg&bitToSet)!=0){return;}
-			lastCardinality=-1;
-			lastSummarized=null;
+			invalidateEstimates();
 			setReg(bucket, reg|bitToSet);
 		}
 	}
@@ -184,14 +186,24 @@ public final class CompressedQuadTailLogLog extends CardinalityTracker {
 
 	@Override
 	public final long cardinality(){
-		if(lastCardinality>=0){return lastCardinality;}
+		final long limit=clampToAdded ? added : Long.MAX_VALUE;
+		if(lastCardinality>=0 && (lastCardinalityLimit==limit
+				|| (lastCardinality<lastCardinalityLimit && lastCardinality<=limit))){
+			return lastCardinality;
+		}
 		final CardStats s=summarize();
 		final double rawHyb=s.hybridDLL();
 		long card=(long)rawHyb;
 		card=Math.max(card, s.microCardinality());
-		card=Math.min(clampToAdded ? added : Long.MAX_VALUE, card);
+		card=Math.min(limit, card);
 		lastCardinality=card;
+		lastCardinalityLimit=limit;
 		return card;
+	}
+
+	private void invalidateEstimates(){
+		lastCardinality=-1;
+		lastSummarized=null;
 	}
 
 	@Override
@@ -538,6 +550,8 @@ public final class CompressedQuadTailLogLog extends CardinalityTracker {
 	private int numFloorBuckets;
 	private long eeMask=-1L;
 	private CardStats lastSummarized;
+	/** Upper bound used when caching the last estimate. */
+	private long lastCardinalityLimit=Long.MAX_VALUE;
 	int[] lastRawNlz;
 
 	/*--------------------------------------------------------------*/

@@ -156,14 +156,24 @@ public final class ArithmeticCompressedDynamicLogLog4 extends CardinalityTracker
 
 	@Override
 	public final long cardinality(){
-		if(lastCardinality>=0){return lastCardinality;}
+		final long limit=clampToAdded ? added : Long.MAX_VALUE;
+		if(lastCardinality>=0 && (lastCardinalityLimit==limit
+				|| (lastCardinality<lastCardinalityLimit && lastCardinality<=limit))){
+			return lastCardinality;
+		}
 		final CardStats s=summarize();
 		final double rawHyb=s.hybridDLL();
 		long card=(long)(rawHyb);
 		card=Math.max(card, s.microCardinality());
-		card=Math.min(clampToAdded ? added : Long.MAX_VALUE, card);
+		card=Math.min(limit, card);
 		lastCardinality=card;
+		lastCardinalityLimit=limit;
 		return card;
+	}
+
+	private void invalidateEstimates(){
+		lastCardinality=-1;
+		lastSummarized=null;
 	}
 
 	@Override
@@ -174,7 +184,7 @@ public final class ArithmeticCompressedDynamicLogLog4 extends CardinalityTracker
 
 	public void add(ArithmeticCompressedDynamicLogLog4 log){
 		added+=log.added;
-		lastCardinality=-1;
+		invalidateEstimates();
 		microIndex|=log.microIndex;
 		if(packed!=log.packed){
 			final int newGlobalNLZ=Math.max(globalNLZ, log.globalNLZ);
@@ -191,6 +201,7 @@ public final class ArithmeticCompressedDynamicLogLog4 extends CardinalityTracker
 					writeBucket(i, expA, histA|histB);
 				}
 			}
+			if(newGlobalNLZ>globalNLZ){eeMask=log.eeMask;}
 			globalNLZ=newGlobalNLZ;
 			filledBuckets=0; minZeroCount=0;
 			for(int i=0; i<modBuckets; i++){
@@ -231,7 +242,11 @@ public final class ArithmeticCompressedDynamicLogLog4 extends CardinalityTracker
 
 		final int bucket=(int)(Long.remainderUnsigned(key, modBuckets));
 		final long micro=(key>>>58)&0x3FL;
-		microIndex|=(1L<<micro);
+		final long microBit=1L<<micro;
+		if((microIndex&microBit)==0){
+			microIndex|=microBit;
+			invalidateEstimates();
+		}
 		if(LAZY_ALLOCATE){
 			if(Long.bitCount(microIndex)<MICRO_CUTOFF_BITS){return;}
 		}
@@ -245,7 +260,7 @@ public final class ArithmeticCompressedDynamicLogLog4 extends CardinalityTracker
 				// Tier advance
 				final int delta=(oldExp>0) ? (newExp-oldExp) : (relTier+1);
 				final int newHist=(delta==1) ? 1 : 0;
-				lastCardinality=-1;
+				invalidateEstimates();
 				writeBucket(bucket, newExp, newHist);
 				if(oldExp==0){filledBuckets++;}
 
@@ -262,12 +277,12 @@ public final class ArithmeticCompressedDynamicLogLog4 extends CardinalityTracker
 			}
 			// delta == -1: element from previous tier, set history
 			if(newExp==oldExp-1){
-				if(oldHist==0){lastCardinality=-1; writeHistory(bucket, 1);}
+				if(oldHist==0){invalidateEstimates(); writeHistory(bucket, 1);}
 			}
 		}else{
 			// relTier == -1: element from one tier below floor
 			if(oldExp<=1){
-				if(oldHist==0){lastCardinality=-1; writeHistory(bucket, 1);}
+				if(oldHist==0){invalidateEstimates(); writeHistory(bucket, 1);}
 			}
 		}
 	}
@@ -347,6 +362,8 @@ public final class ArithmeticCompressedDynamicLogLog4 extends CardinalityTracker
 	private int[] nlzCounts;
 	private char[] packedBuckets;
 	private CardStats lastSummarized;
+	/** Upper bound used when caching the last estimate. */
+	private long lastCardinalityLimit=Long.MAX_VALUE;
 
 	/** Return and clear the CardStats from the most recent summarize/rawEstimates call. */
 	public CardStats consumeLastSummarized(){

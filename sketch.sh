@@ -47,8 +47,8 @@ ssu=t               Scan for and retain full-length SSU sequence.
 
 Size parameters:
 size=10000          Desired size of sketches (if not using autosize).
-maxfraction=0.01    (mgf) Max fraction of genomic kmers to use.
-minsize=100         Do not generate sketches for genomes smaller than this.
+maxfraction=0.04    (mgf) Max fraction of genomic kmers to use.
+minsize=100         Skip newly generated sketches below this many input kmers.
 autosize=t          Use flexible sizing instead of fixed-length.  This is
                     nonlinear; a human sketch is only ~6x a bacterial sketch.
 sizemult=1          Multiply the autosized size of sketches by this factor.
@@ -64,7 +64,7 @@ taxid=-1            Set the NCBI taxid.
 imgid=-1            Set the IMG id.
 spid=-1             Set the JGI sequencing project id.
 name=               Set the name (taxname).
-name0=              Set name0 (normally the first sequence header).
+name0=              Set name0 (file prefix in per-file mode, header in sequence mode).
 fname=              Set fname (normally the file name).
 meta_=              Set an arbitrary metadata field.
                     For example, meta_Month=March.

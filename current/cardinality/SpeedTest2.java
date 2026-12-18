@@ -3,6 +3,7 @@ package cardinality;
 import parse.Parse;
 import rand.FastRandomXoshiro;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Cache-pressure throughput benchmark for cardinality estimators.
@@ -58,6 +59,7 @@ public class SpeedTest2 {
 			int sim, long maxCard, int threads){
 		final int k=31;
 		final AtomicLong cardSum=new AtomicLong(0);
+		final AtomicReference<Throwable> error=new AtomicReference<>();
 		final int totalSim=threads*sim;
 		final CardinalityTracker[][] allCts=new CardinalityTracker[threads][];
 
@@ -90,12 +92,14 @@ public class SpeedTest2 {
 				}
 				cardSum.addAndGet(localCardSum);
 			});
+			workers[ti].setUncaughtExceptionHandler((t, e)->error.compareAndSet(null, e));
 			workers[ti].start();
 		}
 
 		for(Thread w : workers){
 			try{w.join();}catch(InterruptedException e){Thread.currentThread().interrupt();}
 		}
+		if(error.get()!=null){throw new RuntimeException("SpeedTest2 worker failed", error.get());}
 
 		final long t1=System.nanoTime();
 		final double elapsedSec=(t1-t0)/1e9;

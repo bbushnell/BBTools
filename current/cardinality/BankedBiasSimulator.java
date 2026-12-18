@@ -15,8 +15,9 @@ import shared.Tools;
  * promotion is a word-level operation that correlates 6 buckets, and
  * changes per-state collision dynamics vs plain UDLL6.
  * <p>
- * For each insertion, records the TARGET bucket's post-update (absNlz, hist)
- * and the current cardinality. Outputs:
+ * For each insertion, records a uniformly random bucket's post-update
+ * (absNlz, hist) and the current cardinality; target-only sampling biased
+ * toward just-updated low-hist buckets. Outputs:
  * <ul>
  *   <li>stderr: per-tier verbose breakdown (MantissaCompare2-style)
  *   <li>stdout: HSB table TSV ready for StateTable.loadHsbTable()

@@ -209,6 +209,7 @@ public final class ErtlULL extends CardinalityTracker {
 		added+=other.added;
 		lastCardinality=-1;
 		for(int i=0; i<registers.length; i++){
+			if(other.registers[i]==0){continue;} // An empty donor contributes no hash prefixes.
 			final long hp=unpack(registers[i])|unpack(other.registers[i]);
 			registers[i]=pack(hp);
 		}

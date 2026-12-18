@@ -10,11 +10,11 @@ package cardinality;
  * Brian's metrics: LogWt/WidthWt/CountWt/Peak/AvgSigned over the reportFrac=0.01
  * ladder, HC + LC(minrand iter=4), clampToAdded=false.
  *
- * Usage: java cardinality.WidthWt53 [instances] [threads] [table.tsv] [net.txt] [maxMult]
+ * Usage: java cardinality.WidthWt53C [instances] [threads] [table.tsv] [net.txt] [maxMult]
  *        [orgs] [chronNet] [lcPatterns] [trajC 0/1] [totalBytes 0/1]
  * trajC=1: chron lane uses the 37-byte fp16 Fll53TrajC instead of the ~2KB
  *   Traj (ablation-validated, drift <<referee noise).  totalBytes=1: AVLL is
- *   sized to the chron lane's TOTAL memory (sketch + STATE_BYTES) — the
+ *   sized to the compact chron lane's TOTAL memory (sketch + STATE_BYTES) — the
  *   equal-TOTAL-bytes crown (Brian 2026-07-05; AVLL's own ~17B of vestigial/
  *   optional state waived as tiny, per his sizing convention).  Both default
  *   0 = old behavior exactly.
@@ -57,6 +57,10 @@ public class WidthWt53C {
 		}
 		final boolean trajC=(args.length>8) && Integer.parseInt(args[8])!=0;
 		final boolean totalBytes=(args.length>9) && Integer.parseInt(args[9])!=0;
+		if(totalBytes && !trajC){
+			throw new IllegalArgumentException("totalBytes=1 requires trajC=1; "
+				+"Fll53Chron.Traj is an ablation path with no compact byte budget");
+		}
 		if(totalBytes){   // equal TOTAL bytes: AVLL matches sketch+chronicle state
 			AVLL_REGS=(int)((FLL_ORGS*8L/3+Fll53TrajC.STATE_BYTES)*11L/8);
 		}

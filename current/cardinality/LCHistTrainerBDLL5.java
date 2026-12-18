@@ -51,6 +51,8 @@ public class LCHistTrainerBDLL5 {
 		final int modBuckets=words*6;
 		PROMOTE_THRESHOLD=(promoteFrac>0 ? (int)(modBuckets*promoteFrac) : 0);
 
+		if(iters<=0){throw new IllegalArgumentException("iters must be positive: "+iters);}
+		if(threads<=0){throw new IllegalArgumentException("threads must be positive: "+threads);}
 		final int numThreads=Math.min(threads, (int)iters);
 		System.err.println("LCHistTrainerBDLL5: modBuckets="+modBuckets+" words="+words
 			+" hbits="+HBITS+" iters="+iters+" threads="+numThreads
@@ -63,8 +65,12 @@ public class LCHistTrainerBDLL5 {
 		}
 		for(TrainerThread w : workers){w.start();}
 		for(TrainerThread w : workers){
-			try{w.join();}catch(InterruptedException e){Thread.currentThread().interrupt();}
-			if(!w.success){System.err.println("Warning: thread failed.");}
+			try{w.join();}
+			catch(InterruptedException e){
+				Thread.currentThread().interrupt();
+				throw new IllegalStateException("Interrupted while waiting for trainer workers", e);
+			}
+			if(!w.success){throw new IllegalStateException("Trainer worker failed: "+w.getName());}
 		}
 
 		final long[][] totalSums=new long[modBuckets+1][NSTATES];

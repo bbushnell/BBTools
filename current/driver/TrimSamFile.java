@@ -26,9 +26,13 @@ public class TrimSamFile {
 		int from=Integer.parseInt(args[2]);
 		int to=Integer.parseInt(args[3]);
 		ByteFile tf=ByteFile.makeByteFile(fname, false);
-		HashSet<String> set=findBadLines(tf, scaf, from, to);
-		tf.reset();
-		printExcludingSet(tf, set);
+		try{
+			HashSet<String> set=findBadLines(tf, scaf, from, to);
+			tf.reset();
+			printExcludingSet(tf, set);
+		}finally{
+			tf.close();
+		}
 	}
 	
 	
@@ -77,20 +81,14 @@ public class TrimSamFile {
 	public static void printExcludingSet(ByteFile tf, HashSet<String> set){
 		LineParser1 lp=new LineParser1('\t');
 		for(byte[] s=tf.nextLine(); s!=null; s=tf.nextLine()){
-			if(s[0]=='@'){//header
-				//TODO: Possible bug [driver/TrimSamFile#001] LOW/dev (no .sh, no callers): System.out.println(s) with s a
-				//byte[] binds to println(Object) — PrintStream has NO println(byte[]) overload (only char[]) — so this prints
-				//the array's default toString "[B@<hash>" for EVERY line, NOT the SAM text. The tool's entire output is garbage
-				//array refs. Fix: `System.out.println(new String(s))`. Both call sites (here + L86) are affected. Dead tool → LOW.
-				System.out.println(s);
-			}else{
+			if(s[0]!='@'){
 				SamLine sl=new SamLine(lp.set(s));
-
-				if(!set.contains(sl.qname)){
-					System.out.println(s); //n same println(byte[])→Object defect as above [driver/TrimSamFile#001].
-				}
+				if(set.contains(sl.qname)){continue;}
 			}
+			System.out.write(s, 0, s.length);
+			System.out.write('\n');
 		}
+		if(System.out.checkError()){throw new IllegalStateException("Error writing retained SAM records");}
 	}
 	
 	

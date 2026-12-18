@@ -77,6 +77,10 @@ public class Fll52Calibrate {
 		System.err.println("Fll52Calibrate B="+B+" inst="+instances+" checkpoints="+cps.length);
 
 		final long[][][] hist=new long[MAX_G][MAX_BINS][NC];
+		// Skipped-checkpoint counter: a checkpoint whose (G, m-bin) falls
+		// outside the table is dropped by the range check below. Count and
+		// report so calibration runs do not silently miss their tail coverage.
+		final long[] skipped=new long[1];
 		final Object lock=new Object();
 		runPool(threads, instances, inst->{
 			final long[][][] lh=new long[MAX_G][MAX_BINS][NC];
@@ -95,7 +99,10 @@ public class Fll52Calibrate {
 					final int G=f.getGlobalExp();
 					final double m=Math.log((double)n/nb)/LOG2-G;
 					final int bin=(int)((m+M_OFFSET)*BINS_PER_UNIT);
-					if(bin<0 || bin>=MAX_BINS || G<0 || G>=MAX_G){continue;}
+					if(bin<0 || bin>=MAX_BINS || G<0 || G>=MAX_G){
+						synchronized(lock){skipped[0]++;}
+						continue;
+					}
 					for(int w=0; w<nw; w++){
 						lh[G][bin][classOf(f.getWord(w))]++;
 					}
@@ -125,6 +132,7 @@ public class Fll52Calibrate {
 			}
 		}
 		java.nio.file.Files.write(java.nio.file.Paths.get(outPath), sb.toString().getBytes());
-		System.err.println("Wrote "+outPath);
+		System.err.println("Wrote "+outPath+"  (skipped checkpoints: "+skipped[0]
+			+(skipped[0]>0 ? "  <-- WIDEN MAX_BINS/MAX_G" : "")+")");
 	}
 }

@@ -2,8 +2,9 @@ package cardinality;
 
 /**
  * Fll53Calibrate: class-distribution table for likelihood extraction from
- * Fll53 (5-antenna organisms).  Per-word class = min(localExp,7)*56 +
- * idx56(antenna bits): 5 buckets x 4 states -> C(8,3)=56 equivalence classes.
+ * Fll53 (5-antenna organisms).  Per-organism class =
+ * min(localExp,7)*216 + floorCnt*36 + fut1Cnt*6 + fut2Cnt:
+ * three marginal tier-occupancy counts across the five 3-bit antennae.
  * Table conditioned on (globalExp, phase m) exactly as Fll2Calibrate
  * (M_OFFSET for negative m, per-instance ladder jitter, G-conditioning).
  *

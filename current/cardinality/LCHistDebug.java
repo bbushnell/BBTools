@@ -36,7 +36,7 @@ public class LCHistDebug{
 		if(table!=null){
 			for(int f=1; f<=Math.min(table.length-1, 8); f++){
 				System.out.print(f);
-				for(int s=0; s<11; s++){
+				for(int s=0; s<table[f].length; s++){
 					System.out.printf("\t%.4f", table[f][s]);
 				}
 				System.out.println();

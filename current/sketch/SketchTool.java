@@ -47,7 +47,12 @@ public final class SketchTool extends SketchObject {
 	 * @param params Display parameters containing configuration values
 	 */
 	public SketchTool(int size_, DisplayParams params){
-		this(size_, params.minKeyOccuranceCount, params.trackCounts(), params.mergePairs, SketchObject.rcomp);
+		this(size_, params, 0);
+	}
+
+	/** Sets a genomic k-mer minimum for newly generated sketches. */
+	public SketchTool(int size_, DisplayParams params, int minGeneratedKmers_){
+		this(size_, params.minKeyOccuranceCount, params.trackCounts(), params.mergePairs, SketchObject.rcomp, minGeneratedKmers_);
 	}
 	
 	/**
@@ -61,8 +66,15 @@ public final class SketchTool extends SketchObject {
 	 */
 	public SketchTool(int size_, int minKeyOccuranceCount_, boolean trackCounts_, 
 			boolean mergePairs_, boolean rcomp_){
+		this(size_, minKeyOccuranceCount_, trackCounts_, mergePairs_, rcomp_, 0);
+	}
+
+	private SketchTool(int size_, int minKeyOccuranceCount_, boolean trackCounts_,
+			boolean mergePairs_, boolean rcomp_, int minGeneratedKmers_){
+		if(minGeneratedKmers_<0){throw new IllegalArgumentException("minsize must be nonnegative.");}
 		stTargetSketchSize=size_;
 		minKeyOccuranceCount=minKeyOccuranceCount_;
+		minGeneratedKmers=minGeneratedKmers_;
 		trackCounts=trackCounts_;
 		mergePairs=mergePairs_;
 		rcomp=rcomp_;
@@ -526,7 +538,7 @@ public final class SketchTool extends SketchObject {
 			Read.VALIDATE_IN_CONSTRUCTOR=vic;
 			
 			ArrayList<Sketch> list=new ArrayList<Sketch>(1);
-			if(sketch!=null && (sketch.length()>0 || allowZeroSizeSketch)){
+			if(sketch!=null && sketch.genomeSizeKmers>=minGeneratedKmers && (sketch.length()>0 || allowZeroSizeSketch)){
 				sketch.loadSSU();
 				list.add(sketch);
 			}
@@ -565,7 +577,7 @@ public final class SketchTool extends SketchObject {
 		int r16SLen=0;
 		int r18SLen=0;
 		float probCorrect=-1;
-		String name=null, name0=null, fname=ff.simpleName();
+		String name=null, name0=null, fname=null;
 		LongList list=null;
 		IntList countList=null;
 		ArrayList<String> meta=null;
@@ -604,14 +616,15 @@ public final class SketchTool extends SketchObject {
 							if(list.size()>0 || allowZeroSizeSketch){
 								int[] keyCounts=countList==null ? null : countList.array;
 								Sketch sketch=new Sketch(list.array, keyCounts, baseCounts, r16S, r18S, taxID, imgID, 
-										genomeSizeBases, genomeSizeKmers, genomeSequences, probCorrect, name, name0, fname, meta);
+										genomeSizeBases, genomeSizeKmers, genomeSequences, probCorrect, name, name0, ff.simpleName(), meta);
+								if(fname!=null){sketch.setFname(fname);}
 								sketch.spid=spid;
 								sketches.add(sketch);
 							}
 							//						System.err.println("Made sketch "+sketch);
 						}
 						name=name0=null;
-						fname=ff.simpleName();
+						fname=null;
 						list=null;
 						countList=null;
 						meta=null;
@@ -622,6 +635,7 @@ public final class SketchTool extends SketchObject {
 						r18SLen=0;
 						sum=0;
 						taxID=-1;
+						spid=-1;
 						imgID=-1;
 						genomeSizeBases=0;
 						genomeSizeKmers=0;
@@ -685,7 +699,7 @@ public final class SketchTool extends SketchObject {
 								}else if(s.startsWith("IMG:")){
 									imgID=Long.parseLong(sub);
 								}else if(s.startsWith("SPID:")){
-									spid=Integer.parseInt(sub);
+									spid=Long.parseLong(sub);
 								}else if(s.startsWith("NM:") || s.startsWith("NAME:")){
 									name=sub;
 								}else if(s.startsWith("FN:")){
@@ -726,7 +740,8 @@ public final class SketchTool extends SketchObject {
 						}
 					}
 				}else{
-					long x=(counts ? Sketch.parseA48C(line, countList) : A48 ? Sketch.parseA48(line) :
+					long x=(counts ? (A48 || NUC ? Sketch.parseA48C(line, countList) :
+							Sketch.parseNumericCountedKey(new String(line), HEX, countList)) : A48 ? Sketch.parseA48(line) :
 						HEX ? Sketch.parseHex(line) : NUC ? Sketch.parseNuc(line) : Parse.parseLong(line));
 //					System.err.println("sum="+sum+", x="+x+" -> "+(sum+x));
 					sum+=x;
@@ -748,7 +763,8 @@ public final class SketchTool extends SketchObject {
 			}
 			int[] keyCounts=countList==null ? null : countList.array;
 			Sketch sketch=new Sketch(list.array, keyCounts, baseCounts, r16S, r18S, taxID, imgID, 
-					genomeSizeBases, genomeSizeKmers, genomeSequences, probCorrect, name, name0, fname, meta);
+					genomeSizeBases, genomeSizeKmers, genomeSequences, probCorrect, name, name0, ff.simpleName(), meta);
+			if(fname!=null){sketch.setFname(fname);}
 			sketch.spid=spid;
 			sketches.add(sketch);
 		}
@@ -785,7 +801,7 @@ public final class SketchTool extends SketchObject {
 		int r16SLen=0;
 		int r18SLen=0;
 		float probCorrect=-1;
-		String name=null, name0=null, fname=ff.simpleName();
+		String name=null, name0=null, fname=null;
 		LongList list=null;
 		IntList countList=null;
 		ArrayList<String> meta=null;
@@ -798,7 +814,7 @@ public final class SketchTool extends SketchObject {
 			if(buffer[start]=='#'){
 				bb.clear();
 				try {
-					while(buffer[start]!='\n'){
+					while(limit>0 && buffer[start]!='\n'){
 						bb.append(buffer[start]);
 						start++;
 						if(start>=limit){start=0; limit=is.read(buffer);}
@@ -806,7 +822,7 @@ public final class SketchTool extends SketchObject {
 				} catch (IOException e) {
 					KillSwitch.exceptionKill(e);
 				}
-				start++;
+				if(limit>0){start++;}
 				
 				if(r16SLen>0 || r18SLen>0){
 					byte[] ssu=bb.toBytes(5, bb.length());
@@ -840,14 +856,15 @@ public final class SketchTool extends SketchObject {
 						if(list.size()>0 || allowZeroSizeSketch){
 							int[] keyCounts=countList==null ? null : countList.array;
 							Sketch sketch=new Sketch(list.array, keyCounts, baseCounts, r16S, r18S, taxID, imgID, 
-									genomeSizeBases, genomeSizeKmers, genomeSequences, probCorrect, name, name0, fname, meta);
+									genomeSizeBases, genomeSizeKmers, genomeSequences, probCorrect, name, name0, ff.simpleName(), meta);
+							if(fname!=null){sketch.setFname(fname);}
 							sketch.spid=spid;
 							sketches.add(sketch);
 						}
 						//						System.err.println("Made sketch "+sketch);
 					}
 					name=name0=null;
-					fname=ff.simpleName();
+					fname=null;
 					list=null;
 					countList=null;
 					meta=null;
@@ -858,6 +875,7 @@ public final class SketchTool extends SketchObject {
 					r18SLen=0;
 					sum=0;
 					taxID=-1;
+					spid=-1;
 					imgID=-1;
 					genomeSizeBases=0;
 					genomeSizeKmers=0;
@@ -921,7 +939,7 @@ public final class SketchTool extends SketchObject {
 							}else if(s.startsWith("IMG:")){
 								imgID=Long.parseLong(sub);
 							}else if(s.startsWith("SPID:")){
-								spid=Integer.parseInt(sub);
+								spid=Long.parseLong(sub);
 							}else if(s.startsWith("NM:") || s.startsWith("NAME:")){
 								name=sub;
 							}else if(s.startsWith("FN:")){
@@ -964,7 +982,7 @@ public final class SketchTool extends SketchObject {
 			}else{
 				bb.clear();
 				try {
-					while(buffer[start]!='\n'){
+					while(limit>0 && buffer[start]!='\n'){
 						bb.append(buffer[start]);
 						start++;
 						if(start>=limit){start=0; limit=is.read(buffer);}
@@ -972,9 +990,10 @@ public final class SketchTool extends SketchObject {
 				} catch (IOException e) {
 					KillSwitch.exceptionKill(e);
 				}
-				start++;
+				if(limit>0){start++;}
 				
-				long x=(counts ? Sketch.parseA48C(bb, countList) : A48 ? Sketch.parseA48(bb) :
+				long x=(counts ? (A48 || NUC ? Sketch.parseA48C(bb, countList) :
+						Sketch.parseNumericCountedKey(bb.toString(), HEX, countList)) : A48 ? Sketch.parseA48(bb) :
 					HEX ? Sketch.parseHex(bb) : NUC ? Sketch.parseNuc(bb) : Parse.parseLong(bb.array, 0, bb.length));
 				//					System.err.println("sum="+sum+", x="+x+" -> "+(sum+x));
 				sum+=x;
@@ -985,7 +1004,7 @@ public final class SketchTool extends SketchObject {
 				if(key>=0){list.add(key);}
 			}
 			
-			if(start>=limit){
+			if(limit>0 && start>=limit){
 				start=0;
 				try {
 					limit=is.read(buffer);
@@ -1008,7 +1027,8 @@ public final class SketchTool extends SketchObject {
 			}
 			int[] keyCounts=countList==null ? null : countList.array;
 			Sketch sketch=new Sketch(list.array, keyCounts, baseCounts, r16S, r18S, taxID, imgID, 
-					genomeSizeBases, genomeSizeKmers, genomeSequences, probCorrect, name, name0, fname, meta);
+					genomeSizeBases, genomeSizeKmers, genomeSequences, probCorrect, name, name0, ff.simpleName(), meta);
+			if(fname!=null){sketch.setFname(fname);}
 			sketch.spid=spid;
 			sketches.add(sketch);
 		}
@@ -1084,7 +1104,8 @@ public final class SketchTool extends SketchObject {
 							if(list.size()>0){
 								int[] keyCounts=countList==null ? null : countList.array;
 								Sketch sketch=new Sketch(list.array, keyCounts, baseCounts, r16S, r18S, taxID, imgID, 
-										genomeSizeBases, genomeSizeKmers, genomeSequences, probCorrect, name, name0, fname, meta);
+										genomeSizeBases, genomeSizeKmers, genomeSequences, probCorrect, name, name0, null, meta);
+								if(fname!=null){sketch.setFname(fname);}
 								sketch.spid=spid;
 								sketches.add(sketch);
 							}
@@ -1102,6 +1123,7 @@ public final class SketchTool extends SketchObject {
 						r18SLen=0;
 						sum=0;
 						taxID=-1;
+						spid=-1;
 						imgID=-1;
 						genomeSizeBases=0;
 						genomeSizeKmers=0;
@@ -1166,7 +1188,7 @@ public final class SketchTool extends SketchObject {
 								}else if(s.startsWith("IMG:")){
 									imgID=Long.parseLong(sub);
 								}else if(s.startsWith("SPID:")){
-									spid=Integer.parseInt(sub);
+									spid=Long.parseLong(sub);
 								}else if(s.startsWith("NM:") || s.startsWith("NAME:")){
 									name=sub;
 								}else if(s.startsWith("FN:")){
@@ -1206,7 +1228,8 @@ public final class SketchTool extends SketchObject {
 						}
 					}
 				}else{
-					long x=(counts ? Sketch.parseA48C(line, countList) : A48 ? Sketch.parseA48(line) :
+					long x=(counts ? (A48 || NUC ? Sketch.parseA48C(line, countList) :
+							Sketch.parseNumericCountedKey(line, HEX, countList)) : A48 ? Sketch.parseA48(line) :
 						HEX ? Sketch.parseHex(line) : NUC ? Sketch.parseNuc(line) : Long.parseLong(line));
 //					System.err.println("sum="+sum+", x="+x+" -> "+(sum+x));
 					sum+=x;
@@ -1228,7 +1251,8 @@ public final class SketchTool extends SketchObject {
 			}
 			int[] keyCounts=countList==null ? null : countList.array;
 			Sketch sketch=new Sketch(list.array, keyCounts, baseCounts, r16S, r18S, taxID, imgID, 
-					genomeSizeBases, genomeSizeKmers, genomeSequences, probCorrect, name, name0, fname, meta);
+					genomeSizeBases, genomeSizeKmers, genomeSequences, probCorrect, name, name0, null, meta);
+			if(fname!=null){sketch.setFname(fname);}
 			sketch.spid=spid;
 			sketches.add(sketch);
 		}
@@ -1642,6 +1666,8 @@ public final class SketchTool extends SketchObject {
 //	final EntropyTracker eTracker;
 	/** Target sketch size (maximum number of k-mers to retain) */
 	final int stTargetSketchSize;
+	/** Minimum number of genomic k-mers in a newly generated sketch. */
+	final int minGeneratedKmers;
 	/** Minimum k-mer occurrence count threshold for inclusion in sketch */
 	public final int minKeyOccuranceCount;
 	/** Force kmer counts to be tracked. */

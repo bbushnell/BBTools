@@ -105,6 +105,7 @@ public class ReduceSilva {
 		assert(FastaReadInputStream.settingsOK());
 		
 		if(in1==null){throw new RuntimeException("Error - at least one input file is required.");}
+		if(column<0){throw new IllegalArgumentException("column must be nonnegative: "+column);}
 		if(!ByteFile.FORCE_MODE_BF1 && !ByteFile.FORCE_MODE_BF2 && Shared.threads()>2){
 			ByteFile.FORCE_MODE_BF2=true;
 		}

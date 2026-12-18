@@ -38,20 +38,23 @@ public class DDL8TierStats {
 		int maxTier=12;
 
 		for(String arg : args){
-			final String[] ab=arg.split("=");
+			final String[] ab=arg.split("=", 2);
 			final String a=ab[0].toLowerCase(), b=ab.length>1 ? ab[1] : "";
 			if(a.equals("inner")){inner=Integer.parseInt(b);}
 			else if(a.equals("outer")){outer=Integer.parseInt(b);}
 			else if(a.equals("maxtier") || a.equals("mt")){maxTier=Integer.parseInt(b);}
+			else{throw new IllegalArgumentException("Unknown DDL8TierStats argument: "+arg);}
 		}
+		if(inner<1 || outer<1){throw new IllegalArgumentException("inner and outer must both be positive.");}
+		if(maxTier<0 || maxTier>wordlen){throw new IllegalArgumentException("maxtier must be between 0 and "+wordlen+".");}
 
 		System.err.println("DDL8TierStats: inner="+inner+" outer="+outer+" maxtier="+maxTier);
 		final long t0=System.nanoTime();
 
 		// count[absNlz][mantissa] and sum[absNlz][mantissa]
 		// mantissa index = invMantissa (0-3)
-		final long[][] count=new long[64][4];
-		final double[][] sum=new double[64][4];
+		final long[][] count=new long[maxTier+1][4];
+		final double[][] sum=new double[maxTier+1][4];
 
 		for(int trial=0; trial<outer; trial++){
 			final long seed=Tools.hash64shift((long)trial*1234567891L+54321);
@@ -61,7 +64,7 @@ public class DDL8TierStats {
 			int maxNlz=-1;      // absolute NLZ of current max
 			int maxInvMant=0;   // inverted mantissa of current max
 
-			for(int card=1; card<=inner; card++){
+			for(long card=1; card<=inner; card++){
 				final long key=Tools.hash64shift(seed+card);
 				final int nlz=Long.numberOfLeadingZeros(key);
 

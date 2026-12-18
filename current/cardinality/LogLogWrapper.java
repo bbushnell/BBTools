@@ -133,9 +133,9 @@ public class LogLogWrapper {
 		final Parser parser=new Parser();
 		for(int i=0; i<args.length; i++){
 			final String arg=args[i];
-			final String[] split=arg.split("=");
+			final String[] split=arg.split("=", 2);
 			final String a=split[0].toLowerCase();
-			final String b=split.length>1 ? split[1] : null;
+			final String b=split.length>1 && !split[1].isEmpty() ? split[1] : null;
 
 			if(a.equals("buckets") || a.equals("loglogbuckets")){
 				buckets=Parse.parseIntKMG(b);
@@ -211,6 +211,9 @@ public class LogLogWrapper {
 		}
 
 		if(khistFile!=null || peaksFile!=null){CardinalityTracker.trackCounts=true;}
+		if(synth && (maxReads<1 || maxReads==Long.MAX_VALUE)){
+			throw new IllegalArgumentException("synth=t requires a positive, finite reads count.");
+		}
 
 		assert(synth || (in1!=null && in1.length>0)) : "No primary input file specified.";
 		if(synth){
@@ -263,25 +266,36 @@ public class LogLogWrapper {
 
 			final LogLogThread[] threadArray=new LogLogThread[threads];
 			for(int tid=0; tid<threadArray.length; tid++){
-				threadArray[tid]=new LogLogThread(
-					CardinalityTracker.makeTracker(buckets, k, seed, minProb), cris, tid);
+				// A single worker can accumulate all input files directly, even for estimators without a merge operation.
+				CardinalityTracker workerLog=(threads==1 ? log : CardinalityTracker.makeTracker(buckets, k, seed, minProb));
+				threadArray[tid]=new LogLogThread(workerLog, cris, tid);
 			}
 			for(LogLogThread llt : threadArray){llt.start();}
+			boolean interrupted=false;
 			for(LogLogThread llt : threadArray){
-				while(llt.getState()!=Thread.State.TERMINATED){
+				for(;;){
 					try{
 						llt.join();
+						break;
 					}catch(InterruptedException e){
-						e.printStackTrace();
+						interrupted=true;
 					}
 				}
+				errorState|=!llt.success;
+			}
+			if(cris!=null){errorState|=ReadWrite.closeStreams(cris);}
+			if(interrupted){
+				Thread.currentThread().interrupt();
+				throw new IllegalStateException("Interrupted while waiting for cardinality workers.");
+			}
+			if(errorState){throw new IllegalStateException("Cardinality input processing failed; the estimate is incomplete.");}
+			for(LogLogThread llt : threadArray){
 				readsProcessed+=llt.readsProcessedT;
 				basesProcessed+=llt.basesProcessedT;
 				kmersProcessed+=llt.kmersProcessedT;
-				log.add(llt.log);
+				if(threads>1){log.add(llt.log);}
 			}
 
-			if(cris!=null){errorState|=ReadWrite.closeStreams(cris);}
 		}
 
 //		final int[] max=new int[buckets];
@@ -466,6 +480,7 @@ public class LogLogWrapper {
 		public void run(){
 			if(cris!=null){runCris();}
 			else{runSynth();}
+			success=true;
 		}
 
 		/** Processes real sequence data from the input stream. */
@@ -497,7 +512,9 @@ public class LogLogWrapper {
 			assert(maxReads>0 && maxReads<Long.MAX_VALUE);
 			long readsLeft=maxReads/threads;
 			readsLeft+=(maxReads%threads>tid ? 1 : 0);
-			final Random randy=Shared.threadLocalRandom(seed2<0 ? seed2 : seed2+999999L);
+			// Give each worker a separate stream; a negative seed requests a clock-based seed.
+			final long readSeed=(seed2<0 ? seed2 : (seed2+999999L+tid)&Long.MAX_VALUE);
+			final Random randy=Shared.threadLocalRandom(readSeed);
 
 			Read r=null;
 			while(readsLeft>0){
@@ -513,6 +530,7 @@ public class LogLogWrapper {
 		private final CardinalityTracker log;
 		private final Streamer cris;
 		private final int tid;
+		private boolean success;
 
 		protected long readsProcessedT=0;
 		protected long basesProcessedT=0;

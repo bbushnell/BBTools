@@ -94,7 +94,11 @@ public final class TwinTailLogLog extends CardinalityTracker {
 
 		// MicroIndex for very-low-cardinality detection
 		final long micro=(key>>>58)&0x3FL;
-		microIndex|=(1L<<micro);
+		final long microBit=1L<<micro;
+		if((microIndex&microBit)==0){
+			microIndex|=microBit;
+			invalidateEstimates();
+		}
 
 		final int b=regs[bucket]&0xFF;
 		final int localExp=(b>>>4)&0xF;
@@ -114,8 +118,7 @@ public final class TwinTailLogLog extends CardinalityTracker {
 				int newByte=(newLocalExp<<4)|(h1<<2)|h0;
 				final int bitPos=(histBit==0) ? 1 : 3;
 				newByte|=(1<<bitPos);
-				lastCardinality=-1;
-				lastSummarized=null;
+				invalidateEstimates();
 				regs[bucket]=(byte)newByte;
 				if(wasZeroExp){
 					numFloorBuckets--;
@@ -130,8 +133,7 @@ public final class TwinTailLogLog extends CardinalityTracker {
 				}
 				final int bitToSet=1<<bitPos;
 				if((b&bitToSet)!=0){return;}
-				lastCardinality=-1;
-				lastSummarized=null;
+				invalidateEstimates();
 				regs[bucket]=(byte)(b|bitToSet);
 			}
 		}else{
@@ -146,8 +148,7 @@ public final class TwinTailLogLog extends CardinalityTracker {
 				final int h0=((oldH0|carry)>>>delta)&0x3;
 				int h1=(oldH1>>>Math.min(delta, 2))&0x3;
 				if(histBit==1){ h1|=0x2; }
-				lastCardinality=-1;
-				lastSummarized=null;
+				invalidateEstimates();
 				regs[bucket]=(byte)((newLocalExp<<4)|(h1<<2)|h0);
 				if(wasZeroExp){
 					numFloorBuckets--;
@@ -157,21 +158,18 @@ public final class TwinTailLogLog extends CardinalityTracker {
 				if(histBit==0){return;}
 				final int bitToSet=1<<3;
 				if((b&bitToSet)!=0){return;}
-				lastCardinality=-1;
-				lastSummarized=null;
+				invalidateEstimates();
 				regs[bucket]=(byte)(b|bitToSet);
 			}else if(delta==-1){
 				int newBits=(1<<1);
 				if(histBit==1){ newBits|=(1<<2); }
 				if((b&newBits)==newBits){return;}
-				lastCardinality=-1;
-				lastSummarized=null;
+				invalidateEstimates();
 				regs[bucket]=(byte)(b|newBits);
 			}else if(delta==-2){
 				final int bitToSet=1<<0;
 				if((b&bitToSet)!=0){return;}
-				lastCardinality=-1;
-				lastSummarized=null;
+				invalidateEstimates();
 				regs[bucket]=(byte)(b|bitToSet);
 			}
 		}
@@ -208,14 +206,24 @@ public final class TwinTailLogLog extends CardinalityTracker {
 
 	@Override
 	public final long cardinality(){
-		if(lastCardinality>=0){return lastCardinality;}
+		final long limit=clampToAdded ? added : Long.MAX_VALUE;
+		if(lastCardinality>=0 && (lastCardinalityLimit==limit
+				|| (lastCardinality<lastCardinalityLimit && lastCardinality<=limit))){
+			return lastCardinality;
+		}
 		final CardStats s=summarize();
 		final double rawHyb=s.hybridDLL();
 		long card=(long)rawHyb;
 		card=Math.max(card, s.microCardinality());
-		card=Math.min(clampToAdded ? added : Long.MAX_VALUE, card);
+		card=Math.min(limit, card);
 		lastCardinality=card;
+		lastCardinalityLimit=limit;
 		return card;
+	}
+
+	private void invalidateEstimates(){
+		lastCardinality=-1;
+		lastSummarized=null;
 	}
 
 	@Override
@@ -503,6 +511,8 @@ public final class TwinTailLogLog extends CardinalityTracker {
 	private long eeMask=-1L;
 	/** Cached CardStats from rawEstimates(), consumed by ldlcEstimate(). */
 	private CardStats lastSummarized;
+	/** Upper bound used when caching the last estimate. */
+	private long lastCardinalityLimit=Long.MAX_VALUE;
 	int[] lastRawNlz;
 
 	/*--------------------------------------------------------------*/

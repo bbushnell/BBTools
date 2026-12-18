@@ -43,22 +43,7 @@ public class ULL8Test {
 					if(nlzStored>oldLL6){ll6_buckets[bucket]=(byte)nlzStored;}
 
 					// ULL8: max + history bits
-					final int oldULL8=ull8_buckets[bucket]&0xFF;
-					final int oldNlzS=(oldULL8>0) ? (oldULL8>>2) : 0;
-					if(nlzStored>oldNlzS){
-						// Promotion: carry history bits
-						final int k=nlzStored-oldNlzS;
-						int hist=0;
-						if(oldULL8>0){
-							if(k==1){hist=0x01; if((oldULL8&0x01)!=0){hist|=0x02;}}
-							else if(k==2){hist=0x02;}
-						}
-						ull8_buckets[bucket]=(byte)((nlzStored<<2)|hist);
-					}else if(nlzStored<oldNlzS){
-						final int diff=oldNlzS-nlzStored;
-						if(diff==1){ull8_buckets[bucket]=(byte)(oldULL8|0x01);}
-						else if(diff==2){ull8_buckets[bucket]=(byte)(oldULL8|0x02);}
-					}
+					ull8_buckets[bucket]=(byte)updateBucket(ull8_buckets[bucket]&0xFF, nlzStored);
 				}
 
 				// Compute raw Mean for both (same formula, no CF)
@@ -125,6 +110,26 @@ public class ULL8Test {
 		// and let the fact that corrSum has less variance than plainSum
 		// produce a better estimate. No normalization.
 		return 2.0*((count+(double)B)/B)*((double)count*count)/corrSum;
+	}
+
+	/** Updates one manually simulated ULL8 bucket with one stored NLZ observation. */
+	static int updateBucket(final int oldULL8, final int nlzStored){
+		assert(oldULL8>=0 && oldULL8<=255) : "ULL8 bucket is one unsigned byte: "+oldULL8;
+		assert(nlzStored>0 && nlzStored<=63) : "ULL8Test stores absNlz+1 clamped to 63: "+nlzStored;
+		final int oldNlzS=(oldULL8>0) ? (oldULL8>>2) : 0;
+		if(nlzStored>oldNlzS){
+			// Promotion: carry history bits
+			final int k=nlzStored-oldNlzS;
+			final int oldHist=(oldULL8>0) ? (oldULL8&0x3) : 0;
+			final int carry=(oldULL8>0) ? 0x4 : 0;
+			final int hist=((oldHist|carry)>>k)&0x3;
+			return (nlzStored<<2)|hist;
+		}else if(nlzStored<oldNlzS){
+			final int diff=oldNlzS-nlzStored;
+			if(diff==1){return oldULL8|0x02;}
+			else if(diff==2){return oldULL8|0x01;}
+		}
+		return oldULL8;
 	}
 
 	/*--------------------------------------------------------------*/

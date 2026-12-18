@@ -115,7 +115,11 @@ public final class FutureLogLog2 extends CardinalityTracker {
 
 		// MicroIndex for very-low-cardinality detection
 		final long micro=(key>>>58)&0x3FL;
-		microIndex|=(1L<<micro);
+		final long microBit=1L<<micro;
+		if((microIndex&microBit)==0){
+			microIndex|=microBit;
+			invalidateEstimates();
+		}
 
 		int word=words[wordIdx]&0xFFFF;
 		final int localExp=(word>>>12)&0xF;
@@ -140,8 +144,7 @@ public final class FutureLogLog2 extends CardinalityTracker {
 			return;
 		} // bit already set
 
-		lastCardinality=-1;
-		lastEstimates=null;
+		invalidateEstimates();
 		word|=bitToSet;
 
 		// Check for promotion: all 6 LSBs set?
@@ -228,14 +231,24 @@ public final class FutureLogLog2 extends CardinalityTracker {
 
 	@Override
 	public final long cardinality(){
-		if(lastCardinality>=0){return lastCardinality;}
+		final long limit=clampToAdded ? added : Long.MAX_VALUE;
+		if(lastCardinality>=0 && (limit==lastCardinalityLimit
+				|| (lastCardinality<lastCardinalityLimit && lastCardinality<=limit))){
+			return lastCardinality;
+		}
 		final double fllEst=rawCFEstimate();
 		final double microEst=microCardinalityDouble();
 		long card=(long)blendEstimate(fllEst, microEst);
 		card=Math.max(card, 0);
-		card=Math.min(clampToAdded ? added : Long.MAX_VALUE, card);
+		card=Math.min(limit, card);
 		lastCardinality=card;
+		lastCardinalityLimit=limit;
 		return card;
+	}
+
+	private void invalidateEstimates(){
+		lastCardinality=-1;
+		lastEstimates=null;
 	}
 
 	/**
@@ -435,6 +448,8 @@ public final class FutureLogLog2 extends CardinalityTracker {
 	private int numLocalZeros;
 	/** Early-exit mask: hashes above this are below the global floor. */
 	private long eeMask=-1L;
+	/** Upper bound used when caching the last estimate. */
+	private long lastCardinalityLimit=Long.MAX_VALUE;
 	/** Cached rawEstimates array; invalidated when lastCardinality is set to -1. */
 	private double[] lastEstimates;
 

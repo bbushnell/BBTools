@@ -4,6 +4,7 @@ import rand.FastRandomXoshiro;
 import parse.Parse;
 import parse.PreParser;
 import shared.Tools;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Multi-threaded single-bucket 16-bit simulation comparing sub-NLZ
@@ -107,6 +108,7 @@ public class MantissaCompare2 {
 		final double[][][] tSum=new double[threads][64][numStates];
 		final double[][][] tGeo=new double[threads][64][numStates];
 		final double[][][] tHarm=new double[threads][64][numStates];
+		final AtomicReference<Throwable> error=new AtomicReference<>();
 
 		for(int ti=0; ti<threads; ti++){
 			final int threadIdx=ti;
@@ -407,9 +409,11 @@ public class MantissaCompare2 {
 					}
 				}
 			});
+			workers[ti].setUncaughtExceptionHandler((t, e)->error.compareAndSet(null, e));
 			workers[ti].start();
 		}
 		for(Thread w : workers){w.join();}
+		if(error.get()!=null){throw new RuntimeException("MantissaCompare2 worker failed", error.get());}
 		// Merge per-thread arrays
 		for(int ti=0; ti<threads; ti++){
 			for(int t=0; t<64; t++){

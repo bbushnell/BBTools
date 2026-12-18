@@ -26,10 +26,9 @@ public class RenameNcbiToTid {
 	public static void main(String[] args){
 		Timer t=new Timer();
 		RenameNcbiToTid x=new RenameNcbiToTid(args);
-		x.process(t);
-		
+		try{x.process(t);}
 		//Close the print stream if it was redirected
-		Shared.closeStream(x.outstream);
+		finally{Shared.closeStream(x.outstream);}
 	}
 	
 	public RenameNcbiToTid(String[] args){
@@ -81,6 +80,7 @@ public class RenameNcbiToTid {
 		if(in1==null){throw new RuntimeException("Error - at least one input file is required.");}
 
 		if(out1!=null && out1.equalsIgnoreCase("null")){out1=null;}
+		if(out1==null){throw new IllegalArgumentException("An output file is required (out=<file>).");}
 		
 		if(!Tools.testOutputFiles(overwrite, append, false, out1)){
 			outstream.println((out1==null)+", "+out1);
@@ -94,39 +94,28 @@ public class RenameNcbiToTid {
 	
 	void process(Timer t){
 		
-		final TextFile tf;
-		{
-			tf=new TextFile(ffin1);
-			if(verbose){outstream.println("Started tf");}
-		}
-		
-		final TextStreamWriter tsw;
-		{
-			//NOTE [driver/RenameNcbiToTid#002] LOW/dev: out= is optional-looking (only in1 required, ctor L81) but NOT
-			//optional — omitting out= gives ffout1=testOutput(null)=null → this new TextStreamWriter(null) NPEs at ctor
-			//(TextStreamWriter L41 ff.fastq()). Dead `tsw!=null` guard L119 = optional-output half-wired. Pattern (f),
-			//same as MergeBigelow#001/FilterAssemblySummary#001. Dev one-off; a real user passes out=. errorState below
-			//IS correctly propagated (L123-124 capture + L129 throw) — studied praise.
-			tsw=new TextStreamWriter(ffout1);
-			tsw.start();
-			if(verbose){outstream.println("Started tsw");}
-		}
-		
 		long linesProcessed=0;
 		long charsProcessed=0;
 		
-		{
-			String line;
-			while((maxReads<0 || linesProcessed<maxReads) && (line=tf.nextLine())!=null){
-				linesProcessed++;
-				charsProcessed+=line.length();
-				String result=processLine(line);
-				if(tsw!=null && result!=null){tsw.println(result);}
+		final TextFile tf=new TextFile(ffin1);
+		try{
+			if(verbose){outstream.println("Started tf");}
+			final TextStreamWriter tsw=new TextStreamWriter(ffout1);
+			tsw.start();
+			try{
+				if(verbose){outstream.println("Started tsw");}
+				String line;
+				while((maxReads<0 || linesProcessed<maxReads) && (line=tf.nextLine())!=null){
+					linesProcessed++;
+					charsProcessed+=line.length();
+					tsw.println(processLine(line));
+				}
+			}finally{
+				errorState|=tsw.poisonAndWait();
 			}
+		}finally{
+			errorState|=tf.close();
 		}
-		
-		errorState|=tsw.poisonAndWait();
-		errorState|=tf.close();
 		
 		t.stop();
 		outstream.println(Tools.timeLinesBytesProcessed(t, linesProcessed, charsProcessed, 8));
@@ -141,13 +130,7 @@ public class RenameNcbiToTid {
 		if(line.startsWith(">ncbi")){
 			line=line.replaceFirst(">ncbi", ">tid"); //n ">ncbi" has no regex metachars → replaceFirst is safe/literal here.
 			int firstSpace=line.indexOf(' ');
-			//TODO: Possible bug [driver/RenameNcbiToTid#001] LOW/dev: a ">ncbi..." header with NO space → firstSpace=-1 →
-			//substring(0,-1) throws StringIndexOutOfBoundsException (crash, not a clean skip). Real for an accession-only
-			//header like ">ncbi12345" (no description). Unguarded structured-field index (pattern e). Recommended trivial
-			//guard: `if(firstSpace>=0){ line=line.substring(0,firstSpace)+"|"+line.substring(firstSpace+1); }` — i.e. a
-			//spaceless header becomes ">tid12345" with no pipe (no description to separate). Left un-applied: dev one-off
-			//(no .sh, no callers) and Brian's real NCBI headers always have a space; the else-behavior is a mild judgment call.
-			line=line.substring(0, firstSpace)+"|"+line.substring(firstSpace+1);
+			if(firstSpace>=0){line=line.substring(0, firstSpace)+"|"+line.substring(firstSpace+1);}
 		}
 		return line;
 	}

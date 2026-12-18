@@ -93,7 +93,7 @@ public class KmerLimit2 extends SketchObject {
 			String arg=args[i];
 			
 			//Break arguments into their constituent parts, in the form of "a=b"
-			String[] split=arg.split("=");
+			String[] split=arg.split("=", 2);
 			String a=split[0].toLowerCase();
 			String b=split.length>1 ? split[1] : null;
 			if(b!=null && b.equalsIgnoreCase("null")){b=null;}
@@ -521,9 +521,11 @@ public class KmerLimit2 extends SketchObject {
 //		long[] array_, int[] counts_, int taxID_, long imgID_, long gSizeBases_, long gSizeKmers_, long gSequences_, double probCorrect_,
 //		String taxName_, String name0_, String fname_, ArrayList<String> meta_
 		
-		Sketch sk=new Sketch(keys, counts, null, null, null, -1, -1, 
+		Sketch sk=new Sketch(keys, counts, sketch0.baseCounts, sketch0.r16S(), sketch0.r18S(), sketch0.taxID, sketch0.imgID,
 				sketch0.genomeSizeBases, sketch0.genomeSizeKmers, sketch0.genomeSequences, sketch0.probCorrect,
-				null, null, null, null);
+				sketch0.taxName(), sketch0.name0(), null, sketch0.meta);
+		sk.setFname(sketch0.fname());
+		sk.spid=sketch0.spid;
 		
 		return sk;
 	}

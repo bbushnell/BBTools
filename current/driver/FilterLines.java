@@ -56,9 +56,9 @@ public class FilterLines {
 		Parser parser=new Parser();
 		for(int i=0; i<args.length; i++){
 			String arg=args[i];
-			String[] split=arg.split("=");
+			String[] split=arg.split("=", 2);
 			String a=split[0].toLowerCase();
-			String b=split.length>1 ? split[1] : null;
+			String b=split.length>1 && !split[1].isEmpty() ? split[1] : null;
 
 			if(parser.parse(arg, a, b)){
 				//do nothing
@@ -76,10 +76,12 @@ public class FilterLines {
 				maxLines=Parse.parseKMG(b);
 			}else if(a.equals("substrings") || a.equals("substring")){
 				if(b==null){b="t";}
-				if(b.equals("header")){
+				if(b.equalsIgnoreCase("line") || b.equalsIgnoreCase("header")){
 					lineSubstringOfName=true;
-				}else if(b.equals("name")){
+					nameSubstringOfLine=false;
+				}else if(b.equalsIgnoreCase("name")){
 					nameSubstringOfLine=true;
+					lineSubstringOfName=false;
 				}else{
 					nameSubstringOfLine=lineSubstringOfName=Parse.parseBoolean(b);
 				}

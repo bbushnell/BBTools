@@ -19,6 +19,7 @@ public class TransposeTextFile {
 	 */
 	public static void main(String[] args){
 		
+		if(args.length==0){throw new IllegalArgumentException("Usage: TransposeTextFile <input> [lines to skip]");}
 		int skipLines=args.length>1 ? Integer.parseInt(args[1]) : 0;
 		
 		int minChrom=1;
@@ -44,19 +45,24 @@ public class TransposeTextFile {
 	 * @param skipLines Number of header lines to skip during transposition
 	 */
 	public static void process(String fname, int skipLines){
+		if(skipLines<0){throw new IllegalArgumentException("The number of lines to skip cannot be negative.");}
 		TextFile tf=new TextFile(fname, false);
-		String[] lines=tf.toStringLines();
-		tf.close();
+		String[] lines;
+		try{lines=tf.toStringLines();}
+		finally{tf.close();}
+		if(skipLines>=lines.length){
+			throw new IllegalArgumentException("No rows to transpose after skipping "+skipLines+" lines in "+fname);
+		}
 		String[][] lines2=TextFile.doublesplitWhitespace(lines, true);
 		
 		StringBuilder sb=new StringBuilder(4096);
-		
-		//TODO: Possible bug [driver/TransposeTextFile#001] LOW/dev (no .sh, no callers): `columns` is taken from the FIRST
-		//non-skipped row (lines2[skipLines]) and then lines2[row][column] is read for EVERY row < columns — so a RAGGED input
-		//(any row with fewer columns than row skipLines) throws AIOOBE, and rows with MORE columns are silently truncated.
-		//Assumes a perfectly rectangular file. Also lines2[skipLines] itself AIOOBEs if the file has <=skipLines lines
-		//(empty file, or skip too large). Dead one-off → LOW.
 		int columns=lines2[skipLines].length;
+		for(int row=skipLines+1; row<lines2.length; row++){
+			if(lines2[row].length!=columns){
+				throw new IllegalArgumentException("Expected "+columns+" columns in nonblank row "+(row+1)
+						+" of "+fname+", found "+lines2[row].length);
+			}
+		}
 
 		for(int column=0; column<columns; column++){
 			String tab="";

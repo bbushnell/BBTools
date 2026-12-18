@@ -247,7 +247,7 @@ public class ArithmeticVariableLogLog extends CardinalityTracker {
 		// writes++;
 
 		setReg(idx, newReg);
-		lastCardinality=-1;                              // invalidate cached result
+		invalidateEstimates();                              // invalidate cached result
 
 		if(oldReg==0){filledBuckets++;}                  // track fill count
 
@@ -273,7 +273,7 @@ public class ArithmeticVariableLogLog extends CardinalityTracker {
 
 	public void add(ArithmeticVariableLogLog log){
 		added+=log.added;
-		lastCardinality=-1;
+		invalidateEstimates();
 		final int newGlobalNLZ=Math.max(globalNLZ, log.globalNLZ);
 		final int deltaA=newGlobalNLZ-globalNLZ;
 		final int deltaB=newGlobalNLZ-log.globalNLZ;
@@ -542,12 +542,22 @@ public class ArithmeticVariableLogLog extends CardinalityTracker {
 	 */
 	@Override
 	public long cardinality(){
-		if(lastCardinality>=0){return lastCardinality;}
+		final long limit=clampToAdded ? added : Long.MAX_VALUE;
+		if(lastCardinality>=0 && (lastCardinalityLimit==limit
+				|| (lastCardinality<lastCardinalityLimit && lastCardinality<=limit))){
+			return lastCardinality;
+		}
 		lastSummarized=summarize();                      // populate for consumeLastSummarized()
 		long card=Math.max(0, Math.round(estimate()[1]));
-		card=Math.min(clampToAdded ? added : Long.MAX_VALUE, card);
+		card=Math.min(limit, card);
 		lastCardinality=card;
+		lastCardinalityLimit=limit;
 		return card;
+	}
+
+	private void invalidateEstimates(){
+		lastCardinality=-1;
+		lastSummarized=null;
 	}
 
 	/**
@@ -638,6 +648,8 @@ public class ArithmeticVariableLogLog extends CardinalityTracker {
 	}
 
 	private CardStats lastSummarized;
+	/** Upper bound used when caching the last estimate. */
+	private long lastCardinalityLimit=Long.MAX_VALUE;
 
 	/*--------------------------------------------------------------*/
 	/*----------------      Internal Estimation      ----------------*/

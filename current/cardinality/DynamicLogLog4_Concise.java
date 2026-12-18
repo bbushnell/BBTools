@@ -173,6 +173,7 @@ public final class DynamicLogLog4_Concise extends CardinalityTracker {
 				final int nB=Math.max(0, Math.min(sB+(log.globalNLZ-newGlobalNLZ), 15));
 				writeBucket(i, Math.max(nA, nB));
 			}
+			if(newGlobalNLZ>globalNLZ){eeMask=log.eeMask;}
 			globalNLZ=newGlobalNLZ;
 			minZeroCount=0;
 			for(int i=0; i<buckets; i++){

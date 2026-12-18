@@ -5,6 +5,7 @@ import java.io.PrintStream;
 import java.util.ArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 import fileIO.ByteFile;
 import fileIO.FileFormat;
@@ -36,10 +37,9 @@ public class RenameAndMux {
 	public static void main(String[] args){
 		Timer t=new Timer();
 		RenameAndMux x=new RenameAndMux(args);
-		x.process(t);
-		
+		try{x.process(t);}
 		//Close the print stream if it was redirected
-		Shared.closeStream(x.outstream);
+		finally{Shared.closeStream(x.outstream);}
 	}
 	
 	public RenameAndMux(String[] args){
@@ -97,6 +97,7 @@ public class RenameAndMux {
 					readPaths.add(s);
 				}
 			}
+			explicitMates=(parser.in2==null ? null : parser.in2.split(",", -1));
 
 			out1=parser.out1;
 			out2=parser.out2;
@@ -149,6 +150,8 @@ public class RenameAndMux {
 		readsProcessedA.set(0);
 		basesProcessedA.set(0);
 		nextListNumber.set(0);
+		nextPathNumber.set(0);
+		errorState=false;
 		
 		//Process the read stream
 		renameAndMerge_MT();
@@ -294,6 +297,7 @@ public class RenameAndMux {
 //	}
 	
 	private void renameAndMerge_MT(){
+		final ArrayList<InputPair> inputs=prepareInputs();
 		FileFormat ffout1=FileFormat.testOutput(out1, FileFormat.FASTQ, extout, true, overwrite, false, ordered);
 		FileFormat ffout2=FileFormat.testOutput(out2, FileFormat.FASTQ, extout, true, overwrite, false, ordered);
 		
@@ -304,55 +308,71 @@ public class RenameAndMux {
 		ros=ConcurrentReadOutputStream.getStream(ffout1, ffout2, buff, null, false);
 		ros.start();
 //		System.err.println("Started ros.");
-		
 		final int threads=Shared.threads();
-		ArrayList<MuxThread> list=new ArrayList<MuxThread>(threads);
+		final AtomicReference<Throwable> failure=new AtomicReference<>();
+		final ArrayList<MuxThread> list=new ArrayList<MuxThread>(threads);
 		for(int i=0; i<threads; i++){
-			MuxThread mt=new MuxThread(ros);
+			MuxThread mt=new MuxThread(ros, inputs);
+			mt.setUncaughtExceptionHandler((worker, cause)->failure.compareAndSet(null, cause));
 			list.add(mt);
-			mt.start();
 		}
-		
+		boolean interrupted=false;
+		try{
+			for(MuxThread mt : list){mt.start();}
 //		System.err.println("Started threads.");
-		for(MuxThread mt : list){
-			while(mt.getState()!=Thread.State.TERMINATED){
-				try {
-					mt.join();
+		}finally{
+			for(MuxThread mt : list){
+				while(true){
+					try{
+						mt.join();
 //					System.err.println("Joined.");
-				} catch (InterruptedException e) {
-					// TODO Auto-generated catch block
-					e.printStackTrace();
+//					System.err.println(mt.getState());
+						break;
+					}catch(InterruptedException e){
+						interrupted=true;
+						failure.compareAndSet(null, e);
+					}
 				}
 			}
-//			System.err.println(mt.getState());
-		}
 //		System.err.println("All threads finished.");
-		
-		errorState|=ReadWrite.closeStream(ros);
+			try{errorState|=ReadWrite.closeStream(ros);}
+			finally{if(interrupted){Thread.currentThread().interrupt();}}
+		}
+		final Throwable cause=failure.get();
+		if(cause!=null){
+			errorState=true;
+			throw new IllegalStateException("Mux failed while processing inputs; output may be incomplete.", cause);
+		}
 	}
-	
-	void renameAndMergeOneFile(final String path, final ConcurrentReadOutputStream ros){
 
+	/** Resolves and checks every input pair before the output stream is opened. */
+	private ArrayList<InputPair> prepareInputs(){
+		if(explicitMates!=null && explicitMates.length!=readPaths.size()){
+			throw new IllegalArgumentException("in2 must have one entry per primary input: "
+					+explicitMates.length+" mates for "+readPaths.size()+" inputs");
+		}
+		final ArrayList<InputPair> inputs=new ArrayList<InputPair>(readPaths.size());
+		for(int i=0; i<readPaths.size(); i++){
+			String in1=readPaths.get(i);
+			String in2=(explicitMates==null ? null : explicitMates[i]);
+			if(in1.isEmpty() || (in2!=null && in2.isEmpty())){
+				throw new IllegalArgumentException("Empty input filename at input "+(i+1));
+			}
+			if(in2==null && in1.indexOf('#')>-1 && !new File(in1).exists()){
+				in2=in1.replace("#", "2");
+				in1=in1.replace("#", "1");
+			}
+			Tools.testInputFiles(false, true, in1, in2);
+			Tools.testForDuplicateFiles(true, in1, in2, out1, out2);
+			inputs.add(new InputPair(in1, in2));
+		}
+		return inputs;
+	}
+
+	private void renameAndMergeOneFile(final InputPair pair, final ConcurrentReadOutputStream ros){
 		long readsProcessed=0;
 		long basesProcessed=0;
-
-		String in1=path, in2=null;
-
-		//Do input file # replacement
-		if(path.indexOf('#')>-1 && !new File(path).exists()){
-			in2=path.replace("#", "2");
-			in1=path.replace("#", "1");
-		}
-
-		//Ensure input files can be read
-		if(!Tools.testInputFiles(false, true, in1, in2)){
-			throw new RuntimeException("\nCan't read some input files.\n");
-		}
-		//Ensure that no file was specified multiple times
-		if(!Tools.testForDuplicateFiles(true, in1, in2, out1, out2)){
-			throw new RuntimeException("\nSome file names were specified multiple times.\n");
-		}
-
+		final String in1=pair.first, in2=pair.second;
 		final String core=ReadWrite.stripToCore(in1);
 		final ConcurrentReadInputStream cris;
 		// Readers capture these process-wide flags during construction. Split mate files
@@ -379,14 +399,10 @@ public class RenameAndMux {
 				FASTQ.FORCE_INTERLEAVED=force;
 			}
 		}
-		cris.start(); //4567
-		if(verbose){outstream.println("Started cris");}
-		boolean paired=cris.paired();
-//		if(!ffin1.samOrBam()){outstream.println("Input is being processed as "+(paired ? "paired" : "unpaired"));}
-
-
-		{
-
+		try{
+			cris.start(); //4567
+			if(verbose){outstream.println("Started cris");}
+//			if(!ffin1.samOrBam()){outstream.println("Input is being processed as "+(paired ? "paired" : "unpaired"));}
 			ListNum<Read> ln=cris.nextList();
 			ArrayList<Read> reads=(ln!=null ? ln.list : null);
 
@@ -430,10 +446,10 @@ public class RenameAndMux {
 			if(ln!=null){
 				cris.returnList(ln.id, ln.list==null || ln.list.isEmpty());
 			}
-		}
-		
-		synchronized(getClass()){
-			errorState|=ReadWrite.closeStream(cris);
+		}finally{
+			synchronized(getClass()){
+				errorState|=ReadWrite.closeStream(cris);
+			}
 		}
 		readsProcessedA.addAndGet(readsProcessed);
 		basesProcessedA.addAndGet(basesProcessed);
@@ -446,18 +462,29 @@ public class RenameAndMux {
 	
 	private class MuxThread extends Thread{
 		
-		MuxThread(ConcurrentReadOutputStream ros_){
+		MuxThread(ConcurrentReadOutputStream ros_, ArrayList<InputPair> inputs_){
 			ros=ros_;
+			inputs=inputs_;
 		}
 		
 		@Override
 		public void run(){
-			for(int i=nextPathNumber.getAndIncrement(); i<readPaths.size(); i=nextPathNumber.getAndIncrement()){
-				renameAndMergeOneFile(readPaths.get(i), ros);
+			for(int i=nextPathNumber.getAndIncrement(); i<inputs.size(); i=nextPathNumber.getAndIncrement()){
+				renameAndMergeOneFile(inputs.get(i), ros);
 			}
 		}
 		
 		final ConcurrentReadOutputStream ros;
+		final ArrayList<InputPair> inputs;
+	}
+
+	private static final class InputPair{
+		InputPair(String first_, String second_){
+			first=first_;
+			second=second_;
+		}
+
+		final String first, second;
 	}
 	
 	/*--------------------------------------------------------------*/
@@ -469,6 +496,7 @@ public class RenameAndMux {
 	/*--------------------------------------------------------------*/
 	
 	protected ArrayList<String> readPaths=new ArrayList<String>();
+	private final String[] explicitMates;
 	
 	protected String out1, out2;
 	

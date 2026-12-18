@@ -156,24 +156,29 @@ public final class UltraLogLog8 extends CardinalityTracker {
 	private void mergeRegister(int bucket, int otherStored){
 		final int myStored=maxArray[bucket]&0xFF;
 		if(otherStored<=0){return;}
-		if(myStored==0){maxArray[bucket]=(byte)otherStored; return;}
+		if(myStored==0){
+			maxArray[bucket]=(byte)otherStored;
+			filledBuckets++;
+			return;
+		}
 
 		final int myNlz=(myStored>>2);
 		final int otherNlz=(otherStored>>2);
 
 		if(myNlz>otherNlz){
-			final int k=myNlz-otherNlz;
-			final int otherHist=otherStored&0x3;
-			final int shifted=((otherHist|0x4)>>k)&0x3;
+			final int shifted=carryHistory(otherStored, myNlz-otherNlz);
 			maxArray[bucket]=(byte)(myStored|shifted);
 		}else if(otherNlz>myNlz){
-			final int k=otherNlz-myNlz;
-			final int myHist=myStored&0x3;
-			final int shifted=((myHist|0x4)>>k)&0x3;
+			final int shifted=carryHistory(myStored, otherNlz-myNlz);
 			maxArray[bucket]=(byte)(otherStored|shifted);
 		}else{
 			maxArray[bucket]=(byte)(myStored|otherStored);
 		}
+	}
+
+	/** Carries the previous maximum and its two history bits into a higher rank. */
+	private static int carryHistory(int stored, int distance){
+		return (stored==0 || distance>2) ? 0 : (((stored&0x3)|0x4)>>>distance)&0x3;
 	}
 
 	@Override
@@ -216,11 +221,7 @@ public final class UltraLogLog8 extends CardinalityTracker {
 		lastCardinality=-1;
 		if(oldStored==0){filledBuckets++;}
 
-		final int k=newNlzStored-oldNlzStored;
-		// Shift register carry: bit2 = "old max existed" (only if bucket was non-empty)
-		final int oldHist=(oldStored>0) ? (oldStored&0x3) : 0;
-		final int carry=(oldStored>0) ? 0x4 : 0; // don't set "old max existed" for empty buckets
-		final int newHist=((oldHist|carry)>>k)&0x3;
+		final int newHist=carryHistory(oldStored, newNlzStored-oldNlzStored);
 
 		maxArray[bucket]=(byte)((newNlzStored<<2)|newHist);
 	}

@@ -176,14 +176,24 @@ public final class ArithmeticUltraDynamicLogLog32 extends CardinalityTracker {
 
 	@Override
 	public final long cardinality(){
-		if(lastCardinality>=0){return lastCardinality;}
+		final long limit=clampToAdded ? added : Long.MAX_VALUE;
+		if(lastCardinality>=0 && (lastCardinalityLimit==limit
+				|| (lastCardinality<lastCardinalityLimit && lastCardinality<=limit))){
+			return lastCardinality;
+		}
 		final CardStats s=summarize();
 		final double rawHyb=s.hybridDLL();
 		long card=(long)(rawHyb);
 		card=Math.max(card, s.microCardinality());
-		card=Math.min(clampToAdded ? added : Long.MAX_VALUE, card);
+		card=Math.min(limit, card);
 		lastCardinality=card;
+		lastCardinalityLimit=limit;
 		return card;
+	}
+
+	private void invalidateEstimates(){
+		lastCardinality=-1;
+		lastSummarized=null;
 	}
 
 	@Override
@@ -194,7 +204,7 @@ public final class ArithmeticUltraDynamicLogLog32 extends CardinalityTracker {
 
 	public void add(ArithmeticUltraDynamicLogLog32 log){
 		added+=log.added;
-		lastCardinality=-1;
+		invalidateEstimates();
 		microIndex|=log.microIndex;
 		if(packed!=log.packed){
 			final int newGlobalNLZ=Math.max(globalNLZ, log.globalNLZ);
@@ -212,6 +222,7 @@ public final class ArithmeticUltraDynamicLogLog32 extends CardinalityTracker {
 					writeBucket(i, expA, Math.max(histA, histB));
 				}
 			}
+			if(newGlobalNLZ>globalNLZ){eeMask=log.eeMask;}
 			globalNLZ=newGlobalNLZ;
 			filledBuckets=0; minZeroCount=0;
 			for(int i=0; i<modBuckets; i++){
@@ -245,7 +256,11 @@ public final class ArithmeticUltraDynamicLogLog32 extends CardinalityTracker {
 
 		final int bucket=(int)(Long.remainderUnsigned(key, modBuckets));
 		final long micro=(key>>>58)&0x3FL;
-		microIndex|=(1L<<micro);
+		final long microBit=1L<<micro;
+		if((microIndex&microBit)==0){
+			microIndex|=microBit;
+			invalidateEstimates();
+		}
 		if(LAZY_ALLOCATE){
 			if(Long.bitCount(microIndex)<MICRO_CUTOFF_BITS){return;}
 		}
@@ -264,7 +279,7 @@ public final class ArithmeticUltraDynamicLogLog32 extends CardinalityTracker {
 				}else{
 					newHist=0; // First ever insertion, no meaningful history
 				}
-				lastCardinality=-1;
+				invalidateEstimates();
 				writeBucket(bucket, newExp, newHist);
 				if(oldExp==0){filledBuckets++;}
 
@@ -285,7 +300,7 @@ public final class ArithmeticUltraDynamicLogLog32 extends CardinalityTracker {
 				if(diff>=1 && diff<=HISTORY_MARGIN){
 					final int newHist=observeHistory(oldHist, diff);
 					if(newHist!=oldHist){
-						lastCardinality=-1;
+						invalidateEstimates();
 						writeBucket(bucket, oldExp, newHist);
 					}
 				}
@@ -298,7 +313,7 @@ public final class ArithmeticUltraDynamicLogLog32 extends CardinalityTracker {
 				if(diff>=1 && diff<=HISTORY_MARGIN){
 					final int newHist=observeHistory(oldHist, diff);
 					if(newHist!=oldHist){
-						lastCardinality=-1;
+						invalidateEstimates();
 						writeBucket(bucket, oldExp, newHist);
 					}
 				}
@@ -306,7 +321,7 @@ public final class ArithmeticUltraDynamicLogLog32 extends CardinalityTracker {
 				// Phantom bucket: diff=1 from phantom at globalNLZ
 				final int newHist=observeHistory(oldHist, 1);
 				if(newHist!=oldHist){
-					lastCardinality=-1;
+					invalidateEstimates();
 					writeBucket(bucket, oldExp, newHist);
 				}
 			}
@@ -316,7 +331,7 @@ public final class ArithmeticUltraDynamicLogLog32 extends CardinalityTracker {
 			if(diff>=1 && diff<=HISTORY_MARGIN){
 				final int newHist=observeHistory(oldHist, diff);
 				if(newHist!=oldHist){
-					lastCardinality=-1;
+					invalidateEstimates();
 					writeBucket(bucket, oldExp, newHist);
 				}
 			}
@@ -413,6 +428,8 @@ public final class ArithmeticUltraDynamicLogLog32 extends CardinalityTracker {
 	private int[] nlzCounts;
 	private char[] packedBuckets;
 	private CardStats lastSummarized;
+	/** Upper bound used when caching the last estimate. */
+	private long lastCardinalityLimit=Long.MAX_VALUE;
 
 	/*--------------------------------------------------------------*/
 	/*----------------           Statics            ----------------*/

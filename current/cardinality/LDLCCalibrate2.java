@@ -17,10 +17,14 @@ public class LDLCCalibrate2 {
 		int buckets=512;
 		int numDDLs=4000;
 		for(String arg : args){
-			final String[] ab=arg.split("=");
+			final String[] ab=arg.split("=", 2);
+			if(ab.length!=2 || ab[1].isEmpty()){throw new IllegalArgumentException("Expected name=value: "+arg);}
 			if(ab[0].equals("buckets")){buckets=Integer.parseInt(ab[1]);}
 			else if(ab[0].equals("ddls")){numDDLs=Integer.parseInt(ab[1]);}
+			else{throw new IllegalArgumentException("Unknown calibration argument: "+ab[0]);}
 		}
+		if(numDDLs<=0){throw new IllegalArgumentException("ddls must be positive: "+numDDLs);}
+		buckets=LDLCCalibrate.calibrationBuckets(buckets);
 		final int maxCard=buckets*256;
 
 		// Build checkpoint array

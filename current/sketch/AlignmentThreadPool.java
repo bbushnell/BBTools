@@ -160,8 +160,8 @@ public class AlignmentThreadPool {
 	private boolean poisoned=false;
 
 	/** Poison pill job used to signal worker threads to terminate */
-	private static final AlignmentJob poison=new AlignmentJob(null, null);
-	/** Shared queue containing AlignmentJob objects for worker thread processing */
-	private static final ArrayBlockingQueue<AlignmentJob> source=new ArrayBlockingQueue<AlignmentJob>(4096);
+	private final AlignmentJob poison=new AlignmentJob(null, null);
+	/** Queue containing AlignmentJob objects for this thread pool */
+	private final ArrayBlockingQueue<AlignmentJob> source=new ArrayBlockingQueue<AlignmentJob>(4096);
 	
 }

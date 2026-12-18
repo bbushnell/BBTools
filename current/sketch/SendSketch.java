@@ -47,8 +47,7 @@ public class SendSketch extends SketchObject {
 	 * @param args Command line arguments
 	 */
 	public static void main(String[] args){
-		boolean success=run(args);
-		assert(success) : "This program ended in an error state.";
+		if(!run(args)){throw new RuntimeException("SendSketch ended in an error state.");}
 	}
 
 	/**
@@ -101,17 +100,15 @@ public class SendSketch extends SketchObject {
 		defaultParams.inputVersion=Shared.BBTOOLS_VERSION_STRING;
 		defaultParams.mode=PER_FILE;
 		boolean setBlacklist=false;
-		boolean setLocal=false;
-		boolean setPrintDepth=false;
 		
 		//Parse each argument
 		for(int i=0; i<args.length; i++){
 			String arg=args[i];
 			
 			//Break arguments into their constituent parts, in the form of "a=b"
-			String[] split=arg.split("=");
+			String[] split=arg.split("=", 2);
 			String a=split[0].toLowerCase();
-			String b=split.length>1 ? split[1] : null;
+			String b=split.length>1 && !split[1].isEmpty() ? split[1] : null;
 			
 			if(a.equals("verbose")){
 				verbose=Parse.parseBoolean(b);
@@ -126,12 +123,11 @@ public class SendSketch extends SketchObject {
 				//Do nothing
 			}else if(a.equals("local")){
 				local=Parse.parseBoolean(b);
-				setLocal=true;
 			}else if(a.equals("refid") || a.equals("refids") || a.equals("refname") || a.equals("refnames")){
 				refNames=b;
-			}else if(a.equals("parse_flag_goes_here")){
-				long fake_variable=Parse.parseKMG(b);
-				//Set a variable here
+			}else if(a.equals("minsize")){
+				minGeneratedKmers=Parse.parseIntKMG(b);
+				if(minGeneratedKmers<0){throw new IllegalArgumentException("minsize must be nonnegative: "+b);}
 			}else if(a.equals("address")){
 				assert(b!=null) : "Bad parameter: "+arg;
 				address=b;
@@ -164,9 +160,9 @@ public class SendSketch extends SketchObject {
 			}else if(a.equals("taxid") || a.equals("tid")){
 				outTaxID=Integer.parseInt(b);
 			}else if(a.equals("spid")){
-				outSpid=Integer.parseInt(b);
+				outSpid=Long.parseLong(b);
 			}else if(a.equals("imgid")){
-				outImgID=Integer.parseInt(b);
+				outImgID=Long.parseLong(b);
 			}else if((a.startsWith("meta_") || a.startsWith("mt_")) && b!=null){
 				if(outMeta==null){outMeta=new ArrayList<String>();}
 				int underscore=a.indexOf('_', 0);
@@ -220,6 +216,11 @@ public class SendSketch extends SketchObject {
 			out=parser.out1;
 		}
 		
+		if(local && refNames!=null){throw new IllegalArgumentException("Choose either local=t or refid.");}
+		if((local || refNames!=null) && (outSketch!=null || outMeta!=null || outName0!=null || outFname!=null || outTaxName!=null || outTaxID>0 || outSpid>0 || outImgID>0)){
+			throw new IllegalArgumentException("Query metadata overrides and outsketch require a client-loaded input sketch.");
+		}
+
 		//Ensure there is an input file
 		if(in.isEmpty() && refNames==null){throw new RuntimeException("Error - at least one input file is required.");}
 		
@@ -229,7 +230,7 @@ public class SendSketch extends SketchObject {
 		}
 		
 		ffout=FileFormat.testOutput(out, FileFormat.TEXT, null, false, overwrite, append, false);
-		if(!ffout.stdio() && !defaultParams.setColors){defaultParams.printColors=false;}
+		if((ffout==null || !ffout.stdio()) && !defaultParams.setColors){defaultParams.printColors=false;}
 		
 		//Ensure input files can be read
 		if(!Tools.testInputFiles(false, true, taxTreeFile)){
@@ -241,7 +242,7 @@ public class SendSketch extends SketchObject {
 				if(in.size()==1){
 					String s=in.get(0);
 					String s1=s.replaceFirst("#", "1"), s2=s.replaceFirst("#", "2");
-					Tools.testInputFiles(true, false, s1, s2);
+					Tools.testInputFiles(true, true, s1, s2);
 				}else{
 					throw new RuntimeException("\nCan't read some input files.\n");  
 				}
@@ -254,12 +255,12 @@ public class SendSketch extends SketchObject {
 		}
 		
 		//Ensure that no file was specified multiple times
-		if(!Tools.testForDuplicateFiles(true, in.toArray(new String[0]))){
+		if(!Tools.testForDuplicateFilesALA(true, in, null, out, outSketch)){
 			throw new RuntimeException("\nSome file names were specified multiple times.\n");
 		}
 		
 		SSUMap.load(outstream);
-		tool=new SketchTool(targetSketchSize, defaultParams);
+		tool=new SketchTool(targetSketchSize, defaultParams, minGeneratedKmers);
 		
 //		assert(false) : defaultParams.toString()+"\n"+k+", "+amino+", "+HASH_VERSION;
 		if(verbose){
@@ -332,6 +333,15 @@ public class SendSketch extends SketchObject {
 		else{processRemote(t);}
 	}
 	
+	private TextStreamWriter startResultWriter(){
+		TextStreamWriter tsw=new TextStreamWriter(ffout);
+		tsw.start();
+		if(defaultParams.format==DisplayParams.FORMAT_QUERY_REF_ANI || defaultParams.format==DisplayParams.FORMAT_CONSTELLATION){
+			tsw.println(defaultParams.header());
+		}
+		return tsw;
+	}
+
 	/**
 	 * Processes sketches by sending them to a remote server for comparison.
 	 * Loads input sketches, sends them in chunks to prevent server overload,
@@ -344,6 +354,16 @@ public class SendSketch extends SketchObject {
 		t.start();
 		inSketches=tool.loadSketches_MT(defaultParams, in);
 		final int numLoaded=(inSketches.size());
+		for(Sketch sk : inSketches){
+			if(sk.taxID<1 || sk.taxID>=minFakeID || outTaxID>0){sk.taxID=outTaxID;}
+			if(defaultParams.printSSU()){sk.loadSSU();}
+			if(outSpid>0){sk.spid=outSpid;}
+			if(outImgID>0){sk.imgID=outImgID;}
+			if(outTaxName!=null){sk.setTaxName(outTaxName);}
+			if(outFname!=null){sk.setFname(outFname);}
+			if(outName0!=null){sk.setName0(outName0);}
+			sk.mergeMeta(outMeta);
+		}
 		if(numLoaded>1 && defaultParams.mode==PER_FILE){
 			inSketches.sort(SketchIdComparator.comparator);//Otherwise they come out disordered
 		}
@@ -365,10 +385,19 @@ public class SendSketch extends SketchObject {
 		}
 //		SEND_BUFFER_MAX_SKETCHES=1;//This is for testing json array format.
 		
+		if(outSketch!=null){
+			ByteStreamWriter bsw=new ByteStreamWriter(outSketch, overwrite, append, true, FileFormat.SKETCH);
+			bsw.start();
+			ByteBuilder saved=new ByteBuilder();
+			for(Sketch sk : inSketches){
+				sk.toBytes(saved);
+				bsw.print(saved);
+				saved.clear();
+			}
+			errorState|=bsw.poisonAndWait();
+		}
 		if(ffout==null){return;}
-		TextStreamWriter tsw=new TextStreamWriter(ffout);
-		tsw.start();
-		if(defaultParams.format==DisplayParams.FORMAT_QUERY_REF_ANI || defaultParams.format==DisplayParams.FORMAT_CONSTELLATION){tsw.println(defaultParams.header());}
+		TextStreamWriter tsw=startResultWriter();
 		
 		ByteBuilder bb=new ByteBuilder();
 		
@@ -377,16 +406,6 @@ public class SendSketch extends SketchObject {
 		boolean firstBlock=true; //Set to false after printing has started
 		final Sketch lastSketch=Tools.getLast(inSketches); //Last input sketch to process
 		for(Sketch sk : inSketches){
-			
-			if(sk.taxID<1 || sk.taxID>=minFakeID || outTaxID>0){sk.taxID=outTaxID;}
-			if(defaultParams.printSSU()){sk.loadSSU();}
-			
-			if(outSpid>0){sk.spid=outSpid;}
-			if(outImgID>0){sk.imgID=outImgID;}
-			if(outTaxName!=null){sk.setTaxName(outTaxName);}
-			if(outFname!=null){sk.setFname(outFname);}
-			if(outName0!=null){sk.setName0(outName0);}
-			sk.setMeta(outMeta);
 			
 			if(bb.length==0){
 				bb.append(defaultParams.toString(chunks));
@@ -454,18 +473,6 @@ public class SendSketch extends SketchObject {
 		
 //		outstream.println("sending "+bb.toString());
 		
-		if(outSketch!=null){
-			ByteStreamWriter bsw=new ByteStreamWriter(outSketch, overwrite, append, true, FileFormat.SKETCH);
-			bsw.start();
-			for(Sketch sk : inSketches){
-				sk.toBytes(bb);
-				bsw.print(bb);
-				bb.clear();
-			}
-			bsw.poisonAndWait();
-			errorState|=bsw.errorState;
-		}
-		
 		tsw.waitForFinish();
 		errorState|=tsw.errorState;
 		
@@ -517,7 +524,7 @@ public class SendSketch extends SketchObject {
 		int idx=0, limit=inSketches.size()-1;
 		IntHashSet nulls=new IntHashSet();
 		for(Sketch sk : inSketches){
-			if(bb.length==0){
+			if(sk!=null && bb.length==0){
 				bb.append(params.toString(chunkNum));
 				chunkNum++;
 			}
@@ -527,14 +534,14 @@ public class SendSketch extends SketchObject {
 				sketchesThisChunk++;
 			}
 			idx++;
-			if(sketchesThisChunk>=SEND_BUFFER_MAX_SKETCHES || bb.length>SEND_BUFFER_MAX_BYTES || idx>limit){ //Don't allow too much data in a single transaction
+			if(sketchesThisChunk>0 && (sketchesThisChunk>=SEND_BUFFER_MAX_SKETCHES || bb.length>SEND_BUFFER_MAX_BYTES || idx>limit)){ //Don't allow too much data in a single transaction
 				if(verbose){System.err.println("Sending:\n"+bb);}
 //				outstream.println(cntr+", "+bb.length);
 				
 				byte[] message=bb.toBytes();
 				bb.clear();
 				Object[] array=null;
-				for(int i=0; i<10 && (array==null || array.length<sketchesThisChunk); i++) {
+				for(int i=0; i<10 && (array==null || array.length!=sketchesThisChunk); i++) {
 					String result=null;
 					try {
 						StringNum sn=sendAndReceive(message, address);
@@ -559,8 +566,10 @@ public class SendSketch extends SketchObject {
 						e.printStackTrace();
 					}
 				}
-				assert(array!=null) : KillSwitch.assertDie("Failed to parse server response as JSON after 10 retries.");
-				assert(array.length==sketchesThisChunk);
+				if(array==null || array.length!=sketchesThisChunk){
+					throw new IllegalStateException("Expected "+sketchesThisChunk+" sketch results from "+address+
+							", received "+(array==null ? 0 : array.length)+" after 10 attempts.");
+				}
 				for(Object o : array) {
 					JsonObject jo=(JsonObject)o;
 					while(nulls.contains(output.size())) {output.add(null);}
@@ -571,6 +580,7 @@ public class SendSketch extends SketchObject {
 			}
 		}
 		
+		while(nulls.contains(output.size())){output.add(null);}
 		return output;
 	}
 	
@@ -586,8 +596,11 @@ public class SendSketch extends SketchObject {
 				try{Thread.sleep(20);}
 				catch(InterruptedException e){}
 			}
-			sn=ServerTools.sendAndReceive(message, address);
-			concurrency.addAndGet(-1);
+			try{
+				sn=ServerTools.sendAndReceive(message, address);
+			}finally{
+				concurrency.decrementAndGet();
+			}
 		}
 		return sn;
 	}
@@ -668,8 +681,7 @@ public class SendSketch extends SketchObject {
 		t.start();
 		
 		if(ffout==null){return;}
-		TextStreamWriter tsw=new TextStreamWriter(ffout);
-		tsw.start();
+		TextStreamWriter tsw=startResultWriter();
 		
 		final String message=defaultParams.toString(0);
 		for(String fname : in){
@@ -710,8 +722,7 @@ public class SendSketch extends SketchObject {
 		t.start();
 		
 		if(ffout==null){return;}
-		TextStreamWriter tsw=new TextStreamWriter(ffout);
-		tsw.start();
+		TextStreamWriter tsw=startResultWriter();
 		
 		final String message=defaultParams.toString(0);
 		{
@@ -805,6 +816,7 @@ public class SendSketch extends SketchObject {
 	/** Override primary name for output */
 	private String outName0=null;
 	/** Override taxonomic ID for output */
+	private int minGeneratedKmers=100;
 	private int outTaxID=-1;
 	/** Override species ID for output */
 	private long outSpid=-1;

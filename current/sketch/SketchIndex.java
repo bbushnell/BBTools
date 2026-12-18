@@ -143,7 +143,7 @@ public class SketchIndex extends SketchObject {
 					if(id>=0){
 						final int trueID=id-1;//Minimum id is 1, indicating sketch 0.
 						idList.add(trueID);//Minimum id is 1, indicating sketch 0.
-						incr++;
+						if(!allToAll || trueID!=a.sketchID){incr++;}
 						if(taxSet!=null){addToTaxSet(trueID, taxSet, contamLevel);}
 					}
 				}
@@ -255,7 +255,7 @@ public class SketchIndex extends SketchObject {
 					if(id>=0){
 						final int trueID=id-1;//Minimum id is 1, indicating sketch 0.
 						idMap.increment(trueID);
-						if(!allToAll || compareSelf){incr++;}
+						if(!allToAll || trueID!=a.sketchID){incr++;}
 						if(taxSet!=null){addToTaxSet(trueID, taxSet, contamLevel);}
 						if(refHitCounts!=null && trueID!=a.sketchID){refHitCounts[i]++;}
 					}

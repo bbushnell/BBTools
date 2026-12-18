@@ -6,6 +6,7 @@ import java.io.FileReader;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import rand.FastRandomXoshiro;
 
@@ -117,6 +118,12 @@ public class HCDLCTierAccuracy {
 			}
 		}
 
+		if(!Double.isFinite(timeSec) || timeSec<0){
+			throw new IllegalArgumentException("time must be finite and nonnegative: "+timeSec);
+		}
+		if(timeSec>0){ddls=Integer.MAX_VALUE;}
+		DLCTierAccuracy.validateWork(buckets, ddls, maxmult, threads);
+		if(points<2){throw new IllegalArgumentException("points must be at least two: "+points);}
 		if(hbits<0 || hbits>3){
 			throw new RuntimeException("hbits must be in [0,3]; got "+hbits);
 		}
@@ -168,10 +175,8 @@ public class HCDLCTierAccuracy {
 		final long[] thresh=logThresh(maxCard, points);
 		final int nThresh=thresh.length;
 
-		// Time-limit mode: set ddls to effectively infinite; workers will exit
-		// when wall time exceeds timeSec.
+		// Check the deadline before each trial in time-limit mode.
 		final long timeLimitMs=(timeSec>0 ? (long)(timeSec*1000) : Long.MAX_VALUE);
-		if(timeSec>0){ddls=Integer.MAX_VALUE;}
 
 		// Load error tables for blend computation.
 		// errByV[v] = DLC absolute error when V=v (from a previous sim).
@@ -243,6 +248,8 @@ public class HCDLCTierAccuracy {
 		}
 
 		final Thread[] workers=new Thread[threads];
+		final AtomicReference<Throwable> workerFailure=new AtomicReference<>();
+		final AtomicInteger completedTrials=new AtomicInteger();
 		for(int ti=0; ti<threads; ti++){
 			final int tid=ti;
 			workers[ti]=new Thread(){
@@ -269,6 +276,7 @@ public class HCDLCTierAccuracy {
 							finalDlcFormula, finalHcWeight,
 							finalTrackerType, finalTierScale,
 							lDlcBlend, lHcBlend);
+						completedTrials.incrementAndGet();
 
 						if((d+1)%Math.max(1, finalDdls/20)==0){
 							final long el=System.currentTimeMillis()-t0;
@@ -285,21 +293,23 @@ public class HCDLCTierAccuracy {
 					}
 				}
 			};
+			workers[ti].setUncaughtExceptionHandler((worker, failure)->workerFailure.compareAndSet(null, failure));
 			workers[ti].start();
 		}
-		for(Thread w : workers){w.join();}
+		DLCTierAccuracy.awaitWorkers(workers, workerFailure);
+		final int completedDdls=completedTrials.get();
+		if(completedDdls==0){throw new IllegalStateException("Calibration completed no trials");}
 
 		final long elapsed=System.currentTimeMillis()-t0;
-		final int completedDdls=ddlCounter.get();
 		System.err.println("Simulation complete in "+
 			String.format("%.1f", elapsed/1000.0)+"s ("+
-			Math.min(completedDdls, ddls)+" DDLs completed)");
+			completedDdls+" DDLs completed)");
 
 		// Emit 3 (or 5) output files
 		final String hdr=String.format(
 			"B=%d hbits=%d ddls=%d maxmult=%d sample=%s sim=UDLL6 "+
 			"seed=%d simMs=%d%s",
-			buckets, hbits, ddls, maxmult, sample, masterSeed, elapsed,
+			buckets, hbits, completedDdls, maxmult, sample, masterSeed, elapsed,
 			(doBlend ? " tablein="+tableinDlc+
 				(tableinHc!=null ? " tablein_hc="+tableinHc : "")+
 				" power_dlc="+powerDlc+

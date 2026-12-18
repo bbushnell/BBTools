@@ -72,6 +72,9 @@ class ResultLineParser {
 	 */
 	private synchronized void parseHeader(byte[] line){
 		ArrayList<byte[]> split=Tools.split(line, 0, (byte)'\t');
+		if(split.isEmpty() || !Tools.equals(split.get(0), "#Query")){return;}
+		qTaxIDColumn=rTaxIDColumn=qSizeColumn=rSizeColumn=qBasesColumn=rBasesColumn=-1;
+		aniColumn=ssuColumn=caLevelColumn=-1;
 		for(int col=0; col<split.size(); col++){
 			byte[] array=split.get(col);
 			if(Tools.equals(array, "ANI") || Tools.equals(array, "AAI")){
@@ -96,6 +99,11 @@ class ResultLineParser {
 				rBasesColumn=col;
 			}
 		}
+		if(qTaxIDColumn<0 || rTaxIDColumn<0 || qSizeColumn<0 || rSizeColumn<0 ||
+				qBasesColumn<0 || rBasesColumn<0 || aniColumn<0 || caLevelColumn<0){
+			throw new IllegalArgumentException("AnalyzeSketchResults requires a format=3 report with ANI or AAI, "
+					+"query and reference sizes, base counts, tax IDs, and CALevel. Generate it with printtaxid=t printcal=t.");
+		}
 	}
 
 	/**
@@ -112,8 +120,8 @@ class ResultLineParser {
 		qSize=Parse.parseLong(split.get(qSizeColumn), 0);
 		rSize=Parse.parseLong(split.get(rSizeColumn), 0);
 		ani=Parse.parseDouble(split.get(aniColumn), 0);
-		byte[] ssuArray=split.get(ssuColumn);
-		ssu=ssuArray.length==1 && ssuArray[0]=='.' ? -1 : Parse.parseDouble(ssuArray, 0);
+		byte[] ssuArray=(ssuColumn<0 ? null : split.get(ssuColumn));
+		ssu=(ssuArray==null || (ssuArray.length==1 && ssuArray[0]=='.')) ? -1 : Parse.parseDouble(ssuArray, 0);
 		taxLevelExtended=TaxTree.stringToLevelExtended(new String(split.get(caLevelColumn)));
 		if(taxLevelExtended<0) {
 			System.err.println(new String(split.get(caLevelColumn)));
@@ -274,25 +282,25 @@ class ResultLineParser {
 	byte[] text=null;
 
 	/** Column index for query taxonomic ID in result files */
-	private static int qTaxIDColumn=7;
+	private int qTaxIDColumn=7;
 	/** Column index for reference taxonomic ID in result files */
-	private static int rTaxIDColumn=8;
+	private int rTaxIDColumn=8;
 	/** Column index for query sketch size in result files */
-	private static int qSizeColumn=3;
+	private int qSizeColumn=3;
 	/** Column index for reference sketch size in result files */
-	private static int rSizeColumn=4;
+	private int rSizeColumn=4;
 	/** Column index for query sequence base count in result files */
-	private static int qBasesColumn=5;
+	private int qBasesColumn=5;
 	/** Column index for reference sequence base count in result files */
-	private static int rBasesColumn=6;
+	private int rBasesColumn=6;
 	/** Column index for ANI (Average Nucleotide Identity) values in result files */
-	private static int aniColumn=2;
+	private int aniColumn=2;
 	/**
 	 * Column index for SSU (Small Subunit rRNA) similarity values in result files
 	 */
-	private static int ssuColumn=11;
+	private int ssuColumn=11;
 	/** Column index for common ancestor taxonomic level in result files */
-	private static int caLevelColumn=12;
+	private int caLevelColumn=12;
 
 	/** Minimum number of k-mer hits required for MASH format processing */
 	static int MIN_HITS=3;

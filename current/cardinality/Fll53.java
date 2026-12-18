@@ -62,6 +62,15 @@ public final class Fll53 extends CardinalityTracker {
 	@Override
 	public Fll53 copy(){return new Fll53(modBuckets, k, -1, minProb);}
 
+	@Override
+	public int actualBuckets(){return modBuckets;}
+
+	@Override
+	public int bitsPerWord(){return 64;}
+
+	@Override
+	public int bucketsPerWord(){return BUCKETS_PER_WORD*ORGS_PER_LONG;}
+
 	public int getOrg(int i){
 		return (int)((packed[i/ORGS_PER_LONG]>>>((i%ORGS_PER_LONG)*ORG_BITS))&ORG_MASK);
 	}

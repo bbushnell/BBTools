@@ -3,8 +3,8 @@ package cardinality;
 import shared.Tools;
 
 /**
- * Dense UDLC test: 1% checkpoints from 8B to 16B (16384-32768 at 2048 buckets).
- * Prints per-checkpoint signed error for L1, L2, and blends to show sine wave phase.
+ * Dense UDLL6 test: 1% checkpoints from 8B to 16B (16384-32768 at 2048 buckets).
+ * Prints per-checkpoint signed error for the legacy LDLC, DLC_SBS, and HC slots.
  *
  * @author Brian Bushnell
  */
@@ -15,8 +15,8 @@ public class UDLCDense {
 	/*--------------------------------------------------------------*/
 
 	public static void main(String[] args){
-		final int buckets=2048;
-		final int numInstances=2000;
+		final int buckets=args.length>0 ? Integer.parseInt(args[0]) : 2048;
+		final int numInstances=args.length>1 ? Integer.parseInt(args[1]) : 2000;
 		final int startCard=buckets*8;   // 16384
 		final int endCard=buckets*16;    // 32768
 
@@ -28,14 +28,14 @@ public class UDLCDense {
 		for(int card=startCard; card<=endCard; card=(int)(card*1.01)+1){checkpoints[ci++]=card;}
 
 		// Accumulators
-		final double[] fgraErr=new double[numChecks];
-		final double[] l1Err=new double[numChecks];
-		final double[] l2Err=new double[numChecks];
-		final double[] l3Err=new double[numChecks];
-		final double[] fgraAbs=new double[numChecks];
-		final double[] l1Abs=new double[numChecks];
-		final double[] l2Abs=new double[numChecks];
-		final double[] l3Abs=new double[numChecks];
+		final double[] fgraDisabledErr=new double[numChecks];
+		final double[] ldlcErr=new double[numChecks];
+		final double[] dlcSbsErr=new double[numChecks];
+		final double[] hcErr=new double[numChecks];
+		final double[] fgraDisabledAbs=new double[numChecks];
+		final double[] ldlcAbs=new double[numChecks];
+		final double[] dlcSbsAbs=new double[numChecks];
+		final double[] hcAbs=new double[numChecks];
 
 		for(int inst=0; inst<numInstances; inst++){
 			final UltraDynamicLogLog6 udll=new UltraDynamicLogLog6(buckets, 31, -1, 0);
@@ -45,31 +45,31 @@ public class UDLCDense {
 				seed=Tools.hash64shift(seed);
 				udll.hashAndStore(seed);
 				if(card==checkpoints[nextCheck]){
-					final double fgra=udll.fgraEstimate();
+					final double fgraDisabled=udll.fgraEstimate();
 					final double[] udlc=udll.udlcEstimate();
-					final double dlc1=udlc[0], dlc2=udlc[1], dlc3=udlc[2];
-					fgraErr[nextCheck]+=(fgra-card)/card;
-					l1Err[nextCheck]+=(dlc1-card)/card;
-					if(dlc2>0){l2Err[nextCheck]+=(dlc2-card)/card;}
-					if(dlc3>0){l3Err[nextCheck]+=(dlc3-card)/card;}
-					fgraAbs[nextCheck]+=Math.abs(fgra-card)/card;
-					l1Abs[nextCheck]+=Math.abs(dlc1-card)/card;
-					if(dlc2>0){l2Abs[nextCheck]+=Math.abs(dlc2-card)/card;}
-					if(dlc3>0){l3Abs[nextCheck]+=Math.abs(dlc3-card)/card;}
+					final double ldlc=udlc[0], dlcSbs=udlc[1], hc=udlc[2];
+					fgraDisabledErr[nextCheck]+=(fgraDisabled-card)/card;
+					ldlcErr[nextCheck]+=(ldlc-card)/card;
+					if(dlcSbs>0){dlcSbsErr[nextCheck]+=(dlcSbs-card)/card;}
+					if(hc>0){hcErr[nextCheck]+=(hc-card)/card;}
+					fgraDisabledAbs[nextCheck]+=Math.abs(fgraDisabled-card)/card;
+					ldlcAbs[nextCheck]+=Math.abs(ldlc-card)/card;
+					if(dlcSbs>0){dlcSbsAbs[nextCheck]+=Math.abs(dlcSbs-card)/card;}
+					if(hc>0){hcAbs[nextCheck]+=Math.abs(hc-card)/card;}
 					nextCheck++;
 				}
 			}
 		}
 
 		// Print header and data
-		System.out.println("TrueCard\tFGRA_signed\tL1_signed\tL2_signed\tL3_signed\tFGRA_abs\tL1_abs\tL2_abs\tL3_abs");
+		System.out.println("TrueCard\tFGRA_disabled_signed\tLDLC_signed\tDLC_SBS_signed\tHC_signed\tFGRA_disabled_abs\tLDLC_abs\tDLC_SBS_abs\tHC_abs");
 		for(int i=0; i<numChecks; i++){
 			System.out.printf("%d\t%.6f\t%.6f\t%.6f\t%.6f\t%.6f\t%.6f\t%.6f\t%.6f%n",
 				checkpoints[i],
-				fgraErr[i]/numInstances, l1Err[i]/numInstances,
-				l2Err[i]/numInstances, l3Err[i]/numInstances,
-				fgraAbs[i]/numInstances, l1Abs[i]/numInstances,
-				l2Abs[i]/numInstances, l3Abs[i]/numInstances);
+				fgraDisabledErr[i]/numInstances, ldlcErr[i]/numInstances,
+				dlcSbsErr[i]/numInstances, hcErr[i]/numInstances,
+				fgraDisabledAbs[i]/numInstances, ldlcAbs[i]/numInstances,
+				dlcSbsAbs[i]/numInstances, hcAbs[i]/numInstances);
 		}
 	}
 }

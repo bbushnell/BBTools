@@ -1,6 +1,11 @@
 package driver;
 
+import java.io.IOException;
 import java.io.PrintStream;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.Collection;
 import java.util.LinkedHashSet;
 
@@ -13,6 +18,7 @@ import parse.Parser;
 import parse.PreParser;
 import shared.Shared;
 import shared.Timer;
+import shared.Tools;
 
 /**
  * Counts shared lines between sets of text files by exact match or substring.
@@ -48,9 +54,9 @@ public class CountSharedLines {
 		Parser parser=new Parser();
 		for(int i=0; i<args.length; i++){
 			String arg=args[i];
-			String[] split=arg.split("=");
+			String[] split=arg.split("=", 2);
 			String a=split[0].toLowerCase();
-			String b=split.length>1 ? split[1] : null;
+			String b=split.length>1 && !split[1].isEmpty() ? split[1] : null;
 
 			if(parser.parseCommon(arg, a, b)){
 				//do nothing
@@ -75,10 +81,12 @@ public class CountSharedLines {
 				maxLines=Parse.parseKMG(b);
 			}else if(a.equals("substrings") || a.equals("substring")){
 				if(b==null){b="t";}
-				if(b.equals("header")){
+				if(b.equalsIgnoreCase("header") || b.equalsIgnoreCase("line")){
 					lineSubstringOfName=true;
-				}else if(b.equals("name")){
+					nameSubstringOfLine=false;
+				}else if(b.equalsIgnoreCase("name")){
 					nameSubstringOfLine=true;
+					lineSubstringOfName=false;
 				}else{
 					nameSubstringOfLine=lineSubstringOfName=Parse.parseBoolean(b);
 				}
@@ -92,10 +100,8 @@ public class CountSharedLines {
 				replace2=split2[1];
 			}else if(a.equals("casesensitive") || a.equals("case")){
 				ignoreCase=!Parse.parseBoolean(b);
-			}else if(a.equals("include") || a.equals("retain")){
-				exclude=!Parse.parseBoolean(b);
-			}else if(a.equals("exclude") || a.equals("remove")){
-				exclude=Parse.parseBoolean(b);
+			}else if(a.equals("include") || a.equals("retain") || a.equals("exclude") || a.equals("remove")){
+				// Historical FilterLines options. CountSharedLines always reports shared lines.
 			}else{
 				outstream.println("Unknown parameter "+args[i]);
 				assert(false) : "Unknown parameter "+args[i];
@@ -134,6 +140,7 @@ public class CountSharedLines {
 	}
 	
 	void process(Timer t){
+		checkFiles();
 
 		for(String fname : in1){
 			processInner(fname, getOutputName(fname), in2);
@@ -151,20 +158,44 @@ public class CountSharedLines {
 		}
 			
 	}
+
+	/** Check every input and derived output before opening the first report. */
+	private void checkFiles(){
+		LinkedHashSet<String> inputs=new LinkedHashSet<String>(in1);
+		inputs.addAll(in2);
+		Tools.testInputFiles(true, true, inputs.toArray(new String[0]));
+		for(String input : inputs){
+			String outputName=getOutputName(input);
+			Path output=Paths.get(outputName);
+			if(Files.exists(output)){
+				for(String source : inputs){
+					Path path=Paths.get(source);
+					try{
+						if(Files.exists(path) && Files.isSameFile(path, output)){
+							throw new IllegalArgumentException("Output "+outputName+" would overwrite input "+source);
+						}
+					}catch(IOException e){throw new UncheckedIOException("Could not compare "+source+" with "+outputName, e);}
+				}
+			}
+			if(!Tools.testOutputFiles(overwrite, append, true, outputName)){
+				throw new IllegalArgumentException("Cannot write output "+outputName);
+			}
+		}
+	}
 	
 	LinkedHashSet<String> getContents(String fname){
 		final FileFormat ff=FileFormat.testInput(fname, FileFormat.TEXT, null, true, true);
 		final LinkedHashSet<String> set=new LinkedHashSet<String>();
 		final TextFile tf=new TextFile(ff);
 		
-		for(String line0=tf.readLine(true); line0!=null; line0=tf.readLine(true)){
+		for(long n=0; maxLines<0 || n<maxLines; n++){
+			String line0=tf.readLine(true);
+			if(line0==null){break;}
 			String line=(ignoreCase ? line0.toLowerCase() : line0);
 			if(replace1!=null){line=line.replace(replace1, replace2);}
 			if(prefixMode){
-				for(int x=1; x<line.length(); x++){
-					char c=line.charAt(x-1);
-					char next=line.charAt(x);
-					if(Character.isWhitespace(c)){
+				for(int x=0; x<line.length(); x++){
+					if(Character.isWhitespace(line.charAt(x))){
 						line=line.substring(0, x).trim();
 						break;
 					}
@@ -187,23 +218,30 @@ public class CountSharedLines {
 			tsw.start();
 		}else{tsw=null;}
 		
-		for(String fname2 : list){
-			long shared=0;
-			final LinkedHashSet<String> set2=getContents(fname2);
-			//TODO: Possible bug [driver/CountSharedLines#002] - LOW/DOC: matching is EXACT set membership only. The parsed flags substrings/nameSubstringOfLine/lineSubstringOfLine and include/exclude are never consulted here, and maxLines is never applied in getContents() — all silently ignored though accepted on the command line. Misleading (a user passing substring=/exclude= gets plain exact-match counts). Either implement or reject these flags.
-			for(String s : set1){
-				if(set2.contains(s)){
-					shared++;
+		try{
+			for(String fname2 : list){
+				long shared=0;
+				final LinkedHashSet<String> set2=getContents(fname2);
+				for(String s : set1){
+					if(matches(s, set2)){shared++;}
+				}
+				if(tsw!=null){
+					tsw.print(ReadWrite.stripToCore(fname2)+"\t"+shared+"\n");
 				}
 			}
-			if(tsw!=null){
-				tsw.print(ReadWrite.stripToCore(fname2)+"\t"+shared+"\n");
+		}finally{
+			if(tsw!=null){errorState|=tsw.poisonAndWait();}
+		}
+	}
+
+	private boolean matches(String line, LinkedHashSet<String> names){
+		if(names.contains(line)){return true;}
+		if(lineSubstringOfName || nameSubstringOfLine){
+			for(String name : names){
+				if((lineSubstringOfName && name.contains(line)) || (nameSubstringOfLine && line.contains(name))){return true;}
 			}
 		}
-
-		if(tsw!=null){
-			errorState|=tsw.poisonAndWait();
-		}
+		return false;
 	}
 	
 	/*--------------------------------------------------------------*/
@@ -216,7 +254,6 @@ public class CountSharedLines {
 	
 	/*--------------------------------------------------------------*/
 	
-	private boolean exclude=true;
 	private boolean nameSubstringOfLine=false;
 	private boolean lineSubstringOfName=false;
 	private boolean ignoreCase=true;

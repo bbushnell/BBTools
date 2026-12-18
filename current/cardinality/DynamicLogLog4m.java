@@ -60,7 +60,11 @@ public final class DynamicLogLog4m extends CardinalityTracker {
 
 		// MicroIndex from upper hash bits
 		final long micro=(key>>>58)&0x3FL;
-		microIndex|=(1L<<micro);
+		final long microBit=1L<<micro;
+		if((microIndex&microBit)==0){
+			microIndex|=microBit;
+			lastCardinality=-1;
+		}
 
 		final int newStored=Math.min(relNlz, 15);
 		final int oldStored=registers[bucket]&0xFF;
@@ -123,15 +127,23 @@ public final class DynamicLogLog4m extends CardinalityTracker {
 
 	@Override
 	public final long cardinality(){
-		if(lastCardinality>=0){return lastCardinality;}
+		final long limit=clampToAdded ? added : Long.MAX_VALUE;
+		if(lastCardinality>=0 && (lastCardinalityLimit==limit
+				|| (lastCardinality<lastCardinalityLimit && lastCardinality<=limit))){
+			return lastCardinality;
+		}
 		final CardStats s=summarize();
 		final double rawHyb=s.hybridDLL(); // CF already inside blend (on meanEstCF)
 		long card=(long)(rawHyb);
 		card=Math.max(card, s.microCardinality());
-		card=Math.min(clampToAdded ? added : Long.MAX_VALUE, card);
+		card=Math.min(limit, card);
 		lastCardinality=card;
+		lastCardinalityLimit=limit;
 		return card;
 	}
+
+	/** Upper bound used when caching the last estimate. */
+	private long lastCardinalityLimit=Long.MAX_VALUE;
 
 	@Override
 	public final void add(CardinalityTracker log){throw new UnsupportedOperationException();}

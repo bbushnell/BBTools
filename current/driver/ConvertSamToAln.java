@@ -35,62 +35,44 @@ public class ConvertSamToAln {
 	 * @param fname Input SAM filename (may be compressed)
 	 */
 	public static final void convert(String fname){
-		TextFile tf=new TextFile(fname, false);
-		
-		
-		
 		String outname=fname;
 		if(outname.toLowerCase().endsWith(".zip")){outname=outname.substring(0, outname.length()-4);}
 		if(outname.toLowerCase().endsWith(".gz")){outname=outname.substring(0, outname.length()-3);}
 		if(outname.toLowerCase().endsWith(".bz2")){outname=outname.substring(0, outname.length()-4);}
 		if(outname.toLowerCase().endsWith(".sam")){outname=outname.substring(0, outname.length()-4);}
 		outname=outname+".aln.gz";
-		
-		String s=null;
-		
-		OutputStream os=ReadWrite.getOutputStream(outname, false, true, true);
-		PrintWriter out=new PrintWriter(os);
-		
-		for(s=tf.nextLine(); s!=null; s=tf.nextLine()){
-			if(!s.startsWith("@")){
-				String[] line=s.split("\t");
-				assert(line.length>1) : s;
-					//NOTE [driver/ConvertSamToAln#001] LOW/dev (no .sh, no callers): this assert only checks length>1, but the
-					//parse below reads line[2] and line[3] → a SAM line with <4 tab fields throws AIOOBE that the try/catch does
-					//NOT swallow (it catches NumberFormatException only). So a short/truncated data line crashes (and with -da the
-					//assert is gone too). Assert should be length>=4. Weaker-guard-than-access, like FilterAssemblySummary#002.
-				
-				boolean success=true;
-				boolean nomap=false;
-				boolean reverse=false;
-				
-				int flag=-1;
-				String chrom=null;
-				int loc=-1;
-				
-				try {
-					flag=Integer.parseInt(line[1]);
-					chrom=line[2];
-					loc=Integer.parseInt(line[3]);
-					nomap=((flag&0x4)!=0);
-					reverse=((flag&0x10)!=0);
-				} catch (NumberFormatException e) {
-					success=false;
+		final TextFile tf=new TextFile(fname, false);
+		try{
+			final OutputStream os=ReadWrite.getOutputStream(outname, false, true, true);
+			final PrintWriter out=new PrintWriter(os);
+			final boolean writeError;
+			try{
+				for(String s=tf.nextLine(); s!=null; s=tf.nextLine()){
+					if(s.startsWith("@")){continue;}
+					final String[] fields=s.split("\t", -1);
+					if(fields.length<4 || fields[0].isEmpty() || fields[2].isEmpty()){
+						throw new IllegalArgumentException("Malformed SAM row at "+fname+":"+(tf.lineNum+1)
+								+": expected QNAME, FLAG, RNAME and POS");
+					}
+					final int flag, loc;
+					try{
+						flag=Integer.parseInt(fields[1]);
+						loc=Integer.parseInt(fields[3]);
+					}catch(NumberFormatException e){
+						throw new IllegalArgumentException("Malformed SAM row at "+fname+":"+(tf.lineNum+1)
+								+": FLAG and POS must be integers", e);
+					}
+					if((flag&0x4)==0){
+						out.print(fields[2]+"\t"+loc+"\t"+((flag&0x10)!=0 ? "R" : "F")+"\n");
+					}
 				}
-				
-				if(success && !nomap){
-					String aln=chrom+"\t"+loc+"\t"+(reverse ? "R" : "F")+"\n";
-					out.print(aln);
-				}
-				
-				
+			}finally{
+				writeError=ReadWrite.finishWriting(out, os, outname, true);
 			}
+			if(writeError){throw new IllegalStateException("Error writing "+outname);}
+		}finally{
+			tf.close();
 		}
-
-		tf.close();
-		out.flush();
-		out.close();
-		
 	}
 	
 }

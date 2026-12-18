@@ -2,6 +2,7 @@ package cardinality;
 
 import rand.FastRandomXoshiro;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Measures DLC per-tier absolute error as a function of tier occupancy.
@@ -37,7 +38,7 @@ public class DLCTierAccuracy{
 		String loglogtype="ll6";
 
 		for(String arg : args){
-			final String[] split=arg.split("=");
+			final String[] split=arg.split("=", 2);
 			final String a=split[0].toLowerCase(), b=split.length>1 ? split[1] : "";
 			if(a.equals("buckets")){buckets=Integer.parseInt(b);}
 			else if(a.equals("ddls")){ddls=Integer.parseInt(b);}
@@ -63,6 +64,8 @@ public class DLCTierAccuracy{
 			}else{throw new RuntimeException("Unknown parameter '"+arg+"'");}
 		}
 
+		validateWork(buckets, ddls, maxmult, threads);
+		if(numPoints<2){throw new IllegalArgumentException("points must be at least two: "+numPoints);}
 		final long maxCard=(long)buckets*maxmult;
 		final int numBins=buckets+1;
 
@@ -110,6 +113,7 @@ public class DLCTierAccuracy{
 		final long t0=System.currentTimeMillis();
 
 		final Thread[] workers=new Thread[threads];
+		final AtomicReference<Throwable> workerFailure=new AtomicReference<>();
 		for(int t=0; t<threads; t++){
 			workers[t]=new Thread(){
 				@Override
@@ -177,12 +181,11 @@ public class DLCTierAccuracy{
 					}
 				}
 			};
+			workers[t].setUncaughtExceptionHandler((worker, failure)->workerFailure.compareAndSet(null, failure));
 			workers[t].start();
 		}
 
-		for(Thread w : workers){
-			try{w.join();}catch(InterruptedException e){e.printStackTrace();}
-		}
+		awaitWorkers(workers, workerFailure);
 
 		// Output
 		System.out.println("Occupancy\tCount\tAvgAbsErr\tAvgSignedErr");
@@ -199,5 +202,26 @@ public class DLCTierAccuracy{
 		final long elapsed=System.currentTimeMillis()-t0;
 		System.err.println("Done. Total samples: "+total+
 			" Elapsed: "+String.format("%.1f", elapsed/1000.0)+"s");
+	}
+
+	static void validateWork(int buckets, int ddls, int maxmult, int threads){
+		if(buckets<=0 || buckets==Integer.MAX_VALUE){
+			throw new IllegalArgumentException("buckets outside calibration range: "+buckets);
+		}
+		if(ddls<=0){throw new IllegalArgumentException("ddls must be positive: "+ddls);}
+		if(maxmult<=0){throw new IllegalArgumentException("maxmult must be positive: "+maxmult);}
+		if(threads<=0){throw new IllegalArgumentException("threads must be positive: "+threads);}
+	}
+
+	/** Waits for every worker before making its results available for output. */
+	static void awaitWorkers(Thread[] workers, AtomicReference<Throwable> workerFailure){
+		try{
+			for(Thread worker : workers){worker.join();}
+		}catch(InterruptedException e){
+			Thread.currentThread().interrupt();
+			throw new IllegalStateException("Interrupted while waiting for calibration workers", e);
+		}
+		final Throwable failure=workerFailure.get();
+		if(failure!=null){throw new IllegalStateException("Calibration worker failed", failure);}
 	}
 }

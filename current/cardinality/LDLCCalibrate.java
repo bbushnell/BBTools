@@ -18,11 +18,16 @@ public class LDLCCalibrate {
 		int numDDLs=4000;
 		float blendL2=0.18f;
 		for(String arg : args){
-			final String[] ab=arg.split("=");
+			final String[] ab=arg.split("=", 2);
+			if(ab.length!=2 || ab[1].isEmpty()){throw new IllegalArgumentException("Expected name=value: "+arg);}
 			if(ab[0].equals("buckets")){buckets=Integer.parseInt(ab[1]);}
 			else if(ab[0].equals("ddls")){numDDLs=Integer.parseInt(ab[1]);}
 			else if(ab[0].equals("blend")){blendL2=Float.parseFloat(ab[1]);}
+			else{throw new IllegalArgumentException("Unknown calibration argument: "+ab[0]);}
 		}
+		if(numDDLs<=0){throw new IllegalArgumentException("ddls must be positive: "+numDDLs);}
+		if(!Float.isFinite(blendL2)){throw new IllegalArgumentException("blend must be finite: "+blendL2);}
+		buckets=calibrationBuckets(buckets);
 		final int maxCard=buckets*256;
 
 		// Build checkpoint array (~1% spacing)
@@ -129,6 +134,14 @@ public class LDLCCalibrate {
 				lcAbsSum[i]/numDDLs,
 				(double)l2CountSum[i]/(numDDLs*buckets));
 		}
+	}
+
+	/** Uses the tracker's bucket rounding for both the simulation and its statistics. */
+	static int calibrationBuckets(final int requested){
+		if(requested<=0){throw new IllegalArgumentException("buckets must be positive: "+requested);}
+		final int rounded=CardinalityTracker.powerOf2AtLeast(requested);
+		if(rounded>Integer.MAX_VALUE/256){throw new IllegalArgumentException("buckets exceed the calibration range: "+requested);}
+		return rounded;
 	}
 
 	/*--------------------------------------------------------------*/

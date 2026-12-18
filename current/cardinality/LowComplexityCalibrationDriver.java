@@ -38,8 +38,8 @@ public class LowComplexityCalibrationDriver {
 		CardinalityTracker.clampToAdded=false;
 
 		for(String arg : args){
-			final String[] split=arg.split("=");
-			if(split.length!=2){continue;}
+			final String[] split=arg.split("=", 2);
+			if(split.length!=2 || split[1].isEmpty()){continue;}
 			final String a=split[0].toLowerCase(Locale.ROOT);
 			final String b=split[1];
 			if(a.equals("cardinality") || a.equals("card") || a.equals("maxcard")){cardinality=Parse.parseIntKMG(b);}
@@ -58,7 +58,14 @@ public class LowComplexityCalibrationDriver {
 			else{throw new RuntimeException("Unknown parameter '"+arg+"'");}
 		}
 		loglogtype=Parser.loglogType.toLowerCase(Locale.ROOT);
+		if(cardinality<1 || numDDLs<1){
+			throw new IllegalArgumentException("card and ddls must both be positive.");
+		}
+		if(!Float.isFinite(iterations)){
+			throw new IllegalArgumentException("iter must be finite. Use iter=0 to stop at saturation.");
+		}
 		if(threads<1){threads=Shared.threads();}
+		threads=Math.min(threads, numDDLs);
 
 		final int NUM_EST=DDLCalibrationDriver.NUM_EST;
 		final int NUM_OUT1=DDLCalibrationDriver.NUM_OUT1;
@@ -86,7 +93,8 @@ public class LowComplexityCalibrationDriver {
 		for(int i=0; i<upperLen; i++){upperArray[i]=masterRng.nextInt();}
 
 		final long[] seeds=new long[numDDLs];
-		for(int i=0; i<numDDLs; i++){seeds[i]=masterRng.nextLong();}
+		// Negative seeds request system time when a worker reseeds its generator.
+		for(int i=0; i<numDDLs; i++){seeds[i]=masterRng.nextLong()&Long.MAX_VALUE;}
 
 		/* Spawn worker threads with static range partitioning */
 		final long t0=System.nanoTime();
@@ -106,6 +114,9 @@ public class LowComplexityCalibrationDriver {
 		}
 		for(LCWorker w : workers){
 			try{w.join();}catch(InterruptedException e){throw new RuntimeException(e);}
+		}
+		for(LCWorker w : workers){
+			if(!w.success){throw new IllegalStateException("A calibration worker failed; results are incomplete.");}
 		}
 
 		/* Merge accumulators */
@@ -178,6 +189,8 @@ public class LowComplexityCalibrationDriver {
 
 	static class LCWorker extends Thread {
 
+		private boolean success;
+
 		LCWorker(int estStart, int estEnd, int cardinality, int numThresholds,
 				int buckets, int k, long totalAdds, boolean stopOnSaturation,
 				boolean minRand, String loglogType, long[] seeds, long[] thresholds,
@@ -242,6 +255,7 @@ public class LowComplexityCalibrationDriver {
 					if(stopOnSaturation && trueCard==cardinality){break;}
 				}
 			}
+			success=true;
 		}
 
 		private void recordAtThreshold(CardinalityTracker est, int trueCard, int ti){

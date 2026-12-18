@@ -52,18 +52,18 @@ public class CompareSketch extends SketchObject {
 		
 		final int oldBufLen=Shared.bufferLen();
 		
-		//Create an instance of this class
-		CompareSketch x=new CompareSketch(args);
-		
-		//Run the object
-		x.process(t);
-
-		Shared.setBufferLen(oldBufLen);
-		
-		//Close the print stream if it was redirected
-		Shared.closeStream(x.outstream);
-		
-		alignerPool.poison();
+		CompareSketch x=null;
+		try{
+			//Create an instance of this class
+			x=new CompareSketch(args);
+			//Run the object
+			x.process(t);
+		}finally{
+			Shared.setBufferLen(oldBufLen);
+			//Close the print stream if it was redirected
+			if(x!=null){Shared.closeStream(x.outstream);}
+			if(alignerPool!=null){alignerPool.poison();}
+		}
 	}
 	
 	/**
@@ -99,9 +99,9 @@ public class CompareSketch extends SketchObject {
 			String arg=args[i];
 			
 			//Break arguments into their constituent parts, in the form of "a=b"
-			String[] split=arg.split("=");
+			String[] split=arg.split("=", 2);
 			String a=split[0].toLowerCase();
-			String b=split.length>1 ? split[1] : null;
+			String b=split.length>1 && !split[1].isEmpty() ? split[1] : null;
 			
 			if(a.equals("verbose")){
 				verbose=Parse.parseBoolean(b);
@@ -109,9 +109,9 @@ public class CompareSketch extends SketchObject {
 				addFiles(b, in);
 			}else if(parseSketchFlags(arg, a, b)){
 				//Do nothing
-			}else if(a.equals("parse_flag_goes_here")){
-				long fake_variable=Parse.parseKMG(b);
-				//Set a variable here
+			}else if(a.equals("minsize")){
+				minGeneratedKmers=Parse.parseIntKMG(b);
+				if(minGeneratedKmers<0){throw new IllegalArgumentException("minsize must be nonnegative: "+b);}
 			}else if(a.equals("ordered")){
 				ordered=Parse.parseBoolean(b);
 			}else if(a.equals("alltoall") || a.equals("ata")){
@@ -143,9 +143,9 @@ public class CompareSketch extends SketchObject {
 			}else if(a.equals("taxid") || a.equals("tid")){
 				outTaxID=Integer.parseInt(b);
 			}else if(a.equals("spid")){
-				outSpid=Integer.parseInt(b);
+				outSpid=Long.parseLong(b);
 			}else if(a.equals("imgid")){
-				outImgID=Integer.parseInt(b);
+				outImgID=Long.parseLong(b);
 			}else if((a.startsWith("meta_") || a.startsWith("mt_")) && b!=null){
 				if(outMeta==null){outMeta=new ArrayList<String>();}
 				int underscore=a.indexOf('_', 0);
@@ -224,7 +224,7 @@ public class CompareSketch extends SketchObject {
 		}
 		
 		ffout=FileFormat.testOutput(out, FileFormat.TEXT, null, false, overwrite, append, ordered);
-		if(!ffout.stdio() && !defaultParams.setColors){defaultParams.printColors=false;}
+		if((ffout==null || !ffout.stdio()) && !defaultParams.setColors){defaultParams.printColors=false;}
 		
 		//Ensure input files can be read
 		if(!Tools.testInputFiles(false, true, taxTreeFile)){
@@ -234,7 +234,7 @@ public class CompareSketch extends SketchObject {
 			if(in.size()==1){
 				String s=in.get(0);
 				String s1=s.replaceFirst("#", "1"), s2=s.replaceFirst("#", "2");
-				Tools.testInputFiles(true, false, s1, s2);
+				Tools.testInputFiles(true, true, s1, s2);
 			}else{
 				throw new RuntimeException("\nCan't read some input files.\n");  
 			}
@@ -262,7 +262,7 @@ public class CompareSketch extends SketchObject {
 		
 		if(!silent){outstream.println("Loading sketches.");}
 		searcher.makeTool(1, false, defaultParams.mergePairs);
-		SketchTool tool=new SketchTool(targetSketchSize, defaultParams);
+		SketchTool tool=new SketchTool(targetSketchSize, defaultParams, minGeneratedKmers);
 		
 		final int mode2=(defaultParams.mode==PER_FILE ? PER_FILE : PER_TAXA);
 		if(skipCompare){
@@ -276,33 +276,6 @@ public class CompareSketch extends SketchObject {
 			}else{
 				inSketches=tool.loadSketches_MT(defaultParams, in);
 				
-				for(Sketch sk : inSketches){
-					if(sk.taxID<1 || sk.taxID>=minFakeID || outTaxID>0){sk.taxID=outTaxID;}
-					if(outSpid>0){sk.spid=outSpid;}
-					if(outImgID>0){sk.imgID=outImgID;}
-					if(outTaxName!=null){sk.setTaxName(outTaxName);}
-					if(outFname!=null){sk.setFname(outFname);}
-					if(outName0!=null){sk.setName0(outName0);}
-					if(SketchMaker.parseSubunit && sk.name0()!=null){
-						if(outMeta!=null){
-							if(sk.meta!=null){sk.meta=(ArrayList<String>)sk.meta.clone();}
-						}else if(sk.meta==null){
-							if(sk.name0().contains("SSU_")){
-								sk.addMeta("subunit:ssu");
-							}else if(sk.name0().contains("LSU_")){
-								sk.addMeta("subunit:lsu");
-							}
-						}
-					}
-					sk.setMeta(outMeta);
-					if(defaultParams.printSSU()){sk.loadSSU();}//since taxID was just set
-				}
-				
-				if(outTaxID>0){
-					for(Sketch sk : inSketches){
-						if(sk.taxID<1 || sk.taxID>=minFakeID){sk.taxID=outTaxID;}
-					}
-				}
 				makeIndex=searcher.refFileCount()>0 && ((searcher.autoIndex && inSketches.size()>8) || defaultParams.needIndex() || (makeIndex && !searcher.autoIndex));
 				searcher.loadReferences(mode2, defaultParams);
 				if(mode2==PER_FILE){
@@ -319,6 +292,10 @@ public class CompareSketch extends SketchObject {
 			inSketches=tool.loadSketches_MT(defaultParams, in);
 		}
 		
+		if(!allToAll){
+			for(Sketch sk : inSketches){applyQueryOverrides(sk);}
+		}
+
 		if(outSketch!=null){
 			writeSketches(outSketch, sketchFiles);
 		}
@@ -452,6 +429,21 @@ public class CompareSketch extends SketchObject {
 		}
 	}
 	
+	private void applyQueryOverrides(Sketch sk){
+		if(sk.taxID<1 || sk.taxID>=minFakeID || outTaxID>0){sk.taxID=outTaxID;}
+		if(outSpid>0){sk.spid=outSpid;}
+		if(outImgID>0){sk.imgID=outImgID;}
+		if(outTaxName!=null){sk.setTaxName(outTaxName);}
+		if(outFname!=null){sk.setFname(outFname);}
+		if(outName0!=null){sk.setName0(outName0);}
+		if(SketchMaker.parseSubunit && sk.name0()!=null && sk.meta==null){
+			if(sk.name0().contains("SSU_")){sk.addMeta("subunit:ssu");}
+			else if(sk.name0().contains("LSU_")){sk.addMeta("subunit:lsu");}
+		}
+		sk.mergeMeta(outMeta);
+		if(defaultParams.printSSU()){sk.loadSSU();}//since taxID was just set
+	}
+
 	/*--------------------------------------------------------------*/
 	/*----------------         Inner Methods        ----------------*/
 	/*--------------------------------------------------------------*/
@@ -563,6 +555,7 @@ public class CompareSketch extends SketchObject {
 	private String outName0=null;
 	private String outSketch=null;
 	private int sketchFiles=1;
+	private int minGeneratedKmers=100;
 	private int outTaxID=-1;
 	private long outSpid=-1;
 	private long outImgID=-1;

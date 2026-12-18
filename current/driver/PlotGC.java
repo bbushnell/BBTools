@@ -1,6 +1,11 @@
 package driver;
 
+import java.io.IOException;
 import java.io.PrintStream;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 
@@ -61,9 +66,9 @@ public class PlotGC {
 		Parser parser=new Parser();
 		for(int i=0; i<args.length; i++){
 			String arg=args[i];
-			String[] split=arg.split("=");
+			String[] split=arg.split("=", 2);
 			String a=split[0].toLowerCase();
-			String b=split.length>1 ? split[1] : null;
+			String b=split.length>1 && !split[1].isEmpty() ? split[1] : null;
 			
 			if(a.equals("verbose")){
 				verbose=Parse.parseBoolean(b);
@@ -78,14 +83,14 @@ public class PlotGC {
 				offset=Integer.parseInt(b);
 			}else if(a.equals("printshortbins") || a.equals("psb")){
 				printShortBins=Parse.parseBoolean(b);
-			}else if(a.equals("out")){
+			}else if(a.equals("out") || a.equals("output") || a.equals("out1") || a.equals("output1")){
 				out1=b;
 			}else if(parser.parse(arg, a, b)){
 				//do nothing
 			}else if(parser.in1==null && i==0 && Tools.looksLikeInputStream(arg)){
 				parser.in1=arg;
 			}else if(parser.out1==null && i==1 && !arg.contains("=")){
-				parser.out1=arg;
+				out1=arg;
 			}else{
 				outstream.println("Unknown parameter "+args[i]);
 				assert(false) : "Unknown parameter "+args[i];
@@ -109,6 +114,7 @@ public class PlotGC {
 		assert(FastaReadInputStream.settingsOK());
 		
 		if(in1==null){throw new RuntimeException("Error - at least one input file is required.");}
+		if(interval<1){throw new IllegalArgumentException("interval must be a positive number of bases.");}
 		if(!ByteFile.FORCE_MODE_BF1 && !ByteFile.FORCE_MODE_BF2){
 			ByteFile.FORCE_MODE_BF2=false;
 			ByteFile.FORCE_MODE_BF1=true;
@@ -124,6 +130,14 @@ public class PlotGC {
 		ffout1=FileFormat.testOutput(out1, FileFormat.TEXT, ".txt", true, overwrite, append, false);
 
 		ffin1=FileFormat.testInput(in1, FileFormat.FASTA, extin, true, true);
+		if(ffout1!=null && ffout1.file() && ffin1.file()){
+			Path output=Paths.get(ffout1.name());
+			try{
+				if(Files.exists(output) && Files.isSameFile(Paths.get(ffin1.name()), output)){
+					throw new IllegalArgumentException("Input and output refer to the same file: "+output);
+				}
+			}catch(IOException e){throw new UncheckedIOException("Could not check input and output paths", e);}
+		}
 	}
 	
 	void process(Timer t){
@@ -176,7 +190,7 @@ public class PlotGC {
 					if(r.bases!=null) {
 						Arrays.fill(acgt, 0);
 						byte[] bases=r.bases;
-						int next=interval-1;
+						long next=interval-1L;
 						int start=0, i=0;
 						for(; i<bases.length; i++){
 							int num=AminoAcid.baseToNumber[bases[i]];
@@ -187,7 +201,7 @@ public class PlotGC {
 								String s=toGC(r.id, start, i, rStart, rStop, acgt);
 								start=i+1;
 								rStart=rStop+1;
-								next=i+interval;
+								next=(long)i+interval;
 								Arrays.fill(acgt, 0);
 								if(tsw!=null && s!=null){
 									tsw.print(s);
@@ -201,11 +215,13 @@ public class PlotGC {
 							String s=toGC(r.id, start, i-1, rStart, rStop, acgt);
 							start=i+1;
 							rStart=rStop+1;
-							next=i+interval;
+							next=(long)i+interval;
 							Arrays.fill(acgt, 0);
 							if(tsw!=null && s!=null){
 								tsw.print(s);
 							}
+						}else if(i>start){
+							rStart+=i-start; // Unreported bases still contribute to the next contig's coordinates.
 						}
 					}
 				}
@@ -241,7 +257,7 @@ public class PlotGC {
 		int gc=acgt[1]+acgt[2];//C(1)+G(2) — AminoAcid.baseToNumber A=0,C=1,G=2,T=3, so indices are correct
 		float sum=Tools.max(1, at+gc);//G11: max(1,..) guards an all-N/empty window → gcf=0 not NaN. NaN-safe.
 		float gcf=gc/sum;
-		return Tools.format("%s\t%d\t%d\t%d\t%d\t%d\t%.3f\n", name, stop-start+1, start+offset, stop+offset, rstart+offset, rstop+offset, gcf);
+		return Tools.format("%s\t%d\t%d\t%d\t%d\t%d\t%.3f\n", name, stop-start+1, (long)start+offset, (long)stop+offset, rstart+offset, rstop+offset, gcf);
 	}
 	
 	/*--------------------------------------------------------------*/

@@ -364,14 +364,19 @@ public class CardinalityStats {
 		final float[][] table=CorrectionFactor.SBS_CF_TABLE;
 		if(table==null || sbsStates==null){return lcPure;}
 		final int tableBuckets=CorrectionFactor.sbsBuckets;
+		int contributing=0;
+		for(int i=0; i<sbsStates.length; i++){
+			if(sbsStates[i]>=0){contributing++;}
+		}
+		if(contributing==0){return lcPure;}
 
 		final float[] row;
 		if(buckets==tableBuckets){
 			// Direct lookup
-			row=table[Math.min(count, tableBuckets)];
+			row=table[Math.min(contributing, tableBuckets)];
 		}else{
-			// Interpolate: map filled count to fractional table position
-			final double pos=(double)count*tableBuckets/buckets;
+			// Interpolate: map contributing bucket count to fractional table position
+			final double pos=(double)contributing*tableBuckets/buckets;
 			final int lo=Math.max(1, Math.min((int)pos, tableBuckets-1));
 			final int hi=Math.min(lo+1, tableBuckets);
 			final double frac=pos-lo;
@@ -386,7 +391,7 @@ public class CardinalityStats {
 		double est=0;
 		for(int i=0; i<sbsStates.length; i++){
 			final int si=sbsStates[i];
-			if(si>=0){est+=row[si];}
+			if(si>=0 && si<row.length){est+=row[si];}
 		}
 		return est;
 	}
@@ -399,12 +404,17 @@ public class CardinalityStats {
 		final float[][] table=CorrectionFactor.SBS_MULT_TABLE;
 		if(table==null || sbsStates==null){return lcPure;}
 		final int tableBuckets=CorrectionFactor.sbsMultBuckets;
+		int contributing=0;
+		for(int i=0; i<sbsStates.length; i++){
+			if(sbsStates[i]>=0){contributing++;}
+		}
+		if(contributing==0){return lcPure;}
 
 		final float[] row;
 		if(buckets==tableBuckets){
-			row=table[Math.min(count, tableBuckets)];
+			row=table[Math.min(contributing, tableBuckets)];
 		}else{
-			final double pos=(double)count*tableBuckets/buckets;
+			final double pos=(double)contributing*tableBuckets/buckets;
 			final int lo=Math.max(1, Math.min((int)pos, tableBuckets-1));
 			final int hi=Math.min(lo+1, tableBuckets);
 			final double frac=pos-lo;
@@ -421,7 +431,7 @@ public class CardinalityStats {
 		int n=0;
 		for(int i=0; i<sbsStates.length; i++){
 			final int si=sbsStates[i];
-			if(si>=0){sumCF+=row[si]; n++;}
+			if(si>=0 && si<row.length){sumCF+=row[si]; n++;}
 		}
 		if(n==0){return lcPure;}
 		return lcPure*(sumCF/n);

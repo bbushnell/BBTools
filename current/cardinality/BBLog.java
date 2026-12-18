@@ -100,21 +100,24 @@ public final class BBLog extends CardinalityTracker {
 
 	/** Merge another BBLog by taking per-bucket max hash values. */
 	public void add(BBLog log){
+		mergeMaxima(maxArray, counts, log.maxArray, log.counts);
 		added+=log.added;
-		if(maxArray!=log.maxArray){
-			if(counts==null){
-				for(int i=0; i<buckets; i++){
-					maxArray[i]=Tools.max(maxArray[i], log.maxArray[i]);
-				}
-			}else{
-				for(int i=0; i<buckets; i++){
-					final long a=maxArray[i], b=log.maxArray[i];
-					if(a==b){
-						counts[i]+=log.counts[i];
-					}else if(b>a){
-						maxArray[i]=b;
-						counts[i]=log.counts[i];
-					}
+	}
+
+	/** Merge the winning hash in each bucket and, when tracked, its occurrence count. */
+	static void mergeMaxima(long[] maxima, int[] counts, long[] other, int[] otherCounts){
+		if(maxima.length!=other.length){throw new IllegalArgumentException("BBLog bucket counts differ.");}
+		if(counts!=null && otherCounts==null){throw new IllegalArgumentException("The donor did not track occurrence counts.");}
+		if(maxima==other){return;}
+		if(counts==null){
+			for(int i=0; i<maxima.length; i++){maxima[i]=Tools.max(maxima[i], other[i]);}
+		}else{
+			for(int i=0; i<maxima.length; i++){
+				if(maxima[i]==other[i]){
+					counts[i]+=otherCounts[i];
+				}else if(other[i]>maxima[i]){
+					maxima[i]=other[i];
+					counts[i]=otherCounts[i];
 				}
 			}
 		}
@@ -125,15 +128,19 @@ public final class BBLog extends CardinalityTracker {
 	public void hashAndStore(final long number){
 		final long key=Tools.hash64shift(number);
 		final int bucket=(int)(key&bucketMask);
-		if(trackCounts){
-			if(key>maxArray[bucket]){
-				maxArray[bucket]=key;
+		storeMaximum(maxArray, counts, bucket, key);
+	}
+
+	static void storeMaximum(long[] maxima, int[] counts, int bucket, long key){
+		if(counts!=null){
+			if(key>maxima[bucket]){
+				maxima[bucket]=key;
 				counts[bucket]=1;
-			}else if(key==maxArray[bucket]){
+			}else if(key==maxima[bucket]){
 				counts[bucket]++;
 			}
 		}else{
-			maxArray[bucket]=Tools.max(key, maxArray[bucket]);
+			maxima[bucket]=Tools.max(key, maxima[bucket]);
 		}
 	}
 	

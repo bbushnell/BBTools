@@ -207,6 +207,14 @@ public class DLL4WordSimulator implements Accumulator<DLL4WordSimulator.SimThrea
 	/*--------------------------------------------------------------*/
 
 	public DLL4WordSimulator(int iters, int threads, int maxTier, int words, int mode, int avgMode){
+		if(iters<=0){throw new IllegalArgumentException("iters must be positive: "+iters);}
+		if(threads<=0){throw new IllegalArgumentException("threads must be positive: "+threads);}
+		if(words<=0 || words>Integer.MAX_VALUE/BUCKETS_PER_WORD){
+			throw new IllegalArgumentException("words outside simulation range: "+words);
+		}
+		if(maxTier<0 || maxTier>Integer.MAX_VALUE-2){
+			throw new IllegalArgumentException("maxTier outside simulation range: "+maxTier);
+		}
 		this.iters=iters;
 		this.threads=threads;
 		this.maxTier=maxTier;
@@ -313,8 +321,30 @@ public class DLL4WordSimulator implements Accumulator<DLL4WordSimulator.SimThrea
 		for(int t=0; t<threads; t++){
 			list.add(new SimThread(this, t, base+(t<rem ? 1 : 0)));
 		}
-		boolean success=ThreadWaiter.startAndWait(list, this);
-		errorState|=!success;
+		rwlock.readLock().lock();
+		try{
+			ThreadWaiter.startThreads(list);
+			for(SimThread st : list){st.join();}
+		}catch(InterruptedException e){
+			Thread.currentThread().interrupt();
+			errorState=true;
+			throw new IllegalStateException("Interrupted while waiting for simulator workers", e);
+		}finally{
+			rwlock.readLock().unlock();
+		}
+
+		rwlock.writeLock().lock();
+		try{
+			for(SimThread st : list){
+				if(!st.success || st.errorState){
+					errorState=true;
+					throw new IllegalStateException("Simulator worker failed: "+st.getName());
+				}
+			}
+			for(SimThread st : list){accumulate(st);}
+		}finally{
+			rwlock.writeLock().unlock();
+		}
 	}
 
 	/** Merges per-thread accumulators into instance fields. */
@@ -904,7 +934,15 @@ public class DLL4WordSimulator implements Accumulator<DLL4WordSimulator.SimThrea
 
 		final long t0=System.currentTimeMillis();
 		DLL4WordSimulator sim=new DLL4WordSimulator(iters, threads, maxTier, words, mode, avgMode);
-		if(avgMode==AVG_BLEND){sim.geoWeight=geoW; sim.harmWeight=harmW;}
+		if(avgMode==AVG_BLEND){
+			final double totalWeight=geoW+harmW;
+			if(geoW<0 || harmW<0 || !(totalWeight>0) || !Double.isFinite(totalWeight)){
+				throw new IllegalArgumentException("Blend weights must be nonnegative with a positive finite sum: "
+						+geoW+", "+harmW);
+			}
+			sim.geoWeight=geoW;
+			sim.harmWeight=harmW;
+		}
 		if(tableFile!=null){sim.loadTable(tableFile);}
 		sim.simulate();
 		final long t1=System.currentTimeMillis();

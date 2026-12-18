@@ -1,5 +1,9 @@
 package driver;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.util.Arrays;
+
 import fileIO.TextFile;
 import fileIO.TextStreamWriter;
 
@@ -20,19 +24,14 @@ public class Concatenator {
 	 */
 	public static void main(String args[]){
 		
-		//NOTE [driver/Concatenator#001] LOW/dev: arg validation is assert-ONLY → with -da, args[0]/args[1] are used unguarded
-		//(AIOOBE with <2 args) and the "no comma in output name" rule is unenforced. Dead dev tool (no .sh/callers) → LOW.
-		assert(args.length==2 && !args[1].contains(","));
-		TextStreamWriter tsw=new TextStreamWriter(args[1], false, false, true);
-		tsw.start();
-		for(String s : args[0].split(",")){
-			writeFile(s, tsw);
+		if(args.length!=2 || args[1].contains(",")){
+			throw new IllegalArgumentException("Usage: Concatenator <input1,input2,...> <output>");
 		}
-		//n REFUTED (not a bug): poison() here (vs ConcatenateFiles' poisonAndWait) does NOT truncate output — TextStreamWriter
-		//n extends Thread with NO setDaemon (verified) → non-daemon, so the JVM joins it at exit after main returns and it drains
-		//n its FIFO queue then flushes on the poison marker. Only cost is that poison()'s dropped return hides errorState — which
-		//n main ignores anyway. Benign style difference, not a truncation defect. merge() below is a dead unused helper.
-		tsw.poison();
+		try{
+			ConcatenationOutput.writeText(Arrays.asList(args[0].split(",", -1)), args[1], false, false, true);
+		}catch(IOException e){
+			throw new UncheckedIOException("Could not concatenate into "+args[1], e);
+		}
 	}
 	
 	/**
@@ -44,17 +43,11 @@ public class Concatenator {
 	 * @param tsw Output stream writer, or null to print to standard output
 	 */
 	public static void writeFile(String fname, TextStreamWriter tsw){
-		TextFile tf=new TextFile(fname, false);
-		if(tsw==null){
-			for(String s=tf.nextLine(); s!=null; s=tf.nextLine()){
-				System.out.println(s);
-			}
-		}else{
-			for(String s=tf.nextLine(); s!=null; s=tf.nextLine()){
-				tsw.println(s);
-			}
+		try{
+			ConcatenationOutput.readLines(fname, tsw==null ? System.out::println : tsw::println);
+		}catch(IOException e){
+			throw new UncheckedIOException("Could not read "+fname, e);
 		}
-		tf.close();
 	}
 	
 	

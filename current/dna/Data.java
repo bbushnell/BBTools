@@ -648,15 +648,15 @@ public class Data{
 
 	/**
 	 * Selects the containing or preceding merged gene-set range by binary search.
-	 * Requires a nonempty range array; the selected range need not contain the point.
+	 * The selected range need not contain the point.
 	 * @param chrom Chromosome number
 	 * @param loc Genomic coordinate
-	 * @return Shared gene-set array associated with the selected range
+	 * @return Shared gene-set array associated with the selected range, or null when no ranges exist
 	 */
 	public static GeneSet[] getNearestGeneSets(int chrom, int loc){
-		//TODO: Probable bug - driver/Search#001: an empty annotation range array cannot be indexed by this caller.
 		Range[] r=geneSetRangeMatrix(chrom);
 		int index=driver.Search.findPointBinary(loc, r);
+		if(index<0){return null;}
 		GeneSet[] sets=(GeneSet[]) r[index].obj1;
 		if(sets==null || sets.length==0){
 			assert(false);

@@ -20,11 +20,8 @@ public class MergeTextFiles {
 	 * @param args Command-line arguments: [file1] [file2]
 	 */
 	public static void main(String[] args){
-		//NOTE [driver/MergeTextFiles#001] LOW/dev format-contract (no .sh, no callers): args[0]/args[1] unguarded → AIOOBE
-		//with <2 args. In mergeWithHeader: an EMPTY input file → lines1[0]/lines2[0] AIOOBE at the header append (L64), and
-		//makeTable does `line[col]` (col up to col2=1) with NO short-line or null-line guard → AIOOBE on a <col+1-column data
-		//line, NPE on a null row (contrast findMaxWidth, which DOES null-guard rows). All dev format-contract crashes → LOW.
 		//NOTE: MergeTextFiles2.java is a line-for-line LOGIC DUPLICATE of this class (only javadoc differs) — dedup candidate.
+		if(args.length<2){throw new IllegalArgumentException("Usage: MergeTextFiles <file1> <file2>");}
 		CharSequence sb=mergeWithHeader(args[0], args[1], 0, 1);
 		System.out.println(sb);
 	}
@@ -43,15 +40,8 @@ public class MergeTextFiles {
 	 */
 	public static StringBuilder mergeWithHeader(String fname1, String fname2, int col1, int col2){
 
-		TextFile tf1=new TextFile(fname1, false);
-		String[][] lines1=TextFile.doublesplitTab(tf1.toStringLines(), false);
-		tf1.close();
-		tf1=null;
-		
-		TextFile tf2=new TextFile(fname2, false);
-		String[][] lines2=TextFile.doublesplitTab(tf2.toStringLines(), false);
-		tf2.close();
-		tf2=null;
+		String[][] lines1=loadRows(fname1, col1);
+		String[][] lines2=loadRows(fname2, col2);
 
 		int maxWidth1=findMaxWidth(lines1);
 		int maxWidth2=findMaxWidth(lines2);
@@ -87,6 +77,23 @@ public class MergeTextFiles {
 		}
 		
 		return sb;
+	}
+
+	/** Loads the existing tabular format and checks data rows before joining. */
+	static String[][] loadRows(String fname, int keyColumn){
+		if(keyColumn<0){throw new IllegalArgumentException("Key column cannot be negative: "+keyColumn);}
+		TextFile tf=new TextFile(fname, false);
+		String[][] rows;
+		try{rows=TextFile.doublesplitTab(tf.toStringLines(), false);}
+		finally{tf.close();}
+		if(rows.length==0){throw new IllegalArgumentException("Missing header in "+fname);}
+		for(int row=1; row<rows.length; row++){
+			if(rows[row]==null || rows[row].length<=keyColumn){
+				throw new IllegalArgumentException("Missing key column "+(keyColumn+1)
+						+" in nonblank row "+(row+1)+" of "+fname);
+			}
+		}
+		return rows;
 	}
 	
 	/**

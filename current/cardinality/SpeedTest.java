@@ -4,6 +4,7 @@ import parse.Parse;
 import rand.FastRandomXoshiro;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Throughput benchmark for cardinality estimator types.
@@ -57,6 +58,7 @@ public class SpeedTest {
 		final int k=31;
 		final AtomicInteger nextEst=new AtomicInteger(0);
 		final AtomicLong cardSum=new AtomicLong(0);
+		final AtomicReference<Throwable> error=new AtomicReference<>();
 
 		final Thread[] workers=new Thread[threads];
 		final long t0=System.nanoTime();
@@ -77,12 +79,14 @@ public class SpeedTest {
 				}
 				cardSum.addAndGet(localCardSum);
 			});
+			workers[ti].setUncaughtExceptionHandler((t, e)->error.compareAndSet(null, e));
 			workers[ti].start();
 		}
 
 		for(Thread w : workers){
 			try{w.join();}catch(InterruptedException e){Thread.currentThread().interrupt();}
 		}
+		if(error.get()!=null){throw new RuntimeException("SpeedTest worker failed", error.get());}
 
 		final long t1=System.nanoTime();
 		final double elapsedSec=(t1-t0)/1e9;

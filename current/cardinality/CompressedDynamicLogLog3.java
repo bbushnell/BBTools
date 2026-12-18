@@ -161,14 +161,24 @@ public final class CompressedDynamicLogLog3 extends CardinalityTracker {
 
 	@Override
 	public final long cardinality(){
-		if(lastCardinality>=0){return lastCardinality;}
+		final long limit=clampToAdded ? added : Long.MAX_VALUE;
+		if(lastCardinality>=0 && (lastCardinalityLimit==limit
+				|| (lastCardinality<lastCardinalityLimit && lastCardinality<=limit))){
+			return lastCardinality;
+		}
 		final CardStats s=summarize();
 		final double rawHyb=s.hybridDLL();
 		long card=(long)(rawHyb);
 		card=Math.max(card, s.microCardinality());
-		card=Math.min(clampToAdded ? added : Long.MAX_VALUE, card);
+		card=Math.min(limit, card);
 		lastCardinality=card;
+		lastCardinalityLimit=limit;
 		return card;
+	}
+
+	private void invalidateEstimates(){
+		lastCardinality=-1;
+		lastSummarized=null;
 	}
 
 	@Override
@@ -180,7 +190,7 @@ public final class CompressedDynamicLogLog3 extends CardinalityTracker {
 	/** Merge another CDLL3 into this one, taking the max stored value per bucket. */
 	public void add(CompressedDynamicLogLog3 log){
 		added+=log.added;
-		lastCardinality=-1;
+		invalidateEstimates();
 		microIndex|=log.microIndex;
 		if(maxArray!=log.maxArray){
 			final int newGlobalNLZ=Math.max(globalNLZ, log.globalNLZ);
@@ -191,6 +201,7 @@ public final class CompressedDynamicLogLog3 extends CardinalityTracker {
 				final int nB=Math.max(0, Math.min(sB+(log.globalNLZ-newGlobalNLZ), 7));
 				writeBucket(i, Math.max(nA, nB));
 			}
+			if(newGlobalNLZ>globalNLZ){eeMask=log.eeMask;}
 			globalNLZ=newGlobalNLZ;
 			filledBuckets=0;
 			minZeroCount=0;
@@ -252,7 +263,11 @@ public final class CompressedDynamicLogLog3 extends CardinalityTracker {
 		final int relNlz=nlz-globalNLZ;
 		if(relNlz<0){return;}
 
-		microIndex|=(1L<<micro);
+		final long microBit=1L<<micro;
+		if((microIndex&microBit)==0){
+			microIndex|=microBit;
+			invalidateEstimates();
+		}
 		if(LAZY_ALLOCATE){
 			if(Long.bitCount(microIndex)<MICRO_CUTOFF_BITS){return;}
 		}
@@ -263,7 +278,7 @@ public final class CompressedDynamicLogLog3 extends CardinalityTracker {
 		final int oldStored=readBucket(bucket);
 
 		if(newStored<=oldStored){return;}
-		lastCardinality=-1;
+		invalidateEstimates();
 
 		writeBucket(bucket, newStored);
 		if(oldStored==0){filledBuckets++;}
@@ -389,6 +404,8 @@ public final class CompressedDynamicLogLog3 extends CardinalityTracker {
 	private int[] nlzCounts;
 	/** Cached CardStats from last rawEstimates() call. */
 	private CardStats lastSummarized;
+	/** Upper bound used when caching the last estimate. */
+	private long lastCardinalityLimit=Long.MAX_VALUE;
 
 	/** Return and clear the cached CardStats. Used by calibration drivers. */
 	public CardStats consumeLastSummarized(){

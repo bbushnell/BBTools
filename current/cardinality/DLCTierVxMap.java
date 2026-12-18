@@ -2,6 +2,7 @@ package cardinality;
 
 import rand.FastRandomXoshiro;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Maps V_x (buckets below tier x) to true cardinality for each DLC tier.
@@ -33,7 +34,7 @@ public class DLCTierVxMap{
 		String loglogtype="dll2";
 
 		for(String arg : args){
-			final String[] split=arg.split("=");
+			final String[] split=arg.split("=", 2);
 			final String a=split[0].toLowerCase(), b=split.length>1 ? split[1] : "";
 			if(a.equals("buckets")){buckets=Integer.parseInt(b);}
 			else if(a.equals("ddls")){ddls=Integer.parseInt(b);}
@@ -48,6 +49,7 @@ public class DLCTierVxMap{
 			}else{throw new RuntimeException("Unknown parameter '"+arg+"'");}
 		}
 
+		DLCTierAccuracy.validateWork(buckets, ddls, maxmult, threads);
 		final int B=buckets;
 		final long maxCard=(long)B*maxmult;
 		final int numBins=B+1; // V_x ranges from 0 to B
@@ -85,6 +87,7 @@ public class DLCTierVxMap{
 		final long t0=System.currentTimeMillis();
 
 		final Thread[] workers=new Thread[threads];
+		final AtomicReference<Throwable> workerFailure=new AtomicReference<>();
 		for(int t=0; t<threads; t++){
 			workers[t]=new Thread(){
 				@Override
@@ -145,12 +148,11 @@ public class DLCTierVxMap{
 					}
 				}
 			};
+			workers[t].setUncaughtExceptionHandler((worker, failure)->workerFailure.compareAndSet(null, failure));
 			workers[t].start();
 		}
 
-		for(Thread w : workers){
-			try{w.join();}catch(InterruptedException e){e.printStackTrace();}
-		}
+		DLCTierAccuracy.awaitWorkers(workers, workerFailure);
 
 		// Output header
 		System.out.print("Vx\tCount");

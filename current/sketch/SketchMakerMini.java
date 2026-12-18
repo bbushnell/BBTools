@@ -178,7 +178,7 @@ public class SketchMakerMini extends SketchObject {
 				
 				processReadPair(r1, r2);
 				if(mode!=ONE_SKETCH && mode!=PER_FILE){
-					if(heap!=null && heap.size()>0 && heap.maxLen()>=Tools.max(1, minSketchSize)){
+					if(heap!=null && heap.size()>0 && heap.genomeSizeKmers>=tool.minGeneratedKmers && heap.maxLen()>=Tools.max(1, minSketchSize)){
 						int size=heap.size();
 						Sketch sketch=new Sketch(heap, false, tool.trackCounts, null);
 						assert(sketch.keys.length>0) : sketch.keys.length+", "+size;
@@ -195,7 +195,7 @@ public class SketchMakerMini extends SketchObject {
 			reads=(ln!=null ? ln.list : null);
 		}
 		
-		if(mode==ONE_SKETCH || mode==PER_FILE){
+		if((mode==ONE_SKETCH || mode==PER_FILE) && heap.genomeSizeKmers>=tool.minGeneratedKmers){
 			Sketch sketch=new Sketch(heap, false, tool.trackCounts, null);
 			sketch.loadSSU();
 			sketches.add(sketch);

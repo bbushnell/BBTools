@@ -35,7 +35,7 @@ public class GetSequence {
 	public static void main(String[] args){
 		
 		int chrom=-1;
-		byte strand=Shared.PLUS;
+		Integer build=null;
 		
 		/** Change base to zero or one for the coordinates mode */
 		int base=0;
@@ -47,23 +47,20 @@ public class GetSequence {
 		
 		int firstLoc=-1;
 		for(int i=0; i<args.length && firstLoc<0; i++){
+			if(args[i].isEmpty()){throw new IllegalArgumentException("Empty argument");}
 			char x=args[i].charAt(0);
-			if(args[i].startsWith("build")){
-				final String arg=args[i];
-				final String[] split=arg.split("=");
-				Data.setGenome(Integer.parseInt(split[1]));
+			if(x=='b'){
+//					Data.GENOME_BUILD=Gene.toBuild(args[i]);
+				build=Gene.toBuild(args[i]);
 			}else if(Tools.isDigit(x) || x=='[' || x=='('){
 				firstLoc=i;
 			}else{
 				if(args[i].startsWith("chr")){
 					chrom=Gene.toChromosome(args[i]);
-				}else if(x=='b'){
-//					Data.GENOME_BUILD=Gene.toBuild(args[i]);
-					Data.setGenome(Gene.toBuild(args[i]));
 				}else if(x=='+' || x=='-'){
-					strand=Gene.toStrand(args[i]);
+					requirePlus(Gene.toStrand(args[i]));
 				}else{
-					assert(false) : "Bad parameter: "+args[i];
+					throw new IllegalArgumentException("Bad parameter: "+args[i]);
 				}
 			}
 		}
@@ -72,24 +69,17 @@ public class GetSequence {
 //		System.out.println(chrom);
 //		System.out.println(strand);
 
-		//n [GetSequence#002] LOW/dev/TODO: strand IS parsed above (toStrand, L64) but only PLUS is implemented — passing "-"
-		//n trips this assert (AssertionError with -ea). Explicit unimplemented-feature guard (the ": TODO" says so), not a
-		//n silent bug; same parse-then-assert-default shape as FindMotifs#001. `base` (L41) is likewise dead-configurable
-		//n (comment says "change to 0 or 1" but no arg sets it → always 0). The static get()/get(...) helpers below are unused.
-		assert(strand==Shared.PLUS) : "TODO";
+		if(firstLoc<0){throw new IllegalArgumentException("At least one coordinate range is required");}
+		if(chrom<0){throw new IllegalArgumentException("A chromosome must be specified as chrN");}
+		if(build!=null){Data.setGenome(build);}
 		ChromosomeArray cha=Data.getChromosome(chrom);
 
 		String[] array=new String[args.length];
 
 //		System.out.println("firstLoc="+firstLoc+"/"+args.length);
-		//TODO: Possible bug [driver/GetSequence#001] LOW/dev: if NO coordinate arg is present (no arg starting with a digit,
-		//'[' or '('), firstLoc stays -1 and this loop starts at i=-1 → args[-1] AIOOBE. Reachable by e.g. `GetSequence chr1`
-		//(chrom-only, no range). Also this whole main assumes well-formed input: empty arg → charAt(0) AIOOBE (L50);
-		//`build` without `=N` → split[1] AIOOBE/NFE (L54); chrom left -1 (no chrN arg) → Data.getChromosome(-1) (L76);
-		//out-of-bounds range → cha.getString may AIOOBE. All dev format-contract crashes (no .sh, no callers) → LOW.
 		for(int i=firstLoc; i<args.length; i++){
 //			System.out.println("Processing "+args[i]);
-			args[i]=args[i].replace("[","").replace("]","").replace("(","").replace(")","").replace(",","").trim();
+			args[i]=normalizeRange(args[i]);
 			
 			Range r=Range.toRange(args[i]);
 			array[i]=cha.getString((int)r.a-base, (int)r.b-base);
@@ -110,6 +100,30 @@ public class GetSequence {
 
 		System.out.println("\nAAs:\n"+AminoAcid.stringToAAs(combined));
 		System.out.println("\nAAs (reverse comp):\n"+AminoAcid.stringToAAs(AminoAcid.reverseComplementBases(combined)));
+	}
+
+	/** Converts this command's bracketed coordinate pairs to the shared range notation. */
+	private static String normalizeRange(String argument){
+		String range=argument.trim();
+		if(range.startsWith("[") || range.startsWith("(")){
+			final String closing=(range.startsWith("[") ? "]" : ")");
+			if(!range.endsWith(closing)){throw new IllegalArgumentException("Invalid range: "+argument);}
+			range=range.substring(1, range.length()-1).trim();
+			final int comma=range.indexOf(',');
+			if(comma>=0 && range.indexOf('-')<0){
+				final String start=range.substring(0, comma).trim();
+				final String stop=range.substring(comma+1).trim();
+				if(start.isEmpty() || stop.isEmpty() || stop.indexOf(',')>=0){
+					throw new IllegalArgumentException("Invalid range: "+argument);
+				}
+				return start+"-"+stop;
+			}
+		}
+		return range.replace(",", "");
+	}
+
+	private static void requirePlus(byte strand){
+		if(strand!=Shared.PLUS){throw new IllegalArgumentException("Only the plus strand is supported");}
 	}
 	
 	/**
@@ -147,7 +161,7 @@ public class GetSequence {
 	 * @return Genomic sequence as a string between positions a and b
 	 */
 	public static String get(int chrom, int a, int b, byte strand){
-		assert(strand==Shared.PLUS) : "TODO";
+		requirePlus(strand);
 		ChromosomeArray cha=Data.getChromosome(chrom);
 		return cha.getString(a, b);
 	}

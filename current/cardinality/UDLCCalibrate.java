@@ -3,8 +3,8 @@ package cardinality;
 import shared.Tools;
 
 /**
- * UDLC calibration: outputs raw L1, L2, L3 estimates at every checkpoint.
- * Blending and normalization done in Python.
+ * UDLL6 calibration: outputs raw LDLC, DLC_SBS, and HC estimates at every checkpoint.
+ * Blending and normalization are done outside this driver.
  *
  * @author Brian Bushnell
  */
@@ -32,10 +32,10 @@ public class UDLCCalibrate {
 		for(int c=1; c<=maxCard; c=(int)(c*1.01)+1){checks[ci++]=c;}
 
 		// Accumulators
-		final double[] fgraSum=new double[nc];
-		final double[] l1Sum=new double[nc], l2Sum=new double[nc], l3Sum=new double[nc];
-		final double[] fgraAbsSum=new double[nc];
-		final double[] l1AbsSum=new double[nc];
+		final double[] fgraDisabledSum=new double[nc];
+		final double[] ldlcSum=new double[nc], dlcSbsSum=new double[nc], hcSum=new double[nc];
+		final double[] fgraDisabledAbsSum=new double[nc];
+		final double[] ldlcAbsSum=new double[nc];
 
 		for(int inst=0; inst<numDDLs; inst++){
 			final UltraDynamicLogLog6 udll=new UltraDynamicLogLog6(buckets, 31, -1, 0);
@@ -45,29 +45,29 @@ public class UDLCCalibrate {
 				seed=Tools.hash64shift(seed);
 				udll.hashAndStore(seed);
 				if(card==checks[nextCheck]){
-					final double fgra=udll.fgraEstimate();
+					final double fgraDisabled=udll.fgraEstimate();
 					final double[] layers=udll.udlcEstimate();
-					fgraSum[nextCheck]+=fgra;
-					fgraAbsSum[nextCheck]+=Math.abs(fgra-card)/(double)card;
-					l1Sum[nextCheck]+=layers[0];
-					l1AbsSum[nextCheck]+=Math.abs(layers[0]-card)/(double)card;
-					l2Sum[nextCheck]+=layers[1];
-					l3Sum[nextCheck]+=layers[2];
+					fgraDisabledSum[nextCheck]+=fgraDisabled;
+					fgraDisabledAbsSum[nextCheck]+=Math.abs(fgraDisabled-card)/(double)card;
+					ldlcSum[nextCheck]+=layers[0];
+					ldlcAbsSum[nextCheck]+=Math.abs(layers[0]-card)/(double)card;
+					dlcSbsSum[nextCheck]+=layers[1];
+					hcSum[nextCheck]+=layers[2];
 					nextCheck++;
 				}
 			}
 		}
 
-		System.out.println("TrueCard\tFGRA\tL1\tL2\tL3\tFGRA_abs\tL1_abs");
+		System.out.println("TrueCard\tFGRA_disabled\tLDLC\tDLC_SBS\tHC\tFGRA_disabled_abs\tLDLC_abs");
 		for(int i=0; i<nc; i++){
 			System.out.printf("%d\t%.4f\t%.4f\t%.4f\t%.4f\t%.6f\t%.6f%n",
 				checks[i],
-				fgraSum[i]/numDDLs,
-				l1Sum[i]/numDDLs,
-				l2Sum[i]/numDDLs,
-				l3Sum[i]/numDDLs,
-				fgraAbsSum[i]/numDDLs,
-				l1AbsSum[i]/numDDLs);
+				fgraDisabledSum[i]/numDDLs,
+				ldlcSum[i]/numDDLs,
+				dlcSbsSum[i]/numDDLs,
+				hcSum[i]/numDDLs,
+				fgraDisabledAbsSum[i]/numDDLs,
+				ldlcAbsSum[i]/numDDLs);
 		}
 	}
 }

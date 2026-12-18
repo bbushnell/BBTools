@@ -37,18 +37,25 @@ public final class SetSketch16 extends CardinalityTracker {
 
 	@Override
 	public final long cardinality(){
-		if(lastCardinality>=0){return lastCardinality;}
+		if(lastCardinality<0){registerEstimate=estimateFromRegisters();}
+		lastCardinality=(clampToAdded ? Math.min(added, registerEstimate) : registerEstimate);
+		return lastCardinality;
+	}
+
+	@Override
+	public void setLastCardinality(final long value){
+		super.setLastCardinality(value);
+		registerEstimate=value;
+	}
+
+	private long estimateFromRegisters(){
 		double sum=0;
 		int filled=0;
 		for(int i=0; i<buckets; i++){
 			final int v=maxArray[i];
 			if(v>0){sum+=v; filled++;}
 		}
-		if(filled==0){lastCardinality=0; return 0;}
-		long card=(long)(buckets*Math.pow(BASE, sum/buckets));
-		card=Math.min(clampToAdded ? added : Long.MAX_VALUE, card);
-		lastCardinality=card;
-		return card;
+		return filled==0 ? 0 : (long)(buckets*Math.pow(BASE, sum/buckets));
 	}
 
 	@Override
@@ -120,6 +127,7 @@ public final class SetSketch16 extends CardinalityTracker {
 	/*--------------------------------------------------------------*/
 
 	private final char[] maxArray;
+	private long registerEstimate;
 	private final int valueBits;
 	private final double valueScale;
 

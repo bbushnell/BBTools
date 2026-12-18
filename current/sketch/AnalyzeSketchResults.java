@@ -103,9 +103,9 @@ public class AnalyzeSketchResults {
 		Parser parser=new Parser();
 		for(int i=0; i<args.length; i++){
 			String arg=args[i];
-			String[] split=arg.split("=");
+			String[] split=arg.split("=", 2);
 			String a=split[0].toLowerCase();
-			String b=split.length>1 ? split[1] : null;
+			String b=split.length>1 && !split[1].isEmpty() ? split[1] : null;
 			if(b!=null && b.equalsIgnoreCase("null")){b=null;}
 
 			if(a.equals("map") || a.equals("outmap")){
@@ -206,7 +206,6 @@ public class AnalyzeSketchResults {
 		if(verbose){System.err.println("process()");}
 
 		ByteFile bf1=ByteFile.makeByteFile(ffin1);
-		ByteFile bf2=(ffin2==null ? null : ByteFile.makeByteFile(ffin2));
 
 		if(shrinkOnly){
 			runShrinkOnly(bf1);
@@ -232,8 +231,9 @@ public class AnalyzeSketchResults {
 		if(bswBad!=null){errorState|=bswBad.poisonAndWait();}
 
 		ByteStreamWriter bswMap=makeBSW(ffoutMap);
-		if(bf2!=null){
-			processInner(bf2, parser, aaiMap);
+		if(ffin2!=null){
+			ResultLineParser second=new ResultLineParser(mode, tree, null, null, false);
+			processInner(ByteFile.makeByteFile(ffin2), second, aaiMap);
 			printMap(bswMap);
 		}
 		if(bswMap!=null){errorState|=bswMap.poisonAndWait();}
@@ -322,7 +322,7 @@ public class AnalyzeSketchResults {
 				bytesProcessed+=(line.length+1);
 				
 				parser.parse(line);
-				parser.processData(map, recordSets!=null);
+				parser.processData(map, parser.recordSets!=null);
 			}
 			line=bf.nextLine();
 		}
@@ -442,17 +442,19 @@ public class AnalyzeSketchResults {
 				ssuList.sort();
 
 				double aniAvg=aniSum/aniCount;
-				double ssuAvg=ssuSum/ssuCount;
 				double aniStd=aniList.stdev();
-				double ssuStd=ssuList.stdev();
 
 				bb.append(name);
 				while(bb.length<9){bb.append(' ');}
 				bb.tab().append(level);
 				bb.tab().append(aniAvg, 3);
-				bb.tab().append(ssuAvg, 3);
+				bb.tab();
+				if(ssuCount>0){bb.append(ssuSum/ssuCount, 3);}
+				else{bb.append('.');}
 				bb.tab().append(aniStd, 3);
-				bb.tab().append(ssuStd, 3);
+				bb.tab();
+				if(ssuCount>0){bb.append(ssuList.stdev(), 3);}
+				else{bb.append('.');}
 				bb.tab().append(aniCount);
 				if(bsw!=null){bsw.println(bb);}
 				linesOut++;

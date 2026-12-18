@@ -298,7 +298,7 @@ public class MantissaCompareBCDLL5 {
 
 		for(String arg : args){
 			final int eq=arg.indexOf('=');
-			if(eq<0){continue;}
+			if(eq<0){throw new IllegalArgumentException("Expected name=value: "+arg);}
 			final String a=arg.substring(0, eq).toLowerCase();
 			final String b=arg.substring(eq+1);
 			if(a.equals("buckets")||a.equals("b")){buckets=Parse.parseIntKMG(b);}
@@ -309,8 +309,16 @@ public class MantissaCompareBCDLL5 {
 			else if(a.equals("seed")){masterSeed=Long.parseLong(b);}
 			else if(a.equals("out")){out=b;}
 			else if(a.equals("avg")){linCF=b.equalsIgnoreCase("lin");}
+			else{throw new IllegalArgumentException("Unknown simulation argument: "+a);}
 		}
 
+		if(buckets<=0){throw new IllegalArgumentException("buckets must be positive: "+buckets);}
+		if(outerTrials<=0){throw new IllegalArgumentException("outer trials must be positive: "+outerTrials);}
+		if(innerSteps<=0){throw new IllegalArgumentException("inner steps must be positive: "+innerSteps);}
+		if(threads<=0){throw new IllegalArgumentException("threads must be positive: "+threads);}
+		if(maxTier<0 || maxTier==Integer.MAX_VALUE){
+			throw new IllegalArgumentException("maxtier outside simulation range: "+maxTier);
+		}
 		buckets=Integer.highestOneBit(buckets);
 		if(buckets<2){buckets=2;}
 		final int numThreads=Math.min(threads, outerTrials);
@@ -325,8 +333,12 @@ public class MantissaCompareBCDLL5 {
 		}
 		for(SimThread w : workers){w.start();}
 		for(SimThread w : workers){
-			try{w.join();}catch(InterruptedException e){Thread.currentThread().interrupt();}
-			if(!w.success){System.err.println("Warning: a sim thread did not complete successfully.");}
+			try{w.join();}
+			catch(InterruptedException e){
+				Thread.currentThread().interrupt();
+				throw new IllegalStateException("Interrupted while waiting for simulation workers", e);
+			}
+			if(!w.success){throw new IllegalStateException("Simulation worker failed: "+w.getName());}
 		}
 
 		// Merge accumulators

@@ -104,7 +104,7 @@ public class BlacklistMaker extends SketchObject {
 			String arg=args[i];
 			
 			//Break arguments into their constituent parts, in the form of "a=b"
-			String[] split=arg.split("=");
+			String[] split=arg.split("=", 2);
 			String a=split[0].toLowerCase();
 			String b=split.length>1 ? split[1] : null;
 			
@@ -445,7 +445,8 @@ public class BlacklistMaker extends SketchObject {
 		ArrayList<String> meta=new ArrayList<String>();
 		meta.add("minTaxCount:"+minTaxCount);
 		meta.add("taxLevel:"+taxLevel);
-		Sketch sk=new Sketch(array, null, null, null, null, outTaxid, -1, -1, -1, -1, -1, "blacklist", sketchName, ffin1.simpleName(), meta);
+		Sketch sk=new Sketch(array, null, null, null, null, outTaxid, -1, -1, -1, -1, -1,
+				(outName==null ? "blacklist" : outName), sketchName, ffin1.simpleName(), meta);
 		return sk;
 	}
 	
@@ -719,7 +720,7 @@ public class BlacklistMaker extends SketchObject {
 								taxID=nextUnknown.getAndIncrement();
 							}
 						}
-						assert(taxID>0) : r1.id+", "+mode;
+						assert(taxID>0 || (mode==PER_SEQUENCE && taxID==0)) : r1.id+", "+mode; //Sequence IDs start at zero.
 //						System.err.println("TID="+taxID);
 
 						//Process reads.
@@ -900,7 +901,7 @@ public class BlacklistMaker extends SketchObject {
 	/** Path to IMG (Integrated Microbial Genomes) database file */
 	private String imgFile=null;
 
-	/** Output file base name */
+	/** Taxonomic label to embed in the sketch metadata */
 	private String outName=null;
 	/** Name to embed in the sketch metadata */
 	private String sketchName=null;

@@ -124,6 +124,7 @@ public final class HalfCappedDynamicLogLog4 extends CardinalityTracker {
 				else{merged=makeNibble(tpA, histBit(nA)|histBit(nB));}
 				writeNibble(i, merged);
 			}
+			if(newGlobalNLZ>globalNLZ){eeMask=log.eeMask;}
 			globalNLZ=newGlobalNLZ;
 			filledBuckets=0; minZeroCount=0;
 			for(int i=0; i<buckets; i++){

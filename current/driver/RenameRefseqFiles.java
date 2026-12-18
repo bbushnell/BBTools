@@ -1,6 +1,10 @@
 package driver;
 
-import java.io.File;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 
 import tax.TaxNode;
 import tax.TaxTree;
@@ -19,17 +23,17 @@ public class RenameRefseqFiles {
 	 * @param args Command-line arguments where args[0] is the base directory path
 	 */
 	public static void main(String[] args){
+		if(args.length<1){throw new IllegalArgumentException("A base directory is required.");}
 		TaxTree tree=TaxTree.loadTaxTree(System.err, false, false);
 		for(TaxNode tn : tree.nodes){
 			if(tn!=null){
 				String dir=tree.toDir(tn, args[0]);
-				String path=dir+tn.id+".fa.gz";
-				File f=new File(path);
-				if(f.exists()){
-					//NOTE [driver/RenameRefseqFiles#001] LOW/dev (no .sh, no callers): File.renameTo() return ignored →
-					//silent rename failure (target exists / cross-fs / perm), same as RenameByHeader#001. args[0] also
-					//unguarded (AIOOBE 0 args). Dead one-off → LOW.
-					f.renameTo(new File(dir+"refseq_"+tn.id+".fa.gz"));
+				Path source=Paths.get(dir, tn.id+".fa.gz");
+				if(Files.notExists(source)){continue;}
+				Path destination=Paths.get(dir, "refseq_"+tn.id+".fa.gz");
+				try{Files.move(source, destination);}
+				catch(IOException e){
+					throw new UncheckedIOException("Could not move "+source+" to "+destination, e);
 				}
 			}
 		}

@@ -15,10 +15,11 @@ muxbyname.sh *.fastq out=muxed.fastq
 
 Standard parameters:
 in=<file,file>  A list of input files.
-in2=<file,file> Read 2 input if reads are in paired files.
+in2=<file,file> One mate file per primary input. When positional inputs and
+                in= are combined, positional inputs are paired first.
 out=<file>      Primary output, or read 1 output.
 out2=<file>     Read 2 output if reads are in paired files.
-overwrite=f     (ow) Set to false to force the program to abort rather than
+overwrite=t     (ow) Set to false to force the program to abort rather than
                 overwrite an existing file.
 showspeed=t     (ss) Set to 'f' to suppress display of processing speed.
 ziplevel=2      (zl) Set to 1 (lowest) through 9 (max) to change compression

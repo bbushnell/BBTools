@@ -3,9 +3,9 @@ package cardinality;
 /**
  * Fll53FarmW: modular window farm for the 21-bit species.  Window = 192
  * organisms = 64 longs = 512 bytes = 960 tails, honest.  Same randomized
- * continuous shape priors and random sketch sizes as Fll52FarmW.
+ * continuous shape priors and random sketch sizes as ComplexityFarmW.
  *
- * Usage: java cardinality.Fll53FarmW [streams] [evalInst] [threads] [hidden] [netSave]
+ * Usage: java cardinality.Fll53FarmW [streams] [evalInst] [threads] [hidden] [netSave] [onlyOrgs]
  *
  * @author Amber (design: Brian)
  * @date July 2026

@@ -1,7 +1,11 @@
 package driver;
 
 import java.io.File;
+import java.io.IOException;
 import java.io.PrintStream;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 
 import fileIO.FileFormat;
@@ -27,10 +31,9 @@ public class RenameByHeader {
 	public static void main(String[] args){
 		Timer t=new Timer();
 		RenameByHeader x=new RenameByHeader(args);
-		x.process(t);
-		
+		try{x.process(t);}
 		//Close the print stream if it was redirected
-		Shared.closeStream(x.outstream);
+		finally{Shared.closeStream(x.outstream);}
 	}
 	
 	/** Parses command-line arguments, collects FASTA/FASTQ files (files or directories), and sets verbosity/streams.
@@ -101,8 +104,6 @@ public class RenameByHeader {
 		
 		StringBuilder sb=new StringBuilder();
 		File f=new File(path);
-		String dir=f.getParent();
-		if(dir!=null){sb.append(dir).append('/');}
 		try {
 			String[] split=line.substring(1).replace(",", "").split(" ");
 			sb.append(split[1]);
@@ -119,15 +120,18 @@ public class RenameByHeader {
 			e.printStackTrace();
 			return;
 		}
-		if(sb.length()>0){
-			String name=f.getName();
-			sb.append(name);
-			//NOTE [driver/RenameByHeader#001] LOW/dev: File.renameTo(...) returns a boolean success flag that is IGNORED here.
-			//A failed rename (target already exists, cross-filesystem move, permission denied) is silently swallowed — the
-			//file keeps its old name with no error/log. Should check the return. Dead dev tool (no .sh/callers) → LOW.
-			//n GOOD (studied praise): the header-token parse above (split[1]/[2]/[3]) is wrapped in try/catch that logs the
-			//n offending path and skips — deliberate defense against short/malformed headers, unlike most unguarded split[] tools.
-			f.renameTo(new File(sb.toString()));
+		final String prefix=sb.toString();
+		if(prefix.indexOf('/')>=0 || prefix.indexOf('\\')>=0){
+			throw new IllegalArgumentException("Header yields a directory separator in the filename: "+path);
+		}
+		final String name=f.getName();
+		if(name.startsWith(prefix)){return;}
+		final Path source=f.toPath();
+		final Path destination=source.resolveSibling(prefix+name);
+		// Preserve an existing destination and report any move failure.
+		try{Files.move(source, destination);}
+		catch(IOException e){
+			throw new UncheckedIOException("Can't rename "+source+" to "+destination, e);
 		}
 	}
 	

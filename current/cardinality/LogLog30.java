@@ -125,7 +125,10 @@ public final class LogLog30 extends CardinalityTracker {
 		for(int i=0; i<modBuckets; i++){
 			final int a=getReg(i);
 			final int b=log.getReg(i);
-			if(b>a){setReg(i, b);}
+			if(b>a){
+				if(a==0){filledCount++;}
+				setReg(i, b);
+			}
 		}
 	}
 

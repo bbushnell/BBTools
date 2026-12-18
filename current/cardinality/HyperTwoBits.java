@@ -172,8 +172,18 @@ public final class HyperTwoBits extends CardinalityTracker {
 
 	@Override
 	public final long cardinality(){
-		if(lastCardinality>=0){return lastCardinality;}
+		if(lastCardinality<0){registerEstimate=estimateFromOccupancy();}
+		lastCardinality=(clampToAdded ? Math.min(added, registerEstimate) : registerEstimate);
+		return lastCardinality;
+	}
 
+	@Override
+	public void setLastCardinality(final long value){
+		super.setLastCardinality(value);
+		registerEstimate=value;
+	}
+
+	private long estimateFromOccupancy(){
 		// beta = fraction of zeros in the sketch
 		final double beta=1.0-(double)nonzeroCount/buckets;
 
@@ -183,20 +193,16 @@ public final class HyperTwoBits extends CardinalityTracker {
 			if(beta<=0){
 				// All registers nonzero. Best guess: scale by U*M.
 				// This is outside the valid estimation range.
-				lastCardinality=(long)((double)(1L<<threshold)*buckets);
+				return (long)Math.scalb((double)buckets, threshold);
 			}else{
-				lastCardinality=0;
+				return 0;
 			}
-			return lastCardinality;
 		}
 
 		// N_hat = U * M * ln(1/beta) where U = 2^T
 		final double U=Math.pow(2.0, threshold);
 		final double estimate=U*buckets*Math.log(1.0/beta);
-		long card=Math.max(0, (long)estimate);
-		card=Math.min(clampToAdded ? added : Long.MAX_VALUE, card);
-		lastCardinality=card;
-		return card;
+		return Math.max(0, (long)estimate);
 	}
 
 	@Override
@@ -321,7 +327,8 @@ public final class HyperTwoBits extends CardinalityTracker {
 	/** Number of registers with nonzero value. */
 	private int nonzeroCount=0;
 	/** Fill limit: advance threshold when nonzeroCount >= this. 98.8% of buckets. */
-	private final int fillLimit=(int)(0.988*buckets);
+	private final int fillLimit=Math.max(1, (int)(0.988*buckets));
+	private long registerEstimate;
 
 	public int getThreshold(){return threshold;}
 

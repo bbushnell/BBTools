@@ -85,12 +85,8 @@ public final class BBLog_simple extends CardinalityTracker {
 
 	/** Merge another BBLog_simple by taking per-bucket max hash values. */
 	public void add(BBLog_simple log){
+		BBLog.mergeMaxima(maxArray, counts, log.maxArray, log.counts);
 		added+=log.added;
-		if(maxArray!=log.maxArray){
-			for(int i=0; i<buckets; i++){
-				maxArray[i]=Tools.max(maxArray[i], log.maxArray[i]);
-			}
-		}
 	}
 	
 	/** Hash a value and store the maximum hash per bucket. */
@@ -98,7 +94,7 @@ public final class BBLog_simple extends CardinalityTracker {
 	public void hashAndStore(final long number){
 		final long key=Tools.hash64shift(number);
 		final int bucket=(int)(key&bucketMask);
-		maxArray[bucket]=Tools.max(key, maxArray[bucket]);
+		BBLog.storeMaximum(maxArray, counts, bucket, key);
 	}
 	
 	/** No compensation factors used by this estimator. */

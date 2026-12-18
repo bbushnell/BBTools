@@ -101,7 +101,11 @@ public final class BankedCeilingLogLog extends CardinalityTracker {
 
 		// MicroIndex for very-low-cardinality detection
 		final long micro=(key>>>58)&0x3FL;
-		microIndex|=(1L<<micro);
+		final long microBit=1L<<micro;
+		if((microIndex&microBit)==0){
+			microIndex|=microBit;
+			invalidateEstimates();
+		}
 
 		int word=words[wordIdx]&0xFFFF;
 		final int localExp=(word>>>12)&0xF;
@@ -124,8 +128,7 @@ public final class BankedCeilingLogLog extends CardinalityTracker {
 			}
 			// Set MSB for the arriving bucket
 			word|=(1<<(1+register*2));
-			lastCardinality=-1;
-			lastEstimates=null;
+			invalidateEstimates();
 			words[wordIdx]=(short)word;
 			// Update numLocalZeros tracking
 			if(wasZeroExp){
@@ -139,8 +142,7 @@ public final class BankedCeilingLogLog extends CardinalityTracker {
 				? (1<<(1+register*2))   // MSB
 				: (1<<(register*2));    // LSB
 			if((word&bitToSet)!=0){return;} // already set
-			lastCardinality=-1;
-			lastEstimates=null;
+			invalidateEstimates();
 			word|=bitToSet;
 			words[wordIdx]=(short)word;
 		}
@@ -196,15 +198,25 @@ public final class BankedCeilingLogLog extends CardinalityTracker {
 
 	@Override
 	public final long cardinality(){
-		if(lastCardinality>=0){return lastCardinality;}
+		final long limit=clampToAdded ? added : Long.MAX_VALUE;
+		if(lastCardinality>=0 && (lastCardinalityLimit==limit
+				|| (lastCardinality<lastCardinalityLimit && lastCardinality<=limit))){
+			return lastCardinality;
+		}
 		final double cfEst=rawCFEstimate();
 		final double microEst=microCardinalityDouble();
 		final double hybridEst=blendEstimate(cfEst, microEst);
 		long card=(long)hybridEst;
 		card=Math.max(card, 0);
-		card=Math.min(clampToAdded ? added : Long.MAX_VALUE, card);
+		card=Math.min(limit, card);
 		lastCardinality=card;
+		lastCardinalityLimit=limit;
 		return card;
+	}
+
+	private void invalidateEstimates(){
+		lastCardinality=-1;
+		lastEstimates=null;
 	}
 
 	/**
@@ -525,6 +537,8 @@ public final class BankedCeilingLogLog extends CardinalityTracker {
 	/** Early-exit mask: reject hashes with NLZ &lt; globalCeiling - 1. */
 	private long eeMask=-1L;
 	private double[] lastEstimates;
+	/** Upper bound used when caching the last estimate. */
+	private long lastCardinalityLimit=Long.MAX_VALUE;
 
 	/*--------------------------------------------------------------*/
 	/*----------------        Correction Factors    ----------------*/

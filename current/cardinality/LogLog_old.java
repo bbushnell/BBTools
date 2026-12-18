@@ -268,9 +268,10 @@ public class LogLog_old {
 
 	/** Merges another LogLog_old into this one via per-bucket max. */
 	public void add(LogLog_old log){
-		if(atomic && maxArrayA!=log.maxArrayA){
+		if(this==log){return;}
+		if(atomic){
 			for(int i=0; i<buckets; i++){
-				maxArrayA.set(maxArrayA.get(i), log.maxArrayA.get(i));
+				maxArrayA.accumulateAndGet(i, log.maxArrayA.get(i), Math::max);
 			}
 		}else{
 			for(int i=0; i<buckets; i++){

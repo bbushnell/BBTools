@@ -4,8 +4,10 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.function.Consumer;
 
 import fileIO.FileFormat;
 import fileIO.ReadWrite;
@@ -62,80 +64,53 @@ public class EstherFilter {
 	}
 	
 	public static void processToFasta(BufferedReader b, float cutoff, String query){
-		String s=null;
-		
 		ArrayList<String> names=new ArrayList<String>();
-//		System.out.println("Reading line 0");
-		try {
-			s=b.readLine();
-		} catch (IOException e1) {
-			// TODO Auto-generated catch block
-			e1.printStackTrace();
-		}
-//		System.out.println("Starting");
-		String prev="";
-		
-		while(s!=null){
-			String[] split=s.split("\t");
-			float value=0;
-			try {
-				//TODO: Possible bug [driver/EstherFilter#001] - LOW parse robustness (twin at processToNames L120): the catch handles ONLY NumberFormatException, but a short BLAST line (<12 tab cols) makes split[11] throw ArrayIndexOutOfBounds — NOT caught → uncaught crash. Also, when NFE IS caught, value stays 0, so with cutoff<=0 a bad line would pass. Widen the catch (or length-check split) and/or `continue` on parse failure. m8 always has 12 cols, so LOW.
-				value=Float.parseFloat(split[11].trim());
-			} catch (NumberFormatException e) {
-				e.printStackTrace();
-//				System.err.println("Bad line:\n"+s);
+		forEachPassingName(b, cutoff, name -> {
+			if(names.isEmpty() || !names.get(names.size()-1).equals(name)){
+				names.add(name);
 			}
-			if(value>=cutoff){
-				if(!prev.equals(split[0])){
-					prev=split[0];
-					names.add(split[0]);
-				}
-			}
-//			System.out.println("Reading line");
-			try {
-				s=b.readLine();
-			} catch (IOException e) {
-				// TODO Auto-generated catch block
-				e.printStackTrace();
-			}
-		}
-		
+		});
 		outputFasta(query, names);
 	}
-	
+
 	public static void processToNames(BufferedReader b, float cutoff){
-		String s=null;
+		forEachPassingName(b, cutoff, System.out::println);
+	}
+
+	private static void forEachPassingName(BufferedReader b, float cutoff, Consumer<String> consumer){
+		try{
+			long lineNumber=0;
 //		System.out.println("Reading line 0");
-		try {
-			s=b.readLine();
-		} catch (IOException e1) {
-			// TODO Auto-generated catch block
-			e1.printStackTrace();
-		}
 //		System.out.println("Starting");
-		String prev="";
-		while(s!=null){
-			String[] split=s.split("\t");
-			float value=0;
-			try {
-				value=Float.parseFloat(split[11].trim());
-			} catch (NumberFormatException e) {
-				e.printStackTrace();
-//				System.err.println("Bad line:\n"+s);
-			}
-			if(value>=cutoff){
-				System.out.println(split[0]);
-			}
+			for(String line=b.readLine(); line!=null; line=b.readLine()){
 //			System.out.println("Reading line");
-			try {
-				s=b.readLine();
-			} catch (IOException e) {
-				// TODO Auto-generated catch block
-				e.printStackTrace();
+				lineNumber++;
+				String[] fields=line.split("\t", -1);
+				if(fields.length<12 || fields[0].isEmpty()){
+					System.err.println("Skipping BLAST row "+lineNumber+": missing query name or score column.");
+					continue;
+				}
+				final float score;
+				try{
+					score=Float.parseFloat(fields[11].trim());
+				}catch(NumberFormatException e){
+//				System.err.println("Bad line:\n"+line);
+					System.err.println("Skipping BLAST row "+lineNumber+": invalid score.");
+					continue;
+				}
+				if(!Float.isFinite(score)){
+					System.err.println("Skipping BLAST row "+lineNumber+": non-finite score.");
+					continue;
+				}
+				if(score>=cutoff){
+					consumer.accept(fields[0]);
+				}
 			}
+		}catch(IOException e){
+			throw new UncheckedIOException("Error reading the BLAST report.", e);
 		}
 	}
-	
+
 	public static void outputFasta(String fname, ArrayList<String> names){
 		
 		Shared.sort(names);

@@ -21,7 +21,7 @@ package cardinality;
  * and evaluated on held-out families against the base net side by side.
  *
  * Usage: java cardinality.Fll53Chron [streams] [evalInst] [threads] [hidden]
- *        [baseNet] [netSave] [onlyOrgs]
+ *        [baseNet] [netSave] [onlyOrgs] [lcBoost]
  *
  * @author Amber (idea: Brian)
  * @date July 2026
@@ -97,8 +97,8 @@ public class Fll53Chron {
 		return sum/k;
 	}
 
-	/** 24 fusion features: snapshot estimate + adds-clock trajectory shape
-	 * (features 0-15) + exp-clock promotion cadence (features 16-23). */
+	/** 36 fusion features: snapshot estimate + adds-clock trajectory shape,
+	 * exp-clock promotion cadence, MLE witnesses, and raw snapshot summaries. */
 	static double[] fuse(Traj tr, Fll53 f, long adds, int B){
 		final double now=yNow(tr.base, f, adds);
 		final double la=Math.log(adds)/LOG2;
@@ -251,7 +251,7 @@ public class Fll53Chron {
 	interface Sink {void emit(Fll53 f, long distinct, long adds);}
 
 	/** Same stream generators as Fll53FarmW.runStream, plus the chronicle
-	 * hook: tr.record fires at every doubling of adds. */
+	 * hook: tr.tick fires at every doubling of adds and global-exp promotion. */
 	static void runStream(ComplexityFarm.Spec sp, long seed, int B, Traj tr, Sink sink){
 		final Fll53 f=new Fll53(B, 31, -1, 0);
 		final java.util.Random seedr=new java.util.Random(seed);

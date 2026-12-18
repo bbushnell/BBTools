@@ -74,6 +74,8 @@ public class SummarizeContamReport {
 				minReads=Long.parseLong(b);
 			}else if(a.equals("minsequnits") || a.equals("minunits") || a.equals("minseqs")){
 				minSeqUnits=Long.parseLong(b);
+			}else if(a.equals("sizefile")){
+				sizeFile=b;
 			}else if(a.equals("in")){
 				for(String term : b.split(",")){
 					in.add(term);
@@ -89,7 +91,12 @@ public class SummarizeContamReport {
 			}
 		}
 		
-		if("auto".equalsIgnoreCase(sizeFile)){sizeFile=TaxTree.defaultSizeFile();}
+		if("auto".equalsIgnoreCase(sizeFile)){
+			sizeFile=TaxTree.defaultSizeFile();
+			if(!new File(sizeFile).exists()){sizeFile=null;}
+		}else if("null".equalsIgnoreCase(sizeFile) || "none".equalsIgnoreCase(sizeFile)){
+			sizeFile=null;
+		}
 		
 		{//Process parser fields
 			Parser.processQuality();
@@ -158,13 +165,26 @@ public class SummarizeContamReport {
 		{
 			String line;
 			
-			//TODO: Possible bug [driver/SummarizeContamReport#001] - LOW NPE on empty/truncated report: tf.nextLine() returns null on an empty file (or a header-only one at the next nextLine()), then line.startsWith(...) NPEs with no message. An empty contam report (clean sample, no contamination) is plausibly legitimate → a batch summarizecontam.sh would crash on ONE empty input rather than skipping it. Guard: if(line==null){errorState|=tf.close(); return;} (or a clear error). Also note: filterA/filterB/filter below (L188-189) are dead (real filter is the a>=minSeqUnits && b>=minReads at L191), and ComparatorB is unused.
+			//FIXED [driver/SummarizeContamReport#001] empty or header-only inputs now end this file cleanly instead of NPEing.
+			//NOTE: filterA/filterB/filter below are dead; the real filter is a>=minSeqUnits && b>=minReads.
+			//ComparatorB is also unused.
 			line=tf.nextLine();
-			if(line.startsWith("CONTAM SUMMARY")){
+			if(line==null){
+				errorState|=tf.close();
+				return;
+			}else if(line.startsWith("CONTAM SUMMARY")){
 				line=tf.nextLine();
+			}
+			if(line==null){
+				errorState|=tf.close();
+				return;
 			}
 			assert(line.startsWith("Examined ")) : line;
 			line=tf.nextLine();
+			if(line==null){
+				errorState|=tf.close();
+				return;
+			}
 			assert(line.startsWith("|Taxonomy")) : line;
 			
 			while(/*(maxReads<0 || linesProcessed<maxReads) && */(line=tf.nextLine())!=null){

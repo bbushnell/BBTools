@@ -99,11 +99,23 @@ public abstract class StreamSource {
 	/** 75% re-hits on a 16-element hot set, else fresh: heavy duplication
 	 * with near-constant complexity. */
 	public static final class Onehot extends StreamSource {
+		private int hotSeen;
+		private long freshCount;
+
 		Onehot(long seed){super(seed);}
 		@Override public long next(){
-			if(rng.nextDouble()<0.75){return seedBase+rng.nextInt(16)*GOLD-GOLD*20;}
+			if(rng.nextDouble()<0.75){
+				final int index=rng.nextInt(16);
+				final int bit=1<<index;
+				if((hotSeen&bit)==0){
+					hotSeen|=bit;
+					distinct++;
+				}
+				return seedBase+index*GOLD-GOLD*20;
+			}
 			distinct++;
-			return seedBase+distinct*GOLD;
+			freshCount++;
+			return seedBase+freshCount*GOLD;
 		}
 		@Override public long maxDraws(long maxTrue){return 8L*maxTrue;}
 	}

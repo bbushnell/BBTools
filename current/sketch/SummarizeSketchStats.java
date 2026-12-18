@@ -4,6 +4,7 @@ import java.io.File;
 import java.io.PrintStream;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 
 import fileIO.TextFile;
 import fileIO.TextStreamWriter;
@@ -55,9 +56,9 @@ public class SummarizeSketchStats {
 		for(int i=0; i<args.length; i++){
 
 			final String arg=args[i];
-			String[] split=arg.split("=");
+			String[] split=arg.split("=", 2);
 			String a=split[0].toLowerCase();
-			String b=split.length>1 ? split[1] : null;
+			String b=split.length>1 && !split[1].isEmpty() ? split[1] : null;
 			
 			if(a.equals("printtotal") || a.equals("pt")){
 				printTotal=Parse.parseBoolean(b);
@@ -146,17 +147,24 @@ public class SummarizeSketchStats {
 		ArrayList<SketchResultsSummary> list=new ArrayList<SketchResultsSummary>();
 		SketchResultsSummary current=null;
 		
-		final String format="WKID	KID	ANI	Complt	Contam	Matches	Unique	noHit	TaxID	gSize	gSeqs	taxName";
+		List<String> columns=null;
 		for(String line=tf.nextLine(); line!=null; line=tf.nextLine()){
 			if(line.startsWith("Query:")){
 				if(current!=null){list.add(current);}
 				current=new SketchResultsSummary(line);
-			}else if(line.startsWith("WKID")){
-				assert(line.equals(format)) :
-					"Format should be:\n"+format;
-			}else if(line.length()>0){
-				assert(current!=null) : "No Query Header for line "+line;
-				current.add(line);
+				columns=null;
+			}else if(line.isEmpty() || line.equals("No hits.")){
+				continue;
+			}else if(current==null){
+				throw new IllegalArgumentException("Missing Query header in "+fname+" before "+line);
+			}else if(columns==null){
+				columns=Arrays.asList(line.split("\t"));
+				for(String required : new String[]{"WKID", "KID", "Complt", "Contam", "Matches", "Unique", "TaxID", "taxName"}){
+					if(!columns.contains(required)){throw new IllegalArgumentException("Missing "+required+" column in "+fname);}
+				}
+				if(!columns.contains("ANI") && !columns.contains("AAI")){throw new IllegalArgumentException("Missing ANI/AAI column in "+fname);}
+			}else{
+				current.add(line, columns);
 			}
 		}
 		if(current!=null){list.add(current);}
@@ -202,7 +210,7 @@ public class SummarizeSketchStats {
 		void parseHeader(String line){
 			String[] split=line.split("\t");
 			for(String s : split){
-				String[] split2=s.trim().split(": ");
+				String[] split2=s.trim().split(": ", 2);
 				assert(split2.length==2) : "\n"+line+"\n"+s+"\n"+Arrays.toString(split2)+"\n";
 				String a=split2[0], b=split2[1];
 //				outstream.println(a+", "+b);
@@ -210,7 +218,7 @@ public class SummarizeSketchStats {
 					query=b;
 				}else if(a.equals("Seqs")){
 					seqs=Integer.parseInt(b);
-				}else if(a.equals("Bases")){
+				}else if(a.equals("Bases") || a.equals("SeqLen")){
 					bases=Long.parseLong(b);
 				}else if(a.equals("gSize")){
 					gSize=Long.parseLong(b);
@@ -221,13 +229,13 @@ public class SummarizeSketchStats {
 				}else if(a.equals("IMG")){
 					img=Long.parseLong(b);
 				}else if(a.equals("File")){
-					sketchLen=Integer.parseInt(b);
+					fname=b;
 				}
 			}
 		}
 		
-		public void add(String line) {
-			SketchResultsLine srl=new SketchResultsLine(line);
+		public void add(String line, List<String> columns) {
+			SketchResultsLine srl=new SketchResultsLine(line, columns);
 			list.add(srl);
 		}
 		
@@ -293,7 +301,9 @@ public class SummarizeSketchStats {
 			
 			sb.append('\t').append(primaryHits);
 			sb.append('\t').append(primaryUnique);
-			sb.append('\t').append(primaryNoHit);
+			sb.append('\t');
+			if(primaryNoHit<0){sb.append('.');}
+			else{sb.append(primaryNoHit);}
 
 			sb.append('\t').append(Tools.format("%.2f", WKID));
 			sb.append('\t').append(Tools.format("%.2f", KID));
@@ -334,30 +344,26 @@ public class SummarizeSketchStats {
 	
 	private class SketchResultsLine{
 		
-		SketchResultsLine(String line){
+		SketchResultsLine(String line, List<String> columns){
 			//Handle colors
 			if(line.startsWith(Colors.esc)){
 				int first=line.indexOf('m');
 				int last=line.lastIndexOf(Colors.esc);
 				line=line.substring(first+1, last);
 			}
-			String[] split=line.replaceAll("%", "").split("\t");
-			wkid=Float.parseFloat(split[0]);
-			kid=Float.parseFloat(split[1]);
-			ani=Float.parseFloat(split[2]);
-			complt=Float.parseFloat(split[3]);
-			contam=Float.parseFloat(split[4]);
-			
-			matches=Integer.parseInt(split[5]);
-			unique=Integer.parseInt(split[6]);
-			noHit=Integer.parseInt(split[7]);
-			taxID=Integer.parseInt(split[8]);
-			gSize=Long.parseLong(split[9]);
-			gSeqs=Integer.parseInt(split[10]);
-			
-			name=split[11];
-			if(name.equals(".") && split.length>12){
-				name=split[12];
+			String[] split=line.split("\t", -1);
+			wkid=Float.parseFloat(split[columns.indexOf("WKID")].replace("%", ""));
+			kid=Float.parseFloat(split[columns.indexOf("KID")].replace("%", ""));
+			ani=Float.parseFloat(split[columns.indexOf(columns.contains("ANI") ? "ANI" : "AAI")].replace("%", ""));
+			complt=Float.parseFloat(split[columns.indexOf("Complt")].replace("%", ""));
+			contam=Float.parseFloat(split[columns.indexOf("Contam")].replace("%", ""));
+			matches=Integer.parseInt(split[columns.indexOf("Matches")]);
+			unique=Integer.parseInt(split[columns.indexOf("Unique")]);
+			noHit=columns.contains("noHit") ? Integer.parseInt(split[columns.indexOf("noHit")]) : -1;
+			taxID=Integer.parseInt(split[columns.indexOf("TaxID")]);
+			name=split[columns.indexOf("taxName")];
+			if(name.equals(".") && split.length==columns.size()+1){
+				name=split[columns.size()]; //Older reports appended the original name without a heading.
 			}
 		}
 		
@@ -370,8 +376,6 @@ public class SummarizeSketchStats {
 		int unique;
 		int noHit;
 		int taxID;
-		long gSize;
-		int gSeqs;
 		String name;
 	}
 	

@@ -157,7 +157,11 @@ public final class ProtoLogLog16c extends CardinalityTracker {
 		final int bucket=(int)(key&bucketMask);
 
 		final long micro=(key>>bucketBits)&0x3FL;
-		microIndex|=(1L<<micro);
+		final long microBit=1L<<micro;
+		if((microIndex&microBit)==0){
+			microIndex|=microBit;
+			invalidateEstimates();
+		}
 		if(LAZY_ALLOCATE && Long.bitCount(microIndex)<MICRO_CUTOFF_BITS){return;}
 
 		final int newNlzS=Math.min(nlz+1, maxNlzStored());
@@ -179,7 +183,7 @@ public final class ProtoLogLog16c extends CardinalityTracker {
 		}
 
 		if(newNlzS>oldNlzS){
-			lastCardinality=-1;
+			invalidateEstimates();
 			final boolean wasEmpty=(oldStored==0);
 			if(wasEmpty){filledBuckets++;}
 			maxArray[bucket]=(short)((newNlzS<<nlzShift())|computeExtra(key, nlz, bucket, oldStored));
@@ -196,7 +200,7 @@ public final class ProtoLogLog16c extends CardinalityTracker {
 			final boolean improved=usesLuck() ? (nEx<oEx) : (nEx>oEx);
 			if(improved){
 				maxArray[bucket]=(short)((newNlzS<<nlzShift())|nEx);
-				lastCardinality=-1;
+				invalidateEstimates();
 			}
 		}else if(oldNlzS>newNlzS){
 			if(usesHistory()){
@@ -205,7 +209,10 @@ public final class ProtoLogLog16c extends CardinalityTracker {
 				if(diff>=1 && diff<=HISTORY_BITS){
 					final int bit=1<<(HISTORY_BITS-diff);
 					final int newStored=oldStored|(bit<<hshift);
-					if(newStored!=oldStored){maxArray[bucket]=(short)newStored; lastCardinality=-1;}
+					if(newStored!=oldStored){
+						maxArray[bucket]=(short)newStored;
+						invalidateEstimates();
+					}
 				}
 			}
 			if(usesLuck() && (SKIP_UNCHANGED_LUCK ? luckChanged : true)){
@@ -214,7 +221,7 @@ public final class ProtoLogLog16c extends CardinalityTracker {
 				final int oEx=getExtra(oldStored);
 				if(nEx<oEx){
 					maxArray[bucket]=(short)((oldNlzS<<nlzShift())|nEx);
-					lastCardinality=-1;
+					invalidateEstimates();
 				}
 			}
 		}
@@ -295,14 +302,24 @@ public final class ProtoLogLog16c extends CardinalityTracker {
 
 	@Override
 	public final long cardinality(){
-		if(lastCardinality>=0){return lastCardinality;}
+		final long limit=clampToAdded ? added : Long.MAX_VALUE;
+		if(lastCardinality>=0 && (limit==lastCardinalityLimit
+				|| (lastCardinality<lastCardinalityLimit && lastCardinality<=limit))){
+			return lastCardinality;
+		}
 		final CardStats s=summarize();
 		final double rawHyb=s.hybridDLL();
 		long card=(long)(rawHyb);
 		card=Math.max(card, s.microCardinality());
-		card=Math.min(clampToAdded ? added : Long.MAX_VALUE, card);
+		card=Math.min(limit, card);
 		lastCardinality=card;
+		lastCardinalityLimit=limit;
 		return card;
+	}
+
+	private void invalidateEstimates(){
+		lastCardinality=-1;
+		lastSummarized=null;
 	}
 
 	/**
@@ -388,6 +405,8 @@ public final class ProtoLogLog16c extends CardinalityTracker {
 	/** Buckets at minNlzStored; 0 means not yet tracking. */
 	private int minCount=0;
 	int[] lastRawNlz;
+	/** Upper bound used when caching the last estimate. */
+	private long lastCardinalityLimit=Long.MAX_VALUE;
 	/** Cached CardStats from rawEstimates(), consumed by ldlcEstimate(). */
 	private CardStats lastSummarized;
 

@@ -123,7 +123,7 @@ public class SketchMaker extends SketchObject {
 			String arg=args[i];
 			
 			//Break arguments into their constituent parts, in the form of "a=b"
-			String[] split=arg.split("=");
+			String[] split=arg.split("=", 2);
 			String a=split[0].toLowerCase();
 			String b=split.length>1 ? split[1] : null;
 			
@@ -147,9 +147,9 @@ public class SketchMaker extends SketchObject {
 			}else if(a.equals("taxid") || a.equals("tid")){
 				outTaxID=Integer.parseInt(b);
 			}else if(a.equals("spid")){
-				outSpid=Integer.parseInt(b);
+				outSpid=Long.parseLong(b);
 			}else if(a.equals("imgid")){
-				outImgID=Integer.parseInt(b);
+				outImgID=Long.parseLong(b);
 			}else if((a.startsWith("meta_") || a.startsWith("mt_")) && b!=null){
 				if(outMeta==null){outMeta=new ArrayList<String>();}
 				int underscore=a.indexOf('_', 0);
@@ -289,7 +289,7 @@ public class SketchMaker extends SketchObject {
 		ffin2=FileFormat.testInput(in2, FileFormat.FASTQ, extin, true, true);
 		
 //		assert(false) :  defaultParams.trackCounts();
-		tool=new SketchTool(targetSketchSize, defaultParams);
+		tool=new SketchTool(targetSketchSize, defaultParams, minSizeKmers);
 		
 		if(taxTreeFile!=null){setTaxtree(taxTreeFile, outstream);}
 		
@@ -584,30 +584,37 @@ public class SketchMaker extends SketchObject {
 		Timer t=new Timer();
 		Sketch sketch=tool.processReadsMT(ffin1, ffin2, Shared.threads(), 
 				maxReads, mode, defaultParams.samplerate, defaultParams.minEntropy, defaultParams.minProb, defaultParams.minQual, false);
+		if(sketch!=null){
+			//Accumulate per-thread statistics
+			readsProcessed+=sketch.genomeSequences;
+			basesProcessed+=sketch.genomeSizeBases;
+			kmersProcessed+=sketch.genomeSizeKmers;
+			sketchesMade++;
+		}
 		
+		t.stop("Finished sketching: ");
+		Shared.printMemory();
+
+		writeSingle(sketch);
+	}
+
+	/** Writes the single sketch, or an empty output when it falls below the minimum. */
+	private void writeSingle(Sketch sketch){
+		if(ffout==null || ffout.length==0){return;}
+		if(sketch==null || sketch.length()==0 || sketch.genomeSizeKmers<minSizeKmers){
+			errorState|=SketchTool.write(new ArrayList<Sketch>(0), ffout[0]);
+			return;
+		}
 		if(outTaxID>=0){sketch.taxID=outTaxID;}
 		if(outTaxName!=null){sketch.setTaxName(outTaxName);}
 		if(outFname!=null){sketch.setFname(outFname);}
 		if(outName0!=null){sketch.setName0(outName0);}
 		if(outSpid>=0){sketch.spid=outSpid;}
 		if(outImgID>=0){sketch.imgID=outImgID;}
-		sketch.setMeta(outMeta);
-		
-		//Accumulate per-thread statistics
-		readsProcessed+=sketch.genomeSequences;
-		basesProcessed+=sketch.genomeSizeBases;
-		kmersProcessed+=sketch.genomeSizeKmers;
-
-		sketchesMade+=1;
-		
-		t.stop("Finished sketching: ");
-		Shared.printMemory();
-
-		if(ffout!=null && ffout.length>0){
-			sketch.addSSU();
-			SketchTool.write(sketch, ffout[0]);
-			sketchesWritten+=1;
-		}
+		sketch.mergeMeta(outMeta);
+		sketch.addSSU();
+		errorState|=SketchTool.write(sketch, ffout[0]);
+		sketchesWritten++;
 	}
 	
 	/** Spawn process threads */
@@ -706,19 +713,14 @@ public class SketchMaker extends SketchObject {
 				if(tsw==null){tsw=makeTSWArray(ffout);}
 				success&=writeMap(longMaps);
 			}else if(mode==ONE_SKETCH){
-				Sketch sketch=new Sketch(singleHeap, true, tool.trackCounts, outMeta);
-				if(outTaxID>=0){sketch.taxID=outTaxID;}
-				if(outTaxName!=null){sketch.setTaxName(outTaxName);}
-				if(outFname!=null){sketch.setFname(outFname);}
-				if(outName0!=null){sketch.setName0(outName0);}
-				if(outSpid>=0){sketch.spid=outSpid;}
-				if(outImgID>=0){sketch.imgID=outImgID;}
-				if(ffout!=null && ffout.length>0){
-					sketch.addSSU();
-					SketchTool.write(sketch, ffout[0]);
+				Sketch sketch=null;
+				if(singleHeap!=null && singleHeap.size()>0){
+					sketchesMade++;
+					if(singleHeap.genomeSizeKmers>=minSizeKmers){
+						sketch=new Sketch(singleHeap, true, tool.trackCounts, null);
+					}
 				}
-				sketchesMade++;
-				sketchesWritten++;
+				writeSingle(sketch);
 			}
 		}
 		
@@ -1349,7 +1351,7 @@ public class SketchMaker extends SketchObject {
 			boolean written=false;
 //			assert(heap.heap.size()==heap.set.size()) : heap.heap.size()+", "+heap.set.size();
 			if(heap.size()>0 && heap.genomeSizeKmers>=minSizeKmers && heap.sketchSizeEstimate()>0){
-				Sketch sketch=new Sketch(heap, true, tool.trackCounts, outMeta);
+				Sketch sketch=new Sketch(heap, true, tool.trackCounts, null);
 				if(outTaxID>=0 && sketch.taxID<0){sketch.taxID=outTaxID;}
 				if(outTaxName!=null && sketch.taxName()==null){sketch.setTaxName(outTaxName);}
 				if(outFname!=null && sketch.fname()==null){sketch.setFname(outFname);}
@@ -1357,16 +1359,13 @@ public class SketchMaker extends SketchObject {
 				if(outSpid>=0 && sketch.spid<0){sketch.spid=outSpid;}
 				if(outImgID>=0 && sketch.imgID<0){sketch.imgID=outImgID;}
 				if(parseSubunit && sketch.name0()!=null){
-					if(outMeta!=null){
-						sketch.meta=(ArrayList<String>)sketch.meta.clone();
-					}else if(sketch.meta==null){
-						if(sketch.name0().contains("SSU_")){
-							sketch.addMeta("subunit:ssu");
-						}else if(sketch.name0().contains("LSU_")){
-							sketch.addMeta("subunit:lsu");
-						}
+					if(sketch.name0().contains("SSU_")){
+						sketch.addMeta("subunit:ssu");
+					}else if(sketch.name0().contains("LSU_")){
+						sketch.addMeta("subunit:lsu");
 					}
 				}
+				sketch.mergeMeta(outMeta);
 				if(tsw!=null){
 					final int choice=(sketch.hashCode()&Integer.MAX_VALUE)%files;
 					sketch.addSSU();

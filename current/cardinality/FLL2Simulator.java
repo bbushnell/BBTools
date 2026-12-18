@@ -217,7 +217,7 @@ public class FLL2Simulator {
 								lOver++;
 							}else{
 								final int clampedDelta=Math.min(delta, 1);
-								final int bucket  =(int)((hash&0x7FFF_FFFFL)%BUCKETS_PER_WORD);
+								final int bucket  =(int)Long.remainderUnsigned(hash, BUCKETS_PER_WORD);
 								final int bitToSet=1<<(clampedDelta+bucket*2);
 								if((word&bitToSet)==0){
 									word|=bitToSet;
@@ -420,7 +420,7 @@ public class FLL2Simulator {
 					final int delta  =hashNLZ-tier;
 
 					if(delta<=1 && delta>=0){
-						final int bucket  =(int)((hash&0x7FFF_FFFFL)%BUCKETS_PER_WORD);
+						final int bucket  =(int)Long.remainderUnsigned(hash, BUCKETS_PER_WORD);
 						final int bitToSet=1<<(delta+bucket*2);
 						if((word&bitToSet)==0){
 							word|=bitToSet;

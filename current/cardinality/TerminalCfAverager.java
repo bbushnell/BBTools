@@ -57,6 +57,7 @@ public class TerminalCfAverager {
 		try(BufferedReader br=new BufferedReader(new InputStreamReader(is))){
 			String line;
 			String[] header=null;
+			int missingCard=0;
 			final ArrayList<double[]> rows=new ArrayList<>();
 			while((line=br.readLine())!=null){
 				if(line.isEmpty()){continue;}
@@ -76,8 +77,13 @@ public class TerminalCfAverager {
 					try{vals[i]=Double.parseDouble(parts[i]);}
 					catch(NumberFormatException e){vals[i]=Double.NaN;}
 				}
+				if(vals.length==0 || !Double.isFinite(vals[0])){
+					missingCard++;
+					continue;
+				}
 				rows.add(vals);
 			}
+			if(missingCard>0){System.err.println("Skipped "+missingCard+" rows without a finite cardinality.");}
 			if(header==null){
 				System.err.println("No header row found (expected line starting with '#TrueCard').");
 				System.exit(2);
@@ -96,8 +102,10 @@ public class TerminalCfAverager {
 			final int ncols=header.length;
 			final double[] sums=new double[ncols];
 			final int[] counts=new int[ncols];
+			int rowsInOctave=0;
 			for(double[] r : rows){
 				if(r[0]<threshold){continue;}
+				rowsInOctave++;
 				final int k=Math.min(r.length, ncols);
 				for(int i=1; i<k; i++){
 					if(!Double.isNaN(r[i])){
@@ -108,8 +116,8 @@ public class TerminalCfAverager {
 			}
 
 			// Report: short name \t average for each column except the cardinality column.
-			System.err.println("# MaxCard="+(long)maxCard+"  threshold="+(long)threshold
-					+"  rowsInOctave="+(counts.length>1 ? counts[1] : 0));
+			System.err.println("# MaxCard="+(long)maxCard+"  threshold="+threshold
+					+"  rowsInOctave="+rowsInOctave);
 			for(int i=1; i<ncols; i++){
 				final String shortName=shorten(header[i]);
 				final double avg=counts[i]>0 ? sums[i]/counts[i] : Double.NaN;

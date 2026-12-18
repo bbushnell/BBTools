@@ -115,9 +115,16 @@ public class ProcessWebcheck {
 
 		if(out1!=null && out1.equalsIgnoreCase("null")){out1=null;}
 		
-		if(!Tools.testOutputFiles(overwrite, append, false, out1)){
-			outstream.println((out1==null)+", "+out1);
-			throw new RuntimeException("\n\noverwrite="+overwrite+"; Can't write to output files "+out1+"\n");
+		if(!Tools.testOutputFiles(overwrite, append, false, out1, outInvalid, outFail)){
+			throw new RuntimeException("\n\noverwrite="+overwrite+"; Can't write to one or more output files.\n");
+		}
+		if(!Tools.testForDuplicateFiles(true, out1, outInvalid, outFail)){
+			throw new RuntimeException("\n\nDuplicate output files are not supported.\n");
+		}
+		for(String in : in1){
+			testInputOutputCollision(in, out1);
+			testInputOutputCollision(in, outInvalid);
+			testInputOutputCollision(in, outFail);
 		}
 
 		ffout1=FileFormat.testOutput(out1, FileFormat.TXT, null, true, overwrite, append, false);
@@ -273,6 +280,15 @@ public class ProcessWebcheck {
 		}
 		
 		errorState|=bf.close();
+	}
+
+	private static void testInputOutputCollision(String in, String out){
+		if(in==null || out==null){return;}
+		if(out.equalsIgnoreCase("stdout") || out.equalsIgnoreCase("stderr")){return;}
+		if(out.toLowerCase().startsWith("stdout.") || out.toLowerCase().startsWith("stderr.")){return;}
+		if(in.equalsIgnoreCase(out)){
+			throw new RuntimeException("File '"+out+"' was specified as both input and output.");
+		}
 	}
 	
 	/*--------------------------------------------------------------*/

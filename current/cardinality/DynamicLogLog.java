@@ -151,6 +151,7 @@ public final class DynamicLogLog extends CardinalityTracker {
 		for(int i=0; i<buckets; i++){logloglog[maxArray[i]>>mantissabits]++;}
 		minZeros=0;
 		while(logloglog[minZeros]==0){minZeros++;}
+		minZeroCount=logloglog[minZeros];
 	}
 
 	/** Compares two DynamicLogLog instances bucket by bucket.

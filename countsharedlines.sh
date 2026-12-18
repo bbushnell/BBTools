@@ -13,9 +13,14 @@ file in the 'in2' set, indicating how many lines are shared.
 Usage:  countsharedlines.sh in1=<file,file...> in2=<file,file...>
 
 Parameters:
-include=f       Set to 'true' to include the filtered names rather than excluding them.
+substring=f     Count distinct lines in the report's source file that match the other file.
+                f: exact match. line: the source line occurs within a line of the other file.
+                name: a line of the other file occurs within the source line. t: either direction.
+                Each source line counts once, even if several lines match it.
+                Historical include/exclude options have no effect on shared-line counts.
+maxlines=-1     Read at most this many nonblank lines per input file before counting distinct lines.
 prefix=f        Allow matching of only the line's prefix (all characters up to first whitespace).
-case=t          (casesensitive) Match case also.
+case=f          Set to true for case-sensitive matching.
 ow=t            (overwrite) Overwrites files that already exist.
 app=f           (append) Append to files that already exist.
 zl=4            (ziplevel) Set compression level, 1 (low) to 9 (max).

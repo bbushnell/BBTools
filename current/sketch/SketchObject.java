@@ -293,7 +293,7 @@ public class SketchObject {
 	static int parseMode(String[] args){
 		int mode=defaultParams.mode;
 		for(String arg : args){
-			String[] split=arg.split("=");
+			String[] split=arg.split("=", 2);
 			String a=split[0].toLowerCase();
 			String b=split.length>1 ? split[1] : null;
 			int x=parseMode(arg, a, b);

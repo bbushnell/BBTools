@@ -1,6 +1,7 @@
 package sketch;
 
 import kmer.AbstractKmerTable;
+import structures.IntList;
 import structures.LongList;
 
 /**
@@ -22,19 +23,23 @@ public class Whitelist {
 	
 	/**
 	 * Filters a sketch in place, retaining only keys present in the whitelist.
-	 * Rebuilds the key array if any keys are removed.
+	 * Rebuilds the key and optional count arrays if any keys are removed.
 	 * @param s Sketch to filter using the whitelist
 	 */
 	public static void apply(Sketch s){
 		assert(exists());
 		LongList list=new LongList(s.keys.length);
-		for(long key : s.keys){
+		IntList counts=(s.keyCounts==null ? null : new IntList(s.keys.length));
+		for(int i=0; i<s.keys.length; i++){
+			long key=s.keys[i];
 			if(contains(key)){
 				list.add(key);
+				if(counts!=null){counts.add(s.keyCounts[i]);}
 			}
 		}
 		if(list.size()!=s.keys.length){
 			s.keys=list.toArray();
+			if(counts!=null){s.keyCounts=counts.toArray();}
 		}
 	}
 	

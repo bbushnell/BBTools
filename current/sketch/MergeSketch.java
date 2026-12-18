@@ -90,9 +90,9 @@ public class MergeSketch extends SketchObject {
 			String arg=args[i];
 			
 			//Break arguments into their constituent parts, in the form of "a=b"
-			String[] split=arg.split("=");
+			String[] split=arg.split("=", 2);
 			String a=split[0].toLowerCase();
-			String b=split.length>1 ? split[1] : null;
+			String b=split.length>1 && !split[1].isEmpty() ? split[1] : null;
 			
 			if(a.equals("verbose")){
 				verbose=Parse.parseBoolean(b);
@@ -121,9 +121,9 @@ public class MergeSketch extends SketchObject {
 			}else if(a.equals("taxid") || a.equals("tid")){
 				outTaxID=Integer.parseInt(b);
 			}else if(a.equals("spid")){
-				outSpid=Integer.parseInt(b);
+				outSpid=Long.parseLong(b);
 			}else if(a.equals("imgid")){
-				outImgID=Integer.parseInt(b);
+				outImgID=Long.parseLong(b);
 			}else if((a.startsWith("meta_") || a.startsWith("mt_")) && b!=null){
 				if(outMeta==null){outMeta=new ArrayList<String>();}
 				int underscore=a.indexOf('_', 0);

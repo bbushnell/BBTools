@@ -144,14 +144,24 @@ public final class CompressedDynamicLogLog5 extends CardinalityTracker {
 
 	@Override
 	public final long cardinality(){
-		if(lastCardinality>=0){return lastCardinality;}
+		final long limit=clampToAdded ? added : Long.MAX_VALUE;
+		if(lastCardinality>=0 && (lastCardinalityLimit==limit
+				|| (lastCardinality<lastCardinalityLimit && lastCardinality<=limit))){
+			return lastCardinality;
+		}
 		final CardStats s=summarize();
 		final double rawHyb=s.hybridDLL();
 		long card=(long)(rawHyb);
 		card=Math.max(card, s.microCardinality());
-		card=Math.min(clampToAdded ? added : Long.MAX_VALUE, card);
+		card=Math.min(limit, card);
 		lastCardinality=card;
+		lastCardinalityLimit=limit;
 		return card;
+	}
+
+	private void invalidateEstimates(){
+		lastCardinality=-1;
+		lastSummarized=null;
 	}
 
 	@Override
@@ -166,7 +176,7 @@ public final class CompressedDynamicLogLog5 extends CardinalityTracker {
 	 */
 	public void add(CompressedDynamicLogLog5 log){
 		added+=log.added;
-		lastCardinality=-1;
+		invalidateEstimates();
 		microIndex|=log.microIndex;
 		if(packed!=log.packed){
 			final int newGlobalNLZ=Math.max(globalNLZ, log.globalNLZ);
@@ -180,6 +190,7 @@ public final class CompressedDynamicLogLog5 extends CardinalityTracker {
 				else{merged=(tpA<<2)|(histBits(rA)|histBits(rB));}
 				writeBucket(i, tierPart(merged), histBits(merged));
 			}
+			if(newGlobalNLZ>globalNLZ){eeMask=log.eeMask;}
 			globalNLZ=newGlobalNLZ;
 			filledBuckets=0; minZeroCount=0;
 			for(int i=0; i<modBuckets; i++){
@@ -230,7 +241,11 @@ public final class CompressedDynamicLogLog5 extends CardinalityTracker {
 
 		final int bucket=(int)(Long.remainderUnsigned(key, modBuckets));
 		final long micro=(key>>>58)&0x3FL;
-		microIndex|=(1L<<micro);
+		final long microBit=1L<<micro;
+		if((microIndex&microBit)==0){
+			microIndex|=microBit;
+			invalidateEstimates();
+		}
 		if(LAZY_ALLOCATE){
 			if(Long.bitCount(microIndex)<MICRO_CUTOFF_BITS){return;}
 		}
@@ -252,7 +267,7 @@ public final class CompressedDynamicLogLog5 extends CardinalityTracker {
 				// legitimately carry an observation at globalNLZ-1, so carry stays.
 				final int carry=(oldTierPart>0 || globalNLZ>=0) ? HIST_CARRY : 0;
 				final int newHist=((oldHist|carry)>>delta)&HIST_MASK;
-				lastCardinality=-1;
+				invalidateEstimates();
 				writeBucket(bucket, newTierPart, newHist);
 				if(oldTierPart==0){filledBuckets++;}
 
@@ -275,7 +290,7 @@ public final class CompressedDynamicLogLog5 extends CardinalityTracker {
 					final int bit=HBITS-diff;
 					final int newHist=oldHist|(1<<bit);
 					if(newHist!=oldHist){
-						lastCardinality=-1;
+						invalidateEstimates();
 						writeBucket(bucket, oldTierPart, newHist);
 					}
 				}
@@ -291,7 +306,7 @@ public final class CompressedDynamicLogLog5 extends CardinalityTracker {
 					final int bit=HBITS-diff;
 					final int newHist=oldHist|(1<<bit);
 					if(newHist!=oldHist){
-						lastCardinality=-1;
+						invalidateEstimates();
 						writeBucket(bucket, oldTierPart, newHist);
 					}
 				}
@@ -305,7 +320,7 @@ public final class CompressedDynamicLogLog5 extends CardinalityTracker {
 				final int bit=HBITS-diff;
 				final int newHist=oldHist|(1<<bit);
 				if(newHist!=oldHist){
-					lastCardinality=-1;
+					invalidateEstimates();
 					writeBucket(bucket, oldTierPart, newHist);
 				}
 			}
@@ -409,6 +424,8 @@ public final class CompressedDynamicLogLog5 extends CardinalityTracker {
 	private char[] packedBuckets;
 	/** Cached CardStats from last rawEstimates() call. */
 	private CardStats lastSummarized;
+	/** Upper bound used when caching the last estimate. */
+	private long lastCardinalityLimit=Long.MAX_VALUE;
 
 	/** Return and clear the cached CardStats. Used by calibration drivers. */
 	public CardStats consumeLastSummarized(){

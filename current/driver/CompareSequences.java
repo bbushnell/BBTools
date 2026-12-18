@@ -31,11 +31,10 @@ public class CompareSequences {
 		long caseDifferent=0;
 		long toUpper=0;
 		long toLower=0;
-		long difLen=cha2.maxIndex-cha1.maxIndex;
-		
-		int lim=cha2.maxIndex>cha1.maxIndex ? cha1.maxIndex : cha2.maxIndex;
-		
-		for(int i=0; i<lim; i++){
+		final long difLen=(long)cha2.maxIndex-cha1.maxIndex;
+		final int lastShared=Math.min(cha1.maxIndex, cha2.maxIndex);
+
+		for(int i=0; i<=lastShared; i++){
 			char a=(char) cha1.get(i);
 			char b=(char) cha2.get(i);
 			if(a==b){
@@ -44,8 +43,8 @@ public class CompareSequences {
 				different++;
 				//n [CompareSequences] LOW/dev/note (no .sh, no callers): N-check uses uppercase 'N' literal only, so a case
 				//n change of N ('N' vs 'n') satisfies a=='N'&&b!='N' → counted as nToBase AND (below) as caseDifferent — a
-				//n double/mis-count. Also args[0]/[1] unguarded; the "%" line (L68) is 0/0=NaN on empty overlap (lim==0). Cosmetic
-				//n stat inaccuracies in a dead diagnostic → LOW. Base comparison itself is bounds-safe (lim=min(maxIndex)).
+				//n double/mis-count. Also args[0]/[1] unguarded; the "%" line is 0/0=NaN on empty overlap (lastShared<0).
+				//n Cosmetic stat inaccuracies in a dead diagnostic → LOW.
 				if(a=='N' && b!='N'){
 					nToBase++;
 				}else if(a!='N' && b=='N'){

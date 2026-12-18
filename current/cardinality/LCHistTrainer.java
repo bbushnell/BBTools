@@ -181,6 +181,7 @@ public class LCHistTrainer {
 		// Ensure buckets is power of 2
 		buckets=Integer.highestOneBit(buckets);
 
+		if(iters<1 || threads<1){throw new IllegalArgumentException("Trials and threads must both be positive.");}
 		final int numThreads=Math.min(threads, (int)iters);
 		System.err.println("LCHistTrainer: buckets="+buckets+" hbits="+hbits+
 			" iters="+iters+" threads="+numThreads+" seed="+masterSeed);
@@ -195,8 +196,12 @@ public class LCHistTrainer {
 
 		// Wait for all threads
 		for(TrainerThread w : workers){
-			try{w.join();}catch(InterruptedException e){Thread.currentThread().interrupt();}
-			if(!w.success){System.err.println("Warning: a trainer thread did not complete successfully.");}
+			try{w.join();}
+			catch(InterruptedException e){
+				Thread.currentThread().interrupt();
+				throw new IllegalStateException("Interrupted while waiting for trainer workers", e);
+			}
+			if(!w.success){throw new IllegalStateException("Trainer worker failed: "+w.getName());}
 		}
 
 		// Merge accumulators

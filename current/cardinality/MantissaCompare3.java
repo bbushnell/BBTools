@@ -84,7 +84,7 @@ public class MantissaCompare3 {
 		long totalBankPromotions=0;
 		for(SimThread w : workers){
 			try{w.join();}catch(InterruptedException e){Thread.currentThread().interrupt();}
-			if(!w.success){System.err.println("Warning: a sim thread did not complete.");}
+			if(!w.success){throw new RuntimeException("MantissaCompare3 worker failed: "+w.getName());}
 			totalBankPromotions+=w.bankPromotions;
 		}
 

@@ -26,7 +26,7 @@ substring=f     Allow one name to be a substring of the other, rather than a ful
                    header: Allow input read headers to be substrings of names in list.
                    name: Allow names in list to be substrings of input read headers.
 prefix=f        Allow names to match read header prefixes.
-case=t          (casesensitive) Match case also.
+case=f          (casesensitive) Set to true to match capitalization exactly.
 ow=t            (overwrite) Overwrites files that already exist.
 app=f           (append) Append to files that already exist.
 zl=4            (ziplevel) Set compression level, 1 (low) to 9 (max).

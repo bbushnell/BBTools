@@ -19,10 +19,17 @@ public class DiagnosticRun {
 		final int buckets=512;
 		final long maxTrue=buckets*200L;
 		final double reportFrac=0.01;
-		final String cfFile="/mnt/c/playground/Chloe/dll4_cf_v5b.tsv";
+		String cfFile=DynamicLogLog4.CF_FILE;
 
-		// Force class init of DLL4 FIRST (triggers its default v4 CF load, resets cfTableBuckets=0),
-		// then load the v5 CF table so it correctly overwrites the default.
+		for(final String arg : args){
+			final String[] kv=arg.split("=", 2);
+			if(kv.length!=2){throw new RuntimeException("Unknown parameter '"+arg+"'");}
+			if(kv[0].equals("cf")){cfFile=kv[1];}
+			else{throw new RuntimeException("Unknown parameter '"+arg+"'");}
+		}
+
+		// Force class init of DLL4 first, then reload the selected CF table
+		// so CorrectionFactor globals reflect this diagnostic's buckets.
 		final CardinalityTracker ddl=DDLCalibrationDriver.makeInstance("dll4", buckets, 31, 42L, 0);
 		CorrectionFactor.initialize(cfFile, buckets);
 		CorrectionFactor.USE_CORRECTION=true;

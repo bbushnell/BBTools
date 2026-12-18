@@ -1,6 +1,7 @@
 package driver;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Set;
 
@@ -19,6 +20,7 @@ public class FixDumbFile {
 	
 	public static void main(String[] args){
 		
+		if(args.length<2){throw new IllegalArgumentException("Usage: FixDumbFile <input> <output>");}
 		String in=args[0];
 		String out=args[1];
 		
@@ -26,47 +28,57 @@ public class FixDumbFile {
 		
 		LinkedHashMap<String, ArrayList<String[]>> map=new LinkedHashMap<String, ArrayList<String[]>>();
 		
-		for(String s=tf.nextLine(); s!=null; s=tf.nextLine()){
-			if(!s.startsWith("library_name")){
-				String[] line=s.split("\t");
-				String key=line[0];
-				ArrayList<String[]> list=map.get(key);
-				if(list==null){
-					list=new ArrayList<String[]>();
-					map.put(key, list);
-				}else if(s.contains("\tmode\t")){
-					
+		try{
+			for(String s=tf.nextLine(); s!=null; s=tf.nextLine()){
+				if(!s.startsWith("library_name")){
+					String[] line=s.split("\t", -1);
+					if(line.length<4){
+						throw new IllegalArgumentException("Expected four columns at "+in+":"+(tf.lineNum+1));
+					}
+					String key=line[0];
+					ArrayList<String[]> list=map.get(key);
+					if(list==null){
+						list=new ArrayList<String[]>();
+						map.put(key, list);
+					}
+					list.add(line);
 				}
-				list.add(line);
 			}
+		}finally{
+			tf.close();
 		}
-		
-		tf.close();
+		if(map.isEmpty()){throw new IllegalArgumentException("No data rows in "+in);}
 		
 		StringBuilder sb=new StringBuilder();
 		sb.append("library_name\trun_date");
 		Set<String> keys=map.keySet();
-		{
-			//TODO: Possible bug [driver/FixDumbFile#001] LOW/dev (no .sh, no callers): if the input has zero data rows (empty
-			//file, or every line is a "library_name" header) the map is empty → keys.iterator().next() throws
-			//NoSuchElementException. Unguarded. Also term[2] (L53), term0[0]/[1] (L61-62) and term[3] (L64) are unguarded
-			//column reads → AIOOBE on any data line with <4 tab fields (#002). The `else if(s.contains("\tmode\t")){}` at
-			//L37 is a dead empty block (no-op leftover). Dead one-off → LOW.
-			String key0=keys.iterator().next();
-			ArrayList<String[]> list0=map.get(key0);
-			for(String[] term : list0){
-				sb.append('\t').append(term[2]);
-			}
-			sb.append('\n');
+		String key0=keys.iterator().next();
+		ArrayList<String[]> columns=map.get(key0);
+		for(String[] term : columns){
+			sb.append('\t').append(term[2]);
 		}
+		sb.append('\n');
 		
 		for(String key : keys){
 			ArrayList<String[]> list=map.get(key);
 			String[] term0=list.get(0);
+			HashMap<String, String> fields=new HashMap<String, String>();
+			for(String[] term : list){
+				if(fields.putIfAbsent(term[2], term[3])!=null){
+					throw new IllegalArgumentException("Duplicate field "+term[2]+" for library "+key+" in "+in);
+				}
+			}
 			sb.append(term0[0]);
 			sb.append('\t').append(term0[1]);
-			for(String[] term : list){
-				sb.append('\t').append(term[3]);
+			for(String[] column : columns){
+				String value=fields.remove(column[2]);
+				if(value==null){
+					throw new IllegalArgumentException("Missing field "+column[2]+" for library "+key+" in "+in);
+				}
+				sb.append('\t').append(value);
+			}
+			if(!fields.isEmpty()){
+				throw new IllegalArgumentException("Unexpected fields "+fields.keySet()+" for library "+key+" in "+in);
 			}
 			sb.append('\n');
 		}

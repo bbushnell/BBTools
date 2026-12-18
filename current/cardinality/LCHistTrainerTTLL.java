@@ -268,6 +268,7 @@ public class LCHistTrainerTTLL {
 
 		buckets=Integer.highestOneBit(buckets);
 
+		if(iters<1 || threads<1){throw new IllegalArgumentException("Trials and threads must both be positive.");}
 		final int numThreads=Math.min(threads, (int)iters);
 		System.err.println("LCHistTrainerTTLL: buckets="+buckets+" bins="+NUM_BINS
 			+" iters="+iters+" threads="+numThreads
@@ -280,8 +281,12 @@ public class LCHistTrainerTTLL {
 		}
 		for(TrainerThread w : workers){w.start();}
 		for(TrainerThread w : workers){
-			try{w.join();}catch(InterruptedException e){Thread.currentThread().interrupt();}
-			if(!w.success){System.err.println("Warning: trainer thread failed.");}
+			try{w.join();}
+			catch(InterruptedException e){
+				Thread.currentThread().interrupt();
+				throw new IllegalStateException("Interrupted while waiting for trainer workers", e);
+			}
+			if(!w.success){throw new IllegalStateException("Trainer worker failed: "+w.getName());}
 		}
 
 		// Merge

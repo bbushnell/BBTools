@@ -1,9 +1,9 @@
 package cardinality;
 
 /**
- * Fll53MLE: composite-likelihood cardinality extraction for Fll52, using the
+ * Fll53MLE: composite-likelihood cardinality extraction for Fll53, using the
  * (G, m)-conditioned class table from Fll53Calibrate.  Identical machinery to
- * Fll2MLE with the 56-class 5-antenna geometry.
+ * Fll52MLE with Fll53Calibrate's 216 marginal 3-tier occupancy classes.
  *
  * @author Amber
  * @date July 2026

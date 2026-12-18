@@ -164,7 +164,7 @@ public class BCLLSimulator {
 								if(newCeiling>15){
 									lOver++;
 								}else{
-									final int bucket=(int)((hash&0x7FFF_FFFFL)%BUCKETS_PER_WORD);
+									final int bucket=(int)Long.remainderUnsigned(hash, BUCKETS_PER_WORD);
 									if(delta==1){
 										// Shift: MSBs become LSBs
 										word=((word&MSB_MASK)>>>1)|(newCeiling<<12);
@@ -181,7 +181,7 @@ public class BCLLSimulator {
 								}
 							}else{
 								// delta == 0: set MSB; delta == -1: set LSB
-								final int bucket=(int)((hash&0x7FFF_FFFFL)%BUCKETS_PER_WORD);
+								final int bucket=(int)Long.remainderUnsigned(hash, BUCKETS_PER_WORD);
 								final int bitToSet=(delta==0)
 									? (1<<(1+bucket*2))
 									: (1<<(bucket*2));

@@ -4,8 +4,6 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Hashtable;
 
-import fileIO.TextFile;
-
 /**
  * Utility for merging two tab-delimited text files based on matching keys.
  * Combines rows from two files by matching values in specified columns,
@@ -21,10 +19,7 @@ public class MergeTextFiles2 {
 	 * @param args Command-line arguments: file1 file2
 	 */
 	public static void main(String[] args){
-		//NOTE [driver/MergeTextFiles2#001] LOW/dev format-contract (no .sh, no callers): IDENTICAL logic to MergeTextFiles —
-		//args[0]/args[1] unguarded (AIOOBE <2 args); empty input → lines[0] AIOOBE at header append (L65); makeTable line[col]
-		//AIOOBE on short lines + no null-row guard (contrast findMaxWidth). This class is a line-for-line LOGIC DUPLICATE of
-		//driver/MergeTextFiles (only javadoc differs) — one of the two is a dedup candidate. See MergeTextFiles#001.
+		if(args.length<2){throw new IllegalArgumentException("Usage: MergeTextFiles2 <file1> <file2>");}
 		CharSequence sb=mergeWithHeader(args[0], args[1], 0, 1);
 		System.out.println(sb);
 	}
@@ -43,15 +38,8 @@ public class MergeTextFiles2 {
 	 */
 	public static StringBuilder mergeWithHeader(String fname1, String fname2, int col1, int col2){
 
-		TextFile tf1=new TextFile(fname1, false);
-		String[][] lines1=TextFile.doublesplitTab(tf1.toStringLines(), false);
-		tf1.close();
-		tf1=null;
-		
-		TextFile tf2=new TextFile(fname2, false);
-		String[][] lines2=TextFile.doublesplitTab(tf2.toStringLines(), false);
-		tf2.close();
-		tf2=null;
+		String[][] lines1=MergeTextFiles.loadRows(fname1, col1);
+		String[][] lines2=MergeTextFiles.loadRows(fname2, col2);
 
 		int maxWidth1=findMaxWidth(lines1);
 		int maxWidth2=findMaxWidth(lines2);

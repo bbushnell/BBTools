@@ -43,10 +43,9 @@ public class Life {
 		Life x=new Life(args);
 		
 		//Run the object
-		x.process(t);
-		
+		try{x.process(t);}
 		//Close the print stream if it was redirected
-		Shared.closeStream(x.outstream);
+		finally{Shared.closeStream(x.outstream);}
 	}
 	
 	/**
@@ -80,9 +79,9 @@ public class Life {
 		
 		xMax=columns-1;
 		yMax=rows-1;
-		bsw=makeBSW(ffout);
 		buffer=new byte[columns+1];
 		buffer[columns]='\n';
+		bsw=makeBSW(ffout);
 	}
 	
 	/*--------------------------------------------------------------*/
@@ -139,11 +138,21 @@ public class Life {
 	/*--------------------------------------------------------------*/
 	
 	void process(Timer t){
-		init();
-		
-		processInner();
-		
-		if(bsw!=null){errorState|=bsw.poisonAndWait();}
+		Throwable failure=null;
+		try{
+			init();
+			processInner();
+		}catch(RuntimeException | Error e){
+			failure=e;
+			throw e;
+		}finally{
+			try{
+				if(bsw!=null){errorState|=bsw.poisonAndWait();}
+			}catch(RuntimeException | Error e){
+				if(failure==null){throw e;}
+				if(failure!=e){failure.addSuppressed(e);}
+			}
+		}
 		
 		t.stop();
 		
@@ -205,7 +214,7 @@ public class Life {
 		for(int y=0; y<rows; y++){
 			changes+=fillRow(y);
 			if(display){
-				printRow2(current[y]); //NOTE [driver/Life#003] LOW/cosmetic: printRow2 ALSO does linesOut++/bytesOut+= (L285-286), so with display=true linesOut/bytesOut are DOUBLE-counted per row (advance also counts below). The bsw-based printRow (L268) is never called → bsw is opened by makeBSW but nothing is ever written to it → out= (default stdout.txt) is always EMPTY; rendering goes to System.out instead.
+				printRow2(current[y]);
 				//			printRow(current[y]);
 			}
 			linesOut++;
@@ -231,6 +240,12 @@ public class Life {
 		final byte[] c=getRow(y+1, prev);
 		int sum;
 		int changed=0;
+		if(xMax==0){
+			// Both horizontal neighbors wrap to the same column.
+			sum=3*(a[0]+b[0]+c[0]);
+			dest[0]=stateMap[b[0]][sum];
+			return changed;
+		}
 		
 //		printMatrix(new byte[][] {a, b, c});
 		
@@ -278,8 +293,6 @@ public class Life {
 			buffer[i]=charMap[state];
 		}
 		bsw.print(new String(buffer));
-		linesOut++;
-		bytesOut+=row.length;
 	}
 	
 	//Using System.out
@@ -289,8 +302,6 @@ public class Life {
 			buffer[i]=charMap[state];
 		}
 		System.out.print(new String(buffer));
-		linesOut++;
-		bytesOut+=row.length;
 	}
 	
 	private byte[] getRow(int y, byte[][] matrix){

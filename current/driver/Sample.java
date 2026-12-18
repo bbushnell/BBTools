@@ -7,6 +7,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.PrintWriter;
+import java.io.UncheckedIOException;
 
 /**
  * Simple file I/O example class that reads a text file line by line and writes
@@ -23,22 +24,19 @@ public class Sample {
 	 */
 	public static void main(String[] args){
 
+		if(args.length<2){throw new IllegalArgumentException("Usage: Sample <input file> <output file>");}
 		String fnameIn=args[0];
 		String fnameOut=args[1];
 		
-		BufferedReader br=getReader(fnameIn);
-		PrintWriter pw=getWriter(fnameOut);
-		
-		try {
-			processData(br, pw);
-		} catch (IOException e) {
-			e.printStackTrace();
-			System.exit(1);
+		try(BufferedReader br=getReader(fnameIn)){
+			final PrintWriter pw=getWriter(fnameOut);
+			try(PrintWriter output=pw){
+				processData(br, output);
+			}
+			if(pw.checkError()){throw new IOException("Error writing "+fnameOut);}
+		}catch(IOException e){
+			throw new UncheckedIOException("Could not copy "+fnameIn+" to "+fnameOut, e);
 		}
-		//TODO: Possible bug [driver/Sample#001] LOW/dev (no .sh, no callers — "example" template class): pw is a PrintWriter over
-		//a BufferedOutputStream that is NEVER flushed or closed — main returns here without pw.close()/pw.flush(), so the buffered
-		//output is lost/truncated (an empty or partial output file). br is likewise never closed (leak). As a copy-a-file example
-		//this is a real defect. Fix: pw.close() (flushes) in a finally, and br.close(). Dead template → LOW.
 	}
 	
 	/**
@@ -60,15 +58,10 @@ public class Sample {
 	 * creation and wraps with InputStreamReader for character encoding.
 	 * @param fname Input filename
 	 * @return BufferedReader for the specified file
+	 * @throws IOException if the input cannot be opened
 	 */
-	static BufferedReader getReader(String fname){
-		FileInputStream fis=null;
-		try {
-			fis=new FileInputStream(fname);
-		} catch (Exception e) {
-			e.printStackTrace();
-			System.exit(1);
-		}
+	static BufferedReader getReader(String fname) throws IOException{
+		FileInputStream fis=new FileInputStream(fname);
 		InputStreamReader isr=new InputStreamReader(fis);
 		BufferedReader br=new BufferedReader(isr);
 		return br;
@@ -79,15 +72,10 @@ public class Sample {
 	 * with BufferedOutputStream for efficient writing.
 	 * @param fname Output filename
 	 * @return PrintWriter for the specified file
+	 * @throws IOException if the output cannot be opened
 	 */
-	static PrintWriter getWriter(String fname){
-		FileOutputStream fos=null;
-		try {
-			fos=new FileOutputStream(fname);
-		} catch (Exception e) {
-			e.printStackTrace();
-			System.exit(1);
-		}
+	static PrintWriter getWriter(String fname) throws IOException{
+		FileOutputStream fos=new FileOutputStream(fname);
 		BufferedOutputStream bos=new BufferedOutputStream(fos);
 		PrintWriter pw=new PrintWriter(bos);
 		return pw;

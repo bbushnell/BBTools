@@ -28,10 +28,9 @@ public class FilterAssemblySummary {
 	public static void main(String[] args){
 		Timer t=new Timer();
 		FilterAssemblySummary x=new FilterAssemblySummary(args);
-		x.process(t);
-		
+		try{x.process(t);}
 		//Close the print stream if it was redirected
-		Shared.closeStream(x.outstream);
+		finally{Shared.closeStream(x.outstream);}
 	}
 	
 	public FilterAssemblySummary(String[] args){
@@ -85,6 +84,7 @@ public class FilterAssemblySummary {
 		if(in1==null){throw new RuntimeException("Error - at least one input file is required.");}
 
 		if(out1!=null && out1.equalsIgnoreCase("null")){out1=null;}
+		if(out1==null){throw new IllegalArgumentException("An output file is required (out=<file>).");}
 		
 		if(!Tools.testOutputFiles(overwrite, append, false, out1)){
 			outstream.println((out1==null)+", "+out1);
@@ -101,44 +101,33 @@ public class FilterAssemblySummary {
 	
 	void process(Timer t){
 		
-		final TextFile tf;
-		{
-			tf=new TextFile(ffin1);
-			if(verbose){outstream.println("Started tf");}
-		}
-		
-		final TextStreamWriter tsw;
-		{
-			//TODO: Possible bug [driver/FilterAssemblySummary#001] out= omitted => ffout1==null (FileFormat.testOutput
-			//returns null for a null name), and new TextStreamWriter(null) NPEs immediately (TextStreamWriter ctor
-			//dereferences ff.fastq() on line 1). in1 gets a clean "input required" throw (L85) but out1 gets none, so
-			//running with no out= yields a raw NPE instead of a clean error or stdout. The dead `if(tsw!=null)` guard at
-			//L129 shows optional-output was INTENDED, but only half-wired: construction here and poisonAndWait below are
-			//unguarded. INTENT UNCLEAR (require-out-with-clean-error vs make-out-optional) => escalate, not fixing in place.
-			tsw=new TextStreamWriter(ffout1);
-			tsw.start();
-			if(verbose){outstream.println("Started tsw");}
-		}
-
 		long linesProcessed=0;
 		long linesRetained=0;
 		long charsProcessed=0;
 		
-		{
-			String line;
-			while((maxReads<0 || linesProcessed<maxReads) && (line=tf.nextLine())!=null){
-				linesProcessed++;
-				charsProcessed+=line.length();
-				String result=processLine(line);
-				if(result!=null){
-					linesRetained++;
-					if(tsw!=null){tsw.println(result);} //tsw is never null here (built unconditionally L112) => this guard is DEAD/vestigial; it is the fingerprint of the intended-optional-output that #001 left half-wired.
+		final TextFile tf=new TextFile(ffin1);
+		try{
+			if(verbose){outstream.println("Started tf");}
+			final TextStreamWriter tsw=new TextStreamWriter(ffout1);
+			tsw.start();
+			try{
+				if(verbose){outstream.println("Started tsw");}
+				String line;
+				while((maxReads<0 || linesProcessed<maxReads) && (line=tf.nextLine())!=null){
+					linesProcessed++;
+					charsProcessed+=line.length();
+					String result=processLine(line, tf.lineNum+1);
+					if(result!=null){
+						linesRetained++;
+						tsw.println(result);
+					}
 				}
+			}finally{
+				errorState|=tsw.poisonAndWait();
 			}
+		}finally{
+			errorState|=tf.close();
 		}
-		
-		errorState|=tsw.poisonAndWait(); //GOOD: writer drain return captured into errorState (contrast SummarizeCoverage#002 which dropped it). [If #001 makes out optional, this too needs an `if(tsw!=null)` guard.]
-		errorState|=tf.close(); //GOOD: reader close return also captured.
 		
 		t.stop();
 		
@@ -155,17 +144,21 @@ public class FilterAssemblySummary {
 	}
 	
 	
-	private String processLine(String line){
+	private String processLine(String line, long lineNumber){
 //		System.out.println("Processing line "+line);
 		if(line.startsWith("#")){return null;} //header lines (NCBI assembly_summary starts data-header rows with '#') skipped.
-		String[] split=line.split("\t");
-		//TODO: Possible bug [driver/FilterAssemblySummary#002] LOW/format-contract: guard is assert-ONLY. With -da (the
-		//shell default disables nothing, but production runs often use -da), a short/blank line (<7 cols) makes split[6]
-		//throw AIOOBE, and a non-numeric col-7 makes Integer.parseInt throw NumberFormatException — both uncaught => the
-		//whole run dies on ONE malformed line. Crash-loud, no corruption; same shape as EstherFilter#001 / SummarizeSealStats#002.
-		assert(split.length>6) : split.length+"\n"+"'"+line+"'";
-		String id=split[6]; //split[6] = column 7 = species_taxid in NCBI assembly_summary.txt (col 6/index 5 is 'taxid'). Using species_taxid is plausibly intentional (species-level filtering); NOT flagged as a bug — comprehension note only.
-		int number=Integer.parseInt(id);
+		String[] split=line.split("\t", -1);
+		if(split.length<7){
+			throw new IllegalArgumentException("Malformed assembly summary row at "+in1+":"+lineNumber
+					+": expected a species tax ID in column 7.");
+		}
+		String id=split[6]; // Column 7 is species_taxid. Column 6 is taxid.
+		final int number;
+		try{number=Integer.parseInt(id);}
+		catch(NumberFormatException e){
+			throw new IllegalArgumentException("Malformed assembly summary row at "+in1+":"+lineNumber
+					+": the species tax ID in column 7 must be an integer.", e);
+		}
 //		System.out.println("Found number "+number+" from "+id+"; node: "+filter.tree().getNode(number));
 		boolean b=filter.passesFilter((int)number); //(int) cast redundant: number is already int. Cosmetic.
 //		System.out.println("passesFilter? "+b);

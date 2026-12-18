@@ -108,8 +108,8 @@ public class DDLCalibrationDriver2 {
 
 	private void parse(String[] args){
 		for(String arg : args){
-			final String[] split=arg.split("=");
-			if(split.length!=2){throw new RuntimeException("Unknown parameter '"+arg+"'");}
+			final String[] split=arg.split("=", 2);
+			if(split.length!=2 || split[1].isEmpty()){throw new RuntimeException("Unknown parameter '"+arg+"'");}
 			final String a=split[0].toLowerCase();
 			final String b=split[1];
 			if(a.equals("ddls") || a.equals("dlls")){numDDLs=Parse.parseIntKMG(b);}

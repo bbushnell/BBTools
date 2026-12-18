@@ -129,6 +129,15 @@ public final class Fll53E extends CardinalityTracker {
 	@Override
 	public Fll53E copy(){return new Fll53E(fllBuckets, k, -1, minProb);}
 
+	@Override
+	public int actualBuckets(){return fllBuckets;}
+
+	@Override
+	public int bitsPerWord(){return 64;}
+
+	@Override
+	public int bucketsPerWord(){return Fll53.BUCKETS_PER_WORD*Fll53.ORGS_PER_LONG;}
+
 	/** No merge support (chronicle state is order-sensitive); restrict to
 	 * one thread, like Fll52. */
 	@Override

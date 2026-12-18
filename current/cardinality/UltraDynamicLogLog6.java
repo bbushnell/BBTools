@@ -131,13 +131,23 @@ public final class UltraDynamicLogLog6 extends CardinalityTracker {
 
 	@Override
 	public final long cardinality(){
-		if(lastCardinality>=0){return lastCardinality;}
+		final long limit=clampToAdded ? added : Long.MAX_VALUE;
+		if(lastCardinality>=0 && (lastCardinalityLimit==limit
+				|| (lastCardinality<lastCardinalityLimit && lastCardinality<=limit))){
+			return lastCardinality;
+		}
 		final CardStats s=summarize();
 		lastSummarized=s;
 		long card=Math.max(0, Math.round(s.ldlc()));
-		card=Math.min(clampToAdded ? added : Long.MAX_VALUE, card);
+		card=Math.min(limit, card);
 		lastCardinality=card;
+		lastCardinalityLimit=limit;
 		return card;
+	}
+
+	private void invalidateEstimates(){
+		lastCardinality=-1;
+		lastSummarized=null;
 	}
 
 	@Override
@@ -153,7 +163,7 @@ public final class UltraDynamicLogLog6 extends CardinalityTracker {
 	 */
 	public void add(UltraDynamicLogLog6 log){
 		added+=log.added;
-		lastCardinality=-1;
+		invalidateEstimates();
 		microIndex|=log.microIndex;
 		final int newGlobalNLZ=Math.max(globalNLZ, log.globalNLZ);
 		final int deltaA=newGlobalNLZ-globalNLZ;
@@ -196,7 +206,11 @@ public final class UltraDynamicLogLog6 extends CardinalityTracker {
 		final long key=Tools.hash64shift(number^hashXor);
 
 		final long micro=(key>>bucketBits)&0x3FL;
-		microIndex|=(1L<<micro);
+		final long microBit=1L<<micro;
+		if((microIndex&microBit)==0){
+			microIndex|=microBit;
+			invalidateEstimates();
+		}
 
 		if(Long.compareUnsigned(key, eeMask)>0){return;}
 		branch1++;
@@ -223,7 +237,7 @@ public final class UltraDynamicLogLog6 extends CardinalityTracker {
 		branch2++;
 
 		setReg(idx, newReg);
-		lastCardinality=-1;
+		invalidateEstimates();
 
 		if(oldReg==0){filledBuckets++;}
 
@@ -349,6 +363,8 @@ public final class UltraDynamicLogLog6 extends CardinalityTracker {
 	private int filledBuckets=0;
 	/** Cached CardStats from last rawEstimates() call. */
 	private CardStats lastSummarized;
+	/** Upper bound used when caching the last estimate. */
+	private long lastCardinalityLimit=Long.MAX_VALUE;
 
 	/** Branch counters for performance profiling. */
 	public long branch1=0, branch2=0;

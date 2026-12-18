@@ -14,19 +14,19 @@ import rand.FastRandomXoshiro;
  * correction factor tables.
  *
  * Register layout:
- *   [9:6] = 4-bit exp
- *   [5:3] = h1 (3-bit tail for histBit==1)
- *   [2:0] = h0 (3-bit tail for histBit==0)
+ *   [11:8] = 4-bit exp
+ *   [7:4]  = h1 (4-bit tail for histBit==1)
+ *   [3:0]  = h0 (4-bit tail for histBit==0)
  *
  * Update rule (symmetric only):
  *   delta = hashNLZ - exp
- *   delta &lt; -2 : ignore
- *   delta in [-2, 0]: set bit (2+delta) of history[histBit]
- *   delta &gt; 0 : advance exp; shift both tails right by min(delta,3);
+ *   delta &lt; -3 : ignore
+ *   delta in [-3, 0]: set bit (3+delta) of history[histBit]
+ *   delta &gt; 0 : advance exp; shift both tails right by min(delta,4);
  *                set MSB of history[histBit]
  *   Overflow (newExp &gt; 15): cap at 15.
  *
- * State: tier=exp (0-15), combined_h=(h1&lt;&lt;3)|h0 (0-63).
+ * State: tier=exp (0-15), combined_h=(h1&lt;&lt;4)|h0 (0-255).
  *
  * @author Brian, Chloe
  * @date April 26, 2026

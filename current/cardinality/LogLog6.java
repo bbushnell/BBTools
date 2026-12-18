@@ -113,7 +113,10 @@ public final class LogLog6 extends CardinalityTracker {
 			for(int i=0; i<buckets; i++){
 				final int a=maxArray[i]&0xFF;
 				final int b=log.maxArray[i]&0xFF;
-				if(b>a){maxArray[i]=(byte)b;}
+				if(b>a){
+					if(a==0){filledBuckets++;}
+					maxArray[i]=(byte)b;
+				}
 			}
 		}
 	}

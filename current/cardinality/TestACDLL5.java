@@ -44,23 +44,27 @@ public class TestACDLL5{
 			b.readExponent(0), b.readHistory(0),
 			(b.readExponent(0)==5 && b.readHistory(0)==3) ? "OK" : "FAIL");
 
-		// Test 4: countAndDecrement preserves history
-		System.out.println("=== Test 3: countAndDecrement history preservation ===");
-		final ArithmeticCompressedDynamicLogLog5 c=new ArithmeticCompressedDynamicLogLog5(64, 31, -1, 0);
-		// Set up: bucket 0: exp=5 hist=3, bucket 1: exp=2 hist=1, bucket 2: exp=0 hist=2
-		c.writeBucket(0, 5, 3);
-		c.writeBucket(1, 2, 1);
-		c.writeBucket(2, 0, 2); // floor-level bucket with history
-		System.out.printf("  Before: b0=(exp=%d,hist=%d) b1=(exp=%d,hist=%d) b2=(exp=%d,hist=%d)%n",
-			c.readExponent(0), c.readHistory(0),
-			c.readExponent(1), c.readHistory(1),
-			c.readExponent(2), c.readHistory(2));
-
-		// Make methods accessible for test
-		// Actually countAndDecrement is private... let me just run hashAndStore and check
+		// Test 4: public hash path advances the floor and preserves history agreement
+		System.out.println("=== Test 4: hashAndStore floor advance preserves history ===");
+		final CompressedDynamicLogLog5 c=new CompressedDynamicLogLog5(64, 31, 42, 0);
+		final ArithmeticCompressedDynamicLogLog5 ac=new ArithmeticCompressedDynamicLogLog5(64, 31, 42, 0);
+		final int startMinZeros=ac.getMinZeros();
+		long floorHashes=0;
+		while(ac.getMinZeros()==startMinZeros && floorHashes<1000000){
+			c.hashAndStore(floorHashes);
+			ac.hashAndStore(floorHashes);
+			floorHashes++;
+		}
+		final int floorMismatches=compareBuckets(c, ac, 64, 20);
+		System.out.printf("  After %,d hashes: mismatches=%d minZeros: CDLL5=%d ACDLL5=%d%n",
+			floorHashes, floorMismatches, c.getMinZeros(), ac.getMinZeros());
+		assert(ac.getMinZeros()>startMinZeros) : "hashAndStore did not advance ACDLL5 floor";
+		assert(c.getMinZeros()==ac.getMinZeros()) : "CDLL5 minZeros="+c.getMinZeros()+
+			" != ACDLL5 minZeros="+ac.getMinZeros();
+		assert(floorMismatches==0) : "Mismatches after floor advance: "+floorMismatches;
 
 		// Test 5: Hash many values, compare CDLL5 vs ACDLL5 bucket states
-		System.out.println("=== Test 4: CDLL5 vs ACDLL5 bucket comparison ===");
+		System.out.println("=== Test 5: CDLL5 vs ACDLL5 bucket comparison ===");
 		final CompressedDynamicLogLog5 cdll5=new CompressedDynamicLogLog5(64, 31, 42, 0);
 		final ArithmeticCompressedDynamicLogLog5 acdll5=new ArithmeticCompressedDynamicLogLog5(64, 31, 42, 0);
 
@@ -69,8 +73,23 @@ public class TestACDLL5{
 			acdll5.hashAndStore(i);
 		}
 
+		final int mismatches=compareBuckets(cdll5, acdll5, 64, 20);
+		System.out.printf("  Total mismatches: %d / 64 buckets (minZeros: CDLL5=%d ACDLL5=%d)%n",
+			mismatches, cdll5.getMinZeros(), acdll5.getMinZeros());
+		if(mismatches>0){
+			System.out.println("  NOTE: ACDLL5 has 10 exponent states; CDLL5 saturates tierPart at 7.");
+		}
+	}
+
+	/*--------------------------------------------------------------*/
+	/*----------------        Static Methods        ----------------*/
+	/*--------------------------------------------------------------*/
+
+	/** Count and print CDLL5/ACDLL5 packed-state mismatches. */
+	private static int compareBuckets(final CompressedDynamicLogLog5 cdll5,
+		final ArithmeticCompressedDynamicLogLog5 acdll5, final int buckets, final int maxPrint){
 		int mismatches=0;
-		for(int i=0; i<64; i++){
+		for(int i=0; i<buckets; i++){
 			final int cReg=cdll5.readBucket(i);
 			final int cExp=(cReg>>>2)&0x7;
 			final int cHist=cReg&0x3;
@@ -78,14 +97,13 @@ public class TestACDLL5{
 			final int aHist=acdll5.readHistory(i);
 			if(cExp!=aExp || cHist!=aHist){
 				mismatches++;
-				if(mismatches<=20){
+				if(mismatches<=maxPrint){
 					System.out.printf("  MISMATCH bucket %d: CDLL5(exp=%d,hist=%d) ACDLL5(exp=%d,hist=%d)%n",
 						i, cExp, cHist, aExp, aHist);
 				}
 			}
 		}
-		System.out.printf("  Total mismatches: %d / 64 buckets (minZeros: CDLL5=%d ACDLL5=%d)%n",
-			mismatches, cdll5.getMinZeros(), acdll5.getMinZeros());
+		return mismatches;
 	}
 
 }

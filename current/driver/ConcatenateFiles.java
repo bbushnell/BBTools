@@ -3,12 +3,12 @@ package driver;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
+import java.io.PrintWriter;
+import java.io.UncheckedIOException;
+import java.util.ArrayList;
 import java.util.Arrays;
 
 import fileIO.ReadWrite;
-import fileIO.TextFile;
-import fileIO.TextStreamWriter;
 import shared.Timer;
 
 /**
@@ -29,6 +29,7 @@ public class ConcatenateFiles {
 	 */
 	public static void main(String[] args){
 		
+		if(args.length==0){throw new IllegalArgumentException("Usage: ConcatenateFiles <input> [output]");}
 		Timer t=new Timer();
 		final String in=args[0];
 		final String out=(args.length>1 ? args[1] : null);
@@ -36,8 +37,7 @@ public class ConcatenateFiles {
 			try {
 				concatenateDirectory(in, out);
 			} catch (IOException e) {
-				// TODO Auto-generated catch block
-				e.printStackTrace();
+				throw new UncheckedIOException("Could not concatenate "+in, e);
 			}
 		}else{
 			concatenatePattern(in, out);
@@ -59,27 +59,29 @@ public class ConcatenateFiles {
 	public static void concatenatePattern(final String basename, final String out){
 		//n [ConcatenateFiles note] concatenatePattern is HARD-DISABLED under -ea by this assert(false) (hardcoded chrom 1-25,
 		//n human-specific). main() routes here for any NON-directory `in` → so `ConcatenateFiles <file>` AssertionErrors with -ea;
-		//n runs the human-specific path only with -da. args[0] is unguarded (AIOOBE with 0 args). Dead dev tool → LOW/note.
+		//n runs the human-specific path only with -da.
 		assert(false) : "This is human-specific.";
 		String outname=(out==null ? basename.replace("#", "ALL") : out);
-		
-		TextStreamWriter tsw=new TextStreamWriter(outname, true, false, true);
-		tsw.start();
-		
+		ArrayList<String> inputs=new ArrayList<String>(25);
 		for(int chrom=1; chrom<26; chrom++){
-			String fname=basename.replace("#", ""+chrom);
-			TextFile tf=new TextFile(fname, false);
-			
-			tsw.print(">chr"+chrom+"\n");
-			for(String s=tf.nextLine(); s!=null; s=tf.nextLine()){
-				char c=s.charAt(0);
-				if(c!='>' && c!=';'){
-					tsw.println(s);
-				}
-			}
-			System.err.print(".");
+			inputs.add(basename.replace("#", ""+chrom));
 		}
-		tsw.poisonAndWait();
+		try{
+			ConcatenationOutput.write(inputs, outname, true, false, true, stream -> {
+				PrintWriter writer=new PrintWriter(stream);
+				for(int i=0; i<inputs.size(); i++){
+					writer.println(">chr"+(i+1));
+					ConcatenationOutput.readLines(inputs.get(i), line -> {
+						char c=line.charAt(0);
+						if(c!='>' && c!=';'){writer.println(line);}
+					});
+					System.err.print(".");
+				}
+				if(writer.checkError()){throw new IOException("Error writing output: "+outname);}
+			});
+		}catch(IOException e){
+			throw new UncheckedIOException("Could not concatenate "+basename, e);
+		}
 	}
 	
 	/**
@@ -93,39 +95,32 @@ public class ConcatenateFiles {
 	 * @throws IOException If directory cannot be read or file I/O operations fail
 	 */
 	public static void concatenateDirectory(final String in, String out) throws IOException{
-		if(out==null){out="stdout";}
+		String outname=(out==null ? "stdout" : out);
 		
 		final byte[] buf=new byte[32768];
 		
 		final File dir=new File(in);
 		final File[] files=dir.listFiles();
-		//TODO: Possible bug [driver/ConcatenateFiles#001] LOW/dev: dir.listFiles() returns null on I/O error or unreadable
-		//dir (even though main gated on isDirectory()) → Arrays.sort(null) NPE. Unguarded. Dead dev tool (no .sh/callers) → LOW.
+		if(files==null){throw new IOException("Could not list input directory: "+in);}
 		Arrays.sort(files);
 		
-		final File outfile=new File(out);
-		final OutputStream os=ReadWrite.getOutputStream(out, false, true, true);
-		
+		ArrayList<String> inputs=new ArrayList<String>(files.length);
 		for(File f : files){
-			//NOTE [driver/ConcatenateFiles#002] LOW/dev: self-exclusion uses File.equals (LEXICAL abstract-pathname compare),
-			//not canonical. f is dir-prefixed (from listFiles); outfile=new File(out) where out may be a bare/relative name
-			//→ f.equals(outfile) is false even when they are the same file → the output file inside `in` is read as an input
-			//(self-concat of its own partial content). Fragile exclusion (mirror of ConcatenateTextFiles#001, opposite cause).
-			if(f!=null && f.isFile() && !f.equals(outfile)){
-				String fname=f.getAbsolutePath();
-				System.err.println("Processing "+fname);
-				
-				InputStream is=ReadWrite.getInputStream(fname, false, false, true);
-				
-				for(int lim=is.read(buf); lim>0; lim=is.read(buf)){
-					os.write(buf, 0, lim);
-				}
-				
-				is.close();
-				System.err.print(".");
+			if(f.isFile() && !ConcatenationOutput.isOutputEntry(f, outname)){
+				inputs.add(f.getAbsolutePath());
 			}
 		}
-		ReadWrite.close(os);
+		ConcatenationOutput.write(inputs, outname, true, false, true, os -> {
+			for(String fname : inputs){
+				System.err.println("Processing "+fname);
+				try(InputStream is=ReadWrite.getInputStream(fname, false, false, true)){
+					for(int lim=is.read(buf); lim>=0; lim=is.read(buf)){
+						os.write(buf, 0, lim);
+					}
+				}
+				System.err.print(".");
+			}
+		});
 	}
 	
 	

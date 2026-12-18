@@ -28,11 +28,13 @@ sendsketch.sh in=file amino protein
 Standard parameters:
 in=<file>       Sketch or fasta file to compare.
 out=stdout      Comparison output.  Can be set to a file instead.
-outsketch=      Optional, to write the sketch to a file.
+outsketch=      Write client-loaded query sketches to a file (upload mode).
 local=f         For local files, have the server load the sketches.
                 Allows use of whitelists; recommended for Silva.
                 Local can only be used when the client and server access 
                 the same filesystem - e.g., Genepool and Cori.
+                For local=t, the server uses its own sketch size settings.
+                Query name, metadata overrides and outsketch apply to uploads only.
 address=        Address of remote server.  Default address:
                 https://refseq-sketch.jgi.doe.gov/sketch
                 You can also specify these abbreviations:
@@ -52,7 +54,7 @@ Sketch-making parameters:
 mode=single     Possible modes, for fasta input:
                    single: Generate one sketch per file.
                    sequence: Generate one sketch per sequence.
-k=31            Kmer length, 1-32.  This is automatic and does not need to
+k=32,24            Kmer length, 1-32.  This is automatic and does not need to
                 be set for JGI servers, only for locally-hosted servers.
 samplerate=1    Set to a lower value to sample a fraction of input reads.
                 For raw reads (rather than an assembly), 1-3x coverage
@@ -60,7 +62,7 @@ samplerate=1    Set to a lower value to sample a fraction of input reads.
                 higher is better for high-error-rate data like PacBio.
 minkeycount=1   Ignore kmers that occur fewer times than this.  Values
                 over 1 can be used with raw reads to avoid error kmers.
-minprob=0.0001  Ignore kmers below this probability of correctness.
+minprob=0.0008  Ignore kmers below this probability of correctness.
 minqual=0       Ignore kmers spanning bases below this quality.
 entropy=0.66    Ignore sequence with entropy below this value.
 merge=f         Merge paired reads prior to sketching.
@@ -71,22 +73,22 @@ sixframes=f     Translate all 6 frames instead of predicting genes.
 ssu=t           Scan for and retain full-length SSU sequence.
 printssusequence=f  Print the query SSU sequence (JSON mode only).
 refid=          Instead of a query file, specify a reference sketch by name
-                or taxid; e.g. refid=h.sapiens or refid=9606.
+                or taxid; e.g. refid=h.sapiens or refid=9606. Uses the stored sketch.
 
 Size parameters:
 size=10000      Desired size of sketches (if not using autosize).
-mgf=0.01        (maxfraction) Max fraction of genomic kmers to use.
-minsize=100     Do not generate sketches for genomes smaller than this.
+mgf=0.04        (maxfraction) Max fraction of genomic kmers to use.
+minsize=100     Skip newly generated sketches below this many input kmers.
 autosize=t      Use flexible sizing instead of fixed-length.  This is
                 nonlinear; a human sketch is only ~6x a bacterial sketch.
 sizemult=1      Multiply the autosized size of sketches by this factor.
                 Normally a bacterial-size genome will get a sketch size
                 of around 10000; if autosizefactor=2, it would be ~20000.
-density=        If this flag is set (to a number between 0 and 1),
-                autosize and sizemult are ignored, and this fraction of
-                genomic kmers are used.  For example, at density=0.001,
-                a 4.5Mbp bacteria will get a 4500-kmer sketch.
-sketchheapfactor=4  If minkeycount>1, temporarily track this many kmers until
+density=        Set the target fraction of genomic kmers (0 to 1).
+                Put density after autosize and sizemult when combining
+                these flags. For example, at density=0.001,
+                a 4.5 Mbp genome has a target of 4500 kmers.
+sketchheapfactor=8  If minkeycount>1, temporarily track this many kmers until
                 counts are known and low-count kmers are discarded.
 
 Taxonomy and filtering parameters:
@@ -119,8 +121,8 @@ minrefsizebases=0   Ignore ref sketches smaller than this (total base pairs).
 Output format parameters:
 format=2        2: Default format with, per query, one query header line;
                    one column header line; and one reference line per hit.
-                3: One line per hit, with columns query, reference, ANI,
-                   and sizeRatio.
+                3: One line per hit: query, reference, ANI or AAI, estimated
+                   query and reference sizes, base counts, and enabled ID or similarity columns.
                 4: JSON (format=json also works).
                 5: Constellation (format=constellation also works).
 usetaxidname=f  For format 3, print the taxID in the name column.
@@ -142,7 +144,7 @@ printgkmers=f   Number of genomic kmers.
 printgsize=t    Estimated number of unique genomic kmers.
 printgseqs=t    Number of sequences (scaffolds/reads).
 printtaxname=t  Name associated with this taxID.
-printname0=f    (pn0) Original seqeuence name.
+printname0=f    (pn0) Original sequence name.
 printqfname=t   Query filename.
 printrfname=f   Reference filename.
 printtaxa=f     Full taxonomy of each record.
@@ -188,8 +190,7 @@ Other output parameters:
 minhits=3       (hits) Only report records with at least this many hits.
 minani=0        (ani) Only report records with at least this ANI (0-1).
 minwkid=0.0001  (wkid) Only report records with at least this WKID (0-1).
-anifromwkid=t   Calculate ani from wkid.  If false, use kid.
-minbases=0      Ignore ref sketches of sequences shortert than this.
+minbases=0      Ignore ref sketches of sequences shorter than this.
 minsizeratio=0  Don't compare sketches if the smaller genome is less than
                 this fraction of the size of the larger.
 records=20      Report at most this many best-matching records.
@@ -204,7 +205,7 @@ taxid=-1        Set the NCBI taxid.
 imgid=-1        Set the IMG id.
 spid=-1         Set the sequencing project id (JGI-specific).
 name=           Set the name (taxname).
-name0=          Set name0 (normally the first sequence header).
+name0=          Set name0 (file prefix in per-file mode, header in sequence mode).
 fname=          Set fname (normally the file name).
 meta_=          Set an arbitrary metadata field.
                 For example, meta_Month=March.

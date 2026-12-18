@@ -162,6 +162,7 @@ public final class ExpandedDynamicLogLog8 extends CardinalityTracker {
 				else{merged=(tpA<<3)|(histBits(rA)|histBits(rB));}
 				writeBucket(i, tierPart(merged), histBits(merged));
 			}
+			if(newGlobalNLZ>globalNLZ){eeMask=log.eeMask;}
 			globalNLZ=newGlobalNLZ;
 			filledBuckets=0; minZeroCount=0;
 			for(int i=0; i<modBuckets; i++){

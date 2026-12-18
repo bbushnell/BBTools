@@ -48,6 +48,15 @@ public final class Fll52 extends CardinalityTracker {
 	public Fll52 copy(){return new Fll52(modBuckets, k, -1, minProb);}
 
 	@Override
+	public int actualBuckets(){return modBuckets;}
+
+	@Override
+	public int bitsPerWord(){return 16;}
+
+	@Override
+	public int bucketsPerWord(){return BUCKETS_PER_WORD;}
+
+	@Override
 	public final void hashAndStore(final long number){
 		final long key=Tools.hash64shift(number^hashXor);
 		if(Long.compareUnsigned(key, eeMask)>0){return;}

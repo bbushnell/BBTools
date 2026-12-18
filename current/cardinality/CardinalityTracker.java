@@ -1055,10 +1055,16 @@ public abstract class CardinalityTracker implements Drivable {
 
 	/** Given a memory budget in bytes, return the maximum number of buckets for this type. */
 	public static int memToBuckets(String type, int memBytes){
+		if(memBytes<0){throw new IllegalArgumentException("Memory budget must be nonnegative: "+memBytes);}
 		CardinalityTracker tmp=makeTracker(type, 64, 31, 0, 0);
 		int bpw=tmp.bitsPerWord();
 		int bkpw=tmp.bucketsPerWord();
-		return (memBytes*8/bpw)*bkpw;
+		final long count=(memBytes*8L/bpw)*bkpw;
+		if(count>Integer.MAX_VALUE){
+			throw new IllegalArgumentException("Memory budget of "+memBytes+" bytes gives "+count+" buckets for "+type+
+					", exceeding the maximum int bucket count.");
+		}
+		return (int)count;
 	}
 
 	/** Log2 of buckets, i.e. number of bits in bucketMask. */

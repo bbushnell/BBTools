@@ -190,6 +190,7 @@ public final class BankedDynamicLogLog4 extends CardinalityTracker {
 				else{finalStored=sA; finalHist=(newHistA[i]|newHistB[i])&0x1;}
 				writeBucket(i, finalStored, finalHist);
 			}
+			if(newGlobalNLZ>globalNLZ){eeMask=log.eeMask;}
 			globalNLZ=newGlobalNLZ;
 			filledBuckets=0;
 			minZeroCount=0;

@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import dna.AminoAcid;
@@ -208,6 +209,28 @@ public class Sketch extends SketchObject implements Comparable<Sketch>, Cloneabl
 	void setMeta(ArrayList<String> list){
 		assert(meta==null);
 		meta=list;
+	}
+
+	/** Applies explicit metadata values by key while retaining other saved tags. */
+	void mergeMeta(ArrayList<String> overrides){
+		if(overrides==null || overrides.isEmpty()){return;}
+		if(meta==null || meta.isEmpty()){
+			meta=new ArrayList<String>(overrides);
+			return;
+		}
+		HashSet<String> replaced=new HashSet<String>();
+		for(String tag : overrides){replaced.add(metaKey(tag));}
+		ArrayList<String> merged=new ArrayList<String>(meta.size()+overrides.size());
+		for(String tag : meta){
+			if(!replaced.contains(metaKey(tag))){merged.add(tag);}
+		}
+		merged.addAll(overrides);
+		meta=merged;
+	}
+
+	private static String metaKey(String tag){
+		int colon=tag.indexOf(':');
+		return colon<0 ? tag : tag.substring(0, colon);
 	}
 	
 	/**
@@ -498,31 +521,15 @@ public class Sketch extends SketchObject implements Comparable<Sketch>, Cloneabl
 	 * @return true if sketch passes all specified filters
 	 */
 	boolean passesMeta(ArrayList<String> requiredMeta, ArrayList<String> bannedMeta, /*IntList requiredTaxid, IntList bannedTaxid,*/ boolean requiredMetaAnd) {
-		assert(requiredMeta!=null || bannedMeta!=null /*|| requiredTaxid!=null || bannedTaxid!=null*/);
-		assert(requiredMeta==null || requiredMeta.size()>0);
-		assert(bannedMeta==null || bannedMeta.size()>0);
-
 //		if(requiredTaxid!=null && !requiredTaxid.contains(taxID)){return false;}
 //		if(bannedTaxid!=null && bannedTaxid.contains(taxID)){return false;}
 		
-		if(requiredMeta!=null){
+		if(requiredMeta!=null && !requiredMeta.isEmpty()){
 			if(meta==null){return false;}
-			for(String tag : requiredMeta){
-				if(meta.contains(tag)){
-					if(!requiredMetaAnd){break;}
-				}else if(requiredMetaAnd){
-					return false;
-				}
-			}
+			if(requiredMetaAnd && !meta.containsAll(requiredMeta)){return false;}
+			if(!requiredMetaAnd && Collections.disjoint(meta, requiredMeta)){return false;}
 		}
-		if(bannedMeta!=null && meta!=null){
-			for(String tag : bannedMeta){
-				if(!meta.contains(tag)){
-					return false;
-				}
-			}
-		}
-		return true;
+		return bannedMeta==null || meta==null || Collections.disjoint(meta, bannedMeta);
 	}
 	
 	/*--------------------------------------------------------------*/
@@ -904,25 +911,25 @@ public class Sketch extends SketchObject implements Comparable<Sketch>, Cloneabl
 		toHeader(bb);
 		bb.append("\n");
 		byte[] temp=null;
-		if(CODING==A48){temp=KillSwitch.allocByte1D(12);}
+		if(CODING==A48 || keyCounts!=null){temp=KillSwitch.allocByte1D(12);}
 		for(int i=0; i<keys.length; i++){
 			long key=keys[i];
 			int count=(keyCounts==null ? 1 : keyCounts[i]);
 			long x=key-prev;
 			if(CODING==A48){
 				appendA48(x, bb, temp);
-				if(count>1){
-					bb.append('\t');
-					appendA48(count-1, bb, temp);
-				}
-				bb.append('\n');
 			}else if(CODING==HEX){
-				bb.append(Long.toHexString(x)).append('\n');
+				bb.append(Long.toHexString(x));
 			}else if(CODING==RAW){
-				bb.append(x).append('\n');
+				bb.append(x);
 			}else{
 				assert(false);
 			}
+			if(count>1){
+				bb.append('\t');
+				appendA48(count-1, bb, temp);
+			}
+			bb.append('\n');
 			if(deltaOut){prev=key;}
 		}
 		return bb;
@@ -1068,6 +1075,15 @@ public class Sketch extends SketchObject implements Comparable<Sketch>, Cloneabl
 		}
 		covList.add((int)(cov+1));
 		return key;
+	}
+
+	/** Parses a raw or hex key followed by the optional A48 count minus one. */
+	static long parseNumericCountedKey(String line, boolean hex, IntList covList){
+		int tab=line.indexOf('\t');
+		String key=(tab<0 ? line : line.substring(0, tab));
+		long value=Long.parseLong(key, hex ? 16 : 10);
+		covList.add(tab<0 ? 1 : (int)parseA48(line.substring(tab+1))+1);
+		return value;
 	}
 	
 	/**

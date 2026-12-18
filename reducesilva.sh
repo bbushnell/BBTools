@@ -15,7 +15,7 @@ Usage:  reducesilva.sh in=<file> out=<file> column=<1>
 
 Parameters:
 column          The taxonomic level.  0=species, 1=genus, etc.
-ow=f            (overwrite) Overwrites files that already exist.
+ow=t            (overwrite) Overwrites files that already exist. Set ow=f to prevent replacement.
 zl=4            (ziplevel) Set compression level, 1 (low) to 9 (max).
 fastawrap=70    Length of lines in fasta output.
 
