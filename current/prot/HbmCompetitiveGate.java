@@ -17,7 +17,12 @@ public final class HbmCompetitiveGate {
 		this(ids,refs,profiles,null,starts,ends);
 	}
 
-	/** Binds verified graph consensus immediately while deferring score-matrix construction. */
+	/**
+	 * Binds verified graph consensus immediately while deferring score-matrix construction.
+	 *
+	 * Retains the provider's shared lazy cache. The constructor copies reference
+	 * arrays and core coordinates.
+	 */
 	public static HbmCompetitiveGate withOnDemandProfiles(String[] ids,byte[][] refs,HbmBundleLoader.PositionModels profiles,int[] starts,int[] ends){
 		return new HbmCompetitiveGate(ids,refs,null,profiles,starts,ends);
 	}
@@ -39,7 +44,13 @@ public final class HbmCompetitiveGate {
 		}
 	}
 
-	/** Detached alignment policy over the same verified immutable library; null means no exceptions. */
+	/**
+	 * Detached alignment policy over the same verified immutable library; null means no exceptions.
+	 *
+	 * Copies the optional dense-exception mask. Fractions between zero and one select
+	 * a full-query band, while zero and one select dense alignment. Tail entry points
+	 * use their own policy.
+	 */
 	public HbmCompetitiveGate withBand(final double fraction,final boolean[] dense){
 		require(Double.isFinite(fraction) && fraction>=0 && fraction<=1,
 			"HBM band fraction must be finite and in [0,1]; zero/one select dense alignment");
@@ -64,7 +75,7 @@ public final class HbmCompetitiveGate {
 	/**
 	 * Returns a family index, or -1 when no shortlisted family passes both gates.
 	 * Every length-feasible candidate is aligned once, retaining its path. Sort
-	 * those results by score/ASCII-ID and check eligibility in the original order,
+	 * those results by descending score and then ascending ASCII-ID and check eligibility in that order,
 	 * reusing the saved paths instead of performing a second alignment. Retaining
 	 * that evaluation order also preserves which malformed paths are inspected.
 	 * Result fields and counters in work are reset on every call. The shortlist
@@ -74,9 +85,14 @@ public final class HbmCompetitiveGate {
 		return select(query, shortlist, count, work, null);
 	}
 
-	/** Optional diagnostics retain only bounded primitive evidence, never paths.
+	/**
+	 * Optional diagnostics retain only bounded primitive evidence, never paths.
 	 * The ordinary call retains its early return. Capture computes later metrics
-	 * without changing the first eligible winner or aligning length rejections. */
+	 * without changing the first eligible winner or aligning length rejections.
+	 *
+	 * Capture uses original shortlist order. Saved paths are released in finally,
+	 * including on failure. Use scratch and capture only after successful return.
+	 */
 	public int select(byte[] query, int[] shortlist, int count, Scratch work, Candidates capture){
 		require(query!=null && query.length>0 && shortlist!=null && work!=null, "Competitive selection requires query, shortlist and scratch");
 		require(count>=0 && count<=shortlist.length && count<=work.order.length && work.seen.length==references.length,
@@ -119,8 +135,11 @@ public final class HbmCompetitiveGate {
 		}
 	}
 
-	/** Evaluates one fixed family and retains its final full-query path.
+	/** Evaluates one fixed family using a recorded full-query path.
 	 * This is the cascade refinement callback, not a new shortlist or selection policy.
+	 * Retains primitive metrics in scratch, not the path itself. An aligned candidate
+	 * that fails eligibility clears winner metrics but retains lastRecorded evidence;
+	 * a length rejection produces no recorded alignment evidence.
 	 * scored is zero here; recorded counts the candidate evaluation. In select(),
 	 * scored and recorded both count the same retained paths and must not be added.
 	 */
@@ -239,7 +258,12 @@ public final class HbmCompetitiveGate {
 	static boolean better(int score, String id, int oldScore, String oldId){return score>oldScore || (score==oldScore && id.compareTo(oldId)<0);}
 	private static void require(boolean ok, String message){if(!ok){throw new IllegalArgumentException(message);}}
 	private HbmPositionModel model(final int rank){return models==null ? lazyModels.model(rank) : models[rank];}
-	/** Counts actual score matrices, so repeated refinement calls are not mistaken for distinct families. */
+	/**
+	 * Counts actual score matrices, so repeated refinement calls are not mistaken for distinct families.
+	 *
+	 * Includes all eager matrices and completed lazy derivations, including
+	 * those shared with other policy views.
+	 */
 	public int materializedProfileCount(){return lazyModels==null ? references.length : lazyModels.materializedCount();}
 
 	/** Reusable metrics; valid as winner evidence only when select returns a nonnegative index. */
@@ -249,9 +273,13 @@ public final class HbmCompetitiveGate {
 		void clear(){identity=coverageQ=coverageT=coverage=Float.NaN; paired=0;}
 	}
 
-	/** Reused by one caller; entries are in original shortlist order, zero based.
-	 * aligned=false means the fixed length-feasibility test rejected the candidate.
-	 * Only the first count entries are valid. Later select calls overwrite them. */
+	/**
+	 * Reused by one caller; entries are in original shortlist order, zero based.
+	 * After a successful capture, aligned=false means the fixed length-feasibility test rejected the candidate.
+	 * Only the first count entries are valid. Later select calls overwrite them.
+	 *
+	 * A failure may leave partial evidence.
+	 */
 	public static final class Candidates{
 		public Candidates(final int capacity){
 			require(capacity>0, "Candidate evidence requires a positive bounded shortlist capacity");

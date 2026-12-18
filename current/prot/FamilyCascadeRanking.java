@@ -24,12 +24,19 @@ public final class FamilyCascadeRanking{
 		return rank(work, querySpectrum, queryNorm, spectra, norms, null, limit, out, scratch);
 	}
 
-	/** Ranks by raw DDL + cosine; optional canonical ranks break ties independent of profile storage order. */
+	/**
+	 * Ranks by raw DDL + cosine; optional canonical ranks break ties independent of profile storage order.
+	 *
+	 * Scores, spectra and norms have one entry per family. Ranking visits every
+	 * score entry, including entries outside the touched prefix.
+	 */
 	public static int rank(final DDLFamilySearch.Workspace work,
 			final ProteinSpectrum.Spectrum querySpectrum, final double queryNorm,
 			final ProteinSpectrum.Spectrum[] spectra, final double[] norms, final int[] canonicalRanks,
 			final int limit, final int[] out, final Scratch scratch){
 		// Touched is capacity, including the branchless append spare; scores retain exact family geometry.
+		//
+		// DDLFamilySearch.Workspace reserves the extra slot for unconditional stores.
 		if(work==null || querySpectrum==null || spectra==null || norms==null || out==null || scratch==null ||
 				spectra.length!=norms.length || work.scores.length!=spectra.length || work.touched.length<spectra.length ||
 				(canonicalRanks!=null && canonicalRanks.length!=spectra.length) || limit<1 || out.length<limit){

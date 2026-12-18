@@ -141,12 +141,24 @@ public final class ReferenceCdsShredSurvivalTableReader {
 		return load(manifestPath,expectedManifestSha256,expectedShredsSha256,null);
 	}
 
-	/** Optional metadata observer; callers must discard its provisional state if the complete load fails. */
+	/**
+	 * Optional metadata observer; callers must discard its provisional state if the complete load fails.
+	 *
+	 * Receives the declared assembly and GFF bindings once per assembly-total
+	 * row. Table digests are checked before callbacks. Callers verify source
+	 * file bytes separately and discard provisional observations if the
+	 * complete load fails.
+	 */
 	public interface SourceSink {
 		void source(String tablePath, int tid, int genes, String assemblyPath, String assemblySha256, String gffPath, String gffSha256);
 	}
 
-	/** Shares the validated native parser and exact legacy indices with a source-directory builder. */
+	/**
+	 * Shares the validated native parser and exact legacy indices with a source-directory builder.
+	 *
+	 * Loads the legacy indices using the full manifest and cache SHA-256 digests.
+	 * The optional sink observes source metadata during parsing.
+	 */
 	public static ReferenceCdsShredSurvivalTableReader load(final String manifestPath, final String expectedManifestSha256,
 			final String expectedShredsSha256, final SourceSink sink){
 		return loadBound(manifestPath, expectedManifestSha256, expectedShredsSha256, sink, false);
@@ -158,6 +170,11 @@ public final class ReferenceCdsShredSurvivalTableReader {
 	 * complete shred roster and ordering; this pin does not identify those bytes.
 	 * Manifest, table hashes, complete coverage and native indices retain the same
 	 * checks as the original cache-backed entry point.
+	 *
+	 * Loads the reference tables with a SHA-80 suffix that identifies the
+	 * historical cache. The geometry consumer separately verifies its input
+	 * bytes, complete shred roster, and ordering. The same manifest, table
+	 * digest, and coverage checks apply.
 	 */
 	static ReferenceCdsShredSurvivalTableReader loadWithHistoricalCache(final String manifestPath,
 			final String expectedManifestSha256, final String historicalCacheSha80, final SourceSink sink){
@@ -408,7 +425,7 @@ public final class ReferenceCdsShredSurvivalTableReader {
 	}
 	private static int ordinalEnd(final byte[] line, int i, final int to){while(i<to && line[i]>='0' && line[i]<='9'){i++;} return i;}
 
-	/** A whole term as a non-negative count (digits only, <= 2^62, overflow checked BEFORE multiplying); offset skips a "key=" prefix. */
+	/** A whole term as a non-negative count (digits only, &lt;= 2^62, overflow checked BEFORE multiplying); offset skips a "key=" prefix. */
 	private static long parseCount(final LineParser1 lp, final int term, final String path, final long lineNo){return parseCount(lp, term, 0, path, lineNo);}
 	private static long parseCount(final LineParser1 lp, final int term, final int offset, final String path, final long lineNo){
 		lp.setBounds(term); final byte[] line=lp.line(); final int a=lp.a()+offset, b=lp.b();

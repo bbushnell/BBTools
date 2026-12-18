@@ -25,6 +25,12 @@ public final class FamilyReferenceLoader{
 
 	/** Small ranking/length table accompanies the normal reference payload. Reserved fields stay unavailable. */
 	public static final class StructuralMetadata{
+		/**
+		 * Reads optional canonical DDL layout metadata before the table header.
+		 * Without that line, stored keys use the legacy 16-bit layout. Every live
+		 * family's stored registers are checked against the selected layout;
+		 * loading does not convert or re-encode those keys.
+		 */
 		public StructuralMetadata(Loaded references,String path){
 			if(references==null || !references.structuralOnly){throw new IllegalArgumentException("Metadata requires structural references");}
 			final int n=references.all.length;
@@ -103,6 +109,7 @@ public final class FamilyReferenceLoader{
 		/** Indexed by physical rank. Presence bits guard inactive zero array entries. */
 		public final double[] gcMeans,gcSampleSds,hhMeans,hhSampleSds,cagaMeans,cagaSampleSds;
 		public final boolean[] hasGc,hasDimers;
+		/** Validated layout for the stored live-family DDL keys, defaulting to legacy16 when no descriptor is present. */
 		public final ddl.DDLKeyLayout keyLayout;
 	}
 

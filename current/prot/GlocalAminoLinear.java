@@ -32,20 +32,24 @@ package prot;
  * query-global ⇒ {@code qStart=0}, {@code qStop=qLen-1}, and query coverage is always 1, so D55's
  * span-based overlap reduces to reference coverage {@code (tStop-tStart+1)/tLen}.</p>
  *
- * <p>Zero heap allocation at steady state on the {@link #align(byte[],byte[])} path (one reused
- * thread-local matrix, grown never shrunk); {@code recordPath} and {@link #alignReference} allocate
- * and exist for path consumers and the gate.</p>
+ * <p>The {@link #align(byte[],byte[])} path uses one reused thread-local matrix, grown never shrunk.
+ * Each call allocates an alignment result, with path storage when requested.
+ * {@code recordPath} and {@link #alignReference} exist for path consumers and the gate.</p>
+ *
+ * The reference implementation uses independent matrix storage and shares the recurrence and tie order.
  *
  * @author UMP45
  */
-public final class GlocalAminoLinear {
+public final class GlocalAminoLinear{
 
 	private GlocalAminoLinear(){}
 
 	/** Shared D55 linear gap cost (per gap symbol, no gap-open); one source of truth with the fast pass. */
 	public static final int GAP=GlocalAminoScoreOnly.GAP;
 
-	/** Per-thread reused FULL DP matrix (traceback needs the whole matrix, not two rolling rows); grown never shrunk. */
+	/**
+	 * Per-thread reused FULL DP matrix (traceback needs the whole matrix, not two rolling rows); grown never shrunk.
+	 */
 	private static final class Scratch{
 		int[] H=new int[0];
 		int capacity=0;
@@ -53,12 +57,20 @@ public final class GlocalAminoLinear {
 	}
 	private static final ThreadLocal<Scratch> SCRATCH=ThreadLocal.withInitial(Scratch::new);
 
-	/** Aligns PRE-ENCODED query (query-global) vs reference (reference-local); never null for nonempty input. */
+	/**
+	 * Aligns PRE-ENCODED query (query-global) vs reference (reference-local); never null for nonempty input.
+	 *
+	 * Aligns two nonempty, BLOSUM62-encoded arrays and returns a result without a recorded path.
+	 */
 	public static AAAlignment align(final byte[] q, final byte[] t){return align(q, t, false);}
 
 	/**
 	 * As {@link #align(byte[],byte[])}; when {@code recordPath} is true the result's
 	 * {@link AAAlignment#match} holds the per-column m/D/I ops.
+	 *
+	 * Aligns two nonempty, BLOSUM62-encoded arrays. When {@code recordPath} is
+	 * true, {@link AAAlignment#match} records each paired residue column
+	 * ({@code m}), query-only column ({@code I}), or reference-only column ({@code D}).
 	 */
 	public static AAAlignment align(final byte[] q, final byte[] t, final boolean recordPath){
 		final int m=q.length, n=t.length;
@@ -79,8 +91,8 @@ public final class GlocalAminoLinear {
 	 * Hot-loop shape borrowed from {@link GlocalAminoScoreOnly}: the BLOSUM row for the current query
 	 * residue is hoisted ({@code row=ROWS[q_i]}, one 1-D load per cell instead of a 2-D
 	 * {@code Blosum62.score} call), and the diagonal predecessor and left neighbour are carried in
-	 * registers rather than re-read from H — the only extra cost over the score-only scorer is that
-	 * the whole matrix is written (traceback needs it), not two rolling rows.
+	 * registers rather than re-read from H. The whole matrix is written (traceback needs it),
+	 * not two rolling rows.
 	 */
 	private static void fill(final byte[] q, final byte[] t, final int[] H, final int rowStride){
 		final int m=q.length, n=t.length;
@@ -104,6 +116,9 @@ public final class GlocalAminoLinear {
 	/**
 	 * Walks the filled matrix from the best last-row cell to i==0, tallying identity/mismatch/gap
 	 * stats and the aligned spans under the fixed tie order DIAG &gt; up('I') &gt; left('D').
+	 *
+	 * Traces back from the chosen endpoint until the query is consumed. Counts
+	 * identities, mismatches and gap runs and records the inclusive endpoints.
 	 */
 	private static AAAlignment walk(final byte[] q, final byte[] t, final int[] H, final int rowStride,
 			final int best, final int m, final int bestJ, final boolean recordPath){
@@ -168,6 +183,8 @@ public final class GlocalAminoLinear {
 	 * independent algorithmic oracle: it shares the recurrence and tie order by design and must agree
 	 * exactly. The cross-implementation checks are the score/endpoint parity against the separate class
 	 * {@link GlocalAminoScoreOnly} and the op-path structural invariants (Sayu's review, 2026-09-09).
+	 *
+	 * Returns null if either input is empty.
 	 */
 	static AAAlignment alignReference(final byte[] q, final byte[] t, final boolean recordPath){
 		final int m=q.length, n=t.length;

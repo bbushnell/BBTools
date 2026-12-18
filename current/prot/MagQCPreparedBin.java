@@ -8,9 +8,14 @@ import structures.ByteBuilder;
 /**
  * Reusable whole-bin sufficient statistics for the frozen MAG-QC input layout.
  * Counts are raw integers, never recomputed normalization or truth labels.
+ *
+ * Legacy rows carry the base counts. Version 2 appends observed contig count and N50.
+ * Version 3 appends generic RNA counts captured for every contig. A single worker
+ * owns each mutable instance.
+ *
  * @author Nilou
  */
-public final class MagQCPreparedBin {
+public final class MagQCPreparedBin{
 
 	static final String SCHEMA="magqc_prepared_bin_v1";
 	static final String COLUMNS="bin_id\tqc_status\tqc_domain\tqc_phylum\tlength_bp\tgc_bases\tacgt_bases"
@@ -27,7 +32,13 @@ public final class MagQCPreparedBin {
 		families=new int[familyCount]; agg.setFam(families);
 	}
 
-	/** Parses strict integer fields and typed count lists without transient field arrays. */
+	/**
+	 * Parses strict integer fields and typed count lists without transient field arrays.
+	 *
+	 * Accepts 20-, 22-, or 23-column rows. Validates sparse ranks and supplied
+	 * fragmentation values. Missing observations remain unavailable in older rows.
+	 * A failed parse may leave partial state. Use the row only after parsing succeeds.
+	 */
 	public void parse(byte[] line){
 		parser.set(line);
 		if(parser.terms()!=20 && parser.terms()!=22 && parser.terms()!=23){
@@ -51,7 +62,7 @@ public final class MagQCPreparedBin {
 			validateFragmentation();
 		}
 		if(parser.terms()==23){
-			sparse(22,agg.genericRna); agg.genericRnaContigs=agg.contigs;
+			sparse(22, agg.genericRna); agg.genericRnaContigs=agg.contigs;
 		}
 		validate();
 	}
@@ -62,7 +73,12 @@ public final class MagQCPreparedBin {
 		return agg.contigs;
 	}
 
-	/** Returns true N50, including the ceiling at odd total lengths; no label-derived proxy. */
+	/**
+	 * Returns true N50, including the ceiling at odd total lengths; no label-derived proxy.
+	 *
+	 * Uses the observed value from a stored prepared row or computes it from captured
+	 * contig lengths.
+	 */
 	long n50(){
 		if(agg.nlens==0){
 			if(storedN50<=0){throw new IllegalArgumentException("Prepared bin lacks observed N50: "+id);}
@@ -87,7 +103,11 @@ public final class MagQCPreparedBin {
 		throw new IllegalStateException("Positive observed lengths did not reach half of bin length");
 	}
 
-	/** Rejects missing or impossible fragmentation summaries before any v2 row is emitted. */
+	/**
+	 * Rejects missing or impossible fragmentation summaries before any v2 row is emitted.
+	 *
+	 * Checks observed contig count and N50 against total bin length.
+	 */
 	private void validateFragmentation(){
 		final int count=contigCount(); final long midpoint=n50();
 		if(count>length || midpoint>length || (count==1 && midpoint!=length)){
@@ -95,7 +115,11 @@ public final class MagQCPreparedBin {
 		}
 	}
 
-	/** Checks only invariants supported by the cache/aggregation contract, not assumed mapped-count identities. */
+	/**
+	 * Checks only invariants supported by the cache/aggregation contract, not assumed mapped-count identities.
+	 *
+	 * Checks identities, count bounds and shared encoding preconditions.
+	 */
 	void validate(){
 		if(id==null || id.isEmpty() || domain==null || domain.isEmpty() || phylum==null || phylum.isEmpty()){
 			throw new IllegalArgumentException("Prepared bin identity and QuickClade fields must be explicit");
@@ -126,10 +150,18 @@ public final class MagQCPreparedBin {
 		// No family-sum=mapped or mapped<=CDS assertion is implied by the serving contract.
 	}
 
-	/** Preserves whole-bin sufficient statistics for later reencoding with retrained subnets. */
+	/**
+	 * Preserves whole-bin sufficient statistics for later reencoding with retrained subnets.
+	 *
+	 * Appends the legacy 20-column observation row and its newline.
+	 */
 	void appendTo(final ByteBuilder out){appendTo(out, false);}
 
-	/** New typed audit boundary retains the integer/list checks formerly supplied by parse. */
+	/**
+	 * New typed audit boundary retains the integer/list checks formerly supplied by parse.
+	 *
+	 * Also checks the v2 fragmentation contract.
+	 */
 	void validateTypedV2(){
 		if(length<0 || agg.gc<0 || agg.acgt<0 || agg.coding<0 || agg.glenSum<0 || agg.glenSq<0
 			|| agg.contigs<0 || agg.cds<0 || agg.mapped<0 || agg.r16<0 || agg.r23<0 || agg.r5<0 || agg.rother<0 || agg.trna<0){
@@ -150,10 +182,14 @@ public final class MagQCPreparedBin {
 
 	/** The v2 transport appends observed contig count and N50 without changing the legacy prefix. */
 	void appendTo(final ByteBuilder out, final boolean fragmentation){
-		appendTo(out,fragmentation,false);
+		appendTo(out, fragmentation, false);
 	}
 
-	/** The v3 transport appends measured generic RNA counts without reinterpreting legacy fields. */
+	/**
+	 * The v3 transport appends measured generic RNA counts without reinterpreting legacy fields.
+	 *
+	 * The legacy row may have a v2 or v3 suffix. The v3 suffix requires v2 observations.
+	 */
 	void appendTo(final ByteBuilder out, final boolean fragmentation, final boolean genericRna){
 		validate();
 		if(fragmentation){validateFragmentation();}
@@ -166,14 +202,18 @@ public final class MagQCPreparedBin {
 			.append(length).tab().append(agg.gc).tab().append(agg.acgt).tab().append(agg.coding).tab()
 			.append(agg.cds).tab().append(agg.mapped).tab().append(agg.glenSum).tab().append(agg.glenSq).tab()
 			.append(agg.r16).tab().append(agg.r23).tab().append(agg.r5).tab().append(agg.rother).tab().append(agg.trna).tab();
-		appendSparse(out,families); out.tab(); appendSparse(out,agg.anti); out.tab();
+		appendSparse(out, families); out.tab(); appendSparse(out, agg.anti); out.tab();
 		for(int i=0; i<16; i++){if(i>0){out.append(',');} out.append(agg.dimer[i]);}
 		if(fragmentation){out.tab().append(contigCount()).tab().append(n50());}
-		if(genericRna){out.tab(); appendSparse(out,agg.genericRna);}
+		if(genericRna){out.tab(); appendSparse(out, agg.genericRna);}
 		out.nl();
 	}
 
-	/** Legacy absent observations must never become biological zeros for a wider network. */
+	/**
+	 * Legacy absent observations must never become biological zeros for a wider network.
+	 *
+	 * The expanded input layout requires generic RNA observations for every contig.
+	 */
 	void requireGenericRna(){
 		if(agg.contigs<=0 || agg.genericRnaContigs!=agg.contigs){
 			throw new IllegalArgumentException("Expanded RNA inputs require counts captured for every contig: "+id
@@ -182,7 +222,7 @@ public final class MagQCPreparedBin {
 	}
 
 	/** Uses the parser's ordered sparse convention, including an explicit empty marker. */
-	private static void appendSparse(final ByteBuilder out,final int[] counts){
+	private static void appendSparse(final ByteBuilder out, final int[] counts){
 		boolean first=true;
 		for(int i=0; i<counts.length; i++){
 			if(counts[i]<0){throw new IllegalArgumentException("Cannot serialize a negative prepared count");}
@@ -231,7 +271,11 @@ public final class MagQCPreparedBin {
 		}
 	}
 
-	/** KmerTracker uses the cache's native sixteen-dimer order; no precomputed ratios are accepted. */
+	/**
+	 * KmerTracker uses the cache's native sixteen-dimer order; no precomputed ratios are accepted.
+	 *
+	 * The parser requires exactly sixteen raw dimer counts.
+	 */
 	private void denseDimers(int field){
 		parser.setBounds(field);
 		final byte[] line=parser.line(); final int end=parser.b();
@@ -244,7 +288,7 @@ public final class MagQCPreparedBin {
 		}
 	}
 
-	String id,status,domain,phylum;
+	String id, status, domain, phylum;
 	long length;
 	private long storedN50;
 	final int[] families;

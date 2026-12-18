@@ -289,6 +289,14 @@ public final class ReferenceCdsShredSurvivalTable {
 	 * This entry point owns every nonnull input immediately, including when metadata
 	 * validation or a callback fails. The label is diagnostic only and is never
 	 * opened. Callbacks are provisional until the entire scan returns successfully.
+	 *
+	 * Scans an open GFF with paired contig metadata arrays in assembly encounter
+	 * order. Names must already be normalized, lengths must be positive, and
+	 * taxon IDs must be nonnegative. A supplied taxon ID must match any ID
+	 * encoded in the name and serves as the fallback otherwise.
+	 * The method takes ownership of the reader immediately and closes it even
+	 * if validation or a callback fails. The label identifies the input in
+	 * diagnostics. Callbacks are provisional until the scan and close succeed.
 	 */
 	public static Summary scanGenes(final ByteFile gff, final String label, final String[] names,
 			final int[] lengths, final int[] tids, final GeneContributionSink sink){
@@ -334,7 +342,12 @@ public final class ReferenceCdsShredSurvivalTable {
 		return sum;
 	}
 
-	/** Closes exactly once, retaining an original parse/callback failure if close also fails. */
+	/**
+	 * Invokes close once, retaining an original parse/callback failure if close also fails.
+	 *
+	 * A distinct close failure is suppressed on the pending failure. Without
+	 * a pending failure, the close failure propagates.
+	 */
 	private static void closeGeneInput(final ByteFile input, final String label, final Throwable failure){
 		try{
 			if(input.close()){throw new RuntimeException("I/O error reading "+label);}

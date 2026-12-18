@@ -40,7 +40,7 @@ import simd.Vector;
  *
  * <p>The aligner is selected by {@code aligner=}: {@code aaaligner} pins {@link
  * AAAligner#align(byte[], byte[])} (BLOSUM62, affine gaps -- the v1 assigner, plans/
- * PER_FAMILY_THRESHOLDS_v1.md sec 0; reproduces Eru's original rows byte-for-byte), and
+ * PER_FAMILY_THRESHOLDS_v1.md sec 0; the original reproduction matched Eru's rows byte-for-byte), and
  * {@code d55} (the default for calibration) pins the D55/D56 canonical detailed aligner
  * {@link GlocalAminoLinear#align(byte[], byte[], boolean)} (query-global/reference-local
  * glocal, LINEAR gap 4/symbol, no gap-open). The {@code d55} path emits the Option-C (D60)
@@ -49,14 +49,16 @@ import simd.Vector;
  * {@code Rov = R*overlap^0.25} (the two D54 arms), percent identity, and both span coverages --
  * the three biological acceptance cutoffs (R, identity, overlap) plus the raw-A prefilter.
  * {@code Sq}/{@code St} use the D61 convention: sum of {@code max(0, BLOSUM62 diagonal)} over
- * every residue in the inclusive reconstructed span (X's -1 diagonal counts as 0), which is why
- * they can differ from the plain unzeroed {@code selfScore} column (metric 4b's denominator,
- * {@link ProteinSearcher#selfScore}) -- exactly by the number of X residues in the span. The F4
+ * every residue in the inclusive reconstructed span (X's -1 diagonal counts as 0). This increases
+ * the same-span self-score by the number of X residues in that span. The unzeroed
+ * {@code selfScore} column separately scores the whole query. The F4
  * stage 1-3 scoring is identical across both aligners.</p>
+ *
+ * Both modes require a nonempty truth file. Rows from different queries can interleave.
  *
  * @author Eru, UMP45
  */
-public final class FamilyCalibrationAssay {
+public final class FamilyCalibrationAssay{
 
 	/**
 	 * Liveness self-test hook (canonical review blocker 12 REGRESSION ONLY, script 86): when this JVM
@@ -64,7 +66,7 @@ public final class FamilyCalibrationAssay {
 	 * the worker, exercising the worker-failure → finally-poison → loud-nonzero-exit path so the
 	 * "never hang" guarantee is deterministically testable. {@link ProteinSearch#readFasta} validates
 	 * every real structural input up front (empty/non-BLOSUM/stop-marker all rejected before the writer
-	 * starts), so no genuine input can reach a worker throw -- hence the explicit hook. It is NOT a
+	 * starts), so the explicit hook makes the worker-failure exercise deterministic. It is NOT a
 	 * command-line flag (the arg parser never sees it) and is unset in every real run.
 	 */
 	static final String FAULT_QUERY=System.getProperty("familycalibrationassay.faultquery");
@@ -96,24 +98,39 @@ public final class FamilyCalibrationAssay {
 		int shortlistN=50, threads=1;
 		boolean overwrite=true;
 
-		for(String arg : args){
+		for(String arg:args){
 			final int eq=arg.indexOf('=');
 			final String a=(eq<0 ? arg : arg.substring(0, eq)).toLowerCase();
 			final String b=(eq<0 ? null : arg.substring(eq+1));
-			if(a.equals("mode")){mode=(b==null ? null : b.toLowerCase());}
-			else if(a.equals("queries") || a.equals("in") || a.equals("q")){queriesFile=b;}
-			else if(a.equals("truth")){truthFile=b;}
-			else if(a.equals("db") || a.equals("consensus") || a.equals("ref")){dbFile=b;}
-			else if(a.equals("sidecar")){sidecarFile=b;}
-			else if(a.equals("kmersets")){kmerSetsFile=b;}
-			else if(a.equals("out") || a.equals("o")){out=b;}
-			else if(a.equals("shortlist")){shortlistN=Integer.parseInt(b);}
-			else if(a.equals("threads") || a.equals("t")){threads=Integer.parseInt(b);}
-			else if(a.equals("overwrite") || a.equals("ow")){overwrite=Parse.parseBoolean(b);}
-			else if(a.equals("aligner")){aligner=(b==null ? "d55" : b.toLowerCase());}
-			else if(a.equals("screen")){screen=(b==null ? "none" : b.toLowerCase());}
-			else if(a.equals("-h") || a.equals("--help") || a.equals("help")){printUsageAndExit();}
-			else{throw new RuntimeException("Unknown argument: "+arg);}
+			if(a.equals("mode")){
+				mode=(b==null ? null : b.toLowerCase());
+			}else if(a.equals("queries") || a.equals("in") || a.equals("q")){
+				queriesFile=b;
+			}else if(a.equals("truth")){
+				truthFile=b;
+			}else if(a.equals("db") || a.equals("consensus") || a.equals("ref")){
+				dbFile=b;
+			}else if(a.equals("sidecar")){
+				sidecarFile=b;
+			}else if(a.equals("kmersets")){
+				kmerSetsFile=b;
+			}else if(a.equals("out") || a.equals("o")){
+				out=b;
+			}else if(a.equals("shortlist")){
+				shortlistN=Integer.parseInt(b);
+			}else if(a.equals("threads") || a.equals("t")){
+				threads=Integer.parseInt(b);
+			}else if(a.equals("overwrite") || a.equals("ow")){
+				overwrite=Parse.parseBoolean(b);
+			}else if(a.equals("aligner")){
+				aligner=(b==null ? "d55" : b.toLowerCase());
+			}else if(a.equals("screen")){
+				screen=(b==null ? "none" : b.toLowerCase());
+			}else if(a.equals("-h") || a.equals("--help") || a.equals("help")){
+				printUsageAndExit();
+			}else{
+				throw new RuntimeException("Unknown argument: "+arg);
+			}
 		}
 
 		if(!"own".equals(mode) && !"shortlist".equals(mode)){
@@ -130,8 +147,13 @@ public final class FamilyCalibrationAssay {
 			throw new RuntimeException("screen=simd requires aligner=d55 (the Option-C prefilter path).");
 		}
 		final boolean screenSimd="simd".equals(screen);
-		//Java-8-safe SIMD enable: without AVX2 / the incubator module, simd256 is false and the screen
-		//falls back to scalar for every row (still exercised, still parity-checked) -- BBTools SIMD gate.
+		// Java-8-safe SIMD enable: without AVX2 / the incubator module, simd256 is false and the screen
+		// falls back to scalar for every row (still exercised, still parity-checked) -- BBTools SIMD gate.
+		//
+		// Enable the SIMD screen when the vector path is available. Score parity is asserted
+		// for both the SIMD and scalar paths when assertions are enabled.
+		// The BBTools gate keeps the scalar screen and parity check available
+		// with Java 8 or when AVX2 or the incubator module is unavailable.
 		if(screenSimd && Vector.simd256){shared.Shared.SIMD=true;}
 		if(queriesFile==null || truthFile==null || dbFile==null || sidecarFile==null || kmerSetsFile==null || out==null){
 			System.err.println("Error: queries=, truth=, db=, sidecar=, kmersets=, and out= are all required.\n");
@@ -150,10 +172,15 @@ public final class FamilyCalibrationAssay {
 			throw new RuntimeException("db= has "+targets.size()+" sequences but sidecar expects "+
 				sidecar.nFamilies+" -- db= does not match the family list the sidecar was built from.");
 		}
-		//Same per-index identity check ProteinSearcher.search() runs before shortlist scoring
-		//(UMP45's review, 2026-09-03): count equality alone would silently mis-score every family
-		//if db= and the sidecar disagree on family ORDER for the same count.
-		final HashMap<String,Integer> familyIndex=new HashMap<String,Integer>();
+		// Same per-index identity check ProteinSearcher.search() runs before shortlist scoring
+		// (UMP45's review, 2026-09-03): count equality alone would silently mis-score every family
+		// if db= and the sidecar disagree on family ORDER for the same count.
+		//
+		// Each sidecar row is indexed by database position. Verify the family ID at each
+		// position before using the sidecar scores.
+		// Equal row counts would also accept a permutation, silently associating
+		// scores with the wrong families (UMP45 review, 2026-09-03).
+		final HashMap<String, Integer> familyIndex=new HashMap<String, Integer>();
 		for(int i=0; i<targets.size(); i++){
 			final String tid=targets.get(i).id, sid=sidecar.repIds[i];
 			if(!tid.equals(sid)){
@@ -163,13 +190,18 @@ public final class FamilyCalibrationAssay {
 			familyIndex.put(tid, i);
 		}
 
-		//mode=shortlist evaluates the 41_ sample TOGETHER WITH Ady's open-set negatives (B3, plans/
-		//PER_FAMILY_THRESHOLDS_v1.md sec 4) -- negatives have no true family by definition, so a
-		//missing truth= entry is expected there and must NOT crash (UMP45's review, 2026-09-03: "the
-		//2,000 negatives have no family, so B3 cannot run"). mode=own still requires truth= for
-		//every query since it IS the alignment target -- there is no "no true family" case for it.
-		final HashMap<String,String> truth=loadTruth(truthFile);
-		for(ProteinSequence q : queries){
+		// mode=shortlist evaluates the 41_ sample TOGETHER WITH Ady's open-set negatives (B3, plans/
+		// PER_FAMILY_THRESHOLDS_v1.md sec 4) -- negatives have no true family by definition, so a
+		// missing truth= entry is expected there and must NOT crash (UMP45's review, 2026-09-03: "the
+		// 2,000 negatives have no family, so B3 cannot run"). mode=own still requires truth= for
+		// every query since it IS the alignment target -- there is no "no true family" case for it.
+		//
+		// Check the named family for each loaded query with a truth entry. Shortlist
+		// evaluation permits queries without truth entries so it can include negatives.
+		// This supports B3 in plans/PER_FAMILY_THRESHOLDS_v1.md. In own mode the
+		// truth entry supplies the required alignment target.
+		final HashMap<String, String> truth=loadTruth(truthFile);
+		for(ProteinSequence q:queries){
 			final String fam=truth.get(q.id);
 			if(fam==null){
 				if(modeOwn){throw new RuntimeException("Query '"+q.id+"' has no truth= entry (required for mode=own).");}
@@ -207,14 +239,19 @@ public final class FamilyCalibrationAssay {
 		final Thread[] workers=new Thread[nThreads];
 		final Throwable[] errors=new Throwable[nThreads];
 		final Object writeLock=new Object();
-		//bsw.start() (above) launched a NON-DAEMON writer thread. If ANY throw between here and
-		//poisonAndWait escapes WITHOUT poisoning it, the JVM HANGS instead of crashing loud -- the exact
-		//class the sampler was hardened against (canonical review blocker 12: a screen-parity assert, an
-		//alignment exception, or an interrupted join could rethrow before poison; blocker 11: a Thread.start()
-		//failure mid-spawn). So the spawn loop runs inside try; a mid-spawn failure is CAUGHT (not left to skip
-		//the join); and the finally ALWAYS joins every already-started worker FIRST and only THEN poisons the
-		//writer (never poisoning it while a started worker is still live), after which the first failure is
-		//rethrown (loud, nonzero exit; never a hang).
+		// bsw.start() (above) launched a NON-DAEMON writer thread. If ANY throw between here and
+		// poisonAndWait escapes WITHOUT poisoning it, the JVM HANGS instead of crashing loud -- the exact
+		// class the sampler was hardened against (canonical review blocker 12: a screen-parity assert, an
+		// alignment exception, or an interrupted join could rethrow before poison; blocker 11: a Thread.start()
+		// failure mid-spawn). So the spawn loop runs inside try; a mid-spawn failure is CAUGHT (not left to skip
+		// the join); and the finally ALWAYS joins every already-started worker FIRST and only THEN poisons the
+		// writer (never poisoning it while a started worker is still live), after which the first failure is
+		// rethrown after that cleanup.
+		//
+		// Worker creation and execution share one cleanup path. Join workers before
+		// stopping the non-daemon writer, then propagate the captured failure.
+		// Leaving that thread alive after an exception can hang the JVM.
+		// Script 86 covers worker and spawn failures (review blockers 12 and 11).
 		Throwable failure=null;
 		try{
 			for(int w=0; w<nThreads; w++){
@@ -237,11 +274,13 @@ public final class FamilyCalibrationAssay {
 								//One striped SIMD profile per query (screen=simd only), scored against each candidate below.
 								final GlocalAminoSimd.Profile screenProfile=(screenSimd ? GlocalAminoSimd.profile(q.enc) : null);
 								final String trueFamily=truth.get(q.id);
-								//-1 (never a real family index) for a negative with no truth entry --
-								//is_true below (idx==trueIdx) then naturally evaluates 0 for every
-								//candidate, exactly as the design calls for. mode=own always has a
-								//non-null trueFamily here (validated above), so this path is unreachable
-								//for it in practice.
+								// -1 (never a real family index) for a negative with no truth entry --
+								// is_true below (idx==trueIdx) then naturally evaluates 0 for every
+								// candidate, exactly as the design calls for. mode=own always has a
+								// non-null trueFamily here (validated above), so this path is unreachable
+								// for it in practice.
+								//
+								// The negative sentinel makes every candidate false for a query without truth.
 								final int trueIdx=(trueFamily==null) ? -1 : familyIndex.get(trueFamily);
 								ProteinSearcher.scoreFamiliesF4(q, sidecar, scratch);
 								final int selfScore=ProteinSearcher.selfScore(q);
@@ -251,11 +290,15 @@ public final class FamilyCalibrationAssay {
 									synchronized(writeLock){bsw.println(sb.toString());}
 								}else{
 									Vector.topN(scratch.f4, scratch.topIdx.length, scratch.topIdx);
-									//topN already returns indices sorted by F4 descending (Vector.topN's own
-									//contract), so rank = array position -- no re-sort needed here.
-									//A positive query whose true family fell out of the shortlist (never aligned)
-									//is a silent TP loss; record it on every candidate row (D55/preflight) rather
-									//than dropping it. -1 trueIdx (a real negative) is never "absent".
+									// topN already returns indices sorted by F4 descending (Vector.topN's own
+									// contract), so rank = array position -- no re-sort needed here.
+									// A positive query whose true family fell out of the shortlist (never aligned)
+									// is a silent TP loss; record it on every candidate row (D55/preflight) rather
+									// than dropping it. -1 trueIdx (a real negative) is never "absent".
+									//
+									// Vector.topN orders scores descending and breaks ties by index.
+									// The D55 shortlist rows flag a known true family outside the selected candidates.
+									// Keeping the flag on each row makes the lost true hit visible downstream.
 									final boolean trueAbsent=(trueIdx>=0) && !contains(scratch.topIdx, trueIdx);
 									for(int rank=0; rank<scratch.topIdx.length; rank++){
 										final int idx=scratch.topIdx[rank];
@@ -278,30 +321,44 @@ public final class FamilyCalibrationAssay {
 				}
 			}
 		}catch(Throwable spawnFailure){
-			//A Thread construction/start() failure mid-spawn (blocker 11): capture it as the first failure and
-			//fall through to finally, which joins every ALREADY-STARTED worker before poisoning the writer, so
-			//poisonAndWait never stops the non-daemon writer out from under a still-live worker.
+			// A Thread construction/start() failure mid-spawn (blocker 11): capture it as the first failure and
+			// fall through to finally, which joins every ALREADY-STARTED worker before poisoning the writer, so
+			// poisonAndWait never stops the non-daemon writer out from under a still-live worker.
+			//
+			// Save the spawn failure while the cleanup path joins workers already started.
 			failure=spawnFailure;
 		}finally{
-			//Join every started (non-null) worker BEFORE poisoning, whether the spawn loop finished or threw.
-			//A start() failure leaves later slots null (skipped); an assigned-but-never-started slot joins
-			//instantly (isAlive()==false). Nested try/finally so poisonAndWait STILL runs even if the join/scan
-			//section throws -- the writer is non-daemon and must never be left alive to hang the JVM.
+			// Join every started (non-null) worker BEFORE poisoning, whether the spawn loop finished or threw.
+			// A start() failure leaves later slots null (skipped); an assigned-but-never-started slot joins
+			// instantly (isAlive()==false). Nested try/finally so poisonAndWait STILL runs even if the join/scan
+			// section throws -- the writer is non-daemon and must never be left alive to hang the JVM.
+			//
+			// Join every populated worker slot before writer shutdown. An unstarted
+			// thread returns from join immediately. The nested finally requests writer
+			// shutdown even if joining or collecting worker failures throws.
+			// An early poison can strand live producers, and skipping poison after
+			// failure can leave the non-daemon writer keeping the JVM alive.
 			try{
-				for(Thread th : workers){
+				for(Thread th:workers){
 					if(th==null){continue;}
 					while(true){
-						try{th.join(); break;}
-						catch(InterruptedException e){ if(failure==null){failure=new RuntimeException("Interrupted waiting for assay worker", e);} }
+						try{
+							th.join();
+							break;
+						}catch(InterruptedException e){
+							if(failure==null){failure=new RuntimeException("Interrupted waiting for assay worker", e);}
+						}
 					}
 				}
 				if(failure==null){
-					for(Throwable e : errors){
+					for(Throwable e:errors){
 						if(e!=null){failure=new RuntimeException("FamilyCalibrationAssay worker thread failed", e); break;}
 					}
 				}
 			}finally{
-				bsw.poisonAndWait();//ALWAYS flush + stop the non-daemon writer -- never leave it alive to hang the JVM
+				// Flush and stop the non-daemon writer so it cannot keep the JVM alive.
+				// TODO JCL-027-WRITESTATUS: Propagate the writer's error status before reporting success.
+				bsw.poisonAndWait();
 			}
 		}
 		if(failure!=null){
@@ -313,12 +370,12 @@ public final class FamilyCalibrationAssay {
 	}
 
 	/**
-	 * Aligns {@code q} against family {@code famIdx}'s consensus (the pinned {@link
-	 * AAAligner#align(byte[], byte[])}) and appends one TSV row to {@code sb}.
+	 * Aligns {@code q} against family {@code famIdx}'s consensus using the selected
+	 * aligner and appends one TSV row to {@code sb}.
+	 *
 	 * @param sb Destination (caller clears/reuses across calls on the same thread).
 	 * @param q The query.
-	 * @param family The family id (for the output column; may differ from targets.get(famIdx).id
-	 *        only if the caller passes a mismatched index -- never happens given how this is called).
+	 * @param family The family id for the output column, matching targets.get(famIdx).id.
 	 * @param sidecar The loaded sidecar (for medLen).
 	 * @param targets The database sequences, same order as the sidecar.
 	 * @param famIdx Index of the family being scored/aligned against.
@@ -327,7 +384,7 @@ public final class FamilyCalibrationAssay {
 	 * @param rank 0-based F4 rank among shortlisted candidates, or -1 in {@code mode=own} (omits the column).
 	 * @param isTrue 1 if {@code famIdx} is the query's true family, 0 otherwise; ignored when {@code rank<0}.
 	 * @param d55 When true, delegates to {@link #emitRowD55} (Option-C schema); otherwise the v1 AAAligner row.
-	 * @param trueAbsent 1/0 column (shortlist d55 only): the query's true family fell out of the F4 top-N.
+	 * @param trueAbsent Whether the true family fell out of the F4 top-N, which produces the 1/0 column in D55 shortlist rows.
 	 * @param screenProfile The query's GlocalAminoSimd profile for the actual Option-C screen, or null (screen=none).
 	 * @param screenOut Reused {@code int[2]} scratch for the screen result, or null (screen=none).
 	 */
@@ -368,7 +425,10 @@ public final class FamilyCalibrationAssay {
 	 * both span coverages ({@code covq}/{@code covt}, overlap = min). {@code Sq}/{@code St} follow
 	 * D61 ({@link ProteinSearcher#zeroedSelfScore}): {@code Σ max(0, Blosum62.score(x,x))} over every residue in
 	 * the inclusive span (query span = full query under q-global; reference span [tStart,tStop]),
-	 * so they differ from the plain unzeroed {@code selfScore} column exactly by the X count.
+	 * so each zeroed score differs from the unzeroed score of the same span exactly by the X count.
+	 * The separate {@code selfScore} column holds the unzeroed whole-query score.
+	 *
+	 * The row uses the shared {@link ProteinSearcher#d55Metrics} calculation.
 	 */
 	private static void emitRowD55(final StringBuilder sb, final ProteinSequence q, final String family,
 			final FamilyShortlistSidecar sidecar, final List<ProteinSequence> targets, final int famIdx,
@@ -395,11 +455,13 @@ public final class FamilyCalibrationAssay {
 			.append('\t').append(aln.identities).append('\t').append(aln.length).append('\t').append(selfScore);
 		if(rank>=0){sb.append('\t').append(rank).append('\t').append(isTrue).append('\t').append(trueAbsent ? 1 : 0);}
 		if(screenProfile!=null){
-			//ACTUAL Option-C prefilter (Sayu S3): score via GlocalAminoSimd (the SIMD kernel when
-			//Shared.SIMD && Profile.fits, else the scalar fallback). PARITY: the screen score MUST equal the
-			//detailed rawScore A (same recurrence, gap=4) -- a mismatch is a real defect, so crash loud.
-			//screen_path is DETERMINISTIC from Profile.fits (a pure function of qLen/rLen), so the SIMD/scalar
-			//split aggregates exactly offline regardless of thread count (NOT the racy static simdCalls counters).
+			// ACTUAL Option-C prefilter (Sayu S3): score via GlocalAminoSimd (the SIMD kernel when
+			// Shared.SIMD && Profile.fits, else the scalar fallback). PARITY: the screen score MUST equal the
+			// detailed rawScore A (same recurrence, gap=4) -- a mismatch is a real defect, so crash loud.
+			// screen_path is DETERMINISTIC from Shared.SIMD and Profile.fits (a pure function of qLen/rLen), so the SIMD/scalar
+			// split aggregates exactly offline regardless of thread count (NOT the racy static simdCalls counters).
+			//
+			// The parity assertion is active when JVM assertions are enabled.
 			GlocalAminoSimd.scoreOnly(screenProfile, target.enc, screenOut);
 			final int screenA=screenOut[0];
 			assert(screenA==m.A) : "Option-C screen vs detailed rawA parity broken: screen="+screenA+" detailed="+m.A
@@ -412,13 +474,19 @@ public final class FamilyCalibrationAssay {
 
 	/** True if {@code v} appears anywhere in {@code a} (the shortlist index array). */
 	private static boolean contains(final int[] a, final int v){
-		for(final int x : a){if(x==v){return true;}}
+		for(final int x:a){if(x==v){return true;}}
 		return false;
 	}
 
-	/** Loads a 2-column {@code query<TAB>family} truth TSV (the 41_ sample's {@code truth.tsv} format). */
-	private static HashMap<String,String> loadTruth(final String fname){
-		final HashMap<String,String> map=new HashMap<String,String>();
+	/**
+	 * Loads a 2-column {@code query<TAB>family} truth TSV (the 41_ sample's {@code truth.tsv} format).
+	 *
+	 * Loads a nonempty truth TSV mapping each query ID to its known family.
+	 * The two columns are {@code query<TAB>family}, following the
+	 * {@code truth.tsv} format from the 41_ sample.
+	 */
+	private static HashMap<String, String> loadTruth(final String fname){
+		final HashMap<String, String> map=new HashMap<String, String>();
 		final ByteFile bf=ByteFile.makeByteFile(fname, false);
 		try{
 			for(byte[] lineBytes=bf.nextLine(); lineBytes!=null; lineBytes=bf.nextLine()){
@@ -428,7 +496,7 @@ public final class FamilyCalibrationAssay {
 				if(tab<0){throw new RuntimeException("Malformed truth line (no tab): "+line);}
 				map.put(line.substring(0, tab), line.substring(tab+1));
 			}
-		}finally{ bf.close(); }//close even on a malformed-line throw -- ByteFile can hold a reader thread/handle
+		}finally{bf.close();}//close even on a malformed-line throw -- ByteFile can hold a reader thread/handle
 		if(map.isEmpty()){throw new RuntimeException("No rows found in truth file: "+fname);}
 		return map;
 	}

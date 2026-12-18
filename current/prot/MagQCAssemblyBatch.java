@@ -32,9 +32,12 @@ import stream.Read;
 import structures.ByteBuilder;
 
 /**
- * Public assembly-batch engine. Taxonomy is prepared before PGMs and network
- * resources; each gene/inference worker owns its scratch while sharing frozen
+ * Public assembly-batch engine. Taxonomy is prepared before PGM selection and gene calling. Eligible
+ * single-bin server taxonomy can overlap caller-resource setup. Each gene/inference worker owns its scratch while sharing frozen
  * bindings. A report is published only after every input bin succeeds.
+ *
+ * Caller resources can be loaded independently.
+ *
  * @author Yoimiya
  */
 public final class MagQCAssemblyBatch {
@@ -265,7 +268,12 @@ public final class MagQCAssemblyBatch {
 		}
 	}
 
-	/** The census can bind measured source geometry and capture sinks between the two native phases. */
+	/**
+	 * The census can bind measured source geometry and capture sinks between the two native phases.
+	 *
+	 * The synchronous afterTaxonomy callback runs after input hashes and geometry
+	 * have been measured. Calling workers start after the census bindings are validated.
+	 */
 	void process(final Runnable afterTaxonomy) throws Exception{
 		final long processStart=timestamp();
 		final long processCpuStart=timingDetail ? processCpuNanos() : -1;
@@ -413,7 +421,12 @@ public final class MagQCAssemblyBatch {
 		}
 	}
 
-	/** Finish FASTA reading and sketch-global use before CallGenes changes reader settings. */
+	/**
+	 * Finish FASTA reading and sketch-global use before CallGenes changes reader settings.
+	 *
+	 * Closes the reserved sketch session before asynchronous server I/O and parsing.
+	 * The process waits for taxonomy before PGM selection and joins it during cleanup.
+	 */
 	private CompletableFuture<Void> startSingleServerTaxonomy(){
 		final Job job=jobs.get(0);
 		final long binStart=System.nanoTime();
@@ -518,7 +531,11 @@ public final class MagQCAssemblyBatch {
 		return master;
 	}
 
-	/** Joined complete census state, never a partial worker result. */
+	/**
+	 * Joined complete census state, never a partial worker result.
+	 *
+	 * The engine lends its own job list and count objects.
+	 */
 	ArrayList<Job> countedJobs(){
 		if(!countOnly || !countsComplete || failure!=null){throw new IllegalStateException("Census results require successful joined calling workers");}
 		return jobs;
@@ -575,9 +592,11 @@ public final class MagQCAssemblyBatch {
 
 	/**
 	 * Reports wall time at real pipeline boundaries. Worker phases are summed
-	 * across bins, so only a single-bin run has an additive wall-time split.
+	 * across bins. Parallel setup phases can overlap even for one bin.
 	 * Binding includes HBM/shortlist validation; inference includes feature building
 	 * and lazy worker network copies. Unattributed I/O/setup remains explicit.
+	 *
+	 * The single-bin residual uses the combined wall-time envelope for overlapping setup.
 	 */
 	private void printTimings(long bindingNanos,long callerSetupNanos,long networkNanos,
 			long taxonomyCallerNanos,long totalNanos,long processCpuStart){
@@ -623,7 +642,12 @@ public final class MagQCAssemblyBatch {
 		out.append("prokcc_timing\t").append(phase).tab().appendSlow(nanos/1e9).nl();
 	}
 
-	/** Reports nested, gated timing rows without changing the legacy coarse schema. */
+	/**
+	 * Reports nested, gated timing rows without changing the legacy coarse schema.
+	 *
+	 * Reports inclusive intervals in seconds. Nested rows should not be summed as
+	 * a disjoint process total. Missing CPU samples are printed as NA.
+	 */
 	private void printDetailTimings(final ByteBuilder out){
 		final PhaseTotals totals=new PhaseTotals();
 		totals.add(detailTimings);
@@ -648,6 +672,8 @@ public final class MagQCAssemblyBatch {
 		return totals==null ? DetailPhase.DISABLED : new DetailPhase(totals, phase);
 	}
 
+	/** Captures the active totals for RNA callbacks. Parallel mode measures the calling
+	 * thread's CPU; serial mode measures process CPU. Worker wall intervals may overlap. */
 	static prok.GeneCaller.PhaseTimingSink geneCallerTimingSink(final int phase, final boolean parallel){
 		final PhaseTotals totals=ACTIVE_DETAIL_TIMINGS.get();
 		if(totals==null){return null;}
@@ -676,6 +702,8 @@ public final class MagQCAssemblyBatch {
 		return processCpuBean;
 	}
 
+	/** One wall/process-CPU interval, accumulated on close. Callers close it once;
+	 * the shared DISABLED instance records nothing. */
 	static final class DetailPhase implements AutoCloseable{
 		DetailPhase(final PhaseTotals totals_, final int phase_){
 			totals=totals_; phase=phase_; wallStart=System.nanoTime(); cpuStart=processCpuNanos();
@@ -694,6 +722,9 @@ public final class MagQCAssemblyBatch {
 		private DetailPhase(){totals=null; phase=-1; wallStart=cpuStart=0;}
 	}
 
+	/** Synchronized interval accumulation in nanoseconds, grouped by phase.
+	 * An unavailable CPU sample makes that phase's CPU total unavailable; wall time
+	 * still accumulates. Report reduction reads the totals after workers have joined. */
 	static final class PhaseTotals{
 		synchronized void add(final int phase, final long wallNanos, final long cpuNanos){
 			wall[phase]+=wallNanos;
@@ -1381,7 +1412,12 @@ public final class MagQCAssemblyBatch {
 		return number;
 	}
 
-	/** Only small durable metadata and final report bytes are retained between phases. */
+	/**
+	 * Durable metadata and final report bytes are retained between phases.
+	 *
+	 * Optional capture and census modes also retain vectors, prepared observations
+	 * or full count objects. Later stages read worker-written fields after completion.
+	 */
 	public static final class Job{
 		Job(String path_){this(path_, -1);}
 		Job(String path_, int index_){path=path_; index=index_;}

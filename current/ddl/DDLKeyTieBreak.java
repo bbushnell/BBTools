@@ -306,7 +306,8 @@ public final class DDLKeyTieBreak{
 		public KeySet(int width_){
 			this(width_,DDLKeyLayout.LEGACY16);
 		}
-		public KeySet(int width_,final DDLKeyLayout layout_){
+		/** Creates a set for the given sketch width and stored-key layout. */
+		public KeySet(int width_, final DDLKeyLayout layout_){
 			if(width_<1 || width_>DDLFamilyProfiles.MAX_BUCKETS || Integer.bitCount(width_)!=1){
 				throw new IllegalArgumentException("All-key membership requires a valid profile width");
 			}
@@ -322,7 +323,11 @@ public final class DDLKeyTieBreak{
 			if(layout!=DDLKeyLayout.LEGACY16){throw new IllegalArgumentException("Compact membership needs the full unprojected score");}
 			add(bucket,key,key);
 		}
-		/** Equality uses the stored key; maximum selection retains its greatest full exponent/mantissa score. */
+		/**
+		 * Equality uses the stored key; maximum selection retains its greatest full exponent/mantissa score.
+		 *
+		 * Repeated additions of the same bucket/key pair retain that pair's highest full score.
+		 */
 		public void add(int bucket,int key,int fullScore){
 			checkKey(key);
 			checkBucket(bucket);
@@ -332,6 +337,7 @@ public final class DDLKeyTieBreak{
 			final int packed=(bucket<<16)|key;
 			keys.put(packed,Math.max(fullScore,keys.get(packed)));
 		}
+		/** Returns the layout used to validate stored keys. */
 		public DDLKeyLayout keyLayout(){return layout;}
 		/** Tests one pair after validating both coordinates. */
 		public boolean contains(int bucket,int key){

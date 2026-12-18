@@ -1081,7 +1081,12 @@ public final class DDLFamilySearch{
 			return parallel(names,profiles,weights,positions,threads,16,DDLKeyLayout.LEGACY16);
 		}
 
-		/** Compact rows already carry their occupied marker; maxima were selected before projection. */
+		/**
+		 * Compact rows already carry their occupied marker; maxima were selected before projection.
+		 *
+		 * Builds a unit-hit index using the producer's key layout. Keep the profile rows
+		 * stable until construction returns.
+		 */
 		public static Index parallelForFloorCrossings(String[] names,char[][] profiles,int threads,DDLKeyLayout layout){
 			if(layout==null){throw new IllegalArgumentException("The index needs its producer's explicit key layout");}
 			return parallel(names,profiles,null,null,threads,layout.keyBits,layout);
@@ -1265,6 +1270,10 @@ public final class DDLFamilySearch{
 			awaitBuildShards(jobs,failure);
 		}
 
+		/**
+		 * Joins submitted tasks after a failure or interruption. Restores the
+		 * thread's interrupt flag, then propagates the first recorded failure.
+		 */
 		private static void awaitBuildShards(final ArrayList<Future<?>> jobs,Throwable failure){
 			boolean interrupted=false;
 			for(Future<?> job:jobs){
@@ -2431,7 +2440,11 @@ public final class DDLFamilySearch{
 		private int[] firstTouch;
 		private long[] crossings;
 		private int crossingSize;
-		/** Allocated by the batched path and reused across queries, including empty ones. */
+		/**
+		 * Allocated by the batched path and reused across queries, including empty ones.
+		 *
+		 * Touch mode also reserves one first-posting slot per bucket.
+		 */
 		private void ensureOffsetRanges(final int width, final boolean touch){
 			assert(width>0) : "Offset range scratch must cover the bound index width";
 			if(rangeStarts==null || rangeStarts.length<width){

@@ -23,11 +23,23 @@ public final class ProteinFamilyAssigner {
 		return load(directory, true);
 	}
 
-	/** Loads the authenticated family reference for callers that supply their own shortlist. */
+	/**
+	 * Loads the authenticated family reference for callers that supply their own shortlist.
+	 *
+	 * Does not construct the legacy F4 shortlist. It still authenticates all manifest
+	 * members. A reference loaded this way cannot create a legacy shortlist worker.
+	 */
 	static ProteinFamilyAssigner loadCascadeReference(final Path directory) throws IOException{
 		return load(directory, false);
 	}
 
+	/**
+	 * Resolves the directory and required members through Resources without exiting
+	 * the JVM on a missing resource. A regular .gz member takes precedence over its
+	 * uncompressed name. Checks stored sizes and digests, then decoded identity,
+	 * consensus and background digests before constructing the bound library.
+	 * The legacyShortlist flag controls construction, not package validation.
+	 */
 	private static ProteinFamilyAssigner load(final Path requested, final boolean legacyShortlist) throws IOException{
 		if(requested==null){throw new IllegalArgumentException("A family-package directory is required");}
 		final Path directory=java.nio.file.Paths.get(shared.Resources.findOrThrow(requested.toString()));
@@ -82,7 +94,11 @@ public final class ProteinFamilyAssigner {
 		backgroundPin=backgroundPin_;
 	}
 
-	/** Creates mutable query/selection scratch owned exclusively by one caller thread. */
+	/**
+	 * Creates mutable query/selection scratch owned exclusively by one caller thread.
+	 *
+	 * Requires the legacy shortlist loaded by {@link #load(Path)}.
+	 */
 	public Worker newWorker(){return new Worker();}
 	public int familyCount(){return library.ids.length;}
 	/** Stored HBM content pin, also usable to bind an optional label sidecar. */
@@ -129,8 +145,14 @@ public final class ProteinFamilyAssigner {
 			return assign(query, null);
 		}
 
-		/** Captures the actual top50 without rerunning alignment or changing selection.
-		 * The caller owns and consumes the reusable primitive evidence before reuse. */
+		/**
+		 * Captures the actual top50 without rerunning alignment or changing selection.
+		 * The caller owns and consumes the reusable primitive evidence before reuse.
+		 *
+		 * Optional capture uses original F4 shortlist order and needs capacity for
+		 * 50 entries. It is overwritten each call and holds primitive evidence.
+		 * A null capture skips these diagnostics. The returned Hit is detached.
+		 */
 		public Hit assign(final ProteinSequence query, final HbmCompetitiveGate.Candidates capture){
 			if(query==null){throw new IllegalArgumentException("A validated protein query is required");}
 			ProteinSearcher.scoreFamiliesF4(query, library.sidecar, shortlist);
@@ -141,7 +163,12 @@ public final class ProteinFamilyAssigner {
 				query.length(), selection);
 		}
 
-		/** Resolves the last winner against the retained F4 shortlist only for diagnostics. */
+		/**
+		 * Resolves the last winner against the retained F4 shortlist only for diagnostics.
+		 *
+		 * Returns the one-based shortlist rank, or zero for a negative no-hit rank.
+		 * A nonnegative rank absent from that shortlist throws. Read before the next assignment.
+		 */
 		public int lastShortlistPosition(final int rank){
 			if(rank<0){return 0;}
 			for(int i=0; i<SHORTLIST; i++){

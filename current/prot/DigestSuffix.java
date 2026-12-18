@@ -5,8 +5,13 @@ import java.util.HashMap;
 
 import fileIO.Sha80;
 
-/** Canonical 80-bit textual suffix of a SHA-256 digest. Full digest text is never constructed. */
-public final class DigestSuffix {
+/**
+ * Canonical 80-bit textual suffix of a SHA-256 digest. Full digest text is never constructed.
+ *
+ * Hashing delegates to {@link Sha80}. Legacy readers can normalize an
+ * already supplied full digest. Current formats require the suffix directly.
+ */
+public final class DigestSuffix{
 
 	static final int HEX_LENGTH=20;
 	static final int BYTE_LENGTH=10;
@@ -19,9 +24,10 @@ public final class DigestSuffix {
 	}
 
 	/** Hashes stored bytes using caller-owned scratch. Each worker must own its
-	 * digest and nonempty buffer; both may be reused for subsequent files. */
+	 * SHA-256 digest and nonempty buffer; both may be reused for subsequent files.
+	 * Compression is part of the stored-byte identity, not decoded before hashing. */
 	public static String file(final String path, final MessageDigest digest, final byte[] buffer){
-		return Sha80.file(path,digest,buffer);
+		return Sha80.file(path, digest, buffer);
 	}
 
 	/** Returns the lowercase sha80 of the supplied byte sequence. */
@@ -34,7 +40,15 @@ public final class DigestSuffix {
 		return Sha80.suffix(digest);
 	}
 
-	/** Validates a lowercase sha80 or legacy full digest, returning only its final twenty characters. */
+	/**
+	 * Validates a lowercase sha80 or legacy full digest, returning only its final twenty characters.
+	 *
+	 * Accepts exactly twenty or sixty-four hexadecimal characters without trimming.
+	 *
+	 * @param text Previously recorded suffix or legacy full digest
+	 * @param label Name used in a validation error
+	 * @return Normalized twenty-character suffix
+	 */
 	static String normalizeRecorded(final String text, final String label){
 		if(text==null){throw new IllegalArgumentException("Missing digest for "+label);}
 		if(text.length()!=HEX_LENGTH && text.length()!=64){
@@ -57,7 +71,12 @@ public final class DigestSuffix {
 		return normalizeRecorded(text, label);
 	}
 
-	/** Reads a schema-appropriate pin; schema 4 values must already have been normalized by the loader. */
+	/**
+	 * Reads a schema-appropriate pin; schema 4 values must already have been normalized by the loader.
+	 *
+	 * Schemas 5 and 6 require the modern key and reject the legacy key. Schema 4
+	 * requires only the normalized legacy key. Other schemas are rejected.
+	 */
 	static String requiredProfileHeader(final HashMap<String, String> header, final String base, final String path){
 		final String schema=header.get("schema_version");
 		if("5".equals(schema) || "6".equals(schema)){
@@ -77,7 +96,12 @@ public final class DigestSuffix {
 		throw new IllegalArgumentException("Digest profile has unsupported schema_version: "+path);
 	}
 
-	/** Accepts exactly one modern or legacy header, validates it, and returns the normalized suffix. */
+	/**
+	 * Accepts exactly one modern or legacy header, validates it, and returns the normalized suffix.
+	 *
+	 * The modern value must already be a suffix. The legacy value may also be a full
+	 * lowercase hexadecimal digest.
+	 */
 	static String requiredCompatibleHeader(final HashMap<String, String> header, final String base, final String path){
 		final String modern=header.get(base+"_sha80"), legacy=header.get(base+"_sha256");
 		if(modern!=null && legacy!=null){throw new IllegalArgumentException("Both modern and legacy digest headers exist for "+base+": "+path);}
@@ -86,7 +110,11 @@ public final class DigestSuffix {
 		throw new IllegalArgumentException("File missing required digest header for '"+base+"': "+path);
 	}
 
-	/** Decodes a validated sha80 into ten bytes in hexadecimal display order. */
+	/**
+	 * Decodes a validated sha80 into ten bytes in hexadecimal display order.
+	 *
+	 * Returns a new array.
+	 */
 	static byte[] decodeSuffix(final String text, final String label){
 		final String suffix=requireSuffix(text, label);
 		final byte[] out=new byte[BYTE_LENGTH];

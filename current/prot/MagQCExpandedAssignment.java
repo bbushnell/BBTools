@@ -13,7 +13,7 @@ import map.IntHashMap;
 import structures.ByteBuilder;
 import shared.Shared;
 
-/** Full8537 competition, with legacy projection or the full V19 family order.
+/** Full-reference competition, with legacy projection or the full V19 family order.
  * Legacy new-only and masked winners contribute no tracked copy; there is no second-choice fallback.
  * @author Brian Bushnell, Yoimiya */
 public final class MagQCExpandedAssignment{
@@ -41,14 +41,22 @@ public final class MagQCExpandedAssignment{
 		for(int i=0;i<ids.length;i++){ids[i]=library.familyId(i);reps[i]=library.representative(i);}
 		return new MagQCExpandedAssignment(library,new Projection(layout.ids,layout.reps,layout.enabled,ids,reps),layout,loadCascade(options,library));
 	}
-	/** Census mode retains the full reference winner and never loads a historical feature layout. */
+	/**
+	 * Census mode retains the full reference winner and never loads a historical feature layout.
+	 *
+	 * Authenticates the loaded full reference.
+	 */
 	static MagQCExpandedAssignment loadFullReference(HashMap<String,String> options) throws IOException{
 		if(!configured(options)){throw new IllegalArgumentException("Full census requires the authenticated expanded reference");}
 		final ProteinFamilyAssigner library=loadLibrary(options);
 		return new MagQCExpandedAssignment(library,null,null,loadCascade(options,library));
 	}
 
-	/** V19's encoder selects its enabled ranks; assignment retains every competing family. */
+	/**
+	 * V19's encoder selects its enabled ranks; assignment retains every competing family.
+	 *
+	 * Checks that the encoder identifies the same representative at every physical rank.
+	 */
 	static MagQCExpandedAssignment loadV19(HashMap<String,String> options) throws IOException{
 		if(!MagQCNetworkHarness.v19Inputs(options)){
 			throw new IllegalArgumentException("Full-family serving requires the explicit V19 input layout");
@@ -62,7 +70,11 @@ public final class MagQCExpandedAssignment{
 		return assignment;
 	}
 
-	/** Public for the rank-permutation fixture: raw assignment ranks index encoder counts. */
+	/**
+	 * Public for the rank-permutation fixture: raw assignment ranks index encoder counts.
+	 *
+	 * Requires the same representative identifier at every assignment and encoder rank.
+	 */
 	public static void requireFullReferenceOrder(final String[] families,final String[] reference){
 		if(families==null || reference==null || families.length==0 || families.length!=reference.length){
 			throw new IllegalArgumentException("V19 family list must cover every assignment rank");
@@ -77,9 +89,9 @@ public final class MagQCExpandedAssignment{
 		final java.nio.file.Path directory=Paths.get(need(options,"expandedmodels"));
 		final ProteinFamilyAssigner library=MagQCWholeGeneAssigner.enabled(options) ?
 			ProteinFamilyAssigner.loadCascadeReference(directory) : ProteinFamilyAssigner.load(directory);
-		if(library.familyCount()!=8537 || !library.modelPin().equals(need(options,"expandedmodelsha80")) ||
+		if(library.familyCount()<1 || !library.modelPin().equals(need(options,"expandedmodelsha80")) ||
 				!library.identityPin().equals(need(options,"expandedidentitysha80"))){
-			throw new IllegalArgumentException("Expanded reference differs from the declared8537-family package");
+			throw new IllegalArgumentException("Expanded reference differs from the declared model or family identity");
 		}
 		return library;
 	}
@@ -177,7 +189,13 @@ public final class MagQCExpandedAssignment{
 				sink.cascadeProtein(protein,rank,rank<0 ? -1 : library.familyId(rank));
 			}
 		}
-		/** Computes into ordinal slots. The caller applies winning ranks in original order. */
+		/**
+		 * Computes into ordinal slots. The caller applies winning ranks in original order.
+		 *
+		 * Uses the bound projection when present. The query, raw-translation and optional
+		 * metrics lists and their elements are borrowed until return. A null result
+		 * directs the caller to the serial path.
+		 */
 		int[] assignRawParallel(ArrayList<ProteinSequence> proteins, ArrayList<byte[]> raw,
 				ArrayList<MagQCWholeGeneAssigner.QueryMetrics> metrics){
 			final int count=proteins.size(), threads=Math.min(queryThreads,count);

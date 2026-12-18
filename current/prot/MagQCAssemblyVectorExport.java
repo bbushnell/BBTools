@@ -10,13 +10,30 @@ import parse.LineParser1;
 import parse.Parse;
 import structures.ByteBuilder;
 
-/** Exports exact native serving inputs for an existing assembly benchmark.
+/**
+ * Exports exact native serving inputs for an existing assembly benchmark.
  * Calls the unchanged public batch engine and retains its already-formatted rows;
  * it does not reconstruct features or attach training labels.
- * @author Yoimiya */
-public final class MagQCAssemblyVectorExport {
+ *
+ * Each vector row carries the input path. Selected gene calls can also be exported
+ * during the same run.
+ *
+ * @author Yoimiya
+ */
+public final class MagQCAssemblyVectorExport{
 
-	/** Accepts public ProkCC options plus vectors=NEW, expectedinputs=N and optional calls=NEW. */
+	/**
+	 * Accepts public ProkCC options plus vectors=NEW, expectedinputs=N and optional calls=NEW.
+	 *
+	 * Runs the public assembly batch, checks the retained vector widths, and writes
+	 * the vector file in batch order. The optional selected-call file requires the
+	 * embedded caller profile and expanded serving assignment. The report, vector,
+	 * and selected-call paths must be distinct. A failure may leave partial output.
+	 *
+	 * @param args Public batch options plus a new {@code vectors} output, positive
+	 *        {@code expectedinputs}, and optional new {@code calls} output
+	 * @throws Exception If the batch or export fails
+	 */
 	public static void main(String[] args) throws Exception{
 		String vectors=null, calls=null;
 		int expected=-1;
@@ -51,7 +68,7 @@ public final class MagQCAssemblyVectorExport {
 		if(calls==null){batch.process();}
 		else{
 			batch.requireCallCapture();
-			if(calls.isEmpty() || samePath(calls,vectors) || report!=null && samePath(calls,report)){
+			if(calls.isEmpty() || samePath(calls, vectors) || report!=null && samePath(calls, report)){
 				throw new IllegalArgumentException("Call, vector and report outputs must be distinct named files");
 			}
 			for(final MagQCAssemblyBatch.Job job:batch.jobs){
@@ -59,8 +76,9 @@ public final class MagQCAssemblyVectorExport {
 					throw new IllegalArgumentException("Input path cannot be represented in the selected-call table: "+job.path);
 				}
 			}
-			try(final CallCapture capture=new CallCapture(calls,batch.jobs)){
-				batch.process();capture.verifyComplete();
+			try(final CallCapture capture=new CallCapture(calls, batch.jobs)){
+				batch.process();
+				capture.verifyComplete();
 			}
 			System.out.println("SELECTED_CALL_EXPORT_PASS bins="+batch.jobs.size());
 		}
@@ -81,15 +99,23 @@ public final class MagQCAssemblyVectorExport {
 		System.out.println("ASSEMBLY_VECTOR_EXPORT_PASS rows="+batch.jobs.size()+" inputs="+expected);
 	}
 
+	/** Compares normalized absolute paths without resolving symbolic links. */
 	private static boolean samePath(final String a, final String b){
 		assert(a!=null && b!=null) : "Output aliases are checked only after named paths are parsed";
 		return Paths.get(a).toAbsolutePath().normalize().equals(Paths.get(b).toAbsolutePath().normalize());
 	}
 
-	/** Uses one writer and bounded worker buffers; bins may interleave but each bin retains native call order. */
+	/**
+	 * Uses one writer and worker buffers. Bins may interleave but each bin retains native call order.
+	 *
+	 * Each bin has its own observer. A worker checks the 65,536-byte flush
+	 * threshold after adding a complete row, so one row can exceed it. The
+	 * caller closes the writer after the batch workers join.
+	 */
 	static final class CallCapture implements AutoCloseable{
+		/** Starts the selected-call file and attaches a fresh observer to each job. */
 		CallCapture(final String path, final ArrayList<MagQCAssemblyBatch.Job> jobs){
-			final FileFormat format=FileFormat.testOutput(path,FileFormat.TEXT,null,true,false,false,false);
+			final FileFormat format=FileFormat.testOutput(path, FileFormat.TEXT, null, true, false, false, false);
 			if(format==null || format.stdio() || format.devnull() || !format.canWrite()){
 				throw new IllegalArgumentException("Selected calls require a new writable file: "+path);
 			}
@@ -106,7 +132,7 @@ public final class MagQCAssemblyVectorExport {
 					.append("\n#columns\tbin_id\tcontig_key\tsequence_id\tstart\tstop\tstrand\tframe\ttype")
 					.append("\tncrna_family\ttrna_model\tanticodon\tstart_truncated\tstop_truncated\tncrna_partial")
 					.append("\torf_score_f32bits\tstart_score_f32bits\tstop_score_f32bits\tkmer_score_f32bits\n"));
-				for(int i=0; i<jobs.size(); i++){jobs.get(i).callObserver=new Sink(jobs.get(i).path,i);}
+				for(int i=0; i<jobs.size(); i++){jobs.get(i).callObserver=new Sink(jobs.get(i).path, i);}
 			}catch(RuntimeException|Error failure){
 				try{
 					if(writer.getState()==Thread.State.NEW){writer.closeBeforeStart();}
@@ -115,19 +141,25 @@ public final class MagQCAssemblyVectorExport {
 				throw failure;
 			}
 		}
+		/** Requires every bin to finish after the batch workers have joined. */
 		void verifyComplete(){
 			for(int i=0; i<finished.length; i++){
 				if(!finished[i]){throw new IllegalStateException("Selected-call export did not finish bin "+i);}
 			}
 		}
-		@Override public void close(){
+		/** Closes the writer and reports any write error after all producers stop. */
+		@Override
+		public void close(){
 			if(writer.poisonAndWait()){throw new IllegalStateException("Failed writing selected calls");}
 		}
 		private final class Sink implements FastaInCacheRowBuilder.CallObserver{
 			Sink(final String bin_, final int index_){
-				bin=MagQCReplayText.appendCapture(new ByteBuilder(),bin_).toBytes();index=index_;
+				bin=MagQCReplayText.appendCapture(new ByteBuilder(), bin_).toBytes();
+				index=index_;
 			}
-			@Override public void feature(final stream.Read read, final String contig, final prok.Orf orf){
+			/** Copies the call's original contig coordinates and raw score bits into the bin's buffer. */
+			@Override
+			public void feature(final stream.Read read, final String contig, final prok.Orf orf){
 				if(orf==null || read==null || contig==null || finished[index] || orf.start<0 ||
 					orf.stop<orf.start || orf.stop>=read.length()){
 					throw new IllegalStateException("Call capture requires an unfinished bin and original contig coordinates");
@@ -136,16 +168,17 @@ public final class MagQCAssemblyVectorExport {
 				// Reuse the native genome-capture encoding; GFF rounds scores and truncates non-ASCII names.
 				if(read!=lastContig){
 					final ByteBuilder text=new ByteBuilder();
-					MagQCReplayText.appendCapture(text,contig).tab();
-					MagQCReplayText.appendCapture(text,read.id).tab();
-					contigPrefix=text.toBytes();lastContig=read;
+					MagQCReplayText.appendCapture(text, contig).tab();
+					MagQCReplayText.appendCapture(text, read.id).tab();
+					contigPrefix=text.toBytes();
+					lastContig=read;
 				}
 				buffer.append(bin).tab().append(contigPrefix);
 				buffer.append(orf.start).tab().append(orf.stop).tab().append(orf.strand).tab()
 					.append(orf.frame).tab().append(orf.type).tab();
-				MagQCReplayText.appendCapture(buffer,orf.ncrnaFamily).tab();
-				MagQCReplayText.appendCapture(buffer,orf.trnaModel).tab();
-				MagQCReplayText.appendCapture(buffer,orf.trnaAnticodon).tab();
+				MagQCReplayText.appendCapture(buffer, orf.ncrnaFamily).tab();
+				MagQCReplayText.appendCapture(buffer, orf.trnaModel).tab();
+				MagQCReplayText.appendCapture(buffer, orf.trnaAnticodon).tab();
 				buffer.append(orf.startTruncated).tab().append(orf.stopTruncated).tab().append(orf.ncrnaPartial).tab()
 					.append(Float.floatToRawIntBits(orf.orfScore)).tab().append(Float.floatToRawIntBits(orf.startScore)).tab()
 					.append(Float.floatToRawIntBits(orf.stopScore)).tab().append(Float.floatToRawIntBits(orf.kmerScore)).nl();
@@ -158,9 +191,15 @@ public final class MagQCAssemblyVectorExport {
 					buffer.clear();
 				}
 			}
-			@Override public void finish(){
+			/** Flushes the final block and marks the bin complete exactly once. */
+			@Override
+			public void finish(){
 				if(finished[index]){throw new IllegalStateException("A bin's selected calls were completed twice");}
-				flush();buffer=null;lastContig=null;contigPrefix=null;finished[index]=true;
+				flush();
+				buffer=null;
+				lastContig=null;
+				contigPrefix=null;
+				finished[index]=true;
 			}
 			private final byte[] bin;
 			private final int index;
@@ -172,7 +211,15 @@ public final class MagQCAssemblyVectorExport {
 		private final boolean[] finished;
 	}
 
-	/** Writes input-path keys followed by unchanged native feature bytes, in report order. */
+	/**
+	 * Writes input-path keys followed by unchanged native feature bytes, in report order.
+	 *
+	 * Writes caller provenance before the retained vector rows.
+	 *
+	 * @param output Output file description
+	 * @param batch Completed batch with validated paths and retained feature rows
+	 * @param expected Number of feature fields per row, excluding the path
+	 */
 	static void write(FileFormat output, MagQCAssemblyBatch batch, int expected){
 		final ArrayList<MagQCAssemblyBatch.Job> jobs=batch.jobs;
 		assert(expected>0 && !jobs.isEmpty()) : "Native batch output requires positive width and at least one completed bin";
@@ -181,7 +228,8 @@ public final class MagQCAssemblyVectorExport {
 		writer.start();
 		try{
 			row.append("#schema\tmagqc_serving_vectors_v1\n#inputs\t").append(expected).nl();
-			batch.appendCallerOptions(row); writer.print(row);
+			batch.appendCallerOptions(row);
+			writer.print(row);
 			for(MagQCAssemblyBatch.Job job:jobs){
 				row.clear().append(job.path).tab().append(job.vector);
 				writer.print(row.toBytes());

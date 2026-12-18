@@ -6,10 +6,12 @@ import java.util.HashMap;
 import dna.Data;
 
 /**
- * Handles loading of BBTools resource files with helpful download
+ * Resolves BBTools resource paths with helpful download
  * instructions when resources are missing.  Wraps Data.findPath()
  * and adds a table mapping known resource filenames to their
  * download locations.
+ *
+ * The callers load or validate resource contents.
  *
  * @author Noire, Brian Bushnell
  * @date May 19, 2026
@@ -73,7 +75,13 @@ public class Resources {
 		return find(fname, true);
 	}
 
-	/** Resolves one library resource, throwing the standard download message without exiting its JVM. */
+	/**
+	 * Resolves one library resource, throwing the standard download message without exiting its JVM.
+	 *
+	 * Commas are part of the resource name. A leading question mark selects Data
+	 * lookup, while other names are literal paths. Returns a filesystem path or JAR
+	 * locator without opening it. Missing resources throw MissingResourceException.
+	 */
 	public static String findOrThrow(final String fname){
 		if(fname==null || fname.isEmpty()){throw new IllegalArgumentException("Resource filename is required");}
 		final ArrayList<String> candidates=new ArrayList<String>(1);
@@ -162,7 +170,12 @@ public class Resources {
 		return null;
 	}
 
-	/** Data leaves literal paths unchecked; missing literals need the same guidance as ?resources. */
+	/**
+	 * Data leaves literal paths unchecked; missing literals need the same guidance as ?resources.
+	 *
+	 * Checks the resolved location. Accepts files, directories and JAR locators
+	 * without opening them. A present path does not establish a usable payload.
+	 */
 	private static String existingPath(final String fname){
 		assert(fname!=null) : "Resource resolution requires a name before Data.findPath examines its prefix";
 		final String path=Data.findPath(fname, false);
@@ -200,6 +213,8 @@ public class Resources {
 	}
 
 	private static String resourceDestination(String bare){
+		//TODO: Probable bug - JCL-001: absolute parent paths are prefixed with
+		// BBTools/resources/, producing incorrect generic missing-resource advice.
 		final String path=bare.replace('\\', '/');
 		final int slash=path.lastIndexOf('/');
 		return "BBTools/resources/"+(slash<0 ? "" : path.substring(0, slash+1));

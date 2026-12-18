@@ -148,15 +148,22 @@ public final class HbmCompetitiveAssign {
 		}
 	}
 
-	/** Loads all dependency bindings before exposing a selectable library.
+	/**
+	 * Loads all dependency bindings before exposing a selectable library.
 	 * Compact family graphs and positional score matrices are created on demand.
-	 * Validation stays eager; -Dbbtools.hbm.ondemand=false restores eager construction. */
+	 * Validation stays eager; -Dbbtools.hbm.ondemand=false restores eager construction.
+	 *
+	 * Startup checks the roster and input bindings. On-demand loading retains
+	 * validated compact graph blocks. Other formats load their graphs at startup.
+	 * Set {@code -Dbbtools.hbm.ondemand=false} to build all matrices at startup.
+	 */
 	public static final class Library{
 		Library(HashMap<String,String> o) throws java.io.IOException{
 			this(o, true);
 		}
 
-		Library(HashMap<String,String> o, final boolean legacyShortlist) throws java.io.IOException{
+		/** Loads the legacy shortlist sidecar only when the caller uses that ranking path. */
+		Library(HashMap<String, String> o, final boolean legacyShortlist) throws java.io.IOException{
 			final String deferred=System.getProperty("bbtools.hbm.ondemand","true");
 			require(deferred.equals("true") || deferred.equals("false"),"bbtools.hbm.ondemand requires true or false");
 			final byte[][] provenance;

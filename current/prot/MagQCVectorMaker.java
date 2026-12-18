@@ -684,7 +684,7 @@ public class MagQCVectorMaker implements Cloneable {
 		return -1;
 	}
 
-	/** sizemap: tid <tab> bp. Last row for a tid wins (matches HashMap.put's overwrite
+	/** sizemap: tid {@code <tab>} bp. Last row for a tid wins (matches HashMap.put's overwrite
 	 *  semantics) - IntLongHashMap.put() does NOT overwrite, so remove-then-put. */
 	private void loadSizemap(){
 		{
@@ -706,7 +706,7 @@ public class MagQCVectorMaker implements Cloneable {
 
 	/**
 	 * Loads the per-contig cache into per-tid contig lists (dense tid->index +
-	 * parallel ArrayList<Contig>[]).  Package visibility is intentional: the
+	 * parallel {@code ArrayList<Contig>[]}).  Package visibility is intentional: the
 	 * FASTA-in differential harness uses this exact training-path parser rather
 	 * than maintaining a second cache reader.  Normal production execution
 	 * still reaches it only through {@link #process()}.
@@ -1846,7 +1846,12 @@ public class MagQCVectorMaker implements Cloneable {
 
 	/** Number of family ranks accepted by the prepared-bin parser. */
 	public int preparedFamilyCount(){return numFam;}
-	/** Permanent IDs from the validated training layout, never inferred from observed ranks. */
+	/**
+	 * Permanent IDs from the validated training layout, never inferred from observed ranks.
+	 *
+	 * Returns a fresh array of permanent family IDs in the rank order of
+	 * the validated training layout. Requires training input metadata.
+	 */
 	int[] preparedTrainingFamilyIds(){
 		if(trainingInputs==null){throw new IllegalStateException("Source-map import requires explicit training input metadata");}
 		final int[] ids=new int[numFam];for(int i=0;i<ids.length;i++){ids[i]=trainingInputs.familyId(i);}return ids;
@@ -1905,7 +1910,11 @@ public class MagQCVectorMaker implements Cloneable {
 		if(!preparedDenseInference || expectedCopy==null){throw new IllegalStateException("Prepared resources must be initialized before sampling populations");}
 		return expectedCopy;
 	}
-	/** Describe the actual initialized trained composite, reusing its already-bound population arithmetic. */
+	/**
+	 * Describe the actual initialized trained composite, reusing its already-bound population arithmetic.
+	 *
+	 * The initialized composite must have the input width of its V19 or V193 layout.
+	 */
 	public ByteBuilder preparedV19Descriptor(final String bundlePin) throws java.io.IOException{
 		if(!preparedDenseInference || loadedBundle==null || (!loadedBundle.v19Layout() && !loadedBundle.v193Layout()) || preparedInputWidth()!=(v193Inputs ? 18051 : 18025)){
 			throw new IllegalStateException("Composite descriptor requires the matching initialized trained V19 RNA layout");
@@ -4798,7 +4807,12 @@ public class MagQCVectorMaker implements Cloneable {
 		if(v193Inputs){snapshotGenericRna(lastGenericServe,agg);}
 	}
 
-	/** Missing source observations cannot become zero-valued predictors in the expanded layout. */
+	/**
+	 * Missing source observations cannot become zero-valued predictors in the expanded layout.
+	 *
+	 * Rejects empty input or incomplete contig coverage before copying expanded
+	 * counts into the worker feature buffer.
+	 */
 	private static void snapshotGenericRna(final int[] destination,final Agg agg){
 		if(agg.contigs<=0 || agg.genericRnaContigs!=agg.contigs){
 			throw new IllegalArgumentException("Expanded RNA inputs require complete generic counts for every observed contig");

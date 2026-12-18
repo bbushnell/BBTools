@@ -7,12 +7,17 @@ import java.nio.file.Paths;
 import fileIO.ByteStreamWriter;
 import structures.ByteBuilder;
 
-/** Evaluates new private nodes and heads from a completed, unchanged base forward pass.
+/**
+ * Evaluates new private nodes and heads from a completed, unchanged base forward pass.
  * The three borrowed networks are mutable inference workers used serially by one
  * owner of this graft object. The base's topology, parameters and activations are
  * read-only here. Serving preserves FP32 activations; the trainer's reduced-precision
  * cache is not part of inference.
- * @author Brian Bushnell, Yoimiya */
+ *
+ * The private and endpoint workers supply the mutable scratch.
+ *
+ * @author Brian Bushnell, Yoimiya
+ */
 public final class CellNetGraft{
 
 	/** Validates geometry and per-head private edge partitions before allocating reusable scratch. */
@@ -29,9 +34,11 @@ public final class CellNetGraft{
 		require(privateNodes.numInputs()==base.dims[upstreamLayer] &&
 			privateNodes.numOutputs()==heads.numOutputs()*privatePerHead_ &&
 			heads.numInputs()==shared+privateNodes.numOutputs(), "Graft component and bypass dimensions disagree");
-		if("tanh".equals(activation)){hidden=Function.getFunction(Function.TANH);}
-		else if("swish".equals(activation)){hidden=Function.getFunction(Function.SWISH);}
-		else{throw new IllegalArgumentException("Unsupported graft hidden activation: "+activation);}
+		if("tanh".equals(activation)){
+			hidden=Function.getFunction(Function.TANH);
+		}else if("swish".equals(activation)){
+			hidden=Function.getFunction(Function.SWISH);
+		}else{throw new IllegalArgumentException("Unsupported graft hidden activation: "+activation);}
 		for(Cell cell:privateNodes.finalLayer){
 			require(cell.function.type()==Function.LINEAR, "Private affine component must defer its hidden activation");
 		}
@@ -47,7 +54,12 @@ public final class CellNetGraft{
 		upstream=new float[privateNodes.numInputs()]; joined=new float[heads.numInputs()];
 	}
 
-	/** The shared exporter stores explicit zero/one normalization even on affine components. */
+	/**
+	 * The shared exporter stores explicit zero/one normalization even on affine components.
+	 *
+	 * Accepts implicit identity normalization or explicit positive-zero means and
+	 * unit inverse deviations.
+	 */
 	private static void requireIdentity(final CellNet model){
 		require(model.inputClip()==0, "Graft affine components cannot clip upstream activations");
 		if(!model.hasInputNormalization()){return;}
@@ -58,7 +70,11 @@ public final class CellNetGraft{
 		}
 	}
 
-	/** Requires the caller to complete the base pass and copy base outputs first; writes only suffix heads. */
+	/**
+	 * Requires the caller to complete the base pass and copy base outputs first; writes only suffix heads.
+	 *
+	 * Call before reusing any of the three workers for another input.
+	 */
 	public void appendAfterBase(final float[] output, final int offset){
 		require(output!=null && offset==base.numOutputs() && output.length>=offset+heads.numOutputs(),
 			"Graft outputs must follow all original base heads");
@@ -77,10 +93,14 @@ public final class CellNetGraft{
 		}
 	}
 
-	/** Writes the last completed inference snapshot for the matching caller-supplied raw input.
+	/**
+	 * Writes the last completed inference snapshot for the matching caller-supplied raw input.
 	 * The destination must be new, so repeated bin IDs or accidental reruns fail loudly.
 	 * Freshness is the caller's responsibility; no inference is repeated or verified here.
-	 * Each float has a round-trip decimal value and its exact signed integer bit pattern. */
+	 * Each float has a round-trip decimal value and its exact signed integer bit pattern.
+	 *
+	 * Call after appending the endpoint outputs and before reusing any worker.
+	 */
 	public void writeActivationTrace(final String destination, final float[] raw){
 		require(destination!=null && raw!=null && raw.length==base.numInputs(),
 			"Activation tracing requires a fresh destination and the actual composite input");
@@ -121,6 +141,10 @@ public final class CellNetGraft{
 	private final int upstreamLayer, shared;
 	/** Activation applied between private affine nodes and endpoint heads. */
 	private final Function hidden;
-	/** Reusable per-call scratch; this object is not thread-safe. */
+	/**
+	 * Reusable per-call scratch; this object is not thread-safe.
+	 *
+	 * The serial inference caller owns this scratch.
+	 */
 	private final float[] upstream, joined;
 }

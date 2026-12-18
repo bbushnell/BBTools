@@ -90,7 +90,11 @@ public final class MagQCAssemblyInput {
 		return readContigs(path,false);
 	}
 
-	/** Parallel source loaders explicitly own synchronous readers; legacy callers keep factory selection. */
+	/**
+	 * Parallel source loaders explicitly own synchronous readers; legacy callers keep factory selection.
+	 *
+	 * The synchronous parser closes its dedicated byte reader.
+	 */
 	static ArrayList<Read> readContigs(final String path,final boolean synchronous){
 		final FileFormat input=FileFormat.testInput(path, FileFormat.FASTA, null, !synchronous, true);
 		if(!input.fasta()){throw new IllegalArgumentException("fasta= requires an assembly FASTA");}
@@ -169,7 +173,11 @@ public final class MagQCAssemblyInput {
 			return classify(request(contigs), address);
 		}
 
-		/** A completed request needs only the immutable search policy and can outlive the sketch session. */
+		/**
+		 * A completed request needs only the immutable search policy and can outlive the sketch session.
+		 *
+		 * The completed request carries its serialized payload and expected counts.
+		 */
 		Taxonomy classify(SketchRequest request, String address){
 			final String endpoint=address==null || address.equals("refseq") ? null : address;
 			if(endpoint!=null && endpoint.isEmpty()){throw new IllegalArgumentException("Empty taxaddress");}

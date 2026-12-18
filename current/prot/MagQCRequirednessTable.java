@@ -71,8 +71,14 @@ public final class MagQCRequirednessTable {
 		return selectSingletonRanks(global.singletons, null, count);
 	}
 
-	/** The same deterministic selection over an explicit feature-eligible universe.
-	 * A null mask preserves the original all-family selection exactly. */
+	/**
+	 * The same deterministic selection over an explicit feature-eligible universe.
+	 * A null mask preserves the original all-family selection exactly.
+	 *
+	 * Selects eligible families by descending singleton genome count, then by
+	 * ascending family rank on ties. Counts and mask use the same family order.
+	 * A null mask includes every family.
+	 */
 	public static int[] selectSingletonRanks(final long[] singletons, final boolean[] enabled, final int count){
 		require(singletons!=null && (enabled==null || enabled.length==singletons.length), "Singleton counts and eligibility must share a family order");
 		int eligible=0;
@@ -258,7 +264,12 @@ public final class MagQCRequirednessTable {
 		final Population p=groups.get(kind+"\t"+name);
 		require(p!=null, "Missing requiredness population "+kind+"/"+name); return p;
 	}
-	/** Sums every explicit domain bucket; Bacteria and Archaea remain mandatory feature vectors. */
+	/**
+	 * Sums every explicit domain bucket; Bacteria and Archaea remain mandatory feature vectors.
+	 *
+	 * The domain totals must conserve the global denominator and the carrier,
+	 * singleton and copy counts for every rank.
+	 */
 	private void requireDomainConservation(){
 		long domainGenomes=0;
 		final long[] carriers=new long[families], singletons=new long[families], copies=new long[families];

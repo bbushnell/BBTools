@@ -8,15 +8,18 @@ import prok.GeneSequenceMetrics;
 import structures.ByteBuilder;
 
 /** Streams exact final CallGenes CDS translations for an external fixed-family counterfactual.
+ * The export writes those translations in bin order.
  * @author Nilou */
-public final class MagQCRawTranslationExport implements AutoCloseable {
+public final class MagQCRawTranslationExport implements AutoCloseable{
 
 	public MagQCRawTranslationExport(final FileFormat ffout, final FileFormat ffsummary,
 			final ByteBuilder provenance, final int bins){
 		this(ffout, ffsummary, provenance, bins, false);
 	}
 
-	/** Optional CDS metrics require raw DNA at the same final-translation callback. */
+	/** Optional CDS metrics require raw DNA at the same final-translation callback.
+	 * That callback supplies the CDS used for the translation.
+	 */
 	public MagQCRawTranslationExport(final FileFormat ffout, final FileFormat ffsummary,
 			final ByteBuilder provenance, final int bins, final boolean metrics){
 		if(ffout==null || ffsummary==null || !ffout.canWrite() || !ffsummary.canWrite()
@@ -45,6 +48,7 @@ public final class MagQCRawTranslationExport implements AutoCloseable {
 			if(metrics){summaryHeader_.append("#gene_metrics\tgene_cds_raw_dimers_v1\n");}
 			memberMetrics=metrics;
 			expectedBins=bins; summary=summary_; writer=writer_; summaryHeader=summaryHeader_;
+			pending=new Pending[bins];
 		}catch(Throwable failure){
 			closePartial(writer_, failure);
 			closePartial(summary_, failure);
@@ -52,17 +56,25 @@ public final class MagQCRawTranslationExport implements AutoCloseable {
 		}
 	}
 
-	/** Creates one worker-local sink for a single input assembly. */
+	/** Creates one worker-local sink for a single input assembly.
+	 * Call {@link Sink#finish()} to submit its ordered job, even if the assembly has no rows.
+	 */
 	public Sink sink(final String binId, final long jobID){return new Sink(this, binId, jobID);}
-
+	/** The owner joins the producers, then calls this once to finish the writer and summary. */
 	@Override public void close() throws IOException{
 		RuntimeException failure=null;
 		IOException validation=null;
 		boolean failed=false;
 		synchronized(this){
-			if(!closed){
-				closed=true;
+			closed=true;
+			// JCL-010: a missing ordered ID leaves a buffered suffix the writer never received.
+			// Drop it so the writer sees only the contiguous prefix it was fed. The bins!=expectedBins
+			// check below is the missing-bin diagnostic. notifyAll wakes any producer backpressured in write().
+			if(bins!=expectedBins){
+				for(int i=nextID; i<pending.length; i++){pending[i]=null;}
+				pendingCount=0;
 			}
+			this.notifyAll();
 		}
 		try{failed|=writer.poisonAndWait();}
 		catch(RuntimeException e){failure=e;}
@@ -90,9 +102,21 @@ public final class MagQCRawTranslationExport implements AutoCloseable {
 		if(failed){throw new IOException("Raw translation writer failed");}
 	}
 
-	/** Releases ordered producers after an upstream worker has failed before publishing every bin. */
+	/** Releases ordered producers after an upstream worker has failed before publishing every bin.
+	 * Closes admission and requests writer shutdown. The owner still joins producers
+	 * and calls {@link #close()} to finish the summary.
+	 */
 	public void abort(){
-		synchronized(this){closed=true;}
+		synchronized(this){
+			if(closed){return;}
+			closed=true;
+			// JCL-010: drop the exporter-buffered out-of-order suffix (never handed to the writer)
+			// and wake any producer backpressured in write(). Awakened producers observe that
+			// admission is closed and leave the wait.
+			for(int i=nextID; i<pending.length; i++){pending[i]=null;}
+			pendingCount=0;
+			this.notifyAll();
+		}
 		writer.errorState=true;
 		try{writer.poison();}catch(RuntimeException expected){}
 	}
@@ -100,21 +124,45 @@ public final class MagQCRawTranslationExport implements AutoCloseable {
 	private void write(final ByteBuilder rows, final long jobID, final long queries_, final long normalizedAminoAcids_,
 			final int minNormalized_, final int maxNormalized_){
 		synchronized(this){
-			if(closed){throw new IllegalStateException("Raw translation export is closed");}
 			if(jobID<0 || jobID>=expectedBins){throw new IllegalArgumentException("Raw translation jobID out of range: "+jobID);}
-		}
-		writer.add(rows, jobID);
-		synchronized(this){
-			if(closed){throw new IllegalStateException("Raw translation export is closed");}
-			bins++; queries+=queries_; normalizedAminoAcids+=normalizedAminoAcids_;
-			if(queries_>0){
-				minNormalized=Math.min(minNormalized, minNormalized_);
-				maxNormalized=Math.max(maxNormalized, maxNormalized_);
+			final int id=(int)jobID;
+			// JCL-010: out-of-order backpressure waits on THIS monitor (released during wait()).
+			// Keeping that wait outside ByteStreamWriter.add() lets abort()/close() enter,
+			// drop the buffered suffix, wake this producer, and poison the writer.
+			// For this out-of-order wait, nothing is left blocked where shutdown cannot reach it.
+			// Each awakened producer checks both admission and buffer space again.
+			while(!closed && id>nextID && pendingCount>=ADD_LIMIT){
+				try{this.wait();}catch(InterruptedException e){/* re-check the predicate and keep waiting */}
 			}
+			if(closed){throw new IllegalStateException("Raw translation export is closed");}
+			if(id<nextID || pending[id]!=null){throw new IllegalStateException("Raw translation jobID already supplied: "+jobID);}
+			pending[id]=new Pending(rows, queries_, normalizedAminoAcids_, minNormalized_, maxNormalized_);
+			pendingCount++;
+			// Hand the ordered writer ONLY the contiguous prefix. The consumer is alive here
+			// under this exporter's shutdown protocol: abort serializes on this monitor and
+			// poisons only after an in-flight prefix is queued. That ordering keeps abort
+			// from stranding a job behind a stopped consumer.
+			// Update per-bin totals after the writer accepts each row buffer.
+			// Later completed bins stay buffered until the missing index arrives.
+			final int previousNextID=nextID;
+			while(nextID<expectedBins && pending[nextID]!=null){
+				final Pending p=pending[nextID];
+				writer.add(p.rows, nextID);
+				pending[nextID]=null; pendingCount--;
+				bins++; queries+=p.queries; normalizedAminoAcids+=p.normalizedAminoAcids;
+				if(p.queries>0){
+					minNormalized=Math.min(minNormalized, p.minNormalized);
+					maxNormalized=Math.max(maxNormalized, p.maxNormalized);
+				}
+				nextID++;
+			}
+			if(nextID!=previousNextID || pendingCount<HALF_LIMIT){this.notifyAll();}
 		}
 	}
 
-	/** Worker-local row buffer; CallGenes reuses raw Read storage after the callback returns. */
+	/** Worker-local row buffer. CallGenes reuses raw Read storage after the callback returns.
+	 * Each translation is copied before the caller reuses its input.
+	 */
 	public static final class Sink implements FastaInCacheRowBuilder.RawTranslationSink{
 		private Sink(final MagQCRawTranslationExport owner_, final String binId_, final long jobID_){
 			owner=owner_; binId=binId_; jobID=jobID_;
@@ -122,13 +170,13 @@ public final class MagQCRawTranslationExport implements AutoCloseable {
 		}
 		@Override public boolean needsGeneMetrics(){return metrics!=null;}
 		@Override public void protein(final String contig, final ProteinSequence query, final byte[] rawAminoAcids){
-			require(metrics==null,"Enabled gene metrics require the translated gene's own CDS bases");
-			append(contig,query,rawAminoAcids);
+			require(metrics==null, "Enabled gene metrics require the translated gene's own CDS bases");
+			append(contig, query, rawAminoAcids);
 		}
 		@Override public void protein(final String contig, final ProteinSequence query, final byte[] rawAminoAcids,
 				final byte[] bases, final int start, final int stop){
-			if(metrics!=null){metrics.measure(bases,start,stop,query.length());}
-			append(contig,query,rawAminoAcids);
+			if(metrics!=null){metrics.measure(bases, start, stop, query.length());}
+			append(contig, query, rawAminoAcids);
 		}
 		private void append(final String contig, final ProteinSequence query, final byte[] rawAminoAcids){
 			if(done){throw new IllegalStateException("Raw translation sink is finished");}
@@ -147,6 +195,7 @@ public final class MagQCRawTranslationExport implements AutoCloseable {
 			row.nl();
 			queries++; total+=normalized; min=Math.min(min, normalized); max=Math.max(max, normalized);
 		}
+		/** Submits one job, including an empty assembly. Successful submission closes this sink to later appends. */
 		public void finish(){
 			if(done){return;}
 			owner.write(row, jobID, queries, total, min, max);
@@ -158,8 +207,8 @@ public final class MagQCRawTranslationExport implements AutoCloseable {
 		private final GeneSequenceMetrics metrics;
 		private final ByteBuilder row=new ByteBuilder(INITIAL_BYTES);
 		private boolean done;
-		private long queries,total;
-		private int min=Integer.MAX_VALUE,max;
+		private long queries, total;
+		private int min=Integer.MAX_VALUE, max;
 	}
 
 	private static ByteBuilder text(final ByteBuilder out, final String value){return MagQCReplayText.appendCapture(out, value);}
@@ -183,9 +232,34 @@ public final class MagQCRawTranslationExport implements AutoCloseable {
 	private final ByteBuilder summaryHeader;
 	private final int expectedBins;
 	private final boolean memberMetrics;
+	// JCL-010: the exporter owns ordered buffering so backpressure waits on THIS monitor.
+	// pending[id] holds a finished worker's rows until its ordered ID becomes contiguous.
+	// Its monitor guards pending, nextID, pendingCount, closed, and the summary counters.
+	// Producers wait on this same monitor when the out-of-order buffer is full.
+	private final Pending[] pending;
+	private int nextID;
+	private int pendingCount;
 	private boolean closed;
 	private int bins;
-	private long queries,normalizedAminoAcids;
-	private int minNormalized=Integer.MAX_VALUE,maxNormalized;
+	private long queries, normalizedAminoAcids;
+	private int minNormalized=Integer.MAX_VALUE, maxNormalized;
 	private static final int INITIAL_BYTES=256;
+	// Mirror ByteStreamWriter's ordered flow-control thresholds: a later ID waits once 128 entries
+	// are buffered. The next required ID may be submitted regardless of the buffered count.
+	// Advancing the required ID or draining below 32 wakes waiters. The threshold bounds
+	// the exporter's pending buffer. Awakened producers recheck
+	// the 128-entry limit; ByteStreamWriter's triggered wait instead checks the 32-entry low-water mark.
+	private static final int ADD_LIMIT=128, HALF_LIMIT=32;
+
+	/** One finished worker's rows and length rollup, buffered until its ordered ID is contiguous. */
+	private static final class Pending{
+		Pending(final ByteBuilder rows_, final long queries_, final long normalizedAminoAcids_,
+				final int minNormalized_, final int maxNormalized_){
+			rows=rows_; queries=queries_; normalizedAminoAcids=normalizedAminoAcids_;
+			minNormalized=minNormalized_; maxNormalized=maxNormalized_;
+		}
+		final ByteBuilder rows;
+		final long queries, normalizedAminoAcids;
+		final int minNormalized, maxNormalized;
+	}
 }

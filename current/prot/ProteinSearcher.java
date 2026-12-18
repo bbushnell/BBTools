@@ -530,17 +530,17 @@ public final class ProteinSearcher {
 		CompositionProfileAssay.applyVariant(freq, sc.background, sc.variant, s.centered);
 		CompositionProfileAssay.normalize(s.centered);
 		for(int d=0; d<sc.dims; d++){s.qVec[d]=(float)s.centered[d];}
-		//Fixed-order SCALAR dot (mag-qc GATE-1 #8, Yoimiya Option A, 2026-09-11), NOT Vector.dotRows: the SIMD
-		//reduction is not bit-reproducible across JIT states, and s.compScores (composition cosine s_c) is the ONLY
-		//float-nondeterminism source in F4 -- s.sk is integer, topN is deterministic -- so the SIMD dot flipped the
-		//top-50 shortlist RANK ORDER (not membership) across fresh JVMs, breaking hash-pinnability. Keep this scalar
-		//operation in the canonical MAG-QC source rather than depending on an unsealed BBTools helper: the accepted
-		//v5 load-gate evidence exposed that Vector.dotRowsScalar had never entered its declared clean BBTools commit.
-		//The loop is left-to-right JLS float summation, decoupled from Shared.SIMD, so the exact SIMD aligner and its
-		//in-run parity stay on. This order is a reproducibility requirement, not a performance claim:
-		//the 2026-10-02 five-genome release profile found dotRowsScalar dominant in CPU samples.
-		//CallGenes' all-stop workload also showed substantial cost (2026-10-18 JFR: 53.63% of sampled
-		//Java execution; see BBGAP STATUS). Neither profile supports a blanket negligible-cost claim.
+		// Fixed-order SCALAR dot (mag-qc GATE-1 #8, Yoimiya Option A, 2026-09-11), NOT Vector.dotRows: the SIMD
+		// reduction is not bit-reproducible across JIT states, and s.compScores (composition cosine s_c) is the ONLY
+		// float-nondeterminism source in F4 -- s.sk is integer, topN is deterministic -- so the SIMD dot flipped the
+		// top-50 shortlist RANK ORDER (not membership) across fresh JVMs, breaking hash-pinnability. Keep this scalar
+		// operation in the canonical MAG-QC source rather than depending on an unsealed BBTools helper: the accepted
+		// v5 load-gate evidence exposed that Vector.dotRowsScalar had never entered its declared clean BBTools commit.
+		// The loop is left-to-right JLS float summation, decoupled from Shared.SIMD, so the exact SIMD aligner and its
+		// in-run parity stay on. This order is a reproducibility requirement, not a performance claim:
+		// the 2026-10-02 five-genome release profile found dotRowsScalar dominant in CPU samples.
+		// CallGenes' all-stop workload also showed substantial cost (2026-10-18 JFR: 53.63% of sampled
+		// Java execution; see BBGAP STATUS). Neither profile supports a blanket negligible-cost claim.
 		dotRowsScalar(s.qVec, sc.compositionMatrix, sc.dims, nFamilies, s.compScores);
 
 		if(!seedsReady){scoreFamiliesKmers(q, sc, s);}
@@ -704,7 +704,7 @@ public final class ProteinSearcher {
 	 * ONE implementation used by both {@link FamilyCalibrationAssay#emitRowD55} (calibration rows) and the
 	 * final assigner (acceptance/ranking), so the numbers cannot diverge (the "one implementation of F4"
 	 * principle, plans/PER_FAMILY_THRESHOLDS_v1.md A1, extended to the D55 metrics 2026-09-14 by UMP45).
-	 * Reproduces exactly what {@code emitRowD55} computed inline; {@link D55MetricsSharedTest} pins byte
+	 * Reproduces exactly what {@code emitRowD55} computed inline; {@code D55MetricsSharedTest} pins byte
 	 * parity against an independent oracle. {@code aln} is a D55 alignment ({@link GlocalAminoLinear#align},
 	 * never null for nonempty input); q-global geometry (full query span) is asserted so a geometry drift
 	 * crashes loud here rather than silently changing overlap.

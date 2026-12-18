@@ -13,25 +13,48 @@ import parse.LineParser1;
 import parse.Parse;
 import structures.ByteBuilder;
 
-/** Retains the current public assembly pipeline's exact observations for matched-input diagnostics.
+/**
+ * Retains the current public assembly pipeline's exact observations for matched-input diagnostics.
  * This captures existing bins, not synthetic realizations or a training corpus.
- * @author Brian Bushnell, Nilou */
-public final class MagQCAssemblyObservationExport {
+ *
+ * Each job contributes the prepared row captured immediately before native feature
+ * encoding and an identity row in batch order.
+ *
+ * @author Brian Bushnell, Nilou
+ */
+public final class MagQCAssemblyObservationExport{
 
-	/** Accepts public ProkCC flags plus outdir=NEW and expected=N; the exporter owns output names. */
+	/**
+	 * Accepts public ProkCC flags plus outdir=NEW and expected=N; the exporter owns output names.
+	 *
+	 * The exporter supplies the prediction report path. Optional files hold selected
+	 * calls and native serving vectors, with a positive expected input width required
+	 * for vectors. The result table records success, row count and digest suffixes.
+	 * A failure may leave partial output.
+	 *
+	 * @param args Public batch arguments and export options, including a fresh
+	 *        {@code outdir} and a positive {@code expected} input-bin count
+	 * @throws Exception If the batch or the export fails
+	 */
 	public static void main(final String[] args) throws Exception{
 		final ArrayList<String> nativeArgs=new ArrayList<String>();
-		String output=null,calls=null,vectors=null;int expected=-1,expectedInputs=-1;
+		String output=null, calls=null, vectors=null;
+		int expected=-1, expectedInputs=-1;
 		for(String arg:args){
-			final int eq=arg.indexOf('=');final String key=(eq<0 ? arg : arg.substring(0,eq)).toLowerCase(Locale.ROOT);
+			final int eq=arg.indexOf('=');
+			final String key=(eq<0 ? arg : arg.substring(0,eq)).toLowerCase(Locale.ROOT);
 			if(key.equals("outdir")){
-				if(output!=null || eq<0){throw new IllegalArgumentException("Specify outdir= once");}output=arg.substring(eq+1);
+				if(output!=null || eq<0){throw new IllegalArgumentException("Specify outdir= once");}
+				output=arg.substring(eq+1);
 			}else if(key.equals("expected")){
-				if(expected!=-1 || eq<0){throw new IllegalArgumentException("Specify expected= once");}expected=Integer.parseInt(arg.substring(eq+1));
+				if(expected!=-1 || eq<0){throw new IllegalArgumentException("Specify expected= once");}
+				expected=Integer.parseInt(arg.substring(eq+1));
 			}else if(key.equals("calls")){
-				if(calls!=null || eq<0){throw new IllegalArgumentException("Specify calls= at most once");}calls=arg.substring(eq+1);
+				if(calls!=null || eq<0){throw new IllegalArgumentException("Specify calls= at most once");}
+				calls=arg.substring(eq+1);
 			}else if(key.equals("vectors")){
-				if(vectors!=null || eq<0){throw new IllegalArgumentException("Specify vectors= at most once");}vectors=arg.substring(eq+1);
+				if(vectors!=null || eq<0){throw new IllegalArgumentException("Specify vectors= at most once");}
+				vectors=arg.substring(eq+1);
 			}else if(key.equals("expectedinputs")){
 				if(expectedInputs!=-1 || eq<0){throw new IllegalArgumentException("Specify expectedinputs= at most once");}
 				expectedInputs=Parse.parseIntKMG(arg.substring(eq+1));
@@ -69,7 +92,8 @@ public final class MagQCAssemblyObservationExport {
 		else{
 			batch.requireCallCapture();
 			try(final MagQCAssemblyVectorExport.CallCapture capture=new MagQCAssemblyVectorExport.CallCapture(calls,batch.jobs)){
-				batch.process();capture.verifyComplete();
+				batch.process();
+				capture.verifyComplete();
 			}
 		}
 		if(vectorOutput!=null){
@@ -80,14 +104,24 @@ public final class MagQCAssemblyObservationExport {
 		System.out.println("ASSEMBLY_OBSERVATION_EXPORT_PASS rows="+expected+" schema="+schema);
 	}
 
-	/** Captured bytes come directly from appendTo during ordinary serving, before feature encoding. */
+	/**
+	 * Captured bytes come directly from appendTo during ordinary serving, before feature encoding.
+	 *
+	 * Writes the paired identity rows and reports digest suffixes for the three captured files.
+	 *
+	 * @param root Export directory containing the native predictions report
+	 * @param batch Completed batch with prepared rows and input identities
+	 * @param expected Required number of distinct captured bins
+	 * @return Prepared observation schema shared by every row
+	 * @throws Exception If the capture is incomplete, invalid or cannot be written
+	 */
 	private static String write(final Path root,final MagQCAssemblyBatch batch,final int expected) throws Exception{
 		final MagQCVectorMaker encoder=batch.capturedFormatter();
 		final MagQCPreparedBin bin=new MagQCPreparedBin(encoder.preparedFamilyCount());
 		final int preparedTerms=preparedTerms(batch);
 		final HashSet<String> seen=new HashSet<String>();
-		final ByteBuilder ids=new ByteBuilder("row_index\tbin_id\tinput_sha80\tbin_bp\n"),row=new ByteBuilder();
-		final ByteStreamWriter writer=new ByteStreamWriter(root.resolve("prepared.tsv").toString(),false,false,true);
+		final ByteBuilder ids=new ByteBuilder("row_index\tbin_id\tinput_sha80\tbin_bp\n"), row=new ByteBuilder();
+		final ByteStreamWriter writer=new ByteStreamWriter(root.resolve("prepared.tsv").toString(), false, false, true);
 		writer.start();
 		try{
 			final ByteBuilder header=new ByteBuilder("#schema_version\t").append(schema(preparedTerms)).nl()
@@ -95,17 +129,22 @@ public final class MagQCAssemblyObservationExport {
 				.append("#columns\t").append(columns(preparedTerms)).nl();
 			writer.print(header);
 			for(int i=0;i<batch.jobs.size();i++){
-				final MagQCAssemblyBatch.Job job=batch.jobs.get(i);bin.parse(job.prepared);
+				final MagQCAssemblyBatch.Job job=batch.jobs.get(i);
+				bin.parse(job.prepared);
 				if(!job.path.equals(bin.id) || !seen.add(bin.id)){throw new IllegalArgumentException("Captured identity differs or repeats: "+job.path);}
 				// TSV identity cannot be allowed to alter the four-column companion layout.
 				for(int k=0;k<bin.id.length();k++){
 					if(Character.isISOControl(bin.id.charAt(k))){throw new IllegalArgumentException("Control character in captured bin path");}
 				}
 				DigestSuffix.requireSuffix(job.inputPin,"captured input");
-				ids.append(i).tab();MagQCReplayText.appendTerm(ids,bin.id).tab().append(job.inputPin).tab().append(bin.length).nl();
-				row.clear().append(job.prepared).nl();writer.print(row);
+				ids.append(i).tab();
+				MagQCReplayText.appendTerm(ids,bin.id).tab().append(job.inputPin).tab().append(bin.length).nl();
+				row.clear().append(job.prepared).nl();
+				writer.print(row);
 			}
-		}finally{if(writer.poisonAndWait()){throw new IllegalStateException("Observation output write failed");}}
+		}finally{
+			if(writer.poisonAndWait()){throw new IllegalStateException("Observation output write failed");}
+		}
 		assert(seen.size()==expected) : "Every successful batch job must contribute one distinct observation and identity row";
 		PruningHardcaseTiles.writeText(root.resolve("ids.tsv").toString(),ids);
 		final ByteBuilder result=new ByteBuilder("status\tASSEMBLY_OBSERVATION_EXPORT_PASS\nrows\t").append(seen.size()).nl();
@@ -116,6 +155,7 @@ public final class MagQCAssemblyObservationExport {
 		return schema(preparedTerms);
 	}
 
+	/** Requires a common prepared row width of 22 fields for v2 or 23 for v3. */
 	private static int preparedTerms(final MagQCAssemblyBatch batch){
 		final LineParser1 parser=new LineParser1('\t');
 		int terms=-1;
@@ -142,6 +182,7 @@ public final class MagQCAssemblyObservationExport {
 		throw new IllegalStateException("Unsupported prepared observation width: "+terms);
 	}
 
+	/** Checks for a complete retained row with the expected feature width and a TSV-safe path. */
 	private static void validateVectors(final MagQCAssemblyBatch batch, final int expectedInputs){
 		final LineParser1 parser=new LineParser1('\t');
 		for(final MagQCAssemblyBatch.Job job:batch.jobs){
@@ -158,6 +199,7 @@ public final class MagQCAssemblyObservationExport {
 		}
 	}
 
+	/** Compares normalized absolute paths without resolving symbolic links. */
 	private static boolean samePath(final String a, final String b){
 		assert(a!=null && b!=null) : "Output aliases are checked only after named paths are parsed";
 		return Paths.get(a).toAbsolutePath().normalize().equals(Paths.get(b).toAbsolutePath().normalize());

@@ -193,19 +193,32 @@ public final class FamilyResourceResolver {
 		if(trace!=null){trace.paths.add(new File(path).getAbsoluteFile().toPath().normalize().toString());}
 	}
 
-	/** Records actual startup resolutions, including explicit/legacy overrides, without changing lookup.
-	 * Resolution and parsing happen serially before worker startup. No trace is enabled by default. */
+	/**
+	 * Records actual startup resolutions, including explicit/legacy overrides, without changing lookup.
+	 * Resolution and parsing happen serially before worker startup. No trace is enabled by default.
+	 *
+	 * Starts recording file paths resolved on the calling thread during startup.
+	 * The trace includes explicit and legacy overrides used by the resolver and
+	 * manifest files opened while tracing. Lookups keep their usual precedence.
+	 * Only one trace may be active per thread.
+	 * Tracing is disabled by default. Start it during setup before launching
+	 * the workers.
+	 */
 	public static ResolutionTrace traceResolutions(){
 		if(ACTIVE_TRACE.get()!=null){throw new IllegalStateException("Family resource resolution tracing is already active");}
 		final ResolutionTrace trace=new ResolutionTrace(); ACTIVE_TRACE.set(trace); return trace;
 	}
+	/** Owns the startup trace on the thread that started it. */
 	public static final class ResolutionTrace implements AutoCloseable{
 		private ResolutionTrace(){owner=Thread.currentThread();}
+		/** Returns a new array of unique, sorted, absolute and normalized file paths. */
 		public String[] paths(){
 			if(Thread.currentThread()!=owner){throw new IllegalStateException("Read the serial resource trace on its owning thread");}
 			return paths.toArray(new String[paths.size()]);
 		}
-		@Override public void close(){
+		/** Stops this active trace on its owning thread. */
+		@Override
+		public void close(){
 			if(Thread.currentThread()!=owner || ACTIVE_TRACE.get()!=this){
 				throw new IllegalStateException("Close the active resource trace on its owning thread");
 			}

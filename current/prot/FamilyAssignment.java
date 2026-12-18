@@ -264,7 +264,11 @@ public final class FamilyAssignment{
 		}
 	}
 
-	/** Score the original order once, then fill the cap from survivors without spending patience. */
+	/**
+	 * Score the original order once, then fill the cap from survivors without spending patience.
+	 *
+	 * Screens even the ranks after the cap fills, recording vetoes across the admitted set.
+	 */
 	private static void screenRankedCandidates(final RankAdmission admission,final int queryLength,
 			final Workspace work,final Result out){
 		assert(out.admitted>0 && out.shortlist<=out.admitted) :
@@ -627,6 +631,8 @@ public final class FamilyAssignment{
 	 */
 	public interface ScoredAcceptance extends Acceptance{
 		default int patience(){return 0;}
+		/** Skips ordinary pair alignment and passes null to accept; requires positive patience.
+		 * Winner alignment fields stay at their reset values, not measured zero scores. */
 		default boolean hbmOnly(){return false;}
 		default double minHitRatio(){return NO_HIT_RATIO;}
 		default PatienceExtension patienceExtension(){return PatienceExtension.OFF;}
@@ -643,7 +649,13 @@ public final class FamilyAssignment{
 		final boolean cap,ratio;
 	}
 
-	/** Optional veto over the original ranked candidates, before the shortlist cap and ordinary alignment. */
+	/**
+	 * Optional veto over the original ranked candidates, before the shortlist cap and ordinary alignment.
+	 *
+	 * The admitted rank is zero-based. The reference topHits remains the weighted hit
+	 * count of the original first-ranked candidate even if that candidate is rejected.
+	 * True rejects the current row. Survivors retain their order.
+	 */
 	public interface RankAdmission{
 		boolean reject(int familyOrdinal,int queryLength,int admittedRank,double hits,double topHits,double cosine,double pivot);
 	}
@@ -651,10 +663,19 @@ public final class FamilyAssignment{
 	/** Optional veto immediately after the hit floors, before ranking and the shortlist cap. */
 	public interface LengthAdmission{
 		boolean admit(int familyOrdinal,int queryLength);
+		/** Subtracted from the ordinary pivot after its GC term, before rankPivot can replace it. */
 		default double rankPenalty(int familyOrdinal,int queryLength){return 0;}
-		/** Optional component reweighting; the default returns the exact existing pivot without arithmetic. */
+		/**
+		 * Optional component reweighting; the default returns the exact existing pivot without arithmetic.
+		 *
+		 * Runs after the other pivot terms and rankPenalty.
+		 */
 		default double rankPivot(int familyOrdinal,int queryLength,double hits,double median,double cosine,double pivot){return pivot;}
-		/** Optional replacement of cosine only; callers retain the existing pivot coefficients and admission. */
+		/**
+		 * Optional replacement of cosine only; callers retain the existing pivot coefficients and admission.
+		 *
+		 * The query and reference arrays are borrowed read-only.
+		 */
 		default double rankCosine(int familyOrdinal,int queryLength,double[] query,double[] reference,double qNorm,double rNorm){
 			return FamilyTailCascade.combinedCosine(query,reference,qNorm,rNorm);
 		}
@@ -1118,7 +1139,13 @@ public final class FamilyAssignment{
 			return rankedWorkspace.alignmentStates[rank];
 		}
 
-		/** Maps an original admitted rank to the filtered shortlist, or reports exclusion. */
+		/**
+		 * Maps an original admitted rank to the filtered shortlist, or reports exclusion.
+		 *
+		 * Returns REJECTED_BEFORE_SHORTLIST (-2) for a veto and -1 for a survivor outside
+		 * the cap. A nonnegative rank is zero-based and does not imply scalar or alignment
+		 * acceptance. The workspace mapping expires when the next query starts.
+		 */
 		public int shortlistRankOfAdmittedRank(final int rank){
 			rankedCandidateAt(rank);
 			return rankFiltered ? rankedWorkspace.screenedRanks[rank] : rank<shortlist ? rank : -1;

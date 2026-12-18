@@ -245,7 +245,12 @@ public class BgzfOutputStream extends OutputStream{
 	private final CRC32 crc;
 	/** Uncompressed input for the next block. */
 	private final byte[] buffer=new byte[MAX_BLOCK_SIZE];
-	/** Reused across frames; OutputStream.write consumes the slice before returning. */
+	/**
+	 * Reused across frames; OutputStream.write consumes the slice before returning.
+	 *
+	 * The compressed-byte buffer can grow when compression fills it before finishing.
+	 * The destination must honor this consumption contract.
+	 */
 	private byte[] compressed=new byte[MAX_BLOCK_SIZE+1024];
 	/** Number of pending input bytes. */
 	private int bufferPos=0;

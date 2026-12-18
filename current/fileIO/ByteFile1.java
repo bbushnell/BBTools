@@ -16,7 +16,8 @@ import structures.ListNum;
 
 /**
  * Single-consumer byte-line reader with a reusable input buffer and optional
- * cached newline scanning selected by Shared.SIMD. Opens input in the constructor.
+ * cached newline scanning selected by Shared.SIMD. Named inputs open in the
+ * constructor; the supplied-stream overload adopts an already decoded stream.
  * Nonempty returned lines are copies; empty lines share a zero-length array.
  * LF is removed, as is one preceding CR; a final unterminated line retains its CR.
  * No text decoding is performed.
@@ -30,9 +31,10 @@ import structures.ListNum;
  * <p>Always close and check the returned error flag, including after EOF. The
  * SIMD batch path can return null without closing the stream. Read errors latch
  * an error flag rather than guaranteeing complete data or immediate failure;
- * bytes from successful reads remain available. Reset reopens the same source,
+ * bytes from successful reads remain available. For named inputs, reset reopens the same source,
  * clears byte/newline/batch state, and preserves that error flag. It cannot
- * promise rewinding a non-reopenable source such as standard input.
+ * promise rewinding a non-reopenable source such as standard input. Supplied
+ * streams reject reset before closing or reopening anything.
  *
  * @author Brian Bushnell, Shinobu
  */
@@ -159,12 +161,18 @@ public final class ByteFile1 extends ByteFile{
 		is=open();
 	}
 
-	/** Owns an already decoded stream, retaining this reader's normal byte-line buffering.
+	/**
+	 * Owns an already decoded stream, retaining this reader's normal byte-line buffering.
 	 * This permits a caller to authenticate stored bytes below a decompressor without
 	 * copying the file or replacing the line parser. No subprocess may own the stream.
 	 * Closing uses the usual finishReading ownership rule (literal System.in stays
 	 * open). Other supplied streams close with this reader. Reset is unavailable because
-	 * reopening the path would discard the caller's wrappers and authentication state. */
+	 * reopening the path would discard the caller's wrappers and authentication state.
+	 *
+	 * Ownership transfers only on successful construction. The supplied name is
+	 * diagnostic only. Close leaves the exact System.in object open and closes
+	 * wrappers around it normally.
+	 */
 	public ByteFile1(final FileFormat ff, final InputStream input){
 		super(ff);
 		if(input==null || ff.subprocess){
@@ -179,10 +187,14 @@ public final class ByteFile1 extends ByteFile{
 	/*----------------          Lifecycle           ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** Closes and reopens the same named input, discarding buffered input and clearing
+	/**
+	 * Closes and reopens the same named input, discarding buffered input and clearing
 	 * newline positions, list IDs and record origins. Retains the accumulated error flag.
 	 * Reopening a non-seekable source does not guarantee a return to its beginning.
-	 * Caller-supplied streams cannot be reopened and cause UnsupportedOperationException. */
+	 * Caller-supplied streams cannot be reopened and cause UnsupportedOperationException.
+	 *
+	 * For caller-supplied streams the exception precedes any close or reopen.
+	 */
 	@Override
 	public final void reset(){
 		if(suppliedStream){throw new UnsupportedOperationException("Cannot reopen a caller-supplied byte stream: "+name());}

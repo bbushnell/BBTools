@@ -10,9 +10,13 @@ import shared.Resources;
  * Resource-bound composite inference for the synchronized ProkCC API.
  * A binding contains no loaded networks. Loading validates the same contract as
  * the native harness, and discards the construction master after making one worker.
+ *
+ * Scoring copies the input and returns a private output array. Observation
+ * preparation and subnet scoring belong to callers.
+ *
  * @author Nilou
  */
-public final class MagQCCompositeInference {
+public final class MagQCCompositeInference{
 
 	/** Loads once for an owning monitor; a failed load publishes no cached state. */
 	public MagQCCompositeInference(Binding binding){
@@ -21,22 +25,26 @@ public final class MagQCCompositeInference {
 	}
 
 	/** Loads a known-needed model before its independent subnet resources finish loading. */
-	private MagQCCompositeInference(HashMap<String,String> options){
+	private MagQCCompositeInference(HashMap<String, String> options){
 		scorer=load(options, 0);
 		binding=new Binding(options, scorer.input.length).withOutputMetadata(scorer.outputMetadata());
 	}
 
 	/** Takes an owned option snapshot and validates before publishing an inference instance. */
-	public static MagQCCompositeInference loadConfigured(Map<String,String> options){
+	public static MagQCCompositeInference loadConfigured(Map<String, String> options){
 		if(options==null){throw new IllegalArgumentException("Configured composite requires release options");}
-		return new MagQCCompositeInference(new HashMap<String,String>(options));
+		return new MagQCCompositeInference(new HashMap<String, String>(options));
 	}
 
-	/** Validated identity, including model-declared width, for the synchronized cache. */
+	/**
+	 * Validated identity, including model-declared width, for the synchronized cache.
+	 *
+	 * Includes validated output reporting metadata.
+	 */
 	public Binding binding(){return binding;}
 
 	/** Width zero is internal loading without a vector; other callers supply a validated width. */
-	private static MagQCNetworkHarness.Scorer load(HashMap<String,String> options, int width){
+	private static MagQCNetworkHarness.Scorer load(HashMap<String, String> options, int width){
 		try{
 			for(String key:resources(options)){
 				if(!key.equals("net")){MagQCNetworkHarness.pinned(options, key, key+"sha80");}
@@ -67,7 +75,7 @@ public final class MagQCCompositeInference {
 	}
 
 	/** Admission and cache identity use the same explicit version and complete resource set. */
-	private static String[] resources(final HashMap<String,String> options){
+	private static String[] resources(final HashMap<String, String> options){
 		final boolean v19=MagQCNetworkHarness.v19Inputs(options);
 		MagQCNetworkHarness.expectedLayout(options);// Also validates the legacy v17/eight selection.
 		final boolean extended=MagQCAssemblyBatch.v14Configured(options);
@@ -77,14 +85,25 @@ public final class MagQCCompositeInference {
 		return v19 ? V19_RESOURCES : extended ? EXTENDED_RESOURCES : RESOURCES;
 	}
 
-	/** Immutable configured model/resource identity; no caller-owned map is retained. */
-	public static final class Binding {
-		/** Takes the native release options and the composite input width. */
-		public Binding(Map<String,String> source, int width_){
+	/**
+	 * Immutable configured model/resource identity for public callers. No caller-owned map is retained.
+	 *
+	 * Package helpers borrow the internal map read-only because cache equality
+	 * and hashing depend on its contents.
+	 */
+	public static final class Binding{
+		/**
+		 * Takes the native release options and the composite input width.
+		 *
+		 * Validates required option syntax and a positive width. Paths become absolute
+		 * and lexically normalized without resolving symlinks. Bytes and model geometry
+		 * are checked when the model is loaded.
+		 */
+		public Binding(Map<String, String> source, int width_){
 			if(source==null || width_<1){throw new IllegalArgumentException("Composite binding requires options and positive width");}
-			final HashMap<String,String> snapshot=new HashMap<String,String>(source);
+			final HashMap<String, String> snapshot=new HashMap<String, String>(source);
 			final String[] required=resources(snapshot);
-			width=width_; options=new HashMap<String,String>();
+			width=width_; options=new HashMap<String, String>();
 			options.put("subnetfeatures", MagQCNetworkHarness.eightFeatures(snapshot) ? "eight" : "six");
 			options.put("v17inputs", MagQCNetworkHarness.v17Inputs(snapshot) ? "t" : "f");
 			options.put("v19inputs", MagQCNetworkHarness.v19Inputs(snapshot) ? "t" : "f");
@@ -100,9 +119,9 @@ public final class MagQCCompositeInference {
 			outputMetadata=null;
 		}
 
-		private Binding(HashMap<String,String> options_, int width_,
+		private Binding(HashMap<String, String> options_, int width_,
 				MagQCNetworkHarness.Scorer.OutputMetadata outputMetadata_){
-			options=new HashMap<String,String>(options_);
+			options=new HashMap<String, String>(options_);
 			width=width_;
 			outputMetadata=outputMetadata_;
 		}
@@ -110,8 +129,12 @@ public final class MagQCCompositeInference {
 		/** The expected caller vector width, checked again against the parsed model. */
 		public int inputs(){return width;}
 
-		/** Private immutable option snapshot for same-package synchronized scorers. */
-		HashMap<String,String> options(){return options;}
+		/**
+		 * Private option snapshot for same-package synchronized scorers.
+		 *
+		 * Package helpers borrow the owned map by reference and must not change it.
+		 */
+		HashMap<String, String> options(){return options;}
 
 		/** Adds already-validated output metadata without changing model/resource identity. */
 		Binding withOutputMetadata(MagQCNetworkHarness.Scorer.OutputMetadata outputMetadata_){
@@ -121,7 +144,12 @@ public final class MagQCCompositeInference {
 		/** Already-validated reporting metadata, if this binding came from a loaded composite. */
 		MagQCNetworkHarness.Scorer.OutputMetadata outputMetadata(){return outputMetadata;}
 
-		/** Model plus all frozen resource paths/pins must agree before cache reuse. */
+		/**
+		 * Model plus all frozen resource paths/pins must agree before cache reuse.
+		 *
+		 * Equality compares width and normalized options. Loaded reporting metadata
+		 * is outside the cache identity.
+		 */
 		@Override public boolean equals(Object other){
 			if(this==other){return true;}
 			if(!(other instanceof Binding)){return false;}
@@ -130,7 +158,7 @@ public final class MagQCCompositeInference {
 		}
 		@Override public int hashCode(){return 31*width+options.hashCode();}
 
-		private final HashMap<String,String> options;
+		private final HashMap<String, String> options;
 		private final MagQCNetworkHarness.Scorer.OutputMetadata outputMetadata;
 		private final int width;
 	}

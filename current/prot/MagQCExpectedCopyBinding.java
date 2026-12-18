@@ -11,9 +11,11 @@ import fileIO.ByteFile;
  * expectations. The binding precompiles one {@link MagQCExpectedCopyFeatures.Mapping} per
  * bundle subnet, IN BUNDLE ORDER, once at {@link #bind} time; every later {@link #compute}
  * call only replays that frozen mapping.
- * Schema6/7 use {@link #bindV19(String,String,MagQCNetBundle)} and
- * {@link #bindV193(String,String,MagQCNetBundle)} instead: their
- * authenticated membership metadata supplies the native-v2 population order.
+ * The declaration rows and four declaration-related identities described
+ * below apply only to legacy {@link #bind}. Schema 6 uses
+ * {@link #bindV19(String,String,MagQCNetBundle)} and schema 7 uses
+ * {@link #bindV193(String,String,MagQCNetBundle)}. Those native bindings
+ * take the ordinary subnet population order from authenticated input metadata.
  *
  * <p>The binding never consults a bin's own phylum and never derives anything from a
  * subnet's name: the population a subnet draws from comes exclusively from the declaration
@@ -169,14 +171,22 @@ public final class MagQCExpectedCopyBinding {
 		catch(java.io.IOException e){throw new IllegalArgumentException("Invalid trained V19.3 input metadata",e);}
 	}
 
-	/** Binds native means to the already authenticated ordinary population manifest.
-	 * No trained bundle or fabricated legacy declaration/source identity is needed. */
+	/**
+	 * Binds native means to the already authenticated ordinary population manifest.
+	 * No trained bundle or fabricated legacy declaration/source identity is needed.
+	 *
+	 * This overload binds schema 6 means.
+	 */
 	public static MagQCExpectedCopyBinding bindV19(final String tablePath, final String tablePin,
 			final MagQCNetBundle.V19Inputs inputs){
 		return bindV19(tablePath,tablePin,inputs,false);
 	}
 
-	/** Binds V19.3 native means to the widened RNA input manifest. */
+	/**
+	 * Binds V19.3 native means to the widened RNA input manifest.
+	 *
+	 * Also checks the capture-index and recall-roster bindings for schema 7.
+	 */
 	public static MagQCExpectedCopyBinding bindV193(final String tablePath, final String tablePin,
 			final MagQCNetBundle.V19Inputs inputs){
 		return bindV19(tablePath,tablePin,inputs,true);
@@ -279,7 +289,11 @@ public final class MagQCExpectedCopyBinding {
 	public String familyListSha256(){return familyListSha256;}
 	public String releaseManifestSha256(){return releaseManifestSha256;}
 
-	/** Pins the actual compiled item/expectation operands, avoiding whole-table false matches. */
+	/**
+	 * Pins the actual compiled item/expectation operands, avoiding whole-table false matches.
+	 *
+	 * Uses the full protein dictionary in physical-rank order.
+	 */
 	public String semanticSha80(final int order, final int[] familyIds){
 		checkOrder(order);
 		if(familyIds==null || familyIds.length!=numFam){fail("Expected-copy identity requires the bound full protein dictionary");}

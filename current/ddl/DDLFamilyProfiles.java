@@ -29,9 +29,14 @@ import stream.StreamerFactory;
 import structures.ByteBuilder;
 import structures.ListNum;
 
-/** Primitive, reusable kernels for the family-profile feasibility experiment.
+/**
+ * Primitive, reusable kernels for the family-profile feasibility experiment.
  * The score encoding matches DynamicDemiLog.hashAndStore at exponent=6.
  * No identity estimator is applied to the modal profiles.
+ *
+ * Full scores select winners before legacy or compact storage projection.
+ * The separate 32-bit path binds its exponent.
+ *
  * @author Sayu
  */
 public final class DDLFamilyProfiles{
@@ -518,7 +523,12 @@ public final class DDLFamilyProfiles{
 	public static void fold(int[] source,int[] target){
 		fold(source,target,ProteinPositionMode.PLAIN);
 	}
-	/** Bucket-only positional tags must keep their quadrant when the bucket mask shrinks. */
+	/**
+	 * Bucket-only positional tags must keep their quadrant when the bucket mask shrinks.
+	 *
+	 * Clears the target and folds unsigned member maxima from a distinct source array.
+	 * Compact layouts use this overload on full scores before projection.
+	 */
 	public static void fold(int[] source,int[] target,ProteinPositionMode mode){
 		if(source==null || target==null || source==target || target.length<1 ||
 			Integer.bitCount(target.length)!=1 || Integer.bitCount(source.length)!=1 || target.length>source.length ||
@@ -585,7 +595,12 @@ public final class DDLFamilyProfiles{
 	public static long sketch(byte[] sequence, ProteinKmerGeometry geometry, long seed, char[] out, DDLPentamerBlacklist blacklist){
 		return sketchSequence(sequence,geometry,seed,out,blacklist,false);
 	}
-	/** Retains full ordered scores for folding before compact projection and family voting. */
+	/**
+	 * Retains full ordered scores for folding before compact projection and family voting.
+	 * A supplied fullScores array must match out's width; both are cleared for this
+	 * member. Null uses internal scratch when compact selection needs it. The return
+	 * counts valid word occurrences before blacklist exclusion, not retained winners.
+	 */
 	public static long sketch(byte[] sequence,ProteinKmerGeometry geometry,long seed,char[] out,
 			DDLPentamerBlacklist blacklist,int[] fullScores){
 		return sketchSequence(sequence,geometry,seed,out,blacklist,false,fullScores);
@@ -656,7 +671,13 @@ public final class DDLFamilyProfiles{
 			ProteinPositionMode mode,char[] out,DDLPentamerBlacklist blacklist){
 		return sketchPositionalSequence(sequence,geometry,seed,partitions,overlap,out,blacklist,false,mode);
 	}
-	/** Caller-owned full scores support folding several widths from one member sketch. */
+	/**
+	 * Caller-owned full scores support folding several widths from one member sketch.
+	 *
+	 * A nonnull fullScores array must match out and is cleared with it. The return
+	 * counts valid word occurrences before blacklist exclusion, without counting any
+	 * duplicate positional tags again.
+	 */
 	public static long sketchPositional(byte[] sequence,ProteinKmerGeometry geometry,long seed,int partitions,int overlap,
 			ProteinPositionMode mode,char[] out,DDLPentamerBlacklist blacklist,int[] fullScores){
 		return sketchPositionalSequence(sequence,geometry,seed,partitions,overlap,out,blacklist,false,mode,null,fullScores);
@@ -931,7 +952,14 @@ public final class DDLFamilyProfiles{
 		observeHash(key,bucket,layout,out,fullScores,null,0,tag);
 	}
 
-	/** Observe a hash using full-score ordering; projected characters never select a compact winner. */
+	/**
+	 * Observe a hash using full-score ordering; projected characters never select a compact winner.
+	 *
+	 * Compact layouts require fullScores covering out's width. Those scores and the
+	 * projected out registers must describe the same prior winners. Optional origins
+	 * see the full score and previous winner before a larger score updates the state.
+	 * The call does not clear that state.
+	 */
 	public static void observeHash(final long hash,final int bucket,final DDLKeyLayout layout,final char[] out,
 			final int[] fullScores,final DDLQueryOrigins origins,final int start,final int tag){
 		assert(layout!=null && out!=null && bucket>=0 && bucket<out.length &&
@@ -945,7 +973,12 @@ public final class DDLFamilyProfiles{
 		}
 	}
 
-	/** Ordinary callers borrow per-thread scratch; explicit arrays retain full scores for folding. */
+	/**
+	 * Ordinary compact callers borrow per-thread scratch when needed. Explicit arrays retain full scores for folding.
+	 *
+	 * Supplied arrays must match the active width exactly. Reused internal compact
+	 * scratch can have spare capacity. Legacy calls need no internal full-score array.
+	 */
 	private static int[] orderedScratch(final int width,final DDLKeyLayout layout,final int[] supplied){
 		assert(width>0 && layout!=null) : "Ordered register scratch must cover the validated output width";
 		int[] scores=supplied;
@@ -962,7 +995,12 @@ public final class DDLFamilyProfiles{
 		@Override protected int[] initialValue(){return new int[0];}
 	};
 
-	/** Project only after full-score selection or folding; zero remains the empty slot. */
+	/**
+	 * Project only after full-score selection or folding; zero remains the empty slot.
+	 *
+	 * Overwrites an equal-width output without modifying fullScores or selecting winners.
+	 * Input scores must be zero or within the layout's full-score range.
+	 */
 	public static void project(final int[] fullScores,final char[] out,final DDLKeyLayout layout){
 		if(fullScores==null || out==null || fullScores.length!=out.length || layout==null){
 			throw new IllegalArgumentException("Projection requires matching full-score and character arrays");
@@ -982,7 +1020,12 @@ public final class DDLFamilyProfiles{
 	public static void fold(char[] source, char[] target){
 		fold(source,target,ProteinPositionMode.PLAIN);
 	}
-	/** Compact layouts must instead fold full scores before projection. */
+	/**
+	 * Compact layouts must instead fold full scores before projection.
+	 *
+	 * This overload folds legacy stored maxima and preserves bucket quadrants in the
+	 * appropriate mode. Compact stored characters do not preserve full-score order.
+	 */
 	public static void fold(char[] source,char[] target,ProteinPositionMode mode){
 		if(source==null || target==null || source==target || target.length<1 ||
 			Integer.bitCount(target.length)!=1 || Integer.bitCount(source.length)!=1 ||
@@ -1002,7 +1045,7 @@ public final class DDLFamilyProfiles{
 	}
 
 	/** One vote per member per slot, independent of within-member word repetition.
-	 * Counts use a primitive map keyed by (bucket<<16)|value. Empty votes are
+	 * Counts use a primitive map keyed by (bucket&lt;&lt;16)|value. Empty votes are
 	 * inferred from member count and occupancy, not stored in the hash map.
 	 */
 	public static final class Profile{

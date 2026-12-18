@@ -16,14 +16,26 @@ import fileIO.FileFormat;
 import parse.LineParser1;
 import structures.ByteBuilder;
 
-/** Native paired scorer for MAG-QC whole-bin versus per-contig taxonomy experiments.
- * @author Brian Bushnell, Yelan */
-public final class MagQCAssemblyScoreDeltaSummary {
+/**
+ * Native paired scorer for MAG-QC whole-bin versus per-contig taxonomy experiments.
+ *
+ * Compares saved whole-bin taxonomy and per-contig taxonomy scores against the
+ * same truth table. Both score reports must cover exactly the truth bins after
+ * removing directories and the final extension from score IDs. Each truth bin
+ * contributes one absolute completeness error and one absolute contamination
+ * error per mode. The truth and both score tables must already use the same
+ * units. The tool calculates per-bin errors and pooled and per-regime means
+ * directly from the supplied values.
+ *
+ * @author Brian Bushnell, Yelan
+ */
+public final class MagQCAssemblyScoreDeltaSummary{
 
 	private MagQCAssemblyScoreDeltaSummary(){}
 
+	/** Accepts key-value report paths or runs the built-in fixture with {@code selftest=t}. */
 	public static void main(String[] args) throws Exception{
-		final Map<String,String> a=parseArgs(args);
+		final Map<String, String> a=parseArgs(args);
 		if(parseBoolean(a.remove("selftest"))){
 			require(a.isEmpty(), "selftest takes no data paths");
 			selftest();
@@ -36,11 +48,19 @@ public final class MagQCAssemblyScoreDeltaSummary {
 		build(truth, taxonomy, contig, out, expected);
 	}
 
+	/**
+	 * Validates and pairs the three tables before writing either report.
+	 * The output directory is created if needed. The writer replaces its
+	 * {@code deltas.tsv} and {@code summary.tsv} files in that order.
+	 * A write failure can leave an incomplete file or replace one report while
+	 * the other still holds data from a previous run.
+	 * The expected row count applies to the truth table when nonnegative.
+	 */
 	static Result build(String truthPath, String taxonomyPath, String contigPath, String outDir,
 			int expected) throws Exception{
-		final LinkedHashMap<String,Truth> truth=readTruth(truthPath);
-		final LinkedHashMap<String,Score> taxonomy=readScores(taxonomyPath);
-		final LinkedHashMap<String,Score> contig=readScores(contigPath);
+		final LinkedHashMap<String, Truth> truth=readTruth(truthPath);
+		final LinkedHashMap<String, Score> taxonomy=readScores(taxonomyPath);
+		final LinkedHashMap<String, Score> contig=readScores(contigPath);
 		require(expected<0 || truth.size()==expected,
 			"Truth row count "+truth.size()+" != expected "+expected);
 		ensureExactIds(truth, taxonomy, "taxonomy");
@@ -53,16 +73,23 @@ public final class MagQCAssemblyScoreDeltaSummary {
 		return r;
 	}
 
-	/** Loads synthetic truth rows keyed by unqualified bin_id, rejecting duplicates and non-finite labels. */
-	static LinkedHashMap<String,Truth> readTruth(String path){
-		final LinkedHashMap<String,Truth> rows=new LinkedHashMap<String,Truth>();
+	/**
+	 * Loads synthetic truth rows keyed by the supplied bin_id, rejecting duplicates and non-finite labels.
+	 *
+	 * An unqualified bin_id is the key expected by the subsequent match. The reader
+	 * keeps IDs and row order as supplied after the plain tab-separated header.
+	 */
+	static LinkedHashMap<String, Truth> readTruth(String path){
+		// TODO Close both table readers on exceptions. Validation and parsing failures
+		// bypass close(bf), including the duplicate-key rejection in the selftest.
+		final LinkedHashMap<String, Truth> rows=new LinkedHashMap<String, Truth>();
 		final ByteFile bf=ByteFile.makeByteFile(path, true);
 		final LineParser1 lp=new LineParser1((byte)'\t');
 		byte[] line=bf.nextLine();
 		require(line!=null, "Empty truth table: "+path);
 		lp.set(line);
 		require(line.length>0 && line[0]!='#', "Truth table needs a native column header: "+path);
-		final Map<String,Integer> h=header(lp, 0, path);
+		final Map<String, Integer> h=header(lp, 0, path);
 		for(line=bf.nextLine(); line!=null; line=bf.nextLine()){
 			if(line.length==0){continue;}
 			lp.set(line);
@@ -78,12 +105,17 @@ public final class MagQCAssemblyScoreDeltaSummary {
 		return rows;
 	}
 
-	/** Loads a ProkCC v4/v5 score table keyed by FASTA basename without extension. */
-	static LinkedHashMap<String,Score> readScores(String path){
-		final LinkedHashMap<String,Score> rows=new LinkedHashMap<String,Score>();
+	/**
+	 * Loads a ProkCC v4/v5 score table keyed by FASTA basename without extension.
+	 *
+	 * Reads columns by name and removes only the last extension from the final path
+	 * component. Normalized keys must be unique and each score finite.
+	 */
+	static LinkedHashMap<String, Score> readScores(String path){
+		final LinkedHashMap<String, Score> rows=new LinkedHashMap<String, Score>();
 		final ByteFile bf=ByteFile.makeByteFile(path, true);
 		final LineParser1 lp=new LineParser1((byte)'\t');
-		Map<String,Integer> h=null;
+		Map<String, Integer> h=null;
 		boolean schema=false, columns=false;
 		for(byte[] line=bf.nextLine(); line!=null; line=bf.nextLine()){
 			if(line.length==0){continue;}
@@ -117,11 +149,15 @@ public final class MagQCAssemblyScoreDeltaSummary {
 		return rows;
 	}
 
-	/** Joins already-validated matched tables and accumulates paired absolute errors by regime. */
-	static Result summarize(LinkedHashMap<String,Truth> truth, Map<String,Score> taxonomy,
-			Map<String,Score> contig){
+	/**
+	 * Joins already-validated matched tables and accumulates paired absolute errors by regime.
+	 *
+	 * Preserves truth order. Both modes use the same bin count within each summary.
+	 */
+	static Result summarize(LinkedHashMap<String, Truth> truth, Map<String, Score> taxonomy,
+			Map<String, Score> contig){
 		final Result r=new Result();
-		for(Map.Entry<String,Truth> e : truth.entrySet()){
+		for(Map.Entry<String, Truth> e:truth.entrySet()){
 			final String id=e.getKey();
 			final Truth t=e.getValue();
 			final Score a=taxonomy.get(id), b=contig.get(id);
@@ -140,12 +176,13 @@ public final class MagQCAssemblyScoreDeltaSummary {
 	}
 
 	/** Requires the observed score table's normalized bin IDs to be exactly the truth set. */
-	static void ensureExactIds(Map<String,?> truth, Map<String,?> observed, String label){
+	static void ensureExactIds(Map<String, ?> truth, Map<String, ?> observed, String label){
 		require(truth.size()==observed.size(), label+" row count "+observed.size()+" != truth "+truth.size());
-		for(String id : truth.keySet()){require(observed.containsKey(id), label+" missing "+id);}
-		for(String id : observed.keySet()){require(truth.containsKey(id), label+" unexpected "+id);}
+		for(String id:truth.keySet()){require(observed.containsKey(id), label+" missing "+id);}
+		for(String id:observed.keySet()){require(truth.containsKey(id), label+" unexpected "+id);}
 	}
 
+	/** Writes one row per truth bin with recorded scores, absolute errors, and reported phyla. */
 	private static void writeDeltas(String path, Result r){
 		final ByteStreamWriter bsw=writer(path);
 		final ByteBuilder bb=new ByteBuilder(1<<16);
@@ -153,11 +190,17 @@ public final class MagQCAssemblyScoreDeltaSummary {
 			.append("\ttaxonomy_comp_abs\tcontig_comp_abs\ttruth_contamination\ttaxonomy_contamination")
 			.append("\tcontig_contamination\ttaxonomy_contam_abs\tcontig_contam_abs")
 			.append("\ttaxonomy_phylum\tcontig_phylum\n");
-		for(Delta d : r.deltas.values()){
+		for(Delta d:r.deltas.values()){
 			bb.append(d.id).tab().append(d.regime);
-			append(bb, d.truthComp); append(bb, d.taxComp); append(bb, d.conComp);
-			append(bb, d.taxCompAbs); append(bb, d.conCompAbs); append(bb, d.truthContam);
-			append(bb, d.taxContam); append(bb, d.conContam); append(bb, d.taxContamAbs);
+			append(bb, d.truthComp);
+			append(bb, d.taxComp);
+			append(bb, d.conComp);
+			append(bb, d.taxCompAbs);
+			append(bb, d.conCompAbs);
+			append(bb, d.truthContam);
+			append(bb, d.taxContam);
+			append(bb, d.conContam);
+			append(bb, d.taxContamAbs);
 			append(bb, d.conContamAbs);
 			bb.tab().append(d.taxPhylum).tab().append(d.conPhylum).nl();
 		}
@@ -165,24 +208,29 @@ public final class MagQCAssemblyScoreDeltaSummary {
 		finishWriter(bsw, path);
 	}
 
+	/** Writes one pooled row followed by regime rows in sorted key order. */
 	private static void writeSummary(String path, Result r){
 		final ByteStreamWriter bsw=writer(path);
 		final ByteBuilder bb=new ByteBuilder();
 		bb.append("scope\tcount\ttaxonomy_comp_mae\tcontig_comp_mae")
 			.append("\ttaxonomy_contam_mae\tcontig_contam_mae\n");
 		appendSummary(bb, "all", r.all);
-		for(Map.Entry<String,Summary> e : r.regimes.entrySet()){appendSummary(bb, e.getKey(), e.getValue());}
+		for(Map.Entry<String, Summary> e:r.regimes.entrySet()){appendSummary(bb, e.getKey(), e.getValue());}
 		bsw.print(bb);
 		finishWriter(bsw, path);
 	}
 
+	/** Divides each absolute-error sum by the paired bin count for this scope. */
 	private static void appendSummary(ByteBuilder bb, String label, Summary s){
 		bb.append(label).tab().append(s.count);
-		append(bb, s.taxComp/s.count); append(bb, s.conComp/s.count);
-		append(bb, s.taxContam/s.count); append(bb, s.conContam/s.count);
+		append(bb, s.taxComp/s.count);
+		append(bb, s.conComp/s.count);
+		append(bb, s.taxContam/s.count);
+		append(bb, s.conContam/s.count);
 		bb.nl();
 	}
 
+	/** Checks paired means, v5 column compatibility, and duplicate key rejection. */
 	private static void selftest() throws Exception{
 		final Path dir=Files.createTempDirectory("magqc-score-delta-");
 		try{
@@ -223,9 +271,9 @@ public final class MagQCAssemblyScoreDeltaSummary {
 			a+b).getBytes(StandardCharsets.US_ASCII);
 	}
 
-	private static Map<String,String> parseArgs(String[] args){
-		final LinkedHashMap<String,String> map=new LinkedHashMap<String,String>();
-		for(String arg : args){
+	private static Map<String, String> parseArgs(String[] args){
+		final LinkedHashMap<String, String> map=new LinkedHashMap<String, String>();
+		for(String arg:args){
 			final String[] split=arg.split("=", 2);
 			require(split.length==2 && !split[0].isEmpty(), "Expected key=value: "+arg);
 			require(map.put(split[0].toLowerCase(Locale.ROOT), split[1])==null,
@@ -234,7 +282,7 @@ public final class MagQCAssemblyScoreDeltaSummary {
 		return map;
 	}
 
-	private static String take(Map<String,String> map, String key){
+	private static String take(Map<String, String> map, String key){
 		final String v=map.remove(key);
 		if(v==null){throw new IllegalArgumentException("Missing "+key+"=");}
 		return v;
@@ -244,8 +292,8 @@ public final class MagQCAssemblyScoreDeltaSummary {
 		return value!=null && ("t".equalsIgnoreCase(value) || "true".equalsIgnoreCase(value));
 	}
 
-	private static Map<String,Integer> header(LineParser1 lp, int start, String path){
-		final LinkedHashMap<String,Integer> h=new LinkedHashMap<String,Integer>();
+	private static Map<String, Integer> header(LineParser1 lp, int start, String path){
+		final LinkedHashMap<String, Integer> h=new LinkedHashMap<String, Integer>();
 		for(int i=start; i<lp.terms(); i++){
 			final String key=lp.parseString(i);
 			require(h.put(key, i-start)==null, "Duplicate column "+key+" in "+path);
@@ -253,18 +301,19 @@ public final class MagQCAssemblyScoreDeltaSummary {
 		return h;
 	}
 
-	private static int req(Map<String,Integer> h, String key, String path){
+	private static int req(Map<String, Integer> h, String key, String path){
 		final Integer idx=h.get(key);
 		if(idx==null){throw new IllegalArgumentException("Missing column "+key+" in "+path);}
 		return idx.intValue();
 	}
 
-	private static double finite(LineParser1 lp, Map<String,Integer> h, String key, String path){
+	private static double finite(LineParser1 lp, Map<String, Integer> h, String key, String path){
 		final double v=lp.parseDouble(req(h, key, path));
 		require(!Double.isNaN(v) && !Double.isInfinite(v), key+" must be finite in "+path);
 		return v;
 	}
 
+	/** Uses the platform basename and removes the suffix beginning at its last dot. */
 	private static String baseNoExt(String path){
 		final String name=new File(path).getName();
 		final int dot=name.lastIndexOf('.');
@@ -298,15 +347,18 @@ public final class MagQCAssemblyScoreDeltaSummary {
 		if(!ok){throw new IllegalArgumentException(msg);}
 	}
 
+	/** Per-bin results in truth order and regime totals keyed in sorted order. */
 	static final class Result{
-		final LinkedHashMap<String,Delta> deltas=new LinkedHashMap<String,Delta>();
+		final LinkedHashMap<String, Delta> deltas=new LinkedHashMap<String, Delta>();
 		final Summary all=new Summary();
-		final TreeMap<String,Summary> regimes=new TreeMap<String,Summary>();
+		final TreeMap<String, Summary> regimes=new TreeMap<String, Summary>();
 	}
 
 	static final class Truth{
 		Truth(String regime_, double comp_, double contam_){
-			regime=regime_; comp=comp_; contam=contam_;
+			regime=regime_;
+			comp=comp_;
+			contam=contam_;
 		}
 		final String regime;
 		final double comp, contam;
@@ -314,31 +366,46 @@ public final class MagQCAssemblyScoreDeltaSummary {
 
 	static final class Score{
 		Score(double comp_, double contam_, String phylum_){
-			comp=comp_; contam=contam_; phylum=phylum_;
+			comp=comp_;
+			contam=contam_;
+			phylum=phylum_;
 		}
 		final double comp, contam;
 		final String phylum;
 	}
 
+	/** Stores each mode's absolute errors against truth for one paired bin. */
 	static final class Delta{
 		Delta(String id_, String regime_, double truthComp_, double taxComp_, double conComp_,
 				double truthContam_, double taxContam_, double conContam_, String taxPhylum_, String conPhylum_){
-			id=id_; regime=regime_; truthComp=truthComp_; taxComp=taxComp_; conComp=conComp_;
-			truthContam=truthContam_; taxContam=taxContam_; conContam=conContam_;
-			taxCompAbs=Math.abs(taxComp-truthComp); conCompAbs=Math.abs(conComp-truthComp);
-			taxContamAbs=Math.abs(taxContam-truthContam); conContamAbs=Math.abs(conContam-truthContam);
-			taxPhylum=taxPhylum_; conPhylum=conPhylum_;
+			id=id_;
+			regime=regime_;
+			truthComp=truthComp_;
+			taxComp=taxComp_;
+			conComp=conComp_;
+			truthContam=truthContam_;
+			taxContam=taxContam_;
+			conContam=conContam_;
+			taxCompAbs=Math.abs(taxComp-truthComp);
+			conCompAbs=Math.abs(conComp-truthComp);
+			taxContamAbs=Math.abs(taxContam-truthContam);
+			conContamAbs=Math.abs(conContam-truthContam);
+			taxPhylum=taxPhylum_;
+			conPhylum=conPhylum_;
 		}
 		final String id, regime, taxPhylum, conPhylum;
 		final double truthComp, taxComp, conComp, taxCompAbs, conCompAbs;
 		final double truthContam, taxContam, conContam, taxContamAbs, conContamAbs;
 	}
 
+	/** Counts each bin once and retains the two error sums for each score mode. */
 	static final class Summary{
 		void add(Delta d){
 			count++;
-			taxComp+=d.taxCompAbs; conComp+=d.conCompAbs;
-			taxContam+=d.taxContamAbs; conContam+=d.conContamAbs;
+			taxComp+=d.taxCompAbs;
+			conComp+=d.conCompAbs;
+			taxContam+=d.taxContamAbs;
+			conContam+=d.conContamAbs;
 		}
 		int count;
 		double taxComp, conComp, taxContam, conContam;

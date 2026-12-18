@@ -35,8 +35,12 @@ import stream.StreamerFactory;
 import structures.ByteBuilder;
 import structures.ListNum;
 
-/** Converts pinned all-member reference/calibration collections without biological rescoring.
+/**
+ * Converts pinned all-member reference/calibration collections without biological rescoring.
  * Keeps raw inputs untouched and publishes a PASS only after every input is reverified.
+ *
+ * The exporter also writes family references from prepared measurements.
+ *
  * @author Sayu, Keqing
  */
 public final class FamilyReferenceExport{
@@ -227,13 +231,26 @@ public final class FamilyReferenceExport{
 		System.out.println(PASS+" families="+families+" live="+live+" empty="+empty);
 	}
 
-	/** Store measured whole-protein member profiles using the existing five-line payload codec. */
+	/**
+	 * Store measured whole-protein member profiles using the existing five-line payload codec.
+	 *
+	 * This overload writes without optional GC, HH or CAGA member statistics.
+	 */
 	public static void writeStructural(Path directory,FamilyMemberPreparation.Structural[] profiles,
 			double[] lengthMean,double[] lengthSd,Map<String,String> recipe,int threads)throws Exception{
 		writeStructural(directory,profiles,lengthMean,lengthSd,recipe,threads,null);
 	}
 
-	/** Optional member measurements must belong to the exact members used to prepare the profiles. */
+	/**
+	 * Optional member measurements must belong to the exact members used to prepare the profiles.
+	 *
+	 * Creates a fresh directory with dense physical ranks, monomer spectra and
+	 * explicitly unavailable alignment and cosine gates. The recipe must describe
+	 * the actual profile geometry, and borrowed inputs must remain stable.
+	 * Matching the member census and length moments does not establish identity.
+	 * The payload, metadata, recipe and identity table precede PASS. The shared
+	 * compression and thread settings require serialized callers.
+	 */
 	public static void writeStructural(Path directory,FamilyMemberPreparation.Structural[] profiles,
 			double[] lengthMean,double[] lengthSd,Map<String,String> recipe,int threads,FamilyMemberStatistics stats)throws Exception{
 		require(profiles!=null && profiles.length>0 && lengthMean!=null && lengthSd!=null &&
@@ -1309,7 +1326,13 @@ public final class FamilyReferenceExport{
 			identityUpperMultiplier,identityUpperAdditive,identityFloor,true);
 	}
 
-	/** Fresh PODSUM gates may skip only the raw cosine upper while retaining alignment evidence. */
+	/**
+	 * Fresh PODSUM gates may skip only the raw cosine upper while retaining alignment evidence.
+	 *
+	 * This overload pools measured maxima from all required metric-bound panels,
+	 * including explicit unavailable results. An omitted cosine upper uses zero
+	 * and disables cosine acceptance independently of member alignment evidence.
+	 */
 	public static FamilyReference fromPrepared(FamilyMemberPreparation.Prepared f, double cosineUpper,
 			FamilyNegativeUpperCalibration.MetricResult[] evidence, double blosumFloor, double scalarZ,
 			double identityUpperMultiplier, double identityUpperAdditive, double identityFloor,
@@ -1353,7 +1376,16 @@ public final class FamilyReferenceExport{
 			scalarZ,identityUpperMultiplier,identityUpperAdditive,identityFloor);
 	}
 
-	/** Recovered raw measurements may explicitly record an omitted raw cosine upper. */
+	/**
+	 * Recovered raw measurements may explicitly record an omitted raw cosine upper.
+	 *
+	 * When upperMeasured is false both alignment maxima must be zero and their
+	 * margin terms are omitted. Measured member lowers and configured floors still
+	 * apply. Unavailable member cutoffs leave both alignment channels inactive.
+	 * An omitted cosine upper uses zero and leaves the cosine acceptance gate
+	 * unavailable while retaining the member cosine lower. A non-default identity
+	 * floor is supported only for PODSUM scoring.
+	 */
 	public static FamilyReference fromPrepared(FamilyMemberPreparation.Prepared f, double cosineUpper,
 			boolean cosineMeasured, boolean upperMeasured, double identityUpper, double blosumUpper,
 			double blosumFloor, double scalarZ, double identityUpperMultiplier, double identityUpperAdditive,
@@ -1422,7 +1454,11 @@ public final class FamilyReferenceExport{
 		}
 		return copyPayload(f,f.spectrum,mask,bounds);
 	}
-	/** Shape/scalar copies retain explicit framing, including unavailable alignment channels. */
+	/**
+	 * Shape/scalar copies retain explicit framing, including unavailable alignment channels.
+	 *
+	 * Copies also preserve cosine availability and its explicit framing flag.
+	 */
 	private static FamilyReference copyPayload(FamilyReference f,float[] spectrum,int scalarMask,double[] scalarBounds){
 		if(f.explicitAlignmentCalibration){
 			return new FamilyReference(f.id,f.rank,f.members,f.residues,f.validWords,f.consensus,f.ddl,spectrum,
@@ -2040,7 +2076,12 @@ public final class FamilyReferenceExport{
 		}finally{require(!writer.poisonAndWait(),"Survivor roster writer failed; no PASS");}
 	}
 
-	/** Streams changed gates and their provenance, preserving original-double spelling and US-ASCII encoding. */
+	/**
+	 * Streams changed gates and their provenance, preserving original-double spelling and US-ASCII encoding.
+	 *
+	 * Rows are selected by changes to encoded final gates. Values are rendered
+	 * with {@link Double#toString(double)} from the parsed input doubles.
+	 */
 	private static void writeOverrideTables(Path out,FamilyReference[] before,FamilyReference[] records,OverrideSet updates){
 		assert(before!=null && records!=null && updates!=null && before.length==records.length) :
 			"Override application preserves the parent roster used to select changed rows";
@@ -2100,6 +2141,7 @@ public final class FamilyReferenceExport{
 		final long members;
 	}
 
+	/** Saves process-global writer settings for a serialized temporary BGZF override. */
 	private static final class ZipState{
 		ZipState(){
 			threads=Shared.threads(); buffers=Shared.READ_BUFFER_NUM_BUFFERS();

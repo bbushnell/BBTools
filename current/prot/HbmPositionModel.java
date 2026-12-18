@@ -195,8 +195,12 @@ public final class HbmPositionModel {
 	public Result align(byte[] query,boolean record){
 		return align(query,record,0);
 	}
-	/** Fixed length-ratio band, as a fraction of the model width; zero/one select dense alignment.
-	 * The caller owns this policy; ordinary consensus construction keeps the dense overload. */
+	/**
+	 * Fixed length-ratio band, as a fraction of the model width; zero/one select dense alignment.
+	 * The caller owns this policy; ordinary consensus construction keeps the dense overload.
+	 *
+	 * Values strictly between zero and one reject disconnected rows.
+	 */
 	public Result align(byte[] query,boolean record,double bandFraction){
 		return align(query,record,scores,length,gap,bandFraction);
 	}
@@ -247,9 +251,13 @@ public final class HbmPositionModel {
 		}
 		return new Result(best,start,bestJ-1,record ? Arrays.copyOfRange(ops,at,ops.length) : null);
 	}
-	/** Stores each active band row, its left boundary and the right padding needed
+	/**
+	 * Stores each active band row, its left boundary and the right padding needed
 	 * by the next row. Column coordinates remain model-relative. The padding is
-	 * unreachable, so the fill loop needs no membership test per cell. */
+	 * unreachable, so the fill loop needs no membership test per cell.
+	 *
+	 * The scratch is thread-local.
+	 */
 	private static Result alignCompactBand(byte[] query,boolean record,int[][] scores,int n,int gap,double fraction){
 		final int m=query.length;
 		if(((long)m+n)*6400>=Integer.MAX_VALUE/4){throw new IllegalArgumentException("Banded alignment score range is too large");}

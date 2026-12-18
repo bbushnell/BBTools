@@ -20,22 +20,31 @@ public final class ProteinKmerGeometry{
 		return borderDivisorAa==0 ? maximum : Math.max(borderMinAa,Math.min(maximum,lengthAa/borderDivisorAa));
 	}
 	public int borderDivisorAa(){return borderDivisorAa;}
+	/** Profile identity with optional border settings and a compact DDL key-width suffix; name() describes only the word. */
 	public String profileGeometryName(){
 		final String base=borderDivisorAa==0 ? name : name+";borderminaa="+borderMinAa+";borderdivisoraa="+borderDivisorAa;
 		return ddlKeyLayout.compact ? base+";ddlkeybits="+ddlKeyLayout.keyBits : base;
 	}
-	/** Register encoding is instance-bound and does not change words or blacklist coordinates. */
+	/**
+	 * Register encoding is instance-bound and does not change words or blacklist coordinates.
+	 *
+	 * Returns this object if the layout already matches, or a view sharing the
+	 * immutable word-encoding tables. The border policy is unchanged.
+	 */
 	public ProteinKmerGeometry withKeyBits(final int bits){
 		final DDLKeyLayout layout=DDLKeyLayout.forBits(bits);
 		return layout==ddlKeyLayout ? this : new ProteinKmerGeometry(this,layout);
 	}
+	/** Returns the canonical register layout selected for this geometry. */
 	public DDLKeyLayout keyLayout(){return ddlKeyLayout;}
+	/** Compares word geometry, border policy and register layout; equals() compares only word geometry. */
 	public boolean sameSketchGeometry(ProteinKmerGeometry other){
 		return equals(other) && borderMinAa==other.borderMinAa && borderDivisorAa==other.borderDivisorAa && ddlKeyLayout==other.ddlKeyLayout;
 	}
 	private final int borderMinAa,borderDivisorAa;
 	private final DDLKeyLayout ddlKeyLayout;
 
+	/** Shares private immutable lookup tables while replacing only the register layout. */
 	private ProteinKmerGeometry(final ProteinKmerGeometry source,final DDLKeyLayout layout){
 		assert(source!=null && layout!=null) : "A register-layout variant retains an existing immutable word geometry";
 		borderMinAa=source.borderMinAa;borderDivisorAa=source.borderDivisorAa;ddlKeyLayout=layout;

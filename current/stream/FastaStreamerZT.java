@@ -80,16 +80,23 @@ public class FastaStreamerZT implements Streamer{
 	/**
 	 * Uses an already open native byte reader instead of reopening the descriptor's
 	 * filename. Ownership transfers on successful construction only: the caller
-	 * closes input if construction throws. This streamer closes it at EOF, on parse
-	 * failure, or on explicit close (including before start). Supplied mode starts
+	 * closes input if construction throws. This streamer closes it on the terminal null/empty nextList result,
+	 * on parse failure, or on explicit close (including before start). Supplied mode starts
 	 * once; neither restart nor fallback to the diagnostic filename is permitted.
+	 *
+	 * The last nonempty batch may precede that terminal call.
 	 */
 	public FastaStreamerZT(final FileFormat ffin_, final int pairnum_, final long maxReads_, final ByteFile input){
 		this(ffin_,pairnum_,maxReads_,input,false);
 	}
 
-	/** Explicit UTF8 mode preserves semantic identifiers for native metadata joins.
-	 * Invalid UTF8 fails loudly instead of replacing bytes with another identifier. */
+	/**
+	 * Explicit UTF8 mode preserves semantic identifiers for native metadata joins.
+	 * Invalid UTF8 fails loudly instead of replacing bytes with another identifier.
+	 *
+	 * The decoding choice is per streamer. The descriptor supplies pairing/amino
+	 * settings and a diagnostic name. Header trimming is applied before decoding.
+	 */
 	public FastaStreamerZT(final FileFormat ffin_,final int pairnum_,final long maxReads_,final ByteFile input,final boolean utf8Headers){
 		this(ffin_,pairnum_,maxReads_,utf8Headers);
 		if(input==null || !input.isOpen()){throw new IllegalArgumentException("Supplied FASTA input must be open");}
@@ -150,7 +157,9 @@ public class FastaStreamerZT implements Streamer{
 	public boolean hasMore(){return !finished;}
 
 	/** Returns accumulated ByteFile-close status. Supplied-reader mode also records
-	 * failures caught by nextList before attempting close and rethrowing. */
+	 * failures caught by nextList before attempting close and rethrowing.
+	 * Parsing failures propagate in both modes.
+	 */
 	@Override
 	public boolean errorState(){return errorState;}
 
@@ -228,7 +237,11 @@ public class FastaStreamerZT implements Streamer{
 	/*----------------         Inner Methods        ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** Native joins require exact UTF8 identities; legacy callers retain their ASCII decode. */
+	/**
+	 * Native joins require exact UTF8 identities; legacy callers retain their ASCII decode.
+	 *
+	 * ReadHeader trims the byte range after '>' before decoding.
+	 */
 	private String decodeHeader(final byte[] value){
 		final int length=ReadHeader.end(value,1,Shared.TRIM_READ_DESCRIPTION)-1;
 		if(headerDecoder==null){return new String(value,1,length,StandardCharsets.US_ASCII);}
@@ -459,7 +472,10 @@ public class FastaStreamerZT implements Streamer{
 	protected PrintStream outstream=System.err;
 	/** Compile-time optional diagnostics switch. */
 	public static final boolean verbose=false;
-	/** Accumulated ByteFile-close error status; synchronous parsing failures propagate separately. */
+	/**
+	 * Accumulated ByteFile-close error status. Synchronous parsing failures propagate. Supplied-reader
+	 * mode also records them in this flag.
+	 */
 	public boolean errorState=false;
 	/** Header-retention threshold configured before start. */
 	private float samplerate=1f;

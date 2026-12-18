@@ -126,7 +126,7 @@ public final class FamilyShortlistSidecar {
 		return load(sidecarPath, liveConsensusFile, liveKmerSetsFile, null);
 	}
 
-	/** CLI entry point for {@link #selftest}'s CLI-shaped hang-regression check ONLY -- calls
+	/** CLI entry point for the CLI-shaped hang-regression check ONLY -- calls
 	 *  {@link #load} from a genuinely separate process so a caller watching for PROCESS EXIT (not
 	 *  an in-process try/catch, which cannot detect a dangling non-daemon thread) can verify the
 	 *  crash-loud contract actually terminates the JVM. Not a general user-facing tool.
@@ -376,6 +376,10 @@ public final class FamilyShortlistSidecar {
 	 * enough guard bits for the float rounding. The exhaustive differential fixture
 	 * covers every numerator in [0,100000000], both signs, including negative zero.
 	 * All other Java float syntax retains Float.parseFloat's behavior.
+	 *
+	 * That fast path admits one integer digit, a decimal point, eight fractional
+	 * digits and an optional minus, for absolute values at most one. It preserves
+	 * negative zero.
 	 */
 	static float parseCompositionFloat(final String value){
 		final int length=value.length();

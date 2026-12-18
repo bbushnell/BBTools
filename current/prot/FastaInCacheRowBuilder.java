@@ -597,7 +597,11 @@ public final class FastaInCacheRowBuilder {
 		}
 	}
 
-	/** Uses already-loaded ordinary resources; never invokes legacy configureCaller. */
+	/**
+	 * Uses already-loaded ordinary resources; never invokes legacy configureCaller.
+	 *
+	 * The exclusive worker session holds the profile's calling reservation until close.
+	 */
 	public static synchronized CallerSession openSession(final CallGenes.EmbeddedProfile profile){
 		return openSession(profile, 1);
 	}
@@ -884,7 +888,12 @@ public final class FastaInCacheRowBuilder {
 		acc.fam.put(rank,old<0 ? 1 : old+1);acc.mapped++;
 	}
 
-	/** One bin owns each observer; copies occur before native ORFs can be mutated. */
+	/**
+	 * One bin owns each observer; the observer copies any retained data before native ORFs can be mutated.
+	 *
+	 * Callbacks receive borrowed objects before translation. {@code finish} runs
+	 * after calling and translation complete.
+	 */
 	interface CallObserver{
 		void feature(Read read, String contig, Orf orf);
 		void finish();

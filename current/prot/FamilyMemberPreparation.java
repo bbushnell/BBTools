@@ -116,6 +116,8 @@ public final class FamilyMemberPreparation{
 				"Position-free preparation supports tie policies but not a positive consensus member bonus");
 		}
 		keyScratch=keyPolicy==null ? null : new DDLKeyTieBreak.Workspace(width);
+		// Consensus membership uses the same stored-key layout as the member geometry.
+		// Enumeration rejects a legacy/compact mismatch before registering any keys.
 		consensusKeys=keyPolicy!=null && (keyPolicy.policy.needsConsensusMembership() || keyPolicy.consensusMemberBonus>0) ?
 			new DDLKeyTieBreak.KeySet(width,geometry.keyLayout()) : null;
 	}
@@ -315,7 +317,7 @@ public final class FamilyMemberPreparation{
 		/** Existing nearest-rank census deciles; absent for empty physical rows. */
 		public double memberLengthP10(){require(members>0,"An empty family has no measured lower decile");return memberLengthP10;}
 		public double memberLengthP90(){require(members>0,"An empty family has no measured upper decile");return memberLengthP90;}
-		/** Strict length<200 census; an empty population has a real count of zero. */
+		/** Strict length&lt;200 census; an empty population has a real count of zero. */
 		public int membersUnder200(){return membersUnder200;}
 		private final double memberLengthMedian,rankingHydrophobicity,memberLengthP10,memberLengthP90;
 		private final int membersUnder200;

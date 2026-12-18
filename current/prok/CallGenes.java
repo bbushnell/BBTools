@@ -372,7 +372,12 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 			return selection;
 		}
 
-		/** Seal model loading before an external worker session touches caller globals. */
+		/**
+		 * Seal model loading before an external worker session touches caller globals.
+		 *
+		 * Reserves the profile for one external worker session and returns a new array
+		 * of the prepared model references.
+		 */
 		public synchronized GeneModel[] beginCalling(){
 			if(!externalWorkersAllowed || closed || preparationStarted || externalModels.isEmpty()){
 				throw new IllegalStateException("External calling requires prepared models and one fresh worker session");

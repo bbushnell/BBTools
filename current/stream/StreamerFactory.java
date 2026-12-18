@@ -395,7 +395,12 @@ public class StreamerFactory{
 		return out;
 	}
 
-	/** Closes exactly once, preserving an existing read/start failure as the primary cause. */
+	/**
+	 * Invokes close once, preserving an existing read/start failure as the primary cause.
+	 *
+	 * A distinct close failure is suppressed on the primary failure. Without
+	 * a pending failure, the close failure propagates.
+	 */
 	private static void closeAfterRead(final Streamer reader,final Throwable failure){
 		assert(reader!=null) : "Only the helper that owns a constructed reader may close it";
 		try{reader.close();}

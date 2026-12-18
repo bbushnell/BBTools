@@ -274,7 +274,13 @@ public final class MagQCNetBundle {
 		return seed;
 	}
 
-    /** One immutable metadata record and a read-only master CellNet. */
+    /**
+     * One metadata record and a read-only master CellNet.
+     *
+     * Public metadata arrays are construction-time copies exposed to legacy readers,
+     * who must treat them as read-only. Worker construction uses a separate private
+     * execution-dimension copy.
+     */
     public static final class Subnet {
         public final String id, type, name, looseNetName, looseSubsetName;
         public final int order, numObs, expectedInputs, expectedOutputs, seed;
@@ -454,7 +460,11 @@ public final class MagQCNetBundle {
     }
 
     public int size() { return subnets.size(); }
-	/** Schema3 keeps the size member outside all ordinary expected-copy and six-output loops. */
+	/**
+	 * Schema3 keeps the size member outside all ordinary expected-copy and six-output loops.
+	 *
+	 * The ordinary member count excludes the terminal size member in schemas 3–7.
+	 */
 	public int ordinarySize(){return v19Layout() || v193Layout() ? 132 : "3".equals(metadata("schema_version")) || eightFeatures() ? 131 : size();}
 	/** Explicit opt-in identifies the new eight-feature ordinary-subnet layout. */
 	public boolean eightFeatures(){return "4".equals(metadata("schema_version")) || trackedRatio();}
@@ -464,7 +474,12 @@ public final class MagQCNetBundle {
 	public boolean v19Layout(){return "6".equals(metadata("schema_version"));}
 	/** Schema7 keeps V19 full-reference ranks and widens only the rrna member to rna_v193. */
 	public boolean v193Layout(){return "7".equals(metadata("schema_version"));}
-	/** Returns the validated full-reference family ranks for schema6 raw-family inputs. */
+	/**
+	 * Returns the validated full-reference family ranks for schema6 raw-family inputs.
+	 *
+	 * Schema 7 follows the same rule. Returns a new array of enabled roster ranks
+	 * rather than compact raw-feature column indexes.
+	 */
 	public int[] v19EnabledFamilyRanks(){
 		if(!v19Layout() && !v193Layout()){throw new IllegalStateException("Schema6/7 enabled full-reference ranks require a V19 bundle");}
 		final int[] ranks;
@@ -473,7 +488,12 @@ public final class MagQCNetBundle {
 		if(ranks.length!=8422){throw new IllegalStateException("Schema6 requires 8422 enabled full-reference ranks");}
 		return ranks;
 	}
-	/** Reuses the authenticated training view without reopening deployment-time loose artifacts. */
+	/**
+	 * Reconstructs the authenticated training view without reopening deployment-time loose artifacts.
+	 *
+	 * Uses embedded metadata and member rank arrays. Public member arrays must
+	 * remain unmodified.
+	 */
 	public V19Inputs v19Inputs() throws IOException{
 		if(!v19Layout() && !v193Layout()){throw new IOException("A trained V19 input view requires schema6 or schema7");}
 		final String projectionPin=req(metadata,"v19_projection_receipt_sha80");
@@ -715,7 +735,12 @@ public final class MagQCNetBundle {
 		return decodeLooseNet(path,stored);
 	}
 
-	/** Reads a loose network in plain text or BBTools-recognized compressed transport form. */
+	/**
+	 * Reads a loose network in plain text or gzip/BGZF compressed transport form.
+	 *
+	 * Recognizes .gz, .gzip, .bgz and .bgzip case-insensitively. The returned bytes
+	 * are the decoded CellNet payload.
+	 */
 	static byte[] readLooseNet(final Path path) throws IOException{
 		return decodeLooseNet(path,readStoredLooseNet(path));
 	}
@@ -726,7 +751,12 @@ public final class MagQCNetBundle {
 		return readLooseBytes(Files.newInputStream(path),path.toString());
 	}
 
-	/** Decodes an immutable stored snapshot, preserving pin-to-payload identity. */
+	/**
+	 * Decodes a stored snapshot held read-only for the call, preserving pin-to-payload identity.
+	 *
+	 * Does not reopen the path. Plain transport returns the supplied array.
+	 * Compressed transport returns a new array.
+	 */
 	private static byte[] decodeLooseNet(final Path path, final byte[] stored) throws IOException{
 		assert(path!=null) : "Loose/bundle decompression needs a selected CellNet path for suffix detection";
 		assert(stored!=null) : "Loose/bundle decompression reads from one previously-hashed stored snapshot";
@@ -1062,7 +1092,13 @@ public final class MagQCNetBundle {
 			" ordinary=131 learned_outputs=6 composite_features=8 size_outputs=10");
 	}
 
-	/** Immutable observation contract, usable before any subnet weights exist. */
+	/**
+	 * Immutable observation contract, usable before any subnet weights exist.
+	 *
+	 * Applies to schemas 6 and 7. Ordinary order is zero-based and excludes the
+	 * terminal size member. Family ranks retain full-reference coordinates. Array
+	 * accessors return copies.
+	 */
 	public static final class V19Inputs {
 		private V19Inputs(final LinkedHashMap<String,String> md, final ArrayList<V19Member> members,
 				final int[][] ranks, final int[] ids, final boolean[] enabled, final FrozenInputs frozen, final String projectionPin) throws IOException{
@@ -1633,6 +1669,7 @@ public final class MagQCNetBundle {
 		writeBundle(new BufferedOutputStream(Files.newOutputStream(out)),md,records);
     }
 
+    /** Owns and closes raw, writing UTF-8 bundle text through BGZF with an explicit EOF block. */
     private static void writeBundle(final OutputStream raw, Map<String,String> md, List<Subnet> records) throws Exception {
 		try(final OutputStream owned=raw;
 				final BgzfOutputStream bgzf=new BgzfOutputStream(owned)){
@@ -1922,6 +1959,12 @@ public final class MagQCNetBundle {
         return new MagQCNetBundle(result,md);
     }
 
+	/**
+	 * Decodes into manifest-aligned slots before serial validation publishes a bundle.
+	 * Every started worker is joined, including after interruption or start failure.
+	 * Ordinary exceptions remain in their member slots; Errors stop new work claims.
+	 * The caller's interrupt flag is restored before failure propagation.
+	 */
 	private static void decodeSubnets(final ValidatedSubnetText[] subnets, final String algorithm,
 			final DecodedSubnetText[] decoded, final Throwable[] failures) throws Exception{
 		assert(subnets!=null && algorithm!=null && decoded!=null && failures!=null) :
@@ -1975,6 +2018,8 @@ public final class MagQCNetBundle {
 		if(interrupted){throw new InterruptedException("Interrupted while decoding subnet payloads");}
 	}
 
+	/** Bounds parallel decoding by the explicit/auto limit, available processors and
+	 * Shared.threads(), with at least one worker. Consulted only for multiple members. */
 	private static int decodeWorkerCount(final int count){
 		assert(count>=0) : "A validated subnet array has a nonnegative number of decoder slots";
 		final String option=System.getProperty("bbtools.magqc.subnetdecodethreads","auto");
@@ -2128,7 +2173,8 @@ public final class MagQCNetBundle {
     private static List<ReleaseRow> readRelease(Path p) throws Exception { return parseReleaseBytes(Files.readAllBytes(p)); }
 	/**
 	 * Reads id, explicit observation type and subset path, optionally followed by
-	 * outputs=4. Three-column historical rows retain their single-output meaning.
+	 * outputs=4 or outputs=6; size entries may instead declare outputs=10.
+	 * Three-column historical rows retain their single-output meaning.
 	 * An unknown type or flag is rejected rather than inferred from the subnet ID.
 	 */
 	private static List<ReleaseRow> parseReleaseBytes(byte[] bytes) throws Exception{

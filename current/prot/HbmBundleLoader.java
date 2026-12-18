@@ -100,7 +100,11 @@ public final class HbmBundleLoader {
 
 	public interface ConsensusProvider{ byte[] consensusFor(String repId); }
 
-	/** Compact families retain validated byte blocks until first use; other formats retain eager graph loading. */
+	/**
+	 * Compact families retain validated byte blocks until first use; other formats retain eager graph loading.
+	 *
+	 * The score matrix is derived on first access.
+	 */
 	public static PositionModels loadPositionModelsOnDemand(final Path file, final List<String> roster,
 			final ConsensusProvider consensus, final byte[][] trusted, final String kind, final double beta,
 			final boolean clip, final double clipMin, final double[] background) throws IOException{
@@ -195,7 +199,12 @@ public final class HbmBundleLoader {
 		}
 	}
 
-	/** A thread-safe score cache over verified graphs or compact byte blocks; validation is never deferred. */
+	/**
+	 * A thread-safe score cache over verified graphs or compact byte blocks; validation is never deferred.
+	 *
+	 * A thread-safe score cache over verified graphs or compact byte blocks.
+	 * The constructor checks profile parameters before any matrix is derived.
+	 */
 	public static final class PositionModels{
 		private PositionModels(AAGraph[] graphs_,HbmCompactTextReader.Indexed indexed_,String kind_,double beta_,boolean clip_,double clipMin_,double[] background_){
 			// Same parameter constraints as HbmPositionModel.deriveColumns, before any lazy use.
@@ -230,7 +239,11 @@ public final class HbmBundleLoader {
 				throw new IllegalArgumentException("On-demand profile is not bound to the supplied consensus");
 			}
 		}
-		/** Each family has its own cold lock; initialized matrices need only one atomic read. */
+		/**
+		 * Each family has its own cold lock; initialized matrices need only one atomic read.
+		 *
+		 * After publishing the matrix, the cache drops its graph or byte-block reference.
+		 */
 		public HbmPositionModel model(final int rank){
 			checkRank(rank);
 			HbmPositionModel found=models.get(rank);

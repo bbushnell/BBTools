@@ -18,7 +18,13 @@ import java.util.TreeMap;
 
 import fileIO.ByteFile;
 
-/** Reviewed typed expected-copy producer; the family-only prototype is preserved separately. */
+/**
+ * Reviewed typed expected-copy producer; the family-only prototype is preserved separately.
+ *
+ * Builds legacy typed tables and reads legacy or native tables. Native writers
+ * serialize supplied means with embedded identities and source bindings. The
+ * native resource builder computes and verifies those inputs.
+ */
 public final class MagQCExpectedCopyTableTyped {
 	public static final String SCHEMA="expected_copy_table_v1";
 	public static final String COUNT_SCHEMA="clean_typed_counts_v1";
@@ -36,6 +42,12 @@ public final class MagQCExpectedCopyTableTyped {
 
 	public static final class Item {public final String type,key,familyId;public final int ordinal;Item(String t,String k,String f,int o){type=t;key=k;familyId=f;ordinal=o;}String id(){return type+"\t"+key;}}
 	public static final class Population {public final String type,name;public final int denominator;private final double[] means;Population(String t,String n,int d,double[] m){type=t;name=n;denominator=d;means=m;}public double mean(int ordinal){if(ordinal<0||ordinal>=means.length){fail("item ordinal out of range");}return means[ordinal];}public double[] means(){return means.clone();}}
+	/**
+	 * Parsed item order, population means and recorded provenance. Native schema-v2
+	 * tables use either roster/labels/nativeExclusions or capture/recall bindings;
+	 * fields belonging only to the other source family are null. The public items
+	 * array is exposed directly, so consumers must preserve its order and contents.
+	 */
 	public static final class Table {
 		public final String counts,roster,layout,labels,exclusions,familyList;
 		public final String countsHash,rosterHash,layoutHash,labelsHash,exclusionsHash,familyListHash;
@@ -43,6 +55,7 @@ public final class MagQCExpectedCopyTableTyped {
 		public final String nativeCopyMatrixHash,nativeFamilyProjectionHash,nativeExclusionsHash,nativeStatisticsHash,nativeCopyMatrixPartsHash;
 		public final String nativeCaptureIndex,nativeRecallRoster;
 		public final String nativeCaptureIndexHash,nativeRecallRosterHash;
+		/** True for both native source families, which share expected_copy_table_v2. */
 		public final boolean nativeTable;
 		public final int eligibleAssemblyCount;
 		public final Item[] items;private final TreeMap<String,Population> populations;
@@ -70,7 +83,17 @@ public final class MagQCExpectedCopyTableTyped {
 		if(t.nativeTable){fail("v2 native tables cannot be validated through the legacy typed-count loader");}
 		Sources s=sources(counts,roster,layout,labels,exclusions);
 		if(!t.counts.equals(counts)||!t.roster.equals(roster)||!t.layout.equals(layout)||!t.labels.equals(labels)||!t.exclusions.equals(exclusions)||!t.familyList.equals(s.itemLayout.familyPath)){fail("provenance path mismatch");}if(!t.countsHash.equals(s.ch)||!t.rosterHash.equals(s.rh)||!t.layoutHash.equals(s.lh)||!t.labelsHash.equals(s.qh)||!t.exclusionsHash.equals(s.xh)||!t.familyListHash.equals(s.itemLayout.familyHash)){fail("provenance hash mismatch");}if(t.eligibleAssemblyCount!=s.assemblies.size()){fail("eligible assembly count mismatch");}compareItems(t.items,s.itemLayout.items);comparePops(t.populations,s.pops);return t;}
-	/** Opens an ALREADY-BUILT table for a consumer. Verifies the caller's expected SHA-256 against the file bytes (streaming), then runs the same private self-consistency parser that load uses (schema, metadata lines, columns, identical item order across populations, denominator/header agreement). Does NOT revalidate the five source artifacts named in the header: those are bound at build/load time only; a consumer binds OUTWARD to its bundle by hash (family_list_sha256), never inward to sources. */
+	/**
+	 * Opens an ALREADY-BUILT table for a consumer. Verifies the caller's expected SHA-80 or historical SHA-256 against the
+	 * decoded text bytes (streaming), then runs the same private self-consistency
+	 * parser that load uses (schema, metadata lines, columns, identical item order
+	 * across populations, denominator/header agreement). Does NOT revalidate the
+	 * source artifacts named in the header. The five legacy sources are bound at
+	 * build/load time only. A consumer binds OUTWARD to its bundle by hash
+	 * (family_list_sha256), never inward to sources.
+	 *
+	 * This check alone does not recompute the expected-copy means.
+	 */
 	public static Table open(String table,String expectedTableSha256){
 		if(!validDigest(expectedTableSha256)){fail("invalid expected table hash");}
 		final String actual=HbmMemberIndexFormat.toHexLower(MagQCTextResource.digest(table));
@@ -156,6 +179,13 @@ public final class MagQCExpectedCopyTableTyped {
 	private static int labelTid(String rel){int slash=rel.lastIndexOf('/');String b=slash<0?rel:rel.substring(slash+1);if(!b.startsWith("tid_")){fail("label source_rel lacks tid: "+rel);}int end=b.indexOf('_',4);if(end<5){fail("label source_rel malformed: "+rel);}return nonneg(b.substring(4,end),"label tid",rel);}
 	private static TreeMap<String,Label> readLabels(String file,TreeMap<String,Assembly> roster,HashSet<Integer> excluded){TreeMap<String,Label> out=new TreeMap<String,Label>();HashSet<Integer> labelTids=new HashSet<Integer>();try(BufferedReader br=reader(file)){boolean cols=false;for(String line;(line=br.readLine())!=null;){if(line.length()==0){continue;}if(line.charAt(0)=='#'){if(("#columns\t"+LABEL_COLUMNS).equals(line)){cols=true;}continue;}String[] p=fields(line,14,file);int tid=labelTid(p[2]);if(!labelTids.add(tid)){fail("duplicate label tid "+tid);}Assembly a=roster.get(p[0]);if(a==null&&!excluded.contains(tid)){fail("label unit is neither clean roster nor excluded: "+p[0]);}if(a!=null&&(!a.genome.equals(p[1])||!a.rel.equals(p[2])||!a.path.equals(p[3])||!a.hash.equals(p[4])||a.tid!=tid||(("classified".equals(p[8])||"partial".equals(p[8]))&&!a.domain.equals(p[10])))){fail("label/roster mismatch: "+p[0]);}if(!"server".equals(p[6])||p[7].length()==0||"unknown".equals(p[7])){fail("label source/reference invalid");}if(!"classified".equals(p[8])&&!"partial".equals(p[8])&&!"unknown".equals(p[8])){fail("invalid label status");}if("unknown".equals(p[8])&&!"unknown".equals(p[10])){fail("unknown label domain must be unknown");}if("classified".equals(p[8])&&("unknown".equals(p[11])||p[11].length()==0)){fail("classified label phylum invalid");}if(("partial".equals(p[8])||"unknown".equals(p[8]))&&!"unknown".equals(p[11])){fail("partial/unknown phylum invalid");}if(!p[4].matches("[0-9a-f]{64}")||!p[13].matches("[0-9a-f]{64}")){fail("invalid label hash");}if(out.put(p[0],new Label(p[1],p[2],p[3],p[4],p[8],p[11],p[6],p[7]))!=null){fail("duplicate label unit");}}if(!cols||out.isEmpty()){fail("invalid/empty labels");}}catch(IOException e){throw new RuntimeException(e);}for(String u:roster.keySet()){if(!out.containsKey(u)){fail("missing clean label "+u);}}return out;}
 	private static TreeMap<String,long[]> readCounts(String file,TreeMap<String,Assembly> roster,Item[] items){HashMap<String,Integer> ord=new HashMap<String,Integer>();for(Item i:items){ord.put(i.id(),i.ordinal);}TreeMap<String,long[]> out=new TreeMap<String,long[]>();HashSet<String> seen=new HashSet<String>();try(BufferedReader br=reader(file)){boolean schema=false,cols=false;for(String line;(line=br.readLine())!=null;){if(line.length()==0){continue;}if(line.charAt(0)=='#'){if(("#schema_version\t"+COUNT_SCHEMA).equals(line)){schema=true;}if(("#columns\t"+COUNT_COLUMNS).equals(line)){cols=true;}continue;}String[] p=fields(line,6,file);Assembly a=roster.get(p[0]);if(a==null||!a.genome.equals(p[1])||a.tid!=nonneg(p[2],"count tid",file)){fail("count/roster mismatch");}String id=p[3]+"\t"+p[4];Integer o=ord.get(id);if(o==null){fail("count item absent from layout: "+id);}if(!seen.add(p[0]+"\t"+id)){fail("duplicate count row");}long value=nonnegLong(p[5],"copy count",file);long[] row=out.get(p[0]);if(row==null){row=new long[items.length];out.put(p[0],row);}row[o.intValue()]=value;}if(!schema||!cols){fail("invalid count headers");}}catch(IOException e){throw new RuntimeException(e);}for(String u:roster.keySet()){if(!out.containsKey(u)){fail("missing count assembly "+u);}for(Item i:items){if("N".equals(i.type)&&!seen.contains(u+"\t"+i.id())){fail("missing ncRNA item "+u+"/"+i.id());}}}return out;}
+	/**
+	 * Checks the table's own records without reading its provenance inputs. Native
+	 * tables require exactly one complete source-metadata family, unique numeric
+	 * protein family IDs, ordinal protein keys and a canonical nonprotein tail.
+	 * Every population repeats the same item order; the global denominator equals
+	 * the declared eligible-assembly count. Header bindings are retained as claims.
+	 */
 	private static Table parseTable(String file){
 		String schema=null,counts=null,roster=null,layout=null,labels=null,exclusions=null,family=null;
 		String captureIndex=null,recallRoster=null;
@@ -236,7 +266,12 @@ public final class MagQCExpectedCopyTableTyped {
 	private static void write(String file,Sources s){try(BufferedWriter bw=writer(file)){bw.write("#schema_version\t"+SCHEMA+"\n");metaLine(bw,"typed_count_artifact",s.counts,s.ch);metaLine(bw,"clean_assembly_roster",s.roster,s.rh);metaLine(bw,"typed_item_layout",s.layout,s.lh);metaLine(bw,"quickclade_labels",s.labels,s.qh);metaLine(bw,"exclusion_ledger",s.exclusions,s.xh);metaLine(bw,"family_list",s.itemLayout.familyPath,s.itemLayout.familyHash);bw.write("#eligible_assembly_count\t"+s.assemblies.size()+"\n#item_count\t"+s.itemLayout.items.length+"\n");for(Population p:s.pops.values()){bw.write("#population\t"+p.type+"\t"+p.name+"\t"+p.denominator+"\n");}bw.write("#columns\t"+TABLE_COLUMNS+"\n");for(Population p:s.pops.values()){for(Item i:s.itemLayout.items){bw.write(p.type+"\t"+p.name+"\t"+i.type+"\t"+i.key+"\t"+Double.toString(p.mean(i.ordinal))+"\n");}}}catch(IOException e){throw new RuntimeException(e);}}
 
 
-	/** Writes a self-contained native table whose protein identities and N-item order are embedded in the output. */
+	/**
+	 * Writes a self-contained native table whose protein identities and N-item order are embedded in the output.
+	 *
+	 * The caller supplies the validated items, means and digest bindings and owns
+	 * transactional publication. This writer opens its destination directly.
+	 */
 	static void writeNativeV2(String file, String matrixPath, String matrixHash, String projectionPath,
 			String projectionHash, String labelsPath, String labelsHash, String rosterPath, String rosterHash,
 			String exclusionsPath, String exclusionsHash, String statisticsPath, String statisticsHash,
@@ -266,7 +301,12 @@ public final class MagQCExpectedCopyTableTyped {
 		}catch(IOException e){throw new RuntimeException(e);}
 	}
 
-	/** Writes a native V19.3 table bound to the stable source catalog instead of legacy labels and bridge rows. */
+	/**
+	 * Writes a native V19.3 table bound to the stable source catalog instead of legacy labels and bridge rows.
+	 *
+	 * The variant serializes expected_copy_table_v2 with capture-index and recall-roster
+	 * bindings. The caller supplies validated rows and digest suffixes and owns publication.
+	 */
 	static void writeNativeV193(String file, String matrixPath, String matrixHash, String projectionPath,
 			String projectionHash, String captureIndexPath, String captureIndexHash, String recallRosterPath,
 			String recallRosterHash, String statisticsPath, String statisticsHash, String partsPath, String partsHash,
@@ -296,8 +336,10 @@ public final class MagQCExpectedCopyTableTyped {
 	}
 
 	private static void metaLine(BufferedWriter bw,String name,String path,String hash)throws IOException{bw.write("#"+name+"\t"+path+"\t#\tsha256\t"+hash+"\n");}
+	/** Writes a supplied native binding verbatim; no source read or digest calculation occurs. */
 	private static void metaLine80(BufferedWriter bw,String name,String path,String hash)throws IOException{bw.write("#"+name+"\t"+path+"\tsha80\t"+hash+"\n");}
 	private static String[] meta(String[] p,String name){if(p.length!=5||!"#".equals(p[2])||!"sha256".equals(p[3])||!p[4].matches("[0-9a-f]{64}")){fail("invalid "+name+" metadata");}safe(p[1],name+" path",name);return new String[]{p[1],p[4]};}
+	/** Validates native path/pin syntax and returns those strings without opening the named input. */
 	private static String[] meta80(String[] p,String name){if(p.length!=4||!"sha80".equals(p[2])||!p[3].matches("[0-9a-f]{20}")){fail("invalid "+name+" metadata");}safe(p[1],name+" path",name);return new String[]{p[1],p[3]};}
 	private static void compareItems(Item[] actual,Item[] expected){if(actual.length!=expected.length){fail("item count mismatch");}for(int i=0;i<expected.length;i++){if(!actual[i].id().equals(expected[i].id())){fail("item order mismatch at "+i);}}}
 	private static void comparePops(TreeMap<String,Population> actual,TreeMap<String,Population> expected){if(!actual.keySet().equals(expected.keySet())){fail("population context mismatch");}for(String k:expected.keySet()){Population a=actual.get(k),e=expected.get(k);if(a.denominator!=e.denominator||a.means.length!=e.means.length){fail("population shape mismatch "+k);}for(int i=0;i<e.means.length;i++){if(Double.doubleToLongBits(a.means[i])!=Double.doubleToLongBits(e.means[i])){fail("population mean mismatch "+k+" item "+i);}}}}

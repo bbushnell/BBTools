@@ -8,11 +8,35 @@ import java.util.List;
  * Uses the pinned serving length window and maximum possible mutual-core
  * overlap. Passing preserves an old label under D253's explicit approximation;
  * it does not establish actual alignment, kmer or HBM acceptance.
+ *
+ * Checks whether a clipped coding sequence can retain its existing family label
+ * during coordinate replay. The immutable filter uses the serving profile's
+ * length window and an upper bound on mutual overlap with the family core.
+ * <p>
+ * Replay applies this check to already-assigned clipped parts that meet its
+ * partial-length rule. A failed check drops the family contribution while
+ * the part still contributes to coding-sequence counts. Intact parts retain
+ * their existing labels. Alignment, k-mer and HBM acceptance belong to the
+ * serving assignment pipeline.
+ * </p>
+ *
  * @author Nilou
  */
-final class MagQCCoordinateFamilyFilter {
+final class MagQCCoordinateFamilyFilter{
 
-	/** Loads native schema7/profile/core bindings once, without running a search or scoring HBM models. */
+	/**
+	 * Loads native schema7/profile/core bindings once, without running a search or scoring HBM models.
+	 *
+	 * Loads the bound schema-7 thresholds and copies the rank-indexed values
+	 * needed for replay. The consensus and feature family list must follow
+	 * the profile's representative order. The core table is checked against
+	 * the profile's core-coordinate pin and the consensus lengths.
+	 *
+	 * @param releaseConfigPath Filesystem path to the serving release configuration
+	 * @param expectedConfigSha80 Lowercase 20-hex-character pin of the configuration's stored bytes
+	 * @return Filter owning its threshold arrays and the verified configuration, profile, core and family-list pins
+	 * @throws IllegalArgumentException If a required option, pin, family binding or threshold is invalid
+	 */
 	static MagQCCoordinateFamilyFilter load(final String releaseConfigPath, final String expectedConfigSha80){
 		verify(releaseConfigPath, expectedConfigSha80);
 		final HashMap<String,String> options=MagQCAssemblyBatch.parseOptions(new String[]{"config="+releaseConfigPath});
@@ -43,7 +67,12 @@ final class MagQCCoordinateFamilyFilter {
 			expectedConfigSha80, cfg.profileArtifactSha80, core.artifactSha80, familyPin);
 	}
 
-	/** Defensive copies keep loader-owned arrays from changing an accepted filter. */
+	/**
+	 * Defensive copies keep loader-owned arrays from changing an accepted filter.
+	 *
+	 * Length bounds are inclusive amino-acid counts. Core lengths must be positive
+	 * and mutual overlap cutoffs finite fractions in [0,1].
+	 */
 	private MagQCCoordinateFamilyFilter(final int[] lo_, final int[] hi_, final int[] core_, final double[] overlap_,
 			final String configPin, final String profilePin, final String corePin, final String familyPin){
 		if(lo_==null || hi_==null || core_==null || overlap_==null || lo_.length==0
@@ -67,6 +96,23 @@ final class MagQCCoordinateFamilyFilter {
 	 * Lq=floor((retainedNt-3)/3) follows the pinned toAAs length convention;
 	 * actual re-called boundaries and any additional terminal-star trim are not
 	 * modeled. Only clipped physical CDS rows should call this method.
+	 *
+	 * Tests whether a clipped part's original family remains possible.
+	 * D253 uses the one-sided approximation approved October 1 at
+	 * 07:27:55 UTC. Its query length is {@code floor((retainedNt - 3) / 3)}
+	 * after removing one codon, following the pinned {@code toAAs} length
+	 * convention. The original annotation provides the family rank. Effects
+	 * from re-called boundaries and additional terminal-star trimming fall
+	 * outside this length approximation.
+	 * The query must fit the inclusive length window. Even complete coverage
+	 * of the shorter sequence can achieve mutual overlap at most
+	 * {@code min(query, core) / max(query, core)}. Compare that bound with
+	 * the profile's binary32 cutoff widened to double.
+	 *
+	 * @param rank Zero-based rank of the original assignment in the bound family order
+	 * @param retainedNt Nucleotides retained from the clipped coding-sequence part
+	 * @return Whether the length and maximum possible overlap both meet their serving thresholds
+	 * @throws IllegalArgumentException If the family rank is outside the bound order or the retained length is negative
 	 */
 	boolean passes(final int rank, final int retainedNt){
 		if(rank<0 || rank>=lo.length || retainedNt<0){throw new IllegalArgumentException("Invalid family rank or retained CDS length");}
@@ -77,7 +123,13 @@ final class MagQCCoordinateFamilyFilter {
 		return maximum>=overlap[rank];
 	}
 
-	/** Rank count for binding the filter to a coordinate table's family vocabulary. */
+	/**
+	 * Rank count for binding the filter to a coordinate table's family vocabulary.
+	 *
+	 * The family-list pin identifies the order.
+	 *
+	 * @return Number of family ranks
+	 */
 	int familyCount(){return lo.length;}
 
 	/** Reuses the native release-option diagnostic for a missing resource. */
@@ -92,7 +144,10 @@ final class MagQCCoordinateFamilyFilter {
 		}
 	}
 
-	final String configSha80,profileSha80,coreSha80,familyListSha80;
-	private final int[] lo,hi,core;
+	/** Pins of the loaded release config, schema-7 profile, core coordinates and feature family list. */
+	final String configSha80, profileSha80, coreSha80, familyListSha80;
+	/** Inclusive query bounds and bound core lengths, all in amino acids. */
+	private final int[] lo, hi, core;
+	/** Widened float cutoffs for mutual core overlap by rank. */
 	private final double[] overlap;
 }

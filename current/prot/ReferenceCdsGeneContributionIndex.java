@@ -33,10 +33,13 @@ import parse.LineParser1;
  * validates and sizes each TID's fixed record range, and the second memory-maps
  * the output and writes every {@code (tid, ordinal)} directly into that range.</p>
  *
- * <p>The source manifest and current whole-genome cache SHA-256 values are
- * embedded as raw bytes. The loader also requires caller-supplied hashes for the
+ * <p>The source manifest and whole-genome cache SHA-256 values are
+ * embedded as raw bytes. The public loader also requires full caller-supplied hashes for the
  * index, manifest, and cache, preventing a contribution index from being paired
  * with a stale 4,432-family cache or a different gene-call corpus.</p>
+ *
+ * The historical-cache entry point compares the embedded cache digest suffix.
+ * Its geometry caller separately validates the replacement artifact and roster.
  *
  * @author Yoimiya
  */
@@ -139,6 +142,18 @@ public final class ReferenceCdsGeneContributionIndex {
 		 * caller separately validates its new artifact and source roster; the lineage
 		 * suffix is never treated as the digest of that new artifact. All index-byte,
 		 * contribution-manifest, family-width and record-directory checks still apply.
+		 *
+		 * The index file is hashed in full. The manifest digest and historical suffix
+		 * are compared with the embedded header values.
+		 *
+		 * @param path Index file to hash and map read-only
+		 * @param expectedIndexSha256 Full lowercase hexadecimal index digest
+		 * @param expectedManifestSha256 Full lowercase hexadecimal contribution-manifest digest
+		 * @param historicalCacheSha80 Twenty-character lowercase hexadecimal suffix
+		 * of the historical cache digest
+		 * @param expectedFamilies Required family count, from one through 65535
+		 * @return Reader owning the open channel and the validated index mapping
+		 * @throws IOException If index channel I/O fails
 		 */
 		static Reader loadWithHistoricalCache(final String path, final String expectedIndexSha256,
 				final String expectedManifestSha256, final String historicalCacheSha80,
@@ -148,7 +163,12 @@ public final class ReferenceCdsGeneContributionIndex {
 				historicalCacheSha80, expectedFamilies, true);
 		}
 
-		/** Preserves strict legacy pins while sharing the complete immutable-index validation. */
+		/**
+		 * Preserves strict legacy pins while sharing the complete immutable-index validation.
+		 *
+		 * Checks index bytes, header bindings and record-directory geometry using the
+		 * selected cache-pin contract.
+		 */
 		private static Reader loadBound(final String path, final String expectedIndexSha256,
 				final String expectedManifestSha256, final String expectedCacheSha256,
 				final int expectedFamilies, final boolean historical) throws IOException{

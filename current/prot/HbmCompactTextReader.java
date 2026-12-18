@@ -50,7 +50,12 @@ public final class HbmCompactTextReader {
 		return new Result(parsed.ids, parsed.graphs, parsed.metadata, parsed.provenance, parsed.filter);
 	}
 
-	/** Indexed reads validate every body but retain its bytes instead of constructing family graphs. */
+	/**
+	 * Indexed reads validate every body but retain its bytes instead of constructing family graphs.
+	 *
+	 * Both modes check framing, metadata and checksum. Worker validation and the
+	 * trailing-data check finish before return. Indexed mode also retains decoding settings.
+	 */
 	private static Parsed readInternal(String path, int threads, Timings timings, final boolean indexed) throws IOException{
 		if(threads<1 || threads>256){throw bad("threads must be in [1,256]");}
 		// Check the common constructor settings once, without materializing a bundle family.
@@ -165,7 +170,12 @@ public final class HbmCompactTextReader {
 		}
 	}
 
-	/** One primitive buffer separates numeric decoding from graph allocation without per-cell objects. */
+	/**
+	 * One primitive buffer separates numeric decoding from graph allocation without per-cell objects.
+	 *
+	 * Validation-only calls parse every value without allocating the reconstruction
+	 * buffer or returning a graph.
+	 */
 	private static Family family(Rows rows, int[] alphabet, byte[] pivot, boolean lossy, boolean timed, boolean reconstruct){
 		final long splitStart=timed ? System.nanoTime() : 0;
 		final ArrayList<byte[]> lines=rows.lines();
@@ -255,12 +265,18 @@ public final class HbmCompactTextReader {
 		return new HbmBundleLoader.Loaded(result.ids, result.graphs);
 	}
 
-	/** All checks complete before the opaque index can be used by the score cache. */
+	/**
+	 * All checks complete before the opaque index can be used by the score cache.
+	 *
+	 * Validates the full compact-text content and external bindings. Graph construction
+	 * and the requested count filter remain deferred until materialize.
+	 */
 	static Indexed loadIndexedVerified(String path, List<String> roster,
 			HbmBundleLoader.ConsensusProvider consensus, byte[][] trusted, int minCount) throws IOException{
 		return new Indexed(readBound(path, roster, consensus, trusted, minCount, true), minCount);
 	}
 
+	/** Checks ordered family IDs, consensus bytes and the supplied eight or sixteen semantic pins after file validation. */
 	private static Parsed readBound(String path, List<String> roster,
 			HbmBundleLoader.ConsensusProvider consensus, byte[][] trusted, int minCount, boolean indexed) throws IOException{
 		if(roster==null || consensus==null || trusted==null || (trusted.length!=8 && trusted.length!=16)){
@@ -290,19 +306,28 @@ public final class HbmCompactTextReader {
 		}
 	}
 
-	/** Only PositionModels owns this index; its per-family lock guards materialize/release. */
+	/**
+	 * Only PositionModels owns this index; its per-family lock guards materialize/release.
+	 *
+	 * The index itself does not lock. Publishing a cached model and releasing its
+	 * body ends access to that body's consensus and reconstruction.
+	 */
 	static final class Indexed{
 		private Indexed(Parsed parsed, int minCount_){
 			assert(parsed.graphs==null && parsed.bodies.length==parsed.ids.length) : "An indexed bundle must retain every validated family body";
 			bodies=parsed.bodies; minCount=minCount_;
 		}
+		/** Original family-slot count, including released slots. */
 		int size(){return bodies.length;}
+		/** Copies the consensus from a retained body; a released slot is unavailable. */
 		byte[] consensus(int rank){return body(rank).pivot.clone();}
+		/** Constructs and filters a new graph without caching it or releasing its source body. */
 		AAGraph materialize(int rank){
 			final IndexedFamily body=body(rank);
 			final AAGraph graph=family(body.rows, body.alphabet, body.pivot, body.lossy, false, true).graph;
 			filter(graph, minCount); return graph;
 		}
+		/** Drops one body after its model is published; the owner calls this once under its family lock. */
 		void release(int rank){
 			assert(bodies[rank]!=null) : "The score cache releases each verified byte block only after publishing its model";
 			bodies[rank]=null;
@@ -315,6 +340,7 @@ public final class HbmCompactTextReader {
 		private final int minCount;
 	}
 
+	/** Owned body bytes and decoding settings retained for later graph construction. */
 	private static final class IndexedFamily{
 		IndexedFamily(Rows rows_, int[] alphabet_, byte[] pivot_, boolean lossy_){
 			assert(rows_!=null && alphabet_.length>0 && pivot_.length>0) : "Family framing supplies owned bytes and validated alphabet/consensus";
@@ -326,6 +352,7 @@ public final class HbmCompactTextReader {
 		final boolean lossy;
 	}
 
+	/** Completed parse with exactly one of eager graphs or retained indexed bodies. */
 	private static final class Parsed{
 		Parsed(String[] ids_, AAGraph[] graphs_, HbmCompactMetadata[] metadata_, String[] provenance_, String filter_, IndexedFamily[] bodies_){
 			assert((graphs_==null)!=(bodies_==null)) : "A completed parse contains either eager graphs or validated indexed bodies";

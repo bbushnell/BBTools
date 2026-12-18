@@ -234,7 +234,12 @@ public final class MagQCNetworkHarness {
 		throw new IllegalArgumentException("v17inputs must be t or f: "+value);
 	}
 
-	/** Schema6 embeds its native-v2 population order and cannot accept a legacy declaration. */
+	/**
+	 * Schema6 embeds its native-v2 population order and cannot accept a legacy declaration.
+	 *
+	 * The layout has eight family/context subnet features and excludes v17 mode.
+	 * V19.3 retains this selection and adds its RNA layout.
+	 */
 	static boolean v19Inputs(java.util.Map<String,String> options){
 		assert(options!=null) : "Versioned input selection must use the same options as bundle loading";
 		final String value=options.get("v19inputs");
@@ -282,7 +287,12 @@ public final class MagQCNetworkHarness {
 		return bytes.toBytes();
 	}
 
-	/** Authenticates and decodes one stored snapshot for ordinary native network transports. */
+	/**
+	 * Authenticates and decodes one stored snapshot for plain or gzip native network transport.
+	 *
+	 * Other ByteFile transports use a separate stored-byte hash pass and decoded read
+	 * and therefore lack the single-snapshot guarantee.
+	 */
 	static byte[] readPinnedNetworkBytes(final String path, final String pin) throws IOException{
 		assert(path!=null && pin!=null) : "Composite loading requires the declared model path and stored-byte identity";
 		final HashMap<String,String> binding=new HashMap<String,String>();
@@ -431,7 +441,12 @@ public final class MagQCNetworkHarness {
 				"Batch final-network inference requires private activations and input scratch";
 		}
 
-		/** Reuses metadata from preloaded composites; lazy callers scan metadata before first load. */
+		/**
+		 * Reuses metadata from preloaded composites; lazy callers scan metadata before first load.
+		 *
+		 * Keeps private score arrays. Disabling metadata reuse, or loading a binding
+		 * without its reporting metadata, uses the file reader without creating another net.
+		 */
 		Scorer(MagQCCompositeInference.Binding binding){
 			assert(binding!=null) : "Shared scoring requires the authenticated binding that owns its composite and reporting contract";
 			sharedBinding=binding; model=null; worker=null; dummy=false;
@@ -585,6 +600,7 @@ public final class MagQCNetworkHarness {
 		private final int rawOutputs;
 		private float[] output;
 
+		/** Reporting contract captured after model validation; output names are copied on entry and access. */
 		static final class OutputMetadata {
 			OutputMetadata(MagQCPredictionContract prediction_, int rawOutputs_, String[] names_, String outputMode_){
 				prediction=prediction_; rawOutputs=rawOutputs_; names=names_.clone(); outputMode=outputMode_;
@@ -639,7 +655,11 @@ public final class MagQCNetworkHarness {
 				throw new IllegalArgumentException("Prepared schema/header binding mismatch");
 			}
 		}
-		/** Exposes one checked reusable row; empty lines and extra headers are invalid data. */
+		/**
+		 * Exposes one checked reusable row. The declared schema fixes the body width
+		 * at 20, 22 or 23 fields before the typed row parser runs; it is not inferred
+		 * independently from each row. Empty lines and extra headers are invalid data.
+		 */
 		MagQCPreparedBin next(){
 			if(closed){throw new IllegalStateException("Prepared input is closed");}
 			if(input==null){if(consumed){return null;} consumed=true; return bin;}

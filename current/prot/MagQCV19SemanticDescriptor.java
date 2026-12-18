@@ -15,21 +15,40 @@ import parse.PreParser;
 import shared.Shared;
 import structures.ByteBuilder;
 
-/** Ordered semantic descriptor for the schema6/7 ordinary training inputs.
+/**
+ * Ordered semantic descriptor for the schema6/7 ordinary training inputs.
  * This is a layout-only contract: it binds the exact columns emitted by
  * MagQCVectorMaker.formatPreparedSubnetInputBin, without inherited effective
  * statistics from a checkpoint and without new-population fitted statistics.
+ *
+ * Writes deterministic JSON describing the ordered input and output columns
+ * for schema 6 and 7 ordinary subnets and the size subnet. Descriptors bind
+ * the released formatter layout to authenticated bundle metadata. Their
+ * identity covers column definitions and order. Checkpoint and population-fitted
+ * statistics are handled separately.
+ * The ordinary layout follows {@code MagQCVectorMaker.formatPreparedSubnetInputBin}.
+ *
  * @author Nilou
  */
-public final class MagQCV19SemanticDescriptor {
+public final class MagQCV19SemanticDescriptor{
 
 	public static final String SCHEMA="magqc_v19_ordered_semantic_descriptor_v1";
 	public static final String POLICY="magqc_v19_formatPreparedSubnetInputBin_semantic_v1";
 	public static final String SIZE_POLICY="magqc_v19_formatPreparedSizeInputBin_semantic_v1";
 	public static final long MAX_DESCRIPTOR_BYTES=1L<<20;
 
-	/** Size observations are independent of the selected row population and contain no truth labels.
-	 * Order follows MagQCVectorMaker.appendPreparedSizeInputs, including the clipped/scaled RNA count channel. */
+	/**
+	 * Size observations are independent of the selected row population and contain no truth labels.
+	 * Order follows MagQCVectorMaker.appendPreparedSizeInputs, including the clipped/scaled RNA count channel.
+	 *
+	 * Describes the 214 inputs and ten outputs of the size subnet. Input identity
+	 * comes from the formatter, authenticated marker table, and bundle metadata.
+	 * Input layout is independent of which rows are selected. Output entries name
+	 * the model heads.
+	 * The observation-only size inputs follow
+	 * {@code MagQCVectorMaker.appendPreparedSizeInputs}, including its
+	 * clipped and scaled RNA count. Truth labels never enter the input layout.
+	 */
 	public static ByteBuilder sizeDescriptor(final MagQCNetBundle.V19Inputs inputs, final String markersPath,
 			final String markersPin){
 		if(inputs==null || markersPath==null || !inputs.contract.markersPin.equals(markersPin)){
@@ -43,15 +62,21 @@ public final class MagQCV19SemanticDescriptor {
 		final int[] ranks=markers.markerRanks(), ids=new int[ranks.length];
 		for(int i=0; i<ranks.length; i++){ids[i]=inputs.familyId(ranks[i]);}
 		final ByteBuilder bb=new ByteBuilder("{\n");
-		field(bb, 1, "schema", SCHEMA, true);field(bb, 1, "policy", SIZE_POLICY, true);
-		field(bb, 1, "kind", "subnet", true);field(bb, 1, "member", "size", true);
+		field(bb, 1, "schema", SCHEMA, true);
+		field(bb, 1, "policy", SIZE_POLICY, true);
+		field(bb, 1, "kind", "subnet", true);
+		field(bb, 1, "member", "size", true);
 		field(bb, 1, "member_index", inputs.ordinarySize(), true);
-		field(bb, 1, "input_width", 214, true);field(bb, 1, "output_width", 10, true);
-		field(bb, 1, "target_width", 5, true);field(bb, 1, "size_markers_sha80", markersPin, true);
+		field(bb, 1, "input_width", 214, true);
+		field(bb, 1, "output_width", 10, true);
+		field(bb, 1, "target_width", 5, true);
+		field(bb, 1, "size_markers_sha80", markersPin, true);
 		field(bb, 1, "requiredness_sha80", inputs.contract.requirednessPin, true);
-		v19(bb, inputs);bb.append(",\n");
-		indent(bb, 1).append(q("inputs")).append(": [\n");int index=0;
-		//TODO: Before warm V193 size training, bind refreshed requiredness semantics
+		v19(bb, inputs);
+		bb.append(",\n");
+		indent(bb, 1).append(q("inputs")).append(": [\n");
+		int index=0;
+		// TODO: Before warm V193 size training, bind refreshed requiredness semantics
 		// as in inputs(); name-only size extras can otherwise inherit stale statistics.
 		// The current fresh pack deliberately admits only rrna, not size.
 		for(final String name:MagQCV14Features.COLUMNS.split("\\t", -1)){
@@ -63,10 +88,17 @@ public final class MagQCV19SemanticDescriptor {
 				.append(',').append(q("family_id")).append(':').append(ids[i]).append("}}");
 		}
 		// The fraction changes meaning when its marker set changes; it cannot inherit by name alone.
-		final int[] sorted=ids.clone();java.util.Arrays.sort(sorted);
+		//
+		// Binds the fraction to the sorted permanent marker IDs.
+		final int[] sorted=ids.clone();
+		java.util.Arrays.sort(sorted);
 		rowPrefix(bb, index++).append(q("semantic")).append(":{").append(q("kind")).append(':').append(q("size_marker_fraction"))
 			.append(',').append(q("family_ids")).append(":[");
-		for(int i=0; i<sorted.length; i++){if(i>0){bb.append(',');}bb.append(sorted[i]);}bb.append("]}}");
+		for(int i=0; i<sorted.length; i++){
+			if(i>0){bb.append(',');}
+			bb.append(sorted[i]);
+		}
+		bb.append("]}}");
 		for(final String name:new String[]{"scaled_log2_bp", "gc_fraction", "coding_fraction", "scaled_log2_cds",
 			"log2_richness", "scaled_mean_gene_length", "scaled_gene_length_sd", "hh", "caga"}){
 			input(bb, index++, "context_scalar", "name", name, null, 0);
@@ -79,6 +111,8 @@ public final class MagQCV19SemanticDescriptor {
 			input(bb, index++, "ncrna_presence", "name", name, null, 0);
 			// initializeTrainingV19 selects ENC_RAW; appendCountTwo uses min(count,32)/32.
 			// Ordinary subnet RNA inputs are unscaled counts, so their semantic identity cannot be reused.
+			//
+			// The size formatter uses separate presence and count columns.
 			rowPrefix(bb, index++).append(q("semantic")).append(":{").append(q("kind")).append(':').append(q("ncrna_clipped_scaled_count"))
 				.append(',').append(q("name")).append(':').append(q(name))
 				.append(',').append(q("cap")).append(":32,").append(q("divisor")).append(":32}}");
@@ -95,7 +129,11 @@ public final class MagQCV19SemanticDescriptor {
 		return bb.append("\n  ]\n}\n");
 	}
 
-	/** Validates exact size-column identity before packing or fitting statistics. */
+	/**
+	 * Validates exact size-column identity before packing or fitting statistics.
+	 *
+	 * Compares the pinned size descriptor with regenerated bytes.
+	 */
 	public static void validateSize(final Path path, final String pin, final MagQCNetBundle.V19Inputs inputs,
 			final String markersPath, final String markersPin) throws IOException{
 		final byte[] observed=readSmall(path);
@@ -105,14 +143,22 @@ public final class MagQCV19SemanticDescriptor {
 		}
 	}
 
-	/** Writes the deterministic descriptor generated from the authenticated V19 inputs. */
+	/**
+	 * Writes the deterministic descriptor generated from the authenticated V19 inputs.
+	 *
+	 * Creates a new descriptor file for an ordinary subnet using authenticated V19 inputs.
+	 */
 	public static void write(final Path out, final MagQCNetBundle.V19Inputs inputs, final int member) throws IOException{
 		if(out==null){throw new IllegalArgumentException("Semantic descriptor output path is required");}
 		if(Files.exists(out)){throw new IOException("Refusing to replace existing semantic descriptor: "+out);}
 		Files.write(out, descriptor(inputs, member).toBytes(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
 	}
 
-	/** Validates an externally supplied descriptor by regenerating the exact layout for this member. */
+	/**
+	 * Validates an externally supplied descriptor by regenerating the exact layout for this member.
+	 *
+	 * Checks both the indexed digest suffix and the exact regenerated descriptor for this member.
+	 */
 	public static void validate(final Path path, final String pin,
 			final MagQCNetBundle.V19Inputs inputs, final int member) throws IOException{
 		if(path==null){throw new IllegalArgumentException("Semantic descriptor path is required");}
@@ -128,6 +174,7 @@ public final class MagQCV19SemanticDescriptor {
 		}
 	}
 
+	/** Finds the exact ordinary member name in bundle order. */
 	public static int memberIndex(final MagQCNetBundle.V19Inputs inputs, final String memberName){
 		if(inputs==null || memberName==null || memberName.isEmpty()){
 			throw new IllegalArgumentException("A V19 member name is required");
@@ -136,7 +183,11 @@ public final class MagQCV19SemanticDescriptor {
 		throw new IllegalArgumentException("Unknown V19 ordinary member: "+memberName);
 	}
 
-	/** Returns the exact canonical JSON bytes for one V19 ordinary member. */
+	/**
+	 * Returns the exact canonical JSON bytes for one V19 ordinary member.
+	 *
+	 * Uses the formatter's column order.
+	 */
 	public static ByteBuilder descriptor(final MagQCNetBundle.V19Inputs inputs, final int member){
 		if(inputs==null){throw new IllegalArgumentException("V19 semantic descriptor requires authenticated inputs");}
 		final int[] ranks=inputs.familyRanks(member);
@@ -208,21 +259,27 @@ public final class MagQCV19SemanticDescriptor {
 		final String[] context={"scaled_log2_bp", "gc_fraction", "coding_fraction", "scaled_log2_cds",
 			"log2_richness", "scaled_mean_gene_length", "scaled_gene_length_sd", "hh", "caga"};
 		for(final String name:context){
-			if(inputs.v193Layout() && "log2_richness".equals(name)){definedInput(bb,index++,"context_scalar",name,null);}
-			else{input(bb, index++, "context_scalar", "name", name, null, 0);}
+			if(inputs.v193Layout() && "log2_richness".equals(name)){
+				definedInput(bb, index++, "context_scalar", name, null);
+			}else{
+				input(bb, index++, "context_scalar", "name", name, null, 0);
+			}
 		}
 		final String[] domain={"bacteria", "archaea", "fungi", "plant", "animal", "protist", "virus", "other"};
 		for(final String name:domain){input(bb, index++, "domain_one_hot", "domain", name, null, 0);}
 		final String[] v14=MagQCV14Features.COLUMNS.split("\\t", -1);
 		for(final String name:v14){
 			if(inputs.v193Layout() && (name.startsWith("requiredness_") || "multicopy_ratio".equals(name))){
-				definedInput(bb,index++,"v14_observation_extra",name,inputs.contract.requirednessPin);
+				definedInput(bb, index++, "v14_observation_extra", name, inputs.contract.requirednessPin);
 			}else if(inputs.v193Layout() && ("called_to_tracked".equals(name) || "called_to_phylum_markers".equals(name))){
-				definedInput(bb,index++,"v14_observation_extra",name,null);
+				definedInput(bb, index++, "v14_observation_extra", name, null);
 			}else{input(bb, index++, "v14_observation_extra", "name", name, null, 0);}
 		}
-		if(inputs.v193Layout()){definedInput(bb,index++,"v17_ratio",MagQCV17Features.COLUMN,null);}
-		else{input(bb, index++, "v17_ratio", "name", MagQCV17Features.COLUMN, null, 0);}
+		if(inputs.v193Layout()){
+			definedInput(bb, index++, "v17_ratio", MagQCV17Features.COLUMN, null);
+		}else{
+			input(bb, index++, "v17_ratio", "name", MagQCV17Features.COLUMN, null, 0);
+		}
 		bb.append('\n');
 		indent(bb, 1).append(']');
 		if(index!=inputs.inputWidth(member)){throw new IllegalStateException("Semantic descriptor emitted "
@@ -247,16 +304,20 @@ public final class MagQCV19SemanticDescriptor {
 			.append(',').append(q("family_id")).append(':').append(familyId).append("}}");
 	}
 
-	/** The retained family projection is unchanged; five population-derived values
+	/**
+	 * The retained family projection is unchanged; five population-derived values
 	 * instead bind the current requiredness bytes so a new table cannot silently
-	 * inherit the parent's effective statistics merely by keeping a column name. */
-	private static void definedInput(final ByteBuilder bb,final int index,final String kind,final String name,
+	 * inherit the parent's effective statistics merely by keeping a column name.
+	 *
+	 * Records a definition tag for a schema 7 column.
+	 */
+	private static void definedInput(final ByteBuilder bb, final int index, final String kind, final String name,
 			final String requiredness){
-		rowPrefix(bb,index).append(q("semantic")).append(":{").append(q("kind")).append(':').append(q(kind))
+		rowPrefix(bb, index).append(q("semantic")).append(":{").append(q("kind")).append(':').append(q(kind))
 			.append(',').append(q("name")).append(':').append(q(name)).append(',').append(q("definition")).append(':')
 			.append(q(requiredness==null ? "magqc_v19_raw_retained_training_v1" : "magqc_requiredness_population_v1"));
 		if(requiredness!=null){
-			DigestSuffix.requireSuffix(requiredness,"requiredness semantic identity");
+			DigestSuffix.requireSuffix(requiredness, "requiredness semantic identity");
 			bb.append(',').append(q("requiredness_sha80")).append(':').append(q(requiredness));
 		}
 		bb.append("}}");
@@ -298,17 +359,25 @@ public final class MagQCV19SemanticDescriptor {
 		indent(bb, depth).append(q(key)).append(": ").append(value).append(comma ? ",\n" : "\n");
 	}
 	private static ByteBuilder indent(final ByteBuilder bb, final int depth){for(int i=0; i<depth; i++){bb.append("  ");} return bb;}
+	/** Quotes a JSON string with the same escaping used in the descriptor. */
 	public static String quoteJson(final String value){return q(value);}
 	private static String q(final String value){
 		final StringBuilder sb=new StringBuilder(value.length()+2); sb.append('"');
 		for(int i=0; i<value.length(); i++){
 			final char c=value.charAt(i);
-			if(c=='"' || c=='\\'){sb.append('\\').append(c);}
-			else if(c=='\n'){sb.append("\\n");}
-			else if(c=='\r'){sb.append("\\r");}
-			else if(c=='\t'){sb.append("\\t");}
-			else if(c<0x20 || c>0x7e){unicode(sb, c);}
-			else{sb.append(c);}
+			if(c=='"' || c=='\\'){
+				sb.append('\\').append(c);
+			}else if(c=='\n'){
+				sb.append("\\n");
+			}else if(c=='\r'){
+				sb.append("\\r");
+			}else if(c=='\t'){
+				sb.append("\\t");
+			}else if(c<0x20 || c>0x7e){
+				unicode(sb, c);
+			}else{
+				sb.append(c);
+			}
 		}
 		return sb.append('"').toString();
 	}
@@ -323,7 +392,7 @@ public final class MagQCV19SemanticDescriptor {
 	public static void main(final String[] args) throws Exception{
 		final PreParser pp=new PreParser(args, MagQCV19SemanticDescriptor.class, false);
 		try{
-			final LinkedHashMap<String,String> map=new LinkedHashMap<String,String>();
+			final LinkedHashMap<String, String> map=new LinkedHashMap<String, String>();
 			for(final String arg:pp.args){
 				final int equals=arg.indexOf('=');
 				if(equals<=0){throw new IllegalArgumentException("Arguments must be key=value: "+arg);}
@@ -339,7 +408,8 @@ public final class MagQCV19SemanticDescriptor {
 			if("size".equals(memberName)){
 				final ByteBuilder descriptor=sizeDescriptor(inputs, required(map, "sizemarkers"), required(map, "sizemarkerssha80"));
 				Files.write(out, descriptor.toBytes(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
-				System.out.println("MAGQC_V19_SEMANTIC_DESCRIPTOR_PASS member=size inputs=214");return;
+				System.out.println("MAGQC_V19_SEMANTIC_DESCRIPTOR_PASS member=size inputs=214");
+				return;
 			}
 			final int member=memberIndex(inputs, memberName);
 			write(out, inputs, member);
@@ -347,12 +417,13 @@ public final class MagQCV19SemanticDescriptor {
 		}finally{Shared.closeStream(pp.outstream);}
 	}
 
-	private static String required(final Map<String,String> map, final String key){
+	private static String required(final Map<String, String> map, final String key){
 		final String value=map.get(key);
 		if(value==null || value.isEmpty()){throw new IllegalArgumentException("Missing required argument "+key+"=<value>");}
 		return value;
 	}
 
+	/** Enforces the descriptor byte limit before opening the file and while reading it. */
 	private static byte[] readSmall(final Path path) throws IOException{
 		final long size=Files.size(path);
 		if(size>MAX_DESCRIPTOR_BYTES){

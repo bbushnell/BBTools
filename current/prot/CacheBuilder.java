@@ -127,10 +127,20 @@ public class CacheBuilder {
 		/** Packed-anticodon-code (0-63, 2 bits/base, A=0/C=1/G=2/T=3) -&gt; tRNA count with that
 		 *  anticodon. At most 64 distinct keys, so the default capacity is never grown. */
 		IntHashMap anticodon=new IntHashMap(4);
-		/** Allocated only when a selected generic RNA occurs; old cache output remains unchanged. */
+		/**
+		 * Allocated only when a selected generic RNA occurs; old cache output remains unchanged.
+		 *
+		 * Optional per-family counts used by prepared-bin aggregation. Allocated on the first increment.
+		 * The optional counters leave the legacy cache output unchanged.
+		 */
 		int[] genericRna;
 
-		/** Counts one explicit generic family without changing CDS/rRNA/tRNA truth operands. */
+		/**
+		 * Counts one explicit generic family without changing CDS/rRNA/tRNA truth operands.
+		 *
+		 * Increments one generic-family counter, rejecting an invalid index or integer overflow.
+		 * This increment leaves the existing CDS, rRNA and tRNA truth operands unchanged.
+		 */
 		void addGenericRna(final int index){
 			if(index<0 || index>=MagQCObservationLayout.GENERIC_COUNT){
 				throw new IllegalArgumentException("Generic RNA observation index out of range: "+index);

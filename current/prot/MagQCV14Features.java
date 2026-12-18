@@ -3,22 +3,31 @@ package prot;
 import java.util.HashMap;
 import java.util.Map;
 
-/** Frozen v1.4 shared inputs computed from observations, never simulation truth.
+/**
+ * Frozen v1.4 shared inputs computed from observations, never simulation truth.
  * Requiredness counts each found family once and counts its extra copies as zero.
  * The denominator is therefore the number of observed tracked protein copies.
+ *
+ * The ten inputs use the requiredness table, with each eligible found family
+ * contributing its population presence fraction.
+ *
  * @author Brian Bushnell, Yoimiya
  */
-public final class MagQCV14Features {
+public final class MagQCV14Features{
 
 	/** Binds the population resource and explicit marker-population declarations once. */
-	public MagQCV14Features(final MagQCRequirednessTable table, final Map<String,int[]> markers,
+	public MagQCV14Features(final MagQCRequirednessTable table, final Map<String, int[]> markers,
 			final double minimumPresence, final double minimumMulticopyCarriers){
 		this(table, markers, minimumPresence, minimumMulticopyCarriers, null);
 	}
 
-	/** Excludes disabled winners from derived features without changing full-reference ranks.
-	 * Null preserves the legacy all-family contract; the supplied mask is copied once. */
-	public MagQCV14Features(final MagQCRequirednessTable table, final Map<String,int[]> markers,
+	/**
+	 * Excludes disabled winners from derived features without changing full-reference ranks.
+	 * Null preserves the legacy all-family contract; the supplied mask is copied once.
+	 *
+	 * Phylum marker lists are copied and must refer to distinct enabled ranks.
+	 */
+	public MagQCV14Features(final MagQCRequirednessTable table, final Map<String, int[]> markers,
 			final double minimumPresence, final double minimumMulticopyCarriers, final boolean[] enabled){
 		if(table==null || markers==null || !fraction(minimumPresence) || !fraction(minimumMulticopyCarriers)){
 			throw new IllegalArgumentException("v1.4 inputs require a population table, marker bindings and thresholds in [0,1]");
@@ -29,12 +38,12 @@ public final class MagQCV14Features {
 		}
 		enabledFamilies=enabled==null ? null : enabled.clone();
 		global=presence(table.global); bacteria=presence(table.bacteria); archaea=presence(table.archaea);
-		phylumPresence=new HashMap<String,double[]>();
+		phylumPresence=new HashMap<String, double[]>();
 		for(String phylum:table.phylumNames()){
 			phylumPresence.put(phylum, presence(table.phylum(phylum)));
 		}
-		markerRanks=new HashMap<String,int[]>();
-		for(Map.Entry<String,int[]> entry:markers.entrySet()){
+		markerRanks=new HashMap<String, int[]>();
+		for(Map.Entry<String, int[]> entry:markers.entrySet()){
 			final int[] ranks=entry.getValue();
 			if(entry.getKey()==null || entry.getKey().isEmpty() || ranks==null || ranks.length==0){
 				throw new IllegalArgumentException("Marker declarations need a named phylum and family ranks");
@@ -59,7 +68,14 @@ public final class MagQCV14Features {
 		}
 	}
 
-	/** Fills ten appended inputs; absent counts and unknown phyla have explicit finite fallbacks. */
+	/**
+	 * Fills ten appended inputs; absent counts and unknown phyla have explicit finite fallbacks.
+	 *
+	 * Fills the buffer in {@link #COLUMNS} order. If no phylum marker set is available,
+	 * the total eligible copy count supplies the denominator. Unknown phyla use
+	 * global requiredness fractions. The multicopy score averages only over observed
+	 * eligible multicopy families.
+	 */
 	public void compute(final MagQCPreparedBin bin, final double[] out){
 		if(bin==null || bin.families.length!=families || out==null || out.length!=WIDTH){
 			throw new IllegalArgumentException("v1.4 feature buffers must match the frozen family and input widths");
@@ -82,6 +98,8 @@ public final class MagQCV14Features {
 			if(multicopyInverseMean[rank]>0){multipleSum+=count*multicopyInverseMean[rank]; multipleFound++;}
 		}
 		// CallGenes reports these disjoint feature classes. Unknown anticodons already belong to trna.
+		//
+		// This denominator uses the six legacy call counts.
 		final long calls=(long)bin.agg.cds+bin.agg.r16+bin.agg.r23+bin.agg.r5+bin.agg.rother+bin.agg.trna;
 		out[2]=ratio(calls, copies);
 		final int[] ranks=classified ? markerRanks.get(bin.phylum) : null;
@@ -116,8 +134,8 @@ public final class MagQCV14Features {
 	private final int families;
 	private final boolean[] enabledFamilies;
 	private final double[] global, bacteria, archaea, multicopyInverseMean;
-	private final HashMap<String,double[]> phylumPresence;
-	private final HashMap<String,int[]> markerRanks;
+	private final HashMap<String, double[]> phylumPresence;
+	private final HashMap<String, int[]> markerRanks;
 	static final int WIDTH=10;
 	static final String COLUMNS="log2_contigs\tlog2_n50_bp\tcalled_to_tracked\tcalled_to_phylum_markers"
 		+"\trequiredness_global\trequiredness_bacteria\trequiredness_archaea\trequiredness_phylum"
