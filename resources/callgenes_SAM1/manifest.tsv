@@ -4,6 +4,6 @@ consensus	.	.	consensus.fa	fasta	-	-
 models	.	.	models.hbmc	hbm	-	-
 seeds	.	.	seeds.fa.gz	fasta	-	-
 boundary	.	.	boundary.bbnet	bbnet	-	-
-boundary_start	.	.	tables/start.tsv	tsv	-	-
-boundary_stop	.	.	tables/stop.tsv	tsv	-	-
-boundary_config	.	.	boundary.config	config	-	-
+boundary_start	.	.	tables/start.packed.tsv	tsv	5079	b1c07c0d15873893e9bc
+boundary_stop	.	.	tables/stop.packed.tsv	tsv	4442	148764dd745501750a02
+boundary_config	.	.	boundary.config	config	285	11c80f12dd290e3413ed

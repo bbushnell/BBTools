@@ -925,6 +925,8 @@ public class Orf extends PFeature {
 	 * is not a safe family identity -- Ganyu/Qiqi design note, 2026-09-17). Purely
 	 * additive: unused by appendGff() so far, does not change any existing GFF byte. */
 	public String ncrnaFamily;
+	/** Set only by an accepted candidate from a family with post-path overlap permission. */
+	NcrnaExemptRnaSelection.Grant cdsOverlapGrant;
 	/** Selected16S/23S/prok5S verifier identity before endpoint refinement,
 	 * or -1 when unavailable; diagnostic provenance, never reconstructed or used by DP. */
 	public float acceptedRrnaIdentity=-1f;

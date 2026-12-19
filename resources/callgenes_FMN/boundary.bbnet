@@ -1,0 +1,43 @@
+##bbnet
+#version 1
+##java 25.0.1
+##simd false
+##simd_ff false
+##simd_bp false
+#concise
+#dense
+#density 1
+#blocksize 1
+#seed 58
+#layers 3
+#epochs 100
+#dims 10 16 1
+#CL java -XX:ActiveProcessorCount=8 -Djava.io.tmpdir=/clusterfs/jgi/scratch/gentech/genome_analysis/Raiden/ncrna_fmn_candidate_refits_20261217_01/k11-addback/tmp -ea -XX:+ExitOnOutOfMemoryError -Xmx8192m -Xms64m ml.RegressionTrainer dims=10,16,1 seed=58 epochs=100 batch=8192 lr=0.003 wd=0.0001 hidden=tanh final=rslog vfraction=0 simd=f t=1 in=stdin.txt valin=/clusterfs/jgi/scratch/gentech/genome_analysis/Raiden/ncrna_fmn_candidate_refits_20261217_01/k11-addback/family.work/refit/vectors.train.0.tsv.gz out=/clusterfs/jgi/scratch/gentech/genome_analysis/Raiden/ncrna_fmn_candidate_refits_20261217_01/k11-addback/family.work/refit/boundary.bbnet t=1 vfraction=0 -Xmx8192m -Xms64m -ea eoom
+##fpr 999
+##fnr 999
+##err 999
+##wer 999
+##ctf -1
+#coding A48
+#zeroabsent true
+#liveedges 176
+#edges 176
+##layer 1
+C11 TANH 2oXSSG o6ZYh nm>=a nkcYK oWM_U nE3I4 2n^M0m 2mT@1A 2mn=69 2o4;V@ o<U^V
+C12 TANH o[Q2L 2nlh=1 n8?g7 2oFR2: n_640 2oKbbN n4BT< n=dU4 2n^=53 2mig4K 2nk:UF
+C13 TANH 3000^` o45lZ o1A3l mj3@2 oWTN7 2ncWdW lg[?[ 2nVYOJ nWPJ5 2n9UmB oX?VZ
+C14 TANH 2ob1;G o>mcF n[^jI o<mVd 2m;^5a 2n>dVk mocMN m_;?c 2lX<XR 2nQHJJ oV>MM
+C15 TANH nBOA] 2nRnY4 2nWGKd mP`JV 2nYS<[ 2n1A=a mgA0@ 2no2K` nVm8> o5`7F n9I`M
+C16 TANH 10=S?\ 2oEWIg o2`YF 2oWQAS 2n]<;_ 2n1C@G 2n_O`k 2m`7GK 2nL]B7 2mMNNJ 2o7[Lk
+C17 TANH oE6]; n0Z[S 2mYRiW m0IFi 2oS5<F 2nXj<S 2nT@RT m`4;M mNZW[ m_N]a 2nbg:4
+C18 TANH 2o9]`g 2i`0b5 2oQcA9 o>1JO o[W\d m_7L; 2o:hVa 2m7f8_ 2mPMOG 2mD<j] 2mJmVk
+C19 TANH 2obh8; o5a]^ 2n<3^l 2ni][d oF29N 2mC52K nXQQ@ n:S]Z n3?:Y 2m11\\ oIl>h
+C20 TANH 2m`>cU kjF8: j=9Gl j77Tf m8CLm 2m0fkR hZi6N 2ieBJe 2i_jh@ 2k1eEJ kAZdB
+C21 TANH o=7Y^ nGDZN 2nDd@X 2ndO]d 2mX2hJ n\?Nm 2nY`hg o6FGR 2nV69: 2na0W@ 2oCAO\
+C22 TANH nWYcD 2oDPWJ 2oL>?f nK^kj o?WHf n[9FO l;WM[ n\fKT 2n7f;0 2meJmi 2o:6XH
+C23 TANH ikhbg 2oLhJU 2oQW7] 2n42P@ oVMN: nn3]3 2nj8_? nd8;3 2mn?4F n3a5= 2oO]l5
+C24 TANH 2oMHka oKJMf 2nUGZc ne3Gh 2mbA`U maR;P lWEIK mUnLU l[F@B 2nbaEM o[995
+C25 TANH o[[[] nR@71 oi@KT 2nTLW5 2omThH mmL^2 mXk^5 nG_<0 n8L3] 2lliMe n_J2[
+C26 TANH 2n8iAS oEECA lX_o\ 2l:mDT 2nRTU; nWOA; 2o0<`l 2ncSGa 2nTHcD 2nRc?? oBZb8
+##layer 2
+C27 RSLOG 2lF@BS 2nZhWW 2nQn^T 2n[Tab nXbWk 2nPE=P ne5Hh nPFI` nW?2i 2nieUD je0f1 2nS>]5 nIA?< 2nhj\7 nGfH^ nn0eI 2mekXd

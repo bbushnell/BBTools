@@ -116,7 +116,7 @@ public final class NcrnaBoundaryInvocationSummary{
 		require(NcrnaTextIO.maximumLength(p, 22, legacyMaximum)>=p.parseInt(21), "Invocation length bounds must remain ordered");
 		final int known=flag(14), invoked=flag(16), returned=flag(31), selected=flag(32);
 		require(invoked<=known && selected<=returned, "Unknown provenance cannot claim invocation; every selected call must have returned");
-		require(p.termEquals(selected==1 ? "SELECTED" : returned==1 ? "PATH_REJECTED" : "SCAVENGER_REJECTED", 33),
+		require(NcrnaBoundaryTrace.validOutcome(p, returned, selected),
 			"Candidate disposition must agree with the returned/selected flags");
 		Member row=null;
 		for(final Member old:rows){if(p.termEquals(old.name, 7)){row=old;break;}}

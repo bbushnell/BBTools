@@ -12,6 +12,7 @@ import fileIO.FileFormat;
 import fileIO.ReadWrite;
 import fileIO.TextStreamWriter;
 import parse.LineParser1;
+import prok.NcrnaTextIO.Input;
 import shared.Shared;
 import stream.Read;
 import stream.ReadInputStream;
@@ -582,11 +583,26 @@ public class TrnaNinemerTableBuilder {
 	 * read as count=0 (log2(1)=0), matching the same convention used everywhere else
 	 * in this class. */
 	public static LoadedTable loadTable(String path){
+		try(Input input=new Input(FileFormat.testInput(path, FileFormat.TEXT, null, false, true))){
+			byte[] first=input.reader.nextLine();
+			while(first!=null && first.length==0){first=input.reader.nextLine();}
+			if(PackNcrnaEndpointCounts.packedHeader(first)){
+				final PackNcrnaEndpointCounts.Header header=PackNcrnaEndpointCounts.readHeader(input, true);
+				final IntHashMap counts=new IntHashMap(1<<16);
+				PackNcrnaEndpointCounts.readRows(input, header.k, true, (key, gap, count)->counts.set(key, count));
+				final TrnaBoundaryFeatures.BoundaryType type=header.boundary.equals("start")
+					? TrnaBoundaryFeatures.BoundaryType.START : TrnaBoundaryFeatures.BoundaryType.STOP;
+				return loadedTable(counts, type, header.insideCount, header.outsideCount);
+			}
+			return loadLegacyTable(path, input.reader, first);
+		}
+	}
+
+	private static LoadedTable loadLegacyTable(final String path, final ByteFile bf, final byte[] first){
 		final IntHashMap counts=new IntHashMap(1<<16);
 		int insideCount=-1, outsideCount=-1;
 		TrnaBoundaryFeatures.BoundaryType type=null;
-		final ByteFile bf=ByteFile.makeByteFile(FileFormat.testInput(path, FileFormat.TEXT, null, false, true));
-		for(byte[] line=bf.nextLine(); line!=null; line=bf.nextLine()){
+		for(byte[] line=first; line!=null; line=bf.nextLine()){
 			if(line.length==0){continue;}
 			final String s=new String(line);
 			if(s.startsWith("#boundary\t")){
@@ -598,6 +614,9 @@ public class TrnaNinemerTableBuilder {
 			}
 			if(s.startsWith("#insidecount\t")){insideCount=Integer.parseInt(s.substring(13).trim()); continue;}
 			if(s.startsWith("#outsidecount\t")){outsideCount=Integer.parseInt(s.substring(14).trim()); continue;}
+			if(s.equals(PackNcrnaEndpointCounts.PACKED_COLUMNS)){
+				throw new IllegalArgumentException("Packed endpoint count columns require a version header: "+path);
+			}
 			if(s.charAt(0)=='#'){continue;}
 			final int tab=s.indexOf('\t');
 			assert(tab>0) : "Malformed table line (no tab) in "+path+": "+s;
@@ -608,11 +627,13 @@ public class TrnaNinemerTableBuilder {
 			assert(kmer.length()==k) : "Kmer length "+kmer.length()+" != declared insideCount+outsideCount="+k+" in "+path+": "+kmer;
 			counts.set(packKmerString(kmer), count);
 		}
-		//TODO: Probable bug - ignoring ByteFile.close() can hide a decompression/read
-		// failure and return an incomplete learned table. Propagate the error here.
-		bf.close();
 		assert(type!=null) : "No #boundary header found in "+path+" -- not a table written by this class's writeTable.";
 		assert(insideCount>=0 && outsideCount>=0) : "No #insidecount/#outsidecount header found in "+path;
+		return loadedTable(counts, type, insideCount, outsideCount);
+	}
+
+	private static LoadedTable loadedTable(final IntHashMap counts, final TrnaBoundaryFeatures.BoundaryType type,
+			final int insideCount, final int outsideCount){
 		final int K=insideCount+outsideCount;
 		final TrnaBoundaryFeatures.NinemerTable nt=(seq, pos)->{
 			final int kmer=packKmer(seq, pos, K);

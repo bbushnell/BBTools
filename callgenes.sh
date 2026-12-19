@@ -687,7 +687,7 @@ cobalaminminlen= Override all three minimum called lengths; positive integer.
 fmn=t           Call FMN riboswitches (RF00050), enabled by default.
                 Requires two distinct17-mer seeds and68% model identity.
                 Explicit fmn=f disables it; ncrna=f and existing *only selections
-                suppress the omitted FMN default. Endpoints are not yet NN-refined.
+                suppress the omitted FMN default. The shipped FMN network refines alignment endpoints.
 fmnroot=        Optional FMN resource directory containing manifest.tsv.
 fmnminlen=      Override the FMN minimum called length (default100).
 sam1=t          Call SAM-I riboswitches (RF00162), enabled by default. Alias: sami.
@@ -707,6 +707,7 @@ samivroot=      Select a SAM-IV directory containing manifest.tsv.
 msik=t          Call msiK riboswitches (RF01747), enabled by default.
 msikroot=       Select an msiK directory containing manifest.tsv.
 zmpztp=t        Call ZMP-ZTP riboswitches (RF01750), enabled by default.
+                The shipped package uses 208 models and positional endpoint refinement.
 zmpztproot=     Select a ZMP-ZTP directory containing manifest.tsv.
 tpp=t           Call TPP riboswitches (RF00059), enabled by default.
                 Requires resources/callgenes_TPP or an explicit tpproot directory.

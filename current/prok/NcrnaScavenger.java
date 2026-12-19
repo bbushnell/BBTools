@@ -375,6 +375,9 @@ public class NcrnaScavenger {
 				}
 			}
 		}
+		if(cdsOverlapPolicy.enabled()){
+			orf.cdsOverlapGrant=new NcrnaExemptRnaSelection.Grant(cdsOverlapPolicy, modelNames[model]);
+		}
 		return orf;
 	}
 
@@ -3572,6 +3575,7 @@ public class NcrnaScavenger {
 	 * collapseFrac post-construction assignment pattern above. Propagated onto every
 	 * generic ncRNA Orf this scavenger creates (Ganyu/Qiqi design, 2026-09-17). */
 	public String family;
+	NcrnaCdsOverlapPolicy cdsOverlapPolicy=NcrnaCdsOverlapPolicy.NONE;
 	public CmRnaVerifier cmVerifier;
 
 	private long alignmentCount=0;

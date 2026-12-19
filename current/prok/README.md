@@ -16,8 +16,16 @@ Use `msik=f` or `zmpztp=f` to disable the respective packaged caller.
 `slow=t` adds cobalamin, and an explicit family switch takes precedence.
 The typed roots `msikroot=` and `zmpztproot=` select their respective
 manifest-backed packages independently. The installed packages contain
-11 msiK model pairs with sliding endpoint refinement and 196 ZMP-ZTP
+11 msiK model pairs with sliding endpoint refinement and 208 ZMP-ZTP
 model pairs with positional endpoint refinement.
+
+The shipped FMN network refines alignment endpoints. Use `fmnroot=` to select a complete alternate FMN package.
+
+Family manifests name their endpoint count tables. The reader accepts both
+packed and legacy text tables. The shipped update packs 26 tables.
+
+A family can opt in to retaining an opposite-strand RNA fully contained
+within a coding sequence. Existing shipped families retain their overlap settings.
 
 `dev/buildncrnaddlprofiles.sh family=tmrna in=originals.fa ref=current_consensus.fa assignments=builder.assignments.tsv orderonly=t refit=t expectedinput=N expectedmembers=KEPT expectedmodels=M partitionbins=256 paddingblacklist=none seed=12345 out=profiles.tsv`
 builds registered-family ordering profiles from an authentic current-library

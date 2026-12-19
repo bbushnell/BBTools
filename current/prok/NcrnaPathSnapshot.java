@@ -15,6 +15,8 @@ import structures.ByteBuilder;
  * @author Brian, Raiden
  */
 public final class NcrnaPathSnapshot implements GeneCallerPathTrace.Observer{
+	@Override
+	public boolean requiresFinalPathParity(){return true;}
 
 	/*--------------------------------------------------------------*/
 	/*----------------        Initialization        ----------------*/
@@ -323,6 +325,7 @@ public final class NcrnaPathSnapshot implements GeneCallerPathTrace.Observer{
 	/** Execute the existing native path search on a separately configured replay caller. */
 	public ArrayList<Orf> select(final GeneCaller caller){
 		require(ready && caller!=null, "Each path trial requires explicit restoration and an independent replay caller");
+		caller.requireOrdinaryFinalPath();
 		ready=false;
 		final ArrayList<Orf> result=caller.findPath(frames, contigLength);
 		NcrnaReportedOrf.applyTo(result);

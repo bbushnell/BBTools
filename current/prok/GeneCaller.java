@@ -592,7 +592,14 @@ public class GeneCaller extends ProkObject {
 		if(pathActive || tailCascadeEvidence!=null || preparedTailReplay!=null){
 			throw new IllegalStateException("Change the path observer only between completed contigs");
 		}
+		if(observer!=null && observer.requiresFinalPathParity()){requireOrdinaryFinalPath();}
 		pathObserver=observer;
+	}
+
+	void requireOrdinaryFinalPath(){
+		if(hasNcrnaCdsOverlapPolicy || NcrnaExemptRnaSelection.enabled(ncrnaFamilies)){
+			throw new IllegalArgumentException("Final-output path snapshots and replay require ordinary RNA path participation");
+		}
 	}
 	/** Install between contigs; the table is private to this native input worker. */
 	public void setPathScoreBasis(final NcrnaPathScoreBasis basis){
@@ -1168,6 +1175,7 @@ public class GeneCaller extends ProkObject {
 				throw new IllegalArgumentException("Boundary tracing does not support iteration-candidate or seed reuse");
 			}
 		}
+		if(pathObserver!=null && pathObserver.requiresFinalPathParity()){requireOrdinaryFinalPath();}
 		try{
 			if(boundaryTrace!=null){boundaryTrace.begin(r.id, r.length(), r.numericID);}
 			return callGenesInner(r, pgm_, breakOrfs);
@@ -1176,7 +1184,10 @@ public class GeneCaller extends ProkObject {
 			if(boundaryTrace!=null){boundaryTrace.clear();}
 			KillSwitch.kill((boundaryTrace==null ? "Protein fate diagnostics" : "Boundary trace diagnostics")+" failed on "+r.id+": "+failure);
 			throw failure;
-		}finally{if(boundaryTrace!=null){boundaryTrace.clear();}}
+		}finally{
+			if(boundaryTrace!=null){boundaryTrace.clear();}
+			exemptCdsStarts=null;
+		}
 	}
 	/** Only Replay owns the private input copy; cached evidence cannot be supplied
 	 * separately from its contig. Native controls share the identical input bytes. */
@@ -1240,6 +1251,7 @@ public class GeneCaller extends ProkObject {
 		if(proteinFateSink!=null && proteinSupport==null){
 			throw new IllegalStateException("Protein fate diagnostics require the actual protein-support search");
 		}
+		exemptCdsStarts=breakOrfs && boundaryTrace!=null && boundaryTrace.exemptSelectionGeometry() ? new NcrnaExemptCdsStarts() : null;
 		proteinFates=proteinFateSink==null ? null : new ArrayList<ProteinSupportFate.Entry>();
 		if(ncrnaCpuProfile==null && NcrnaCpuProfile.enabled()){ncrnaCpuProfile=NcrnaCpuProfile.create(ncrnaFamilies.size());}
 		pgm=pgm_;
@@ -1305,6 +1317,7 @@ public class GeneCaller extends ProkObject {
 		}
 		
 		ArrayList<Orf>[] rnaLists=null;
+		ArrayList<Orf> withheldRnas=null;
 		final int rlen=r.length();
 		if(calltRNA || (call16S && rlen>800) || (call23S && rlen>1500) || call5S ||
 			(call18S && rlen>1000) || !ncrnaFamilies.isEmpty()){
@@ -1313,6 +1326,7 @@ public class GeneCaller extends ProkObject {
 			final long rnaCpu=timing==null ? 0 : timing.cpuNanos();
 			try{
 				rnaLists=makeRnas(name, bases, brokenLists);
+				if(hasNcrnaCdsOverlapPolicy){withheldRnas=NcrnaExemptRnaSelection.withhold(rnaLists);}
 				if(ncrnaCpuProfile!=null){ncrnaCpuProfile.begin(ncrnaFamilies.size(), NcrnaCpuProfile.SSU_APPLY);}
 				try{applySsuCompetition(rnaLists, bases);}
 				finally{if(ncrnaCpuProfile!=null){ncrnaCpuProfile.end();}}
@@ -1330,6 +1344,9 @@ public class GeneCaller extends ProkObject {
 				}
 				// Preserve the upstream opt-in start selection inside the measured RNA phase.
 				selectRnaAwareCdsStarts(brokenLists, rnaLists);
+				if(exemptCdsStarts!=null){
+					for(ArrayList<Orf> frame : brokenLists){for(Orf cds : frame){exemptCdsStarts.retainedForDp(cds);}}
+				}
 				if(rnaLists[0]!=null && !rnaLists[0].isEmpty()) {
 					brokenLists[0].addAll(rnaLists[0]);
 					Collections.sort(brokenLists[0]);
@@ -1387,10 +1404,18 @@ public class GeneCaller extends ProkObject {
 		if(ncrnaCpuProfile!=null){ncrnaCpuProfile.begin(ncrnaFamilies.size(), NcrnaCpuProfile.PATH);}
 		try{path=findPath(brokenLists, bases);}
 		finally{if(ncrnaCpuProfile!=null){ncrnaCpuProfile.end();}}
-		if(tailCascade!=null){finishTailCascade(path);}
+		final ArrayList<Orf> normalPath=withheldRnas!=null && boundaryTrace!=null && boundaryTrace.exemptSelectionGeometry()
+			? new ArrayList<>(path) : path;
+		final NcrnaExemptRnaSelection.Result exemptSelection=withheldRnas==null ? null
+			: NcrnaExemptRnaSelection.insert(path, withheldRnas);
+		if(exemptSelection!=null){
+			for(Orf rna : exemptSelection.additions){countSelectedOrf(rna);}
+			geneStartsOut-=exemptSelection.evictions.size();
+		}
+		if(tailCascade!=null){finishTailCascade(path, exemptSelection);}
 		if(headCascade!=null){headCascadeEvidence=null;}
 		if(proteinFateSink!=null){
-			proteinFateSink.write(proteinFates, path, maxOverlapSameStrand, maxOverlapOppositeStrand);
+			proteinFateSink.write(proteinFates, path, maxOverlapSameStrand, maxOverlapOppositeStrand, exemptSelection);
 			proteinFates=null;
 		}
 		if(ssuCompetition!=null){
@@ -1411,7 +1436,9 @@ public class GeneCaller extends ProkObject {
 		
 		// Selection and its diagnostics use raw discovery bounds. Downstream GFF,
 		// sequence extraction and length reports consume the refined output bounds.
-		if(boundaryTrace!=null){boundaryTrace.beforeReport(path, maxOverlapSameStrand, maxOverlapOppositeStrand);}
+		if(boundaryTrace!=null){
+			boundaryTrace.beforeReport(path, normalPath, maxOverlapSameStrand, maxOverlapOppositeStrand, exemptSelection, exemptCdsStarts);
+		}
 		NcrnaReportedOrf.applyTo(path);
 		if(boundaryTrace!=null){boundaryTrace.finish(path);}
 		return path;
@@ -1729,6 +1756,7 @@ public class GeneCaller extends ProkObject {
 					fam.boundaryMarginStart, fam.boundaryMarginStop, !sketchOnly && fam.ddlPolicy==null
 						&& !(cobalaminJoint && isCobalaminMember(fam.name)));
 				applyNcrnaFamilyControls(scavenger, fam);
+				hasNcrnaCdsOverlapPolicy|=fam.cdsOverlapPolicy.enabled();
 				if(boundaryTrace!=null && boundaryTrace.accepts(fam)){
 					scavenger.setBoundaryTrace(boundaryTrace.family(fam));
 				}
@@ -1806,6 +1834,7 @@ public class GeneCaller extends ProkObject {
 		scavenger.hbmPass=family.hbmPass;
 		scavenger.collapseFrac=family.collapseFrac;
 		scavenger.family=family.name;
+		scavenger.cdsOverlapPolicy=family.cdsOverlapPolicy;
 		if("tmrna".equals(family.name)){
 			scavenger.setTmrnaRescueMargins(CallGenes.TMRNA_RESCUE_ID_MARGIN,CallGenes.TMRNA_RESCUE_HBM_MARGIN);
 		}
@@ -2093,26 +2122,32 @@ public class GeneCaller extends ProkObject {
 		ArrayList<Orf> bestPath=new ArrayList<Orf>();
 		for(Orf orf=best; orf!=null; orf=orf.prev()){
 			bestPath.add(orf);
-			if(orf.type==CDS){geneStartsOut++;}
-			else if(orf.type==tRNA){tRNAOut++;}
-			else if(orf.type==r16S){r16SOut++;}
-			else if(orf.type==r23S){r23SOut++;}
-			else if(orf.type==r5S){r5SOut++;}
-			else if(orf.type==r18S){r18SOut++;}
-			else if(orf.type==RNA){rnaOut++;}
-			if(orf.ncrnaFamily!=null){
-				if(ncrnaOutByFamily==null){ncrnaOutByFamily=new long[ncrnaFamilies.size()];}
-				int familyIndex=-1;
-				for(int i=0; i<ncrnaFamilies.size(); i++){
-					if(orf.ncrnaFamily.equals(ncrnaFamilies.get(i).name)){familyIndex=i; break;}
-				}
-				if(familyIndex<0){throw new IllegalStateException("Unknown committed ncRNA family: "+orf.ncrnaFamily);}
-				ncrnaOutByFamily[familyIndex]++;
-			}
+			countSelectedOrf(orf);
 		}
 		Collections.sort(bestPath);
 		if(pathTrace!=null){pathTrace.finish(best, bestPath.size());}
 		return bestPath;
+	}
+
+	/** Selection counts shared by ordinary traceback and accepted post-path RNA calls. */
+	private void countSelectedOrf(final Orf orf){
+		assert(orf!=null) : "Final output counters advance only for admitted features";
+		if(orf.type==CDS){geneStartsOut++;}
+		else if(orf.type==tRNA){tRNAOut++;}
+		else if(orf.type==r16S){r16SOut++;}
+		else if(orf.type==r23S){r23SOut++;}
+		else if(orf.type==r5S){r5SOut++;}
+		else if(orf.type==r18S){r18SOut++;}
+		else if(orf.type==RNA){rnaOut++;}
+		if(orf.ncrnaFamily!=null){
+			if(ncrnaOutByFamily==null){ncrnaOutByFamily=new long[ncrnaFamilies.size()];}
+			int familyIndex=-1;
+			for(int i=0; i<ncrnaFamilies.size(); i++){
+				if(orf.ncrnaFamily.equals(ncrnaFamilies.get(i).name)){familyIndex=i; break;}
+			}
+			if(familyIndex<0){throw new IllegalStateException("Unknown committed ncRNA family: "+orf.ncrnaFamily);}
+			ncrnaOutByFamily[familyIndex]++;
+		}
 	}
 	
 	/**
@@ -3442,6 +3477,7 @@ public class GeneCaller extends ProkObject {
 			stCds.geneInnerScoreSum+=orf.averageKmerScore();
 			stCds.geneInnerScoreCount++;
 		}
+		if(exemptCdsStarts!=null){for(Orf cds : broken){exemptCdsStarts.admitted(cds);}}
 		if(broken.isEmpty()){return broken;}
 		int retained=broken.size(), sizeCutoff=startRankCutoff(retained);
 		Orf nativeWinner=null;
@@ -3689,6 +3725,7 @@ public class GeneCaller extends ProkObject {
 			for(Orf orf:broken){observeTailCandidate(orf, bases, true);}
 		}
 		if(fate!=null){fate.retained(broken);}
+		if(exemptCdsStarts!=null){for(Orf cds : broken){exemptCdsStarts.retainedAfterPruning(cds);}}
 		
 		if(startHistogram!=null){startHistogram.observe(longest,2,broken.size());}
 		geneStartsRetained+=broken.size();
@@ -3978,7 +4015,7 @@ public class GeneCaller extends ProkObject {
 	}
 
 	/** Count unique selected biological stops, then release this contig's immutable results. */
-	private void finishTailCascade(final ArrayList<Orf> path){
+	private void finishTailCascade(final ArrayList<Orf> path, final NcrnaExemptRnaSelection.Result exemptSelection){
 		assert(tailCascadeEvidence!=null && tailCascadeParents!=null) :
 			"Every classified contig must finish its own evidence map";
 		for(int i=0; i<tailCascadeParents.length; i++){
@@ -3990,6 +4027,14 @@ public class GeneCaller extends ProkObject {
 				if(selected.add(StopTailCandidateScan.stopKey(tailStopLeft(orf), orf.strand))){
 					tailCascadeStats.selected++;
 					tailCascadeStats.selectedStages[TailCascadeStats.stage(orf.tailCascadeAssignment)]++;
+				}
+			}
+		}
+		if(exemptSelection!=null){
+			for(Orf cds : exemptSelection.evictions.keySet()){
+				if(cds.tailCascadeAssignment!=null && cds.tailCascadeAssignment.assigned() &&
+						selected.add(StopTailCandidateScan.stopKey(tailStopLeft(cds), cds.strand))){
+					tailCascadeStats.evictedStops++;
 				}
 			}
 		}
@@ -4083,6 +4128,7 @@ public class GeneCaller extends ProkObject {
 			noParent+=other.noParent; noStarts+=other.noStarts; nativePruned+=other.nativePruned;
 			afterBonusPruned+=other.afterBonusPruned; guaranteeRetained+=other.guaranteeRetained; selected+=other.selected;
 			retainedStops+=other.retainedStops;
+			evictedStops+=other.evictedStops;
 			headSuppressedTailMedianStops+=other.headSuppressedTailMedianStops;
 			headSuppressedTailMedianCandidates+=other.headSuppressedTailMedianCandidates;
 			headSuppressedNativeBestStops+=other.headSuppressedNativeBestStops;
@@ -4104,7 +4150,7 @@ public class GeneCaller extends ProkObject {
 		public static String stageName(final int index){return STAGES[index];}
 		/** Logical evidence coverage; reused is the subset not classified again in this arm. */
 		public long searched, reused, accepted, under100, from100To199, noParent, noStarts,
-			nativePruned, afterBonusPruned, guaranteeRetained, retainedStops, selected;
+			nativePruned, afterBonusPruned, guaranteeRetained, retainedStops, selected, evictedStops;
 		public long headSuppressedTailMedianStops, headSuppressedTailMedianCandidates;
 		public long headSuppressedNativeBestStops, headSuppressedNativeBestCandidates;
 		public final long[] acceptedStages=new long[STAGES.length], selectedStages=new long[STAGES.length];
@@ -5049,6 +5095,8 @@ public class GeneCaller extends ProkObject {
 
 	/** Test-only, null-by-default observer for ordered rRNA consensus attempts. */
 	private NcrnaBoundaryTrace.Worker boundaryTrace=null;
+	private boolean hasNcrnaCdsOverlapPolicy=false;
+	private NcrnaExemptCdsStarts exemptCdsStarts;
 	private RefinementAttemptSink attemptSink=null;
 	public void setAttemptSink(RefinementAttemptSink sink){attemptSink=sink;}
 	private NcrnaStageDiagSink ncrnaDiagSink=null;

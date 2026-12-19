@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.IdentityHashMap;
 
 import fileIO.ByteStreamWriter;
+import parse.LineParser1;
 import structures.ByteBuilder;
 
 /** Source-qualified boundary evidence from actual accepted candidates to final output.
@@ -45,14 +46,19 @@ public final class NcrnaBoundaryTrace{
 		public Worker worker(final int ordinal, final int thread){return new Worker(this, ordinal, thread);}
 		/** Optional independent selected-geometry stream; configure before workers start. */
 		public void setSelectionOutput(final ByteStreamWriter selected){
+			setSelectionOutput(selected, false);
+		}
+		void setSelectionOutput(final ByteStreamWriter selected, final boolean exemptRnas){
 			require(invocationsOnly && selected!=null && selectionOutput==null,
 				"Selected geometry requires one explicit invocation-only trace output");
 			selectionOutput=selected;
+			exemptSelectionGeometry=exemptRnas;
 		}
 		private final ByteStreamWriter output;
 		private final String target;
 		private final boolean invocationsOnly;
 		private ByteStreamWriter selectionOutput;
+		private boolean exemptSelectionGeometry;
 	}
 
 	/** Worker-confined owner. begin/finish/clear bracket one ordinary contig call. */
@@ -83,10 +89,34 @@ public final class NcrnaBoundaryTrace{
 		}
 		/** Preserves selection geometry before the final in-place reporting transformation. */
 		public void beforeReport(final ArrayList<Orf> selected, final int sameCap, final int oppositeCap){
+			beforeReport(selected, selected, sameCap, oppositeCap, null, null);
+		}
+		boolean exemptSelectionGeometry(){return writer.exemptSelectionGeometry;}
+		void beforeReport(final ArrayList<Orf> selected, final ArrayList<Orf> normalPath, final int sameCap, final int oppositeCap,
+				final NcrnaExemptRnaSelection.Result exemptSelection, final NcrnaExemptCdsStarts cdsStarts){
+			if(exemptSelection!=null){
+				for(Orf rna : exemptSelection.additions){recordExemptOutcome(rna, "EXEMPT_SELECTED");}
+				for(NcrnaExemptRnaSelection.Rejection rejection : exemptSelection.rejections){
+					recordExemptOutcome(rejection.rna, "EXEMPT_RNA_CONFLICT");
+				}
+			}
 			if(writer.selectionOutput!=null){
 				require(fullName!=null, "Selected geometry must belong to the active input contig");
-				NcrnaSelectionTrace.write(writer.selectionOutput, buffer, ordinal, readID, contig,
-					writer.target, selected, sameCap, oppositeCap);
+				if(writer.exemptSelectionGeometry){
+					NcrnaSelectionTrace.writeExempt(writer.selectionOutput, buffer, ordinal, readID, contig,
+						writer.target, normalPath, selected, sameCap, oppositeCap, exemptSelection, cdsStarts);
+				}else{
+					NcrnaSelectionTrace.write(writer.selectionOutput, buffer, ordinal, readID, contig,
+						writer.target, selected, sameCap, oppositeCap);
+				}
+			}
+		}
+		private void recordExemptOutcome(final Orf rna, final String outcome){
+			final Record record=pending.get(rna);
+			if(record!=null){
+				require(record.returned && record.complete && record.exemptOutcome==null,
+					"A post-path outcome must match one completed scavenger return");
+				record.exemptOutcome=outcome;
 			}
 		}
 		/** Records the selected objects after their in-place strand/reporting transformations. */
@@ -182,7 +212,8 @@ public final class NcrnaBoundaryTrace{
 			if(r.selected){buffer.append(r.finalIndex);}
 			buffer.tab().append(r.cmCaptured ? "CM" : r.family.positional ? "1-HOT" : "SLIDING").tab().append(r.family.radius).tab().append(r.scoredMask).tab()
 				.append(r.returned ? 1 : 0).tab().append(r.selected ? 1 : 0).tab()
-				.append(r.selected ? "SELECTED" : r.returned ? "PATH_REJECTED" : "SCAVENGER_REJECTED").tab();
+				.append(r.exemptOutcome!=null ? r.exemptOutcome : r.selected ? "SELECTED"
+					: r.returned ? "PATH_REJECTED" : "SCAVENGER_REJECTED").tab();
 			if(r.known){buffer.append(r.windowStart);}
 			buffer.tab();
 			if(r.known){buffer.append(r.windowStop);}
@@ -441,10 +472,20 @@ public final class NcrnaBoundaryTrace{
 		final Window[] windows=new Window[3];
 		int count, scoredMask, refinedStart, refinedStop, finalStart=-1, finalStop=-1, finalIndex=-1;
 		boolean complete, returned, selected, invoked;
+		String exemptOutcome;
 		boolean cmCaptured, cmScored, anchorUnavailable;
 		int proposedStart=-1, proposedStop=-1, consensusLength, cmLength, cmWidth, contacts16, contacts32, anchorKind, anchorOrigin=-1;
 		float cmScore, cmThreshold;
 		String cmDecision;
+	}
+
+	/** Validate ordinary and post-path dispositions against the two native call flags. */
+	static boolean validOutcome(final LineParser1 fields, final int returned, final int selected){
+		assert((returned==0 || returned==1) && (selected==0 || selected==1))
+			: "Boundary trace readers pass validated binary scavenger and final selection flags";
+		if(returned==0){return selected==0 && fields.termEquals("SCAVENGER_REJECTED", 33);}
+		if(selected==1){return fields.termEquals("SELECTED", 33) || fields.termEquals("EXEMPT_SELECTED", 33);}
+		return fields.termEquals("PATH_REJECTED", 33) || fields.termEquals("EXEMPT_RNA_CONFLICT", 33);
 	}
 
 	private static int selected(final float[] scores, final boolean[] available, final int radius, final float margin, final boolean positional){

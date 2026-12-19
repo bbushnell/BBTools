@@ -1,15 +1,18 @@
 package test.prok;
 
+import prok.NcrnaCdsOverlapPolicy;
 import prok.Orf;
 import prok.ProkObject;
 import prok.ProteinSupport;
 import prok.ProteinSupportFate;
 
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.EnumSet;
 
 import prot.HbmTailGate;
 import prot.ProteinTailAssigner;
@@ -24,9 +27,43 @@ public final class ProteinSupportFateTest {
 		check(assertions, "Run diagnostic fixtures with assertions enabled");
 		coordinatesAndStages();
 		conservation();
+		exemptionFate();
 		check(ProteinSupportFate.contigToken("fixture:x\tcomment").equals("fixture:x"), "GFF token stops at tab");
 		expect(new Action(){public void run(){ProteinSupportFate.contigToken(" comment");}}, "empty GFF token");
 		System.err.println("PROTEIN_SUPPORT_FATE_TEST_PASS strands=true stages=true identity=true conservation=true overlaps=true stable_keys=true");
+	}
+
+	private static void exemptionFate() throws Exception{
+		final ProteinSupportFate.Entry entry=entry(0, 0, 299);
+		final Orf evicted=orf(0, 30, 299, ProkObject.CDS);
+		add(entry, evicted, 10);
+		entry.retained(list(evicted));
+		final Orf exempt=orf(0, 150, 240, ProkObject.RNA);
+		exempt.ncrnaFamily="synthetic_fixture";
+		final Class<?> selection=Class.forName("prok.NcrnaExemptRnaSelection");
+		final NcrnaCdsOverlapPolicy policy=new NcrnaCdsOverlapPolicy(
+			EnumSet.noneOf(NcrnaCdsOverlapPolicy.Strand.class),
+			EnumSet.allOf(NcrnaCdsOverlapPolicy.CdsEnd.class),
+			EnumSet.allOf(NcrnaCdsOverlapPolicy.Containment.class));
+		final Constructor<?> grant=Class.forName(selection.getName()+"$Grant")
+			.getDeclaredConstructor(NcrnaCdsOverlapPolicy.class, String.class);
+		grant.setAccessible(true);
+		final Field permission=Orf.class.getDeclaredField("cdsOverlapGrant");
+		permission.setAccessible(true);
+		permission.set(exempt, grant.newInstance(policy, "literal"));
+		final Method insert=selection.getDeclaredMethod("insert", ArrayList.class, ArrayList.class);
+		insert.setAccessible(true);
+		final ArrayList<Orf> selected=list(evicted);
+		final Object result=insert.invoke(null, selected, list(exempt));
+		final Method render=ProteinSupportFate.class.getDeclaredMethod("render", ArrayList.class, ArrayList.class,
+			int.class, int.class, result.getClass());
+		render.setAccessible(true);
+		final String out=render.invoke(null, entries(entry), selected, 60, 30, result).toString();
+		final String[] fields=out.trim().split("\t", -1);
+		check(selected.equals(list(exempt)), "Only the post-path RNA survives the supported CDS eviction");
+		eq(fields, "fate", "evicted_after_dp");
+		eq(fields, "retained", "1");
+		eq(fields, "selected", "0");
 	}
 
 	private static void coordinatesAndStages() throws Exception{

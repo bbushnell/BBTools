@@ -9,8 +9,12 @@ public final class NcrnaBoundaryResources{
 	/** Loads the selected family's network and both endpoint tables using its validated library. */
 	public NcrnaBoundaryResources(final String family, final byte[][] library, final FamilyResourceResolver.Overrides overrides,
 			final FamilyResourceResolver resolver){
-		assert(library!=null && library.length>0 && resolver!=null)
-			: "Shared boundary length features require the already validated family consensus library";
+		this(family, PackagedBoundaryConfig.upperMedianLength(library), overrides, resolver);
+	}
+
+	NcrnaBoundaryResources(final String family, final int normalization, final FamilyResourceResolver.Overrides overrides,
+			final FamilyResourceResolver resolver){
+		FamilyResourceManifest.require(normalization>0, "Boundary length normalization must be positive");
 		// Every enabled boundary adapter requires all three roles, including 6S.
 		// Family opt-outs are resolved before construction; missing selected resources fail loudly.
 		final String netPath=resolver.resolve(family, "boundary", overrides).path;
@@ -23,7 +27,7 @@ public final class NcrnaBoundaryResources{
 			family+" boundary start table has type "+start.type+": "+startPath);
 		FamilyResourceManifest.require(stop.type==TrnaBoundaryFeatures.BoundaryType.STOP,
 			family+" boundary stop table has type "+stop.type+": "+stopPath);
-		meanLen=PackagedBoundaryConfig.upperMedianLength(library);
+		meanLen=normalization;
 	}
 	public final CellNet net;
 	public final TrnaNinemerTableBuilder.LoadedTable start, stop;

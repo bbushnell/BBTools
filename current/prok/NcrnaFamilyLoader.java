@@ -171,8 +171,11 @@ public final class NcrnaFamilyLoader {
 			"Shared boundary loading requires a registered shared-end adapter: "+p.id);
 		require(!options.boundary || !p.boundary.trna,
 			"Independent tRNA boundary templates must use loadTrnaBoundary, never the generic10-input adapter");
-		final NcrnaBoundaryResources boundary=options.boundary ?
-			new NcrnaBoundaryResources(p.id, library, options.resources, resolver) : null;
+		NcrnaBoundaryResources boundary=null;
+		if(options.boundary){
+			final int normalization=packagedBoundary==null ? PackagedBoundaryConfig.upperMedianLength(library) : packagedBoundary.meanLength();
+			boundary=new NcrnaBoundaryResources(p.id, normalization, options.resources, resolver);
+		}
 		final NcrnaFamily family=new NcrnaFamily(p.id, library, models, names, keys, seedK, minLen, pad,
 			k, top, adaptive, floor, topFrac, qFrac, hits,
 			scoreA, scoreB, idPass, idBorderline, hbmPass, collapse,
@@ -185,6 +188,7 @@ public final class NcrnaFamilyLoader {
 			options.boundaryStopOffsets==null ? p.boundaryOffsets(false) : options.boundaryStopOffsets,
 			options.boundaryMarginStart, options.boundaryMarginStop);
 		family.outputType=p.outputType;family.seedMinHits=seedMinHits;family.scavengePass2=p.pass2;
+		family.cdsOverlapPolicy=p.cdsOverlapPolicy;
 		family.modelPatience=patience;
 		if(selected!=null || "fmn".equals(p.id) || "sam1".equals(p.id) || "tpp".equals(p.id) || "glycine".equals(p.id)){
 			family.seedDistinct=seedMinHits>1;//Direct loads preserve riboswitch distinct-key support.

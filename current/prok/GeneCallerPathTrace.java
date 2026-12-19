@@ -16,6 +16,8 @@ public final class GeneCallerPathTrace{
 	 * be reconstructed in memory. A false selection never changes the search.
 	 */
 	public interface Observer{
+		/** Opt in when the observer's output requires its normal path to equal final caller output. */
+		default boolean requiresFinalPathParity(){return false;}
 		void begin(String contig, int contigLength, int candidates);
 		default void nodeClass(long id, String className){}
 		default void scoreBasis(long id, String family, String model, int nativeModel,

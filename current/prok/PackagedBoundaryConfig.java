@@ -59,6 +59,10 @@ public final class PackagedBoundaryConfig{
 			case "meanlen":
 				normalization=NcrnaNumbers.intValue(a, b);
 				break;
+			case "meanlenbasis":
+				require(b.equals("library") || b.equals("training"), "meanlenbasis must be library or training");
+				useTrainingLength=b.equals("training");
+				break;
 			case "startradius":
 				startRadius=NcrnaNumbers.intValue(a, b);
 				break;
@@ -97,7 +101,7 @@ public final class PackagedBoundaryConfig{
 		NcrnaFamilyRegistry.sharedBoundaryMember(family);
 		require(normalization>0 && startRadius>=0 && stopRadius>=0 && startRadius<=normalization && stopRadius<=normalization
 			&& startRadius<(Integer.MAX_VALUE-1)/2 && stopRadius<(Integer.MAX_VALUE-1)/2,
-			"Correction radii must fit the declared upper-median model length");
+			"Correction radii must fit the declared boundary normalization length");
 		require(Float.isFinite(startMargin) && startMargin>=0 && Float.isFinite(stopMargin) && stopMargin>=0,
 			"Confidence margins must be finite and nonnegative");
 		require(enabled ? net!=null && startTable!=null && stopTable!=null : net==null && startTable==null && stopTable==null,
@@ -113,7 +117,7 @@ public final class PackagedBoundaryConfig{
 		assert(options!=null) : "Defaults belong to an existing caller-owned options object";
 		require(family.equals(name), "Configuration cannot alter a different family: "+name);
 		options.boundary=options.boundaryOverride==null ? enabled : options.boundaryOverride;
-		if(options.boundary){
+		if(options.boundary && !useTrainingLength){
 			require(upperMedianLength(library)==normalization, "Packaged normalization differs from the loaded model library");
 		}
 		if(options.resources.boundary==null){options.resources.boundary=net;}
@@ -124,6 +128,9 @@ public final class PackagedBoundaryConfig{
 		if(!options.boundaryMarginStartSet){options.boundaryMarginStart=startMargin;}
 		if(!options.boundaryMarginStopSet){options.boundaryMarginStop=stopMargin;}
 	}
+
+	/** This value supplies the length denominator used to train the configured network. */
+	int meanLength(){return normalization;}
 
 	/** Binds the score cutoff after the native loader establishes the selected scorer's geometry. */
 	public void loaded(final NcrnaFamily loaded){
@@ -181,7 +188,7 @@ public final class PackagedBoundaryConfig{
 
 	private final File file;
 	private String family, net, startTable, stopTable;
-	private boolean enabled, sharedConfidence, cutoffEnabled;
+	private boolean enabled, sharedConfidence, cutoffEnabled, useTrainingLength;
 	private int normalization, startRadius, stopRadius;
 	private float startMargin, stopMargin, cutoff;
 	/** Serialized v1 feature order; must match the shared scorer's ten network inputs. */

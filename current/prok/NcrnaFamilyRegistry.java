@@ -212,6 +212,19 @@ public final class NcrnaFamilyRegistry {
 				int partialMinLen_, int cap_, int voteSlack_, int boundaryRadius_,
 				boolean preserveContaining_, String[] rawEndpointModels_,
 				float collapse_, boolean modelCutoffs_, boolean dynamicModels_, int minSeedKeys_, String privateLegacyConsensus_, BoundaryPolicy boundary_, Group group_, String member_, String legacyRole_, ResourcePolicy resources_){
+			this(id_, directory_, gate_, models_, minLen_, windowPad_, indexK_, topN_, minHits_,
+				weight_, idPass_, idBorderline_, hbmPass_, hasHbm_, outputType_, pass2_, ranked_, strict_,
+				partialMinLen_, cap_, voteSlack_, boundaryRadius_, preserveContaining_, rawEndpointModels_,
+				collapse_, modelCutoffs_, dynamicModels_, minSeedKeys_, privateLegacyConsensus_, boundary_, group_, member_,
+				legacyRole_, resources_, NcrnaCdsOverlapPolicy.NONE);
+		}
+		private Entry(String id_, String directory_, String gate_, String[] models_,
+				int minLen_, int windowPad_, int indexK_, int topN_, int minHits_,
+				float weight_, float idPass_, float idBorderline_, float hbmPass_, boolean hasHbm_,
+				int outputType_, boolean pass2_, boolean ranked_, boolean strict_,
+				int partialMinLen_, int cap_, int voteSlack_, int boundaryRadius_,
+				boolean preserveContaining_, String[] rawEndpointModels_,
+				float collapse_, boolean modelCutoffs_, boolean dynamicModels_, int minSeedKeys_, String privateLegacyConsensus_, BoundaryPolicy boundary_, Group group_, String member_, String legacyRole_, ResourcePolicy resources_, NcrnaCdsOverlapPolicy cdsOverlapPolicy_){
 			assert(id_!=null && directory_!=null && models_!=null && (models_.length>0 || boundary_!=null))
 				: "Fixed rosters bind rRNA resources; shared-boundary families derive their aligned roster from the library";
 			id=id_;directory=directory_;gate=gate_;models=models_;
@@ -235,6 +248,8 @@ public final class NcrnaFamilyRegistry {
 			seedMinHits=boundary==null || isCobalamin(id_) || "fmn".equals(id_) || "sam1".equals(id_)
 				|| "tpp".equals(id_) || "glycine".equals(id_) ? 2 : 1;
 			scoreA=boundary==null ? 0f : boundary.scoreA;
+			assert(cdsOverlapPolicy_!=null) : "Registry entries carry explicit post-path permission or NONE";
+			cdsOverlapPolicy=cdsOverlapPolicy_;
 		}
 		public final String id, directory, gate;
 		/** Explicit default for this family's optional quarter-short DDL mapper. */
@@ -242,6 +257,7 @@ public final class NcrnaFamilyRegistry {
 		final String privateLegacyConsensus;
 		final String legacyConsensusRole;
 		final ResourcePolicy resources;
+		final NcrnaCdsOverlapPolicy cdsOverlapPolicy;
 		final boolean packagedEndpoints;
 		public final String member;
 		public final Group group;
@@ -323,7 +339,7 @@ public final class NcrnaFamilyRegistry {
 	 * Adaptive 7-mer mapping preserves all 3,522 baseline detections on 3,000 genomes
 	 * with 235,455 alignments. Endpoint refinement remains a follow-up. */
 	private static final Entry FMN=new Entry("fmn", "callgenes_FMN", "fmn=t",
-		new String[0], 100, 376, 7, 64, 1, 1f, .68f, .68f, 1.01f, true, ProkObject.RNA,
+		new String[0], 100, 376, 7, 64, 1, 2f, .68f, .68f, 1.01f, true, ProkObject.RNA,
 		true, false, false, 0, 1, 60, -1, false, new String[0], .85f, false, true, 2, null,
 		new BoundaryPolicy("fmn_consensus.fa", "fmn_models.hbmc", 0f, true, 10f, .25f, .014f, new int[]{0}), null, "", "consensus");
 	/** Selected SAM-I policy: public fixed 7-mer shortlist, capped at 238 models,

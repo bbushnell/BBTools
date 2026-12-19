@@ -218,6 +218,8 @@ public class NcrnaFamily {
 	/** Optional pre-path CDS context for constrained stop searches; install before
 	 * workers start. Null leaves every ordinary family unchanged. */
 	public NcrnaCdsStopConstraint.Factory cdsStopConstraintFactory=null;
+	/** Per-family permission installed at load time, before callers share this bundle. */
+	NcrnaCdsOverlapPolicy cdsOverlapPolicy=NcrnaCdsOverlapPolicy.NONE;
 	public static final int[] LEGACY_STOP_OFFSETS={-4,-3,-2,-1,0,1};
 
 	public final String name;

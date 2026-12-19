@@ -2572,8 +2572,9 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 			if(ncrnaSelectionTraceLog!=null){
 				selectionTraceBsw=new ByteStreamWriter(ncrnaSelectionTraceLog, overwrite, false, false);
 				selectionTraceBsw.start();
-				selectionTraceBsw.print(NcrnaSelectionTrace.HEADER);
-				boundaryTraceWriter.setSelectionOutput(selectionTraceBsw);
+				final boolean exemptRnas=NcrnaExemptRnaSelection.enabled(GeneCaller.ncrnaFamilies);
+				selectionTraceBsw.print(exemptRnas ? NcrnaSelectionTrace.EXEMPT_HEADER : NcrnaSelectionTrace.HEADER);
+				boundaryTraceWriter.setSelectionOutput(selectionTraceBsw, exemptRnas);
 			}
 		}
 		NcrnaVoteDiagSink ncrnaVoteDiagSink=null;
@@ -2714,7 +2715,8 @@ public class CallGenes extends ProkObject implements AutoCloseable{
 				+" candidates_retained_by_guarantee="+tailCascadeStats.guaranteeRetained
 				+" retained_supported_stops="+tailCascadeStats.retainedStops
 				+" selected_supported_stops="+tailCascadeStats.selected
-				+" supported_stops_lost_in_dp="+(tailCascadeStats.retainedStops-tailCascadeStats.selected));
+				+" supported_stops_lost_in_dp="+(tailCascadeStats.retainedStops-tailCascadeStats.selected-tailCascadeStats.evictedStops)
+				+(tailCascadeStats.evictedStops==0 ? "" : " supported_stops_evicted_after_dp="+tailCascadeStats.evictedStops));
 			outstream.println("Stop-tail short intervals: under100="+tailCascadeStats.under100
 				+" from100to199="+tailCascadeStats.from100To199);
 			outstream.println("Head-start suppression: tail_median_under100_stops="+

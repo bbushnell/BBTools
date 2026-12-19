@@ -30,6 +30,9 @@ public final class NcrnaPathGraphIO{
 	/*--------------------------------------------------------------*/
 
 	public static final class Capture implements GeneCallerPathTrace.Observer{
+		@Override
+		public boolean requiresFinalPathParity(){return true;}
+
 		public Capture(final String source_, final GeneCaller caller_){
 			require(source_!=null && !source_.isEmpty() && caller_!=null, "Capture requires a declared source and its native caller");
 			source=source_;
