@@ -224,7 +224,8 @@ public class QueryResult {
 			hits.add(new QuickCladeResult.Hit(i+1, c.ref.taxID>0 ? c.ref.taxID : -1, c.ref.name, tax.lineage,
 					tax.ranks, numeric(c.ani), numeric(c.wkid), numeric(c.kid),
 					c.k5Measured ? numeric(c.k5dif) : -1, c.kmerMatches, numeric(c.composite),
-					confidence, numeric(c.exactSsuIdentity), numeric(c.gcdif), numeric(c.cagadif), numeric(c.hhdif)));
+					confidence, numeric(c.exactSsuIdentity), numeric(c.gcdif), numeric(c.cagadif), numeric(c.hhdif),
+					numeric(c.completeness)));
 		}
 		final ArrayList<QuickCladeResult.SsuCopy> ssu=new ArrayList<>();
 		projectCopies(ssu, search, true, index.ssuIndex(), enableSsu, copies, 0);

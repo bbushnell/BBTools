@@ -138,11 +138,13 @@ public final class QuickCladeResult {
 		public final Map<String, Taxon> ranks;
 		public final float ani, wkid, kid, k5Distance, composite, ssuIdentity;
 		public final float gcdif, cagadif, hhdif;
+		/** Estimated fraction of the reference genome covered by the query, or -1 if unavailable. */
+		public final float completeness;
 		public final Map<String, Float> confidence;
 
 		Hit(int rank_, int taxId_, String referenceName_, List<Taxon> lineage_, Map<String, Taxon> ranks_,
 				float ani_, float wkid_, float kid_, float k5Distance_, int genomeMatches_, float composite_,
-				Map<String, Float> confidence_, float ssuIdentity_, float gcdif_, float cagadif_, float hhdif_){
+				Map<String, Float> confidence_, float ssuIdentity_, float gcdif_, float cagadif_, float hhdif_, float completeness_){
 			rank=rank_;
 			taxId=taxId_;
 			referenceName=referenceName_;
@@ -159,6 +161,7 @@ public final class QuickCladeResult {
 			gcdif=gcdif_;
 			cagadif=cagadif_;
 			hhdif=hhdif_;
+			completeness=completeness_;
 		}
 	}
 

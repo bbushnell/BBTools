@@ -36,7 +36,8 @@ final class QuickCladeCodec {
 				"total_genome_matches:json", "exclusive_genome_matches:json");
 		row(out, "#columns", "HIT", "ordinal:int", "rank:int", "tax_id:int", "reference_name:text", "lineage:json",
 				"ranks:json", "ani:float", "wkid:float", "kid:float", "k5_distance:float", "genome_matches:int",
-				"composite:float", "confidence:json", "ssu_identity:float", "gcdif:float", "cagadif:float", "hhdif:float");
+				"composite:float", "confidence:json", "ssu_identity:float", "gcdif:float", "cagadif:float", "hhdif:float",
+				"completeness:float");
 		row(out, "#columns", "ALT", "ordinal:int", "rank:text", "genome_status:text", "genome_tax_id:int",
 				"genome_reference_name:text", "exclusive_matches:int", "total_pair_matches:int", "ssu_status:text",
 				"ssu_tax_id:int", "ssu_reference_name:text", "ssu_identity:float", "ssu_marker:text", "ssu_copy_ordinal:int");
@@ -52,7 +53,7 @@ final class QuickCladeCodec {
 				row(out, "HIT", q.ordinal, h.rank, h.taxId, h.referenceName,
 						objects(h.lineage, QuickCladeCodec::taxon), ranks(h.ranks), h.ani, h.wkid, h.kid,
 						h.k5Distance, h.genomeMatches, h.composite, confidence(h.confidence), h.ssuIdentity,
-						h.gcdif, h.cagadif, h.hhdif);
+						h.gcdif, h.cagadif, h.hhdif, h.completeness);
 			}
 			for(QuickCladeResult.Alt a : q.alternatives){
 				row(out, "ALT", q.ordinal, a.rank, a.genomeStatus, a.genomeTaxId, a.genomeReferenceName,
@@ -117,7 +118,8 @@ final class QuickCladeCodec {
 				"lineage", objects(h.lineage, QuickCladeCodec::taxon), "ranks", ranks(h.ranks),
 				"ani", h.ani, "wkid", h.wkid, "kid", h.kid, "k5_distance", h.k5Distance,
 				"genome_matches", h.genomeMatches, "composite", h.composite, "confidence", confidence(h.confidence),
-				"ssu_identity", h.ssuIdentity, "gcdif", h.gcdif, "cagadif", h.cagadif, "hhdif", h.hhdif);
+				"ssu_identity", h.ssuIdentity, "gcdif", h.gcdif, "cagadif", h.cagadif, "hhdif", h.hhdif,
+				"completeness", h.completeness);
 	}
 
 	private static JsonObject ranks(Map<String, QuickCladeResult.Taxon> ranks){
@@ -219,7 +221,8 @@ final class QuickCladeCodec {
 		return new QuickCladeResult.Hit(integer(j, "rank"), integer(j, "tax_id"), text(j, "reference_name"),
 				list(array(j, "lineage"), QuickCladeCodec::readTaxon), rankMap, number(j, "ani"), number(j, "wkid"),
 				number(j, "kid"), number(j, "k5_distance"), integer(j, "genome_matches"), number(j, "composite"),
-				profile, number(j, "ssu_identity"), number(j, "gcdif"), number(j, "cagadif"), number(j, "hhdif"));
+				profile, number(j, "ssu_identity"), number(j, "gcdif"), number(j, "cagadif"), number(j, "hhdif"),
+				j.containsKey("completeness") ? number(j, "completeness") : -1);
 	}
 
 	private static QuickCladeResult.Taxon readTaxon(JsonObject j){
