@@ -4,7 +4,7 @@ import java.io.*;
 import java.util.*;
 
 /**
- * ONE-OFF diagnostic, not a shipped feature. Histograms (called - true) tRNA
+ * ONE-OFF diagnostic, not a shipped feature. Histograms signed outward tRNA
  * start/stop offsets using the full ~2M-record leak-fixed flanked training
  * corpus as ground truth (each record's true tRNA span is lflank+1 ..
  * length-rflank, from CutGff's own lflank=/rflank= header fields), instead of
@@ -21,13 +21,16 @@ import java.util.*;
 public class TrnaBoundaryOffsetHistFlanked {
 
 	public static void main(String[] args) throws IOException {
+		if(args.length!=2){
+			throw new IllegalArgumentException("Usage: TrnaBoundaryOffsetHistFlanked <flankedCorpusFasta> <calledGff>");
+		}
 		String fastaPath=args[0];
 		String calledPath=args[1];
 
 		Map<String,int[]> truth=parseTruth(fastaPath); // id -> {lflank, rflank, totalLen}
 		System.err.println("Truth records parsed: "+truth.size());
 
-		Map<String,List<int[]>> calledByContig=parseCalledGff(calledPath); // id -> list of {start,end}
+		Map<String,List<int[]>> calledByContig=TrnaReportIO.parseGff(calledPath, false);
 		System.err.println("Contigs with >=1 called tRNA: "+calledByContig.size());
 
 		TreeMap<Integer,Integer> startHist=new TreeMap<Integer,Integer>();
@@ -62,56 +65,54 @@ public class TrnaBoundaryOffsetHistFlanked {
 
 	private static Map<String,int[]> parseTruth(String path) throws IOException {
 		Map<String,int[]> map=new HashMap<String,int[]>();
-		BufferedReader br=new BufferedReader(new FileReader(path));
-		String line;
-		String id=null; int lflank=-1, rflank=-1; StringBuilder seq=new StringBuilder();
-		while((line=br.readLine())!=null){
-			if(line.isEmpty()){continue;}
-			if(line.charAt(0)=='>'){
-				if(id!=null){
-					map.put(id, new int[]{lflank, rflank, seq.length()});
+		String id=null;
+		int lflank=0, rflank=0, length=0;
+		try(BufferedReader reader=new BufferedReader(new FileReader(path))){
+			long lineNumber=0;
+			for(String line=reader.readLine(); line!=null; line=reader.readLine()){
+				lineNumber++;
+				if(line.isEmpty()){continue;}
+				if(line.charAt(0)=='>'){
+					if(id!=null){putTruth(map, path, id, lflank, rflank, length);}
+					String[] header=line.substring(1).trim().split("\\s+");
+					id=header[0];
+					String location=path+":"+lineNumber;
+					if(id.isEmpty()){throw new IOException("Missing FASTA identifier at "+location);}
+					lflank=parseIntField(header, "lflank=", location);
+					rflank=parseIntField(header, "rflank=", location);
+					length=0;
+				}else{
+					if(id==null){throw new IOException("Missing FASTA header at "+path+":"+lineNumber);}
+					length+=line.trim().length();
 				}
-				String header=line.substring(1);
-				id=header.split("\\s+")[0];
-				lflank=parseIntField(header, "lflank=");
-				rflank=parseIntField(header, "rflank=");
-				seq.setLength(0);
-			}else{
-				seq.append(line.trim());
 			}
 		}
-		if(id!=null){
-			map.put(id, new int[]{lflank, rflank, seq.length()});
-		}
-		br.close();
+		if(id!=null){putTruth(map, path, id, lflank, rflank, length);}
 		return map;
 	}
 
-	private static int parseIntField(String header, String key){
-		int idx=header.indexOf(key);
-		assert(idx>=0) : "Missing "+key+" in header (CutGff always appends lflank=/rflank= to this corpus, TrnaBoundaryOffsetHistFlanked assumes it): "+header;
-		int start=idx+key.length();
-		int end=start;
-		while(end<header.length() && Character.isDigit(header.charAt(end))){end++;}
-		return Integer.parseInt(header.substring(start, end));
+	private static void putTruth(Map<String,int[]> map, String path, String id, int left, int right,
+			int length) throws IOException {
+		if((long)left+right>=length){
+			throw new IOException("Flanks leave no span for record "+id+" in "+path);
+		}
+		map.put(id, new int[]{left, right, length});
 	}
 
-	private static Map<String,List<int[]>> parseCalledGff(String path) throws IOException {
-		Map<String,List<int[]>> map=new HashMap<String,List<int[]>>();
-		BufferedReader br=new BufferedReader(new FileReader(path));
-		String line;
-		while((line=br.readLine())!=null){
-			if(line.isEmpty() || line.charAt(0)=='#'){continue;}
-			String[] f=line.split("\t");
-			if(f.length<8 || !f[2].equals("tRNA")){continue;}
-			int gStart=Integer.parseInt(f[3]);
-			int gEnd=Integer.parseInt(f[4]);
-			List<int[]> list=map.get(f[0]);
-			if(list==null){list=new ArrayList<int[]>(); map.put(f[0], list);}
-			list.add(new int[]{gStart, gEnd});
+	/** Reads one of the nonnegative flank lengths appended by CutGff. */
+	private static int parseIntField(String[] header, String key, String location) throws IOException {
+		for(int i=1; i<header.length; i++){
+			if(header[i].startsWith(key)){
+				try{
+					int value=Integer.parseInt(header[i].substring(key.length()));
+					if(value<0){throw new IOException("Negative "+key+" at "+location);}
+					return value;
+				}catch(NumberFormatException e){
+					throw new IOException("Invalid "+key+" at "+location, e);
+				}
+			}
 		}
-		br.close();
-		return map;
+		throw new IOException("Missing "+key+" at "+location);
 	}
 
 	private static int overlap(int a1, int a2, int b1, int b2){
@@ -125,7 +126,7 @@ public class TrnaBoundaryOffsetHistFlanked {
 
 	private static void printHist(String label, TreeMap<Integer,Integer> hist, int total){
 		System.out.println();
-		System.out.println("=== "+label+" offset histogram (called - true) ===");
+		System.out.println("=== "+label+" offset histogram (positive extends outward) ===");
 		int within1=0, within2=0, within4=0; long sumAbs=0;
 		int minOff=Integer.MAX_VALUE, maxOff=Integer.MIN_VALUE;
 		for(Map.Entry<Integer,Integer> e : hist.entrySet()){
@@ -148,10 +149,10 @@ public class TrnaBoundaryOffsetHistFlanked {
 		}
 		if(tailBelow>0){System.out.println("< -10\t"+tailBelow);}
 		if(tailAbove>0){System.out.println("> +10\t"+tailAbove);}
-		System.out.println("range: ["+minOff+", "+maxOff+"]");
-		System.out.printf("within +-1bp: %d / %d = %.4f%n", within1, total, within1/(double)total);
-		System.out.printf("within +-2bp: %d / %d = %.4f%n", within2, total, within2/(double)total);
-		System.out.printf("within +-4bp: %d / %d = %.4f%n", within4, total, within4/(double)total);
-		System.out.printf("mean |offset|: %.4f%n", sumAbs/(double)total);
+		System.out.println("range: "+(hist.isEmpty() ? "N/A" : "["+minOff+", "+maxOff+"]"));
+		System.out.printf("within +-1bp: %d / %d = %s%n", within1, total, TrnaReportIO.ratio(within1, total));
+		System.out.printf("within +-2bp: %d / %d = %s%n", within2, total, TrnaReportIO.ratio(within2, total));
+		System.out.printf("within +-4bp: %d / %d = %s%n", within4, total, TrnaReportIO.ratio(within4, total));
+		System.out.printf("mean |offset|: %s%n", TrnaReportIO.ratio(sumAbs, total));
 	}
 }

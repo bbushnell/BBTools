@@ -1,5 +1,6 @@
 package gff;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 
@@ -130,8 +131,8 @@ public class GbffFeature {
 		int i=0;
 		for(start=0; i<line.length; i++){
 			int x=line[i];
-			if(x=='.'){break;}
-			else if(x!='<'){
+			if(x=='.' || x==','){break;}
+			else if(x!='<' && x!='>'){
 				if(Tools.isDigit(x)){
 					start=start*10+(x-'0');
 				}else{
@@ -140,6 +141,7 @@ public class GbffFeature {
 				}
 			}
 		}
+if(i==line.length){stop=start; return;}//A single coordinate is a one-base feature.
 //		while(line[i]=='.'){i++;} //Not needed
 		for(stop=0; i<line.length; i++){
 			int x=line[i];
@@ -147,7 +149,7 @@ public class GbffFeature {
 				stop=0;
 			}else if(x==' '){
 				//do nothing; line wrap
-			}else if(x!='>'){
+			}else if(x!='>' && x!='<'){
 				if(Tools.isDigit(x)){
 					stop=stop*10+(x-'0');
 				}else{
@@ -161,9 +163,12 @@ public class GbffFeature {
 	/** Extracts the value from a key=value qualifier line, stripping the surrounding double-quote
 	 * characters. @param line A reassembled qualifier line. @return The unquoted value string. */
 	String parseLine(byte[] line){
-		String[] split=Tools.equalsPattern.split(new String(line));
-		String s=split[1];
-		return s.substring(1, s.length()-1);
+		String term=new String(line, StandardCharsets.UTF_8);
+		String value=term.substring(term.indexOf('=')+1);
+		if(value.length()>=2 && value.charAt(0)=='"' && value.charAt(value.length()-1)=='"'){
+			return value.substring(1, value.length()-1);
+		}
+		return value;
 	}
 	
 	/** For rRNA features, sets subtype from the first word of the product (e.g. "16S"/"23S") if it
@@ -209,12 +214,12 @@ public class GbffFeature {
 //		}
 		if(product!=null){
 			if(attributes){bb.append(';');}
-			bb.append("product=").append(product);
+			bb.append("product=").append(GffConversion.escapeValue(product));
 			attributes=true;
 		}
 		if(locus_tag!=null){
 			if(attributes){bb.append(';');}
-			bb.append("locus_tag=").append(locus_tag);
+			bb.append("locus_tag=").append(GffConversion.escapeValue(locus_tag));
 			attributes=true;
 		}
 		if(subtype>-1){

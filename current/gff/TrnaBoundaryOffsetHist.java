@@ -2,12 +2,10 @@ package gff;
 
 import java.io.*;
 import java.util.*;
-import java.util.regex.*;
-import java.util.zip.GZIPInputStream;
 
 /**
- * ONE-OFF diagnostic tool, not a shipped feature. Histograms (called_boundary -
- * true_boundary) for tRNA start/stop calls on a benchmark, matching called vs
+ * ONE-OFF diagnostic tool, not a shipped feature. Signed outward extensions
+ * for tRNA start/stop calls on a benchmark, matching called vs
  * reference GFF loci by overlap, to determine whether the boundary-precision
  * NN's +-2bp candidate search range is sufficient. Delete once this question
  * is answered and absorbed into the tRNA boundary-NN plan.
@@ -21,14 +19,17 @@ import java.util.zip.GZIPInputStream;
 public class TrnaBoundaryOffsetHist {
 
 	public static void main(String[] args) throws IOException {
+		if(args.length<2){
+			throw new IllegalArgumentException("Usage: TrnaBoundaryOffsetHist <calledGff> <refDir1> [refDir2 ...]");
+		}
 		String calledPath=args[0];
 		Map<String,String> refPaths=new HashMap<String,String>();
 		for(int i=1; i<args.length; i++){
-			collectRefPaths(new File(args[i]), refPaths);
+			TrnaReportIO.collectRefPaths(new File(args[i]), refPaths);
 		}
 		System.err.println("Reference genomes found: "+refPaths.size());
 
-		Map<String,List<int[]>> calledByContig=parseGff(new BufferedReader(new InputStreamReader(new FileInputStream(calledPath))));
+		Map<String,List<int[]>> calledByContig=TrnaReportIO.parseGff(calledPath, false);
 
 		Set<String> tids=new TreeSet<String>();
 		for(String contig : calledByContig.keySet()){
@@ -45,7 +46,7 @@ public class TrnaBoundaryOffsetHist {
 			String refPath=refPaths.get(tid);
 			if(refPath==null){continue;}
 			genomesProcessed++;
-			Map<String,List<int[]>> refByContig=parseGff(new BufferedReader(new InputStreamReader(new GZIPInputStream(new FileInputStream(refPath)))));
+			Map<String,List<int[]>> refByContig=TrnaReportIO.parseGff(refPath, true);
 			for(Map.Entry<String,List<int[]>> e : refByContig.entrySet()){
 				String contig=e.getKey();
 				List<int[]> refLoci=e.getValue();
@@ -89,42 +90,10 @@ public class TrnaBoundaryOffsetHist {
 		printHist("STOP (3')", stopHist, matched);
 	}
 
-	private static void collectRefPaths(File dir, Map<String,String> out){
-		File[] files=dir.listFiles();
-		if(files==null){return;}
-		Pattern p=Pattern.compile("^tid_(\\d+)_.*\\.gff\\.gz$");
-		for(File f : files){
-			Matcher m=p.matcher(f.getName());
-			if(m.matches()){
-				out.put(m.group(1), f.getAbsolutePath());
-			}
-		}
-	}
-
 	private static String extractTid(String contig){
 		// format: tid|100177|NZ_CP124050.1
 		String[] split=contig.split("\\|");
 		return split.length>=2 ? split[1] : null;
-	}
-
-	/** Parses tRNA lines (column 3) from a GFF3 stream, grouped by contig (column 1).
-	 * Each locus is stored as int[]{gStart, gEnd, strand} (strand: +1 for '+', -1 for '-'). */
-	private static Map<String,List<int[]>> parseGff(BufferedReader br) throws IOException {
-		Map<String,List<int[]>> map=new HashMap<String,List<int[]>>();
-		String line;
-		while((line=br.readLine())!=null){
-			if(line.isEmpty() || line.charAt(0)=='#'){continue;}
-			String[] f=line.split("\t");
-			if(f.length<8 || !f[2].equals("tRNA")){continue;}
-			int strand=f[6].equals("-") ? -1 : 1;
-			int gStart=Integer.parseInt(f[3]);
-			int gEnd=Integer.parseInt(f[4]);
-			List<int[]> list=map.get(f[0]);
-			if(list==null){list=new ArrayList<int[]>(); map.put(f[0], list);}
-			list.add(new int[]{gStart, gEnd, strand});
-		}
-		br.close();
-		return map;
 	}
 
 	private static int overlap(int a1, int a2, int b1, int b2){
@@ -138,13 +107,14 @@ public class TrnaBoundaryOffsetHist {
 
 	private static void printHist(String label, TreeMap<Integer,Integer> hist, int total){
 		System.out.println();
-		System.out.println("=== "+label+" offset histogram (called - true, signed, read-orientation) ===");
-		int within1=0, within2=0, sumAbs=0, minOff=Integer.MAX_VALUE, maxOff=Integer.MIN_VALUE;
+		System.out.println("=== "+label+" offset histogram (positive extends outward) ===");
+		int within1=0, within2=0, minOff=Integer.MAX_VALUE, maxOff=Integer.MIN_VALUE;
+		long sumAbs=0;
 		for(Map.Entry<Integer,Integer> e : hist.entrySet()){
 			int off=e.getKey(), c=e.getValue();
 			if(Math.abs(off)<=1){within1+=c;}
 			if(Math.abs(off)<=2){within2+=c;}
-			sumAbs+=Math.abs(off)*c;
+			sumAbs+=(long)Math.abs(off)*c;
 			minOff=Math.min(minOff, off);
 			maxOff=Math.max(maxOff, off);
 		}
@@ -162,9 +132,9 @@ public class TrnaBoundaryOffsetHist {
 		}
 		if(tailBelow>0){System.out.println("< -15\t"+tailBelow);}
 		if(tailAbove>0){System.out.println("> +15\t"+tailAbove);}
-		System.out.println("range: ["+minOff+", "+maxOff+"]");
-		System.out.printf("within +-1bp: %d / %d = %.4f%n", within1, total, within1/(double)total);
-		System.out.printf("within +-2bp: %d / %d = %.4f%n", within2, total, within2/(double)total);
-		System.out.printf("mean |offset|: %.4f%n", sumAbs/(double)total);
+		System.out.println("range: "+(hist.isEmpty() ? "N/A" : "["+minOff+", "+maxOff+"]"));
+		System.out.printf("within +-1bp: %d / %d = %s%n", within1, total, TrnaReportIO.ratio(within1, total));
+		System.out.printf("within +-2bp: %d / %d = %s%n", within2, total, TrnaReportIO.ratio(within2, total));
+		System.out.printf("mean |offset|: %s%n", TrnaReportIO.ratio(sumAbs, total));
 	}
 }

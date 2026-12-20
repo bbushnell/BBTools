@@ -44,8 +44,8 @@ setEnv(){
 }
 
 launch() {
-	CMD="java $EA $EOOM $SIMD $XMX $XMS -cp $CP gff.GffLine $@"
-	java $EA $EOOM $SIMD $XMX $XMS -cp "$CP" gff.GffLine "$@"
+	CMD="java $EA $EOOM $SIMD $XMX $XMS -cp $CP gff.VcfToGff $@"
+	java $EA $EOOM $SIMD $XMX $XMS -cp "$CP" gff.VcfToGff "$@"
 }
 
 resolveSymlinks

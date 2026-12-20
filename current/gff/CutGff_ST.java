@@ -93,7 +93,7 @@ public class CutGff_ST {
 		parser.overwrite=overwrite;
 		for(int i=0; i<args.length; i++){
 			String arg=args[i];
-			String[] split=arg.split("=");
+			String[] split=arg.split("=", 2);
 			String a=split[0].toLowerCase();
 			String b=split.length>1 ? split[1] : null;
 			if(b!=null && b.equalsIgnoreCase("null")){b=null;}
@@ -103,10 +103,14 @@ public class CutGff_ST {
 				//do nothing
 			}else if(a.equals("in") || a.equals("infna") || a.equals("fnain") || a.equals("fna") || a.equals("ref")){
 				assert(b!=null);
-				Tools.addFiles(b, fnaList);
+				if(!Tools.addFiles(b, fnaList)){
+					throw new RuntimeException("Can't read input file(s): "+b);
+				}
 			}else if(a.equals("gff") || a.equals("ingff") || a.equals("gffin")){
 				assert(b!=null);
-				Tools.addFiles(b, gffList);
+				if(!Tools.addFiles(b, gffList)){
+					throw new RuntimeException("Can't read GFF file(s): "+b);
+				}
 			}else if(a.equals("verbose")){
 				verbose=Parse.parseBoolean(b);
 				ReadWrite.verbose=verbose;
@@ -248,9 +252,7 @@ public class CutGff_ST {
 	
 	private boolean hasAttributes(GffLine gline, String[] attributes){
 		if(attributes==null){return false;}
-		//TODO: Possible bug [gff/CutGff_ST#001] - gline.attributes.contains(s) lacks a null guard (a truncated line
-		//has attributes=null) -> NPE; identical to the runtime-confirmed CutGff#001. LATENT: CutGff_ST is dead code
-		//(no shell script, no caller; superseded by CutGff's internal processST) -> deletion candidate, not fixed here.
+		if(gline.attributes==null){return false;}
 		for(String s : attributes){
 			if(gline.attributes.contains(s)){
 				return true;
@@ -265,27 +267,23 @@ public class CutGff_ST {
 				Read scaf=map.get(gline.seqid);
 				assert(scaf!=null) : "Can't find "+gline.seqid+" in "+map.keySet();
 				int start, stop;
-				//TODO: Possible bug [gff/CutGff_ST#002] - off-by-one: the cut/mask below is one base SHORT. The correct
-				//twin CutGff uses copyOfRange(...,start,stop+1) and mask i<=stop (inclusive of the feature's last base);
-				//CutGff_ST uses copyOfRange(...,start,stop) and i<stop, dropping that last base. LATENT: dead code
-				//(no shell script/caller; superseded by CutGff) -> deletion candidate, not fixed here.
 				if(strand==0){
 					start=gline.start-1;
 					stop=gline.stop-1;
 				}else{
-					start=scaf.length()-gline.stop-1;
-					stop=scaf.length()-gline.start-1;
+					start=scaf.length()-gline.stop;
+					stop=scaf.length()-gline.start;
 				}
 				if(invert){
 					byte[] bases=scaf.bases;
-					for(int i=start; i<stop; i++){
+					for(int i=start; i<=stop; i++){
 						if(i>=0 && i<bases.length){
 							bases[i]='N';
 						}
 					}
 				}else{
 					if(start>=0 && stop<scaf.length()){
-						Read r=new Read(Arrays.copyOfRange(scaf.bases, start, stop), null, gline.attributes, 1);
+						Read r=new Read(Arrays.copyOfRange(scaf.bases, start, stop+1), null, gline.attributes, 1);
 						bsw.println(r);
 					}
 				}

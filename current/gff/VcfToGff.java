@@ -14,7 +14,7 @@ import tracker.ReadStats;
 import var2.VCFLine;
 
 /**
- * Converts Variant Call Format (VCF) files to Gene Feature Format (GFF) files.
+ * Converts Variant Call Format (VCF) files to General Feature Format (GFF) files.
  * A command-line utility that parses input VCF files and transforms variant
  * information into GFF format, preserving metadata and generating a standard
  * GFF3 output with genomic feature annotations.
@@ -61,7 +61,7 @@ public class VcfToGff {
 			String arg=args[i];
 			
 			//Break arguments into their constituent parts, in the form of "a=b"
-			String[] split=arg.split("=");
+			String[] split=arg.split("=", 2);
 			String a=split[0].toLowerCase();
 			String b=split.length>1 ? split[1] : null;
 			
@@ -71,9 +71,9 @@ public class VcfToGff {
 				out=b;
 			}else if(parser.parse(arg, a, b)){
 				//do nothing
-			}else if(in==null && b==null && i==0 && Tools.canRead(arg)){
+			}else if(in==null && i==0 && Tools.canRead(arg)){
 				in=arg;
-			}else if(in==null && b==null && i==1){
+			}else if(out==null && i==1 && in!=null){
 				out=arg;
 			}else{
 				outstream.println("Unknown parameter "+args[i]);
@@ -124,55 +124,58 @@ public class VcfToGff {
 		//Create input FileFormat objects
 		FileFormat ffin=FileFormat.testInput(in, FileFormat.VCF, "vcf", true, true);
 		
+		GffConversion.checkDistinct(ffin, ffout);
 		ByteFile bf=ByteFile.makeByteFile(ffin);
 		ByteStreamWriter bsw=null;
-		if(ffout!=null){
-			bsw=new ByteStreamWriter(ffout);
-			bsw.start();
-		}
+		boolean error;
+		try{
+			bsw=ByteStreamWriter.makeBSW(ffout);
 		
-		ByteBuilder bb=new ByteBuilder(17000);
-		bb.append("##gff-version 3\n");
-		String header="#seqid	source	type	start	end	score	strand	phase	attributes";
-		for(byte[] line=bf.nextLine(); line!=null; line=bf.nextLine()){
-			if(line.length>1){
-				if(line[0]=='#'){
-					if(Tools.startsWith(line, "##fileformat") || Tools.startsWith(line, "##FORMAT") || 
-							Tools.startsWith(line, "##INFO") || Tools.startsWith(line, "#CHROM	POS")){
-						//skip
+			ByteBuilder bb=new ByteBuilder(17000);
+			bb.append("##gff-version 3\n");
+			String header="#seqid	source	type	start	end	score	strand	phase	attributes";
+			for(byte[] line=bf.nextLine(); line!=null; line=bf.nextLine()){
+				if(line.length>1){
+					if(line[0]=='#'){
+						if(Tools.startsWith(line, "##fileformat") || Tools.startsWith(line, "##FORMAT") ||
+								Tools.startsWith(line, "##INFO") || Tools.startsWith(line, "#CHROM	POS")){
+							//skip
+						}else{
+							int i=1;
+							while(i<line.length && line[i]=='#'){i++;}
+							i--;//keep exactly one leading '#' (converts VCF '##' meta to a GFF '#' comment)
+							bb.append(line, i, line.length-i);
+							bb.nl();
+						}
 					}else{
-						int i=1;
-						while(i<line.length && line[i]=='#'){i++;}
-						i--;//keep exactly one leading '#' (converts VCF '##' meta to a GFF '#' comment)
-						bb.append(line, i, line.length-i);
+						if(header!=null){//emit the column header lazily, once, on the first variant record (never if the VCF has no records)
+							bb.append(header).append('\n');
+							header=null;
+						}
+						VCFLine vline=new VCFLine(line);
+						GffLine gline=new GffLine(vline);
+						gline.appendTo(bb);
 						bb.nl();
 					}
-				}else{
-					if(header!=null){//emit the column header lazily, once, on the first variant record (never if the VCF has no records)
-						bb.append(header).append('\n');
-						header=null;
+				}
+				if(bb.length()>=16384){
+					if(bsw!=null){
+						bsw.print(bb);
 					}
-					VCFLine vline=new VCFLine(line);
-					GffLine gline=new GffLine(vline);
-					gline.appendTo(bb);
-					bb.nl();
+					bb.clear();
 				}
 			}
-			if(bb.length()>=16384){
+			if(bb.length()>0){
 				if(bsw!=null){
 					bsw.print(bb);
 				}
 				bb.clear();
 			}
+		}finally{
+			error=bf.close();
+			if(bsw!=null){error|=bsw.poisonAndWait();}
 		}
-		if(bb.length()>0){
-			if(bsw!=null){
-				bsw.print(bb);
-			}
-			bb.clear();
-		}
-		bf.close();
-		if(bsw!=null){bsw.poisonAndWait();}
+		if(error){throw new RuntimeException("I/O error converting "+in+" to "+out);}
 	}
 	
 }

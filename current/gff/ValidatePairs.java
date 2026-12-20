@@ -1,7 +1,9 @@
 package gff;
 
 import java.io.File;
+import java.io.IOException;
 import java.io.PrintStream;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -74,7 +76,7 @@ public class ValidatePairs implements Accumulator<ValidatePairs.ProcessThread> {
 		Parser parser=new Parser();
 		for(int i=0; i<args.length; i++){
 			String arg=args[i];
-			String[] split=arg.split("=");
+			String[] split=arg.split("=", 2);
 			String a=split[0].toLowerCase();
 			String b=split.length>1 ? split[1] : null;
 			if(b!=null && b.equalsIgnoreCase("null")){b=null;}
@@ -121,7 +123,7 @@ public class ValidatePairs implements Accumulator<ValidatePairs.ProcessThread> {
 
 		ArrayList<Pair> pairList=scanPairs();
 		pairs=pairList.toArray(new Pair[pairList.size()]);
-		outstream.println("Found "+pairs.length+" basename(s) across "+dirs.size()+
+		outstream.println("Found "+pairs.length+" pair(s), including unpaired inputs, across "+dirs.size()+
 				" director"+(dirs.size()==1 ? "y" : "ies")+".");
 
 		spawnThreads();
@@ -141,39 +143,80 @@ public class ValidatePairs implements Accumulator<ValidatePairs.ProcessThread> {
 		outstream.println();
 		outstream.println("Time:                   \t"+t);
 
-		if(errorState){
+		if(errorState || pairsChecked!=pairs.length){
 			throw new RuntimeException(getClass().getName()+" terminated in an error state.");
 		}
+		if(failCount>0){throw new RuntimeException("Validation failed for "+failCount+" of "+pairsChecked+" pairs.");}
 	}
 
-	/** Scans input directories and pairs .fna files to .gff files by basename.
+	/** Pairs by full path stem first, then matches unique remaining basenames across directories.
 	 * @return List of pairs (either side may be null if unpaired) */
 	private ArrayList<Pair> scanPairs(){
-		HashMap<String, String> fnaMap=new HashMap<String, String>();
-		HashMap<String, String> gffMap=new HashMap<String, String>();
+		HashMap<File, String> fnaMap=new HashMap<File, String>();
+		HashMap<File, String> gffMap=new HashMap<File, String>();
+		HashSet<File> visited=new HashSet<File>();
 		for(String dir : dirs){
-			File d=new File(dir);
+			File d;
+			try{
+				d=new File(dir).getCanonicalFile();
+			}catch(IOException e){throw new UncheckedIOException("Could not resolve input directory: "+dir, e);}
+			if(!visited.add(d)){continue;}
 			File[] files=d.listFiles();
-			if(files==null){
-				outstream.println("Warning: not a readable directory: "+dir);
-				continue;
-			}
+			if(files==null){throw new IllegalArgumentException("Cannot read input directory: "+d);}
 			for(File f : files){
-				if(!f.isFile()){continue;}
 				String name=f.getName();
 				String base=strip(name, FNA_EXT);
-				if(base!=null){fnaMap.put(base, f.getAbsolutePath()); continue;}
-				base=strip(name, GFF_EXT);
-				if(base!=null){gffMap.put(base, f.getAbsolutePath());}
+				HashMap<File, String> map=fnaMap;
+				if(base==null){
+					base=strip(name, GFF_EXT);
+					map=gffMap;
+				}
+				if(base==null || f.isDirectory()){continue;}
+				if(!f.isFile()){throw new IllegalArgumentException("Cannot read input file: "+f);}
+				String previous=map.putIfAbsent(new File(d, base), f.getPath());
+				if(previous!=null){
+					throw new IllegalArgumentException("Two inputs compete for the same pair: "+previous+" and "+f);
+				}
 			}
 		}
-		HashSet<String> allBases=new HashSet<String>(fnaMap.keySet());
-		allBases.addAll(gffMap.keySet());
-		ArrayList<Pair> list=new ArrayList<Pair>(allBases.size());
-		for(String base : allBases){
-			list.add(new Pair(base, fnaMap.get(base), gffMap.get(base)));
+
+		HashSet<File> stems=new HashSet<File>(fnaMap.keySet());
+		stems.addAll(gffMap.keySet());
+		HashMap<String, ArrayList<File>> byName=new HashMap<String, ArrayList<File>>();
+		for(File stem : stems){byName.computeIfAbsent(stem.getName(), k -> new ArrayList<File>(1)).add(stem);}
+		ArrayList<Pair> list=new ArrayList<Pair>(stems.size());
+		for(ArrayList<File> group : byName.values()){
+			if(group.size()==1){
+				File stem=group.get(0);
+				list.add(new Pair(stem.getName(), fnaMap.get(stem), gffMap.get(stem)));
+			}else{
+				matchRepeatedName(group, fnaMap, gffMap, list);
+			}
 		}
 		return list;
+	}
+
+	/** Complete local pairs take precedence. Only one remaining FNA and GFF can form a split pair. */
+	private static void matchRepeatedName(ArrayList<File> stems, HashMap<File, String> fnaMap,
+			HashMap<File, String> gffMap, ArrayList<Pair> pairs){
+		ArrayList<File> fnaOnly=new ArrayList<File>(), gffOnly=new ArrayList<File>();
+		for(File stem : stems){
+			String fna=fnaMap.get(stem), gff=gffMap.get(stem);
+			if(fna!=null && gff!=null){pairs.add(new Pair(stem.getPath(), fna, gff));}
+			else if(fna!=null){fnaOnly.add(stem);}
+			else{gffOnly.add(stem);}
+		}
+		if(fnaOnly.isEmpty() || gffOnly.isEmpty()){
+			for(File stem : fnaOnly){pairs.add(new Pair(stem.getPath(), fnaMap.get(stem), null));}
+			for(File stem : gffOnly){pairs.add(new Pair(stem.getPath(), null, gffMap.get(stem)));}
+		}else if(fnaOnly.size()==1 && gffOnly.size()==1){
+			File fna=fnaOnly.get(0), gff=gffOnly.get(0);
+			String label=(stems.size()==2 ? fna.getName() : fna.getPath());
+			pairs.add(new Pair(label, fnaMap.get(fna), gffMap.get(gff)));
+		}else{
+			throw new IllegalArgumentException("Ambiguous cross-directory pairing for "+stems.get(0).getName()+
+					": FASTA stems "+fnaOnly+", GFF stems "+gffOnly);
+		}
 	}
 
 	/*--------------------------------------------------------------*/
@@ -306,7 +349,7 @@ public class ValidatePairs implements Accumulator<ValidatePairs.ProcessThread> {
 				lineNum++;
 				if(line.length==0 || inFasta){continue;}
 				if(line[0]=='#'){
-					if(matchesPrefix(line, FASTA_DIRECTIVE)){inFasta=true;}
+					if(line.length==FASTA_DIRECTIVE.length() && matchesPrefix(line, FASTA_DIRECTIVE)){inFasta=true;}
 					else if(matchesPrefix(line, SEQREGION_DIRECTIVE)){
 						String sr=sequenceRegionSeqid(line);
 						if(sr!=null){gffSeqids.add(sr);}

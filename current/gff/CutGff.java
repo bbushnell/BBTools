@@ -123,8 +123,8 @@ public class CutGff implements Accumulator<CutGff.ProcessThread>  {
 		parser.overwrite=overwrite;
 		for(int i=0; i<args.length; i++){
 			String arg=args[i];
-			//TODO: split truncates values containing '=', e.g. attributes=ID=foo becomes ID; split only at the first '='.
-			String[] split=arg.split("=");
+			//Values can contain '=', e.g. attributes=ID=foo; split only at the first '='.
+			String[] split=arg.split("=", 2);
 			String a=split[0].toLowerCase();
 			String b=split.length>1 ? split[1] : null;
 			if(b!=null && b.equalsIgnoreCase("null")){b=null;}
@@ -134,12 +134,14 @@ public class CutGff implements Accumulator<CutGff.ProcessThread>  {
 				//do nothing
 			}else if(a.equals("in") || a.equals("infna") || a.equals("fnain") || a.equals("fna") || a.equals("ref")){
 				assert(b!=null);
-				//TODO: Probable bug - addFiles can reject an absent path; ignoring false can silently drop a requested input.
-				Tools.addFiles(b, fnaList);
+				if(!Tools.addFiles(b, fnaList)){
+					throw new RuntimeException("Can't read input file(s): "+b);
+				}
 			}else if(a.equals("gff") || a.equals("ingff") || a.equals("gffin")){
 				assert(b!=null);
-				//TODO: Probable bug - a rejected path can also shift the intended FASTA/GFF pairing.
-				Tools.addFiles(b, gffList);
+				if(!Tools.addFiles(b, gffList)){
+					throw new RuntimeException("Can't read GFF file(s): "+b);
+				}
 			}else if(a.equals("verbose")){
 				verbose=Parse.parseBoolean(b);
 				ReadWrite.verbose=verbose;

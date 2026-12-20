@@ -2,33 +2,34 @@ package gff;
 
 import java.io.*;
 import java.util.*;
-import java.util.regex.*;
-import java.util.zip.GZIPInputStream;
 
 /**
  * ONE-OFF diagnostic, not shipped. For Brian's failure-mode analysis (Aug 22 2026):
  * joins the WITHOUT-refiner and WITH-refiner called GFFs against the reference,
  * per locus, and classifies each matched locus as FIXED / REGRESSED / STILL_WRONG /
- * UNCHANGED_CORRECT / UNCHANGED_WRONG, independently for start and stop. Reuses
- * the same overlap-matching method as gff.TrnaBoundaryGrade/TrnaBoundaryOffsetHist
- * (can't drift -- one matching definition for the whole project).
+ * UNCHANGED_CORRECT, independently for start and stop. Uses the same
+ * overlap-matching rule as gff.TrnaBoundaryGrade and TrnaBoundaryOffsetHist.
  *
  * Usage: java gff.TrnaBoundaryDiff <beforeGff> <afterGff> <refDir1> [refDir2 ...]
  *
  * Output (stdout, TSV): contig, trueStart, trueStop, strand, beforeStart, beforeStop,
- * afterStart, afterStop, startClass, stopClass -- one row per reference locus matched
+ * afterStart, afterStop, beforeStartOff, beforeStopOff, afterStartOff, afterStopOff,
+ * startClass, stopClass -- one row per reference locus matched
  * in BOTH called gffs (loci missed entirely by either run are reported separately,
  * not classified).
  */
 public class TrnaBoundaryDiff {
 
 	public static void main(String[] args) throws IOException {
+		if(args.length<3){
+			throw new IllegalArgumentException("Usage: TrnaBoundaryDiff <beforeGff> <afterGff> <refDir1> [refDir2 ...]");
+		}
 		String beforePath=args[0], afterPath=args[1];
 		Map<String,String> refPaths=new HashMap<String,String>();
-		for(int i=2; i<args.length; i++){collectRefPaths(new File(args[i]), refPaths);}
+		for(int i=2; i<args.length; i++){TrnaReportIO.collectRefPaths(new File(args[i]), refPaths);}
 
-		Map<String,List<int[]>> beforeByContig=parseGff(new BufferedReader(new InputStreamReader(new FileInputStream(beforePath))));
-		Map<String,List<int[]>> afterByContig=parseGff(new BufferedReader(new InputStreamReader(new FileInputStream(afterPath))));
+		Map<String,List<int[]>> beforeByContig=TrnaReportIO.parseGff(beforePath, false);
+		Map<String,List<int[]>> afterByContig=TrnaReportIO.parseGff(afterPath, false);
 
 		Set<String> tids=new TreeSet<String>();
 		for(String contig : beforeByContig.keySet()){final String t=extractTid(contig); if(t!=null){tids.add(t);}}
@@ -44,7 +45,7 @@ public class TrnaBoundaryDiff {
 		for(String tid : tids){
 			String refPath=refPaths.get(tid);
 			if(refPath==null){continue;}
-			Map<String,List<int[]>> refByContig=parseGff(new BufferedReader(new InputStreamReader(new GZIPInputStream(new FileInputStream(refPath)))));
+			Map<String,List<int[]>> refByContig=TrnaReportIO.parseGff(refPath, true);
 			for(Map.Entry<String,List<int[]>> e : refByContig.entrySet()){
 				final String contig=e.getKey();
 				final List<int[]> refLoci=e.getValue();
@@ -116,37 +117,9 @@ public class TrnaBoundaryDiff {
 		return loci.get(bestIdx);
 	}
 
-	private static void collectRefPaths(File dir, Map<String,String> out){
-		final File[] files=dir.listFiles();
-		if(files==null){return;}
-		final Pattern p=Pattern.compile("^tid_(\\d+)_.*\\.gff\\.gz$");
-		for(File f : files){
-			final Matcher m=p.matcher(f.getName());
-			if(m.matches()){out.put(m.group(1), f.getAbsolutePath());}
-		}
-	}
-
 	private static String extractTid(String contig){
 		final String[] split=contig.split("\\|");
 		return split.length>=2 ? split[1] : null;
-	}
-
-	private static Map<String,List<int[]>> parseGff(BufferedReader br) throws IOException {
-		final Map<String,List<int[]>> map=new HashMap<String,List<int[]>>();
-		String line;
-		while((line=br.readLine())!=null){
-			if(line.isEmpty() || line.charAt(0)=='#'){continue;}
-			final String[] f=line.split("\t");
-			if(f.length<8 || !f[2].equals("tRNA")){continue;}
-			final int strand=f[6].equals("-") ? -1 : 1;
-			final int gStart=Integer.parseInt(f[3]);
-			final int gEnd=Integer.parseInt(f[4]);
-			List<int[]> list=map.get(f[0]);
-			if(list==null){list=new ArrayList<int[]>(); map.put(f[0], list);}
-			list.add(new int[]{gStart, gEnd, strand});
-		}
-		br.close();
-		return map;
 	}
 
 	private static int overlap(int a1, int a2, int b1, int b2){

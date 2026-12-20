@@ -12,7 +12,8 @@ Description:  Validates a directory of paired genome (.fna) + annotation (.gff)
                 2) Cross-checks sequence IDs BOTH directions: every seqid the
                    GFF references (feature seqids + ##sequence-region pragmas)
                    must appear as an FNA header, and vice-versa.
-              Also flags unpaired files and empty files.  Multithreaded across
+              Also flags unpaired files and empty files. The program exits
+              with a nonzero status if validation fails. Multithreaded across
               pairs.  Complements a gzip-integrity check (validategz.sh): gzip
               -t catches truncated compression, this catches content problems
               (partial GFF records, FNA/GFF version mismatch) in files that
@@ -23,6 +24,10 @@ Usage:  validatepairs.sh in=<directory> [out=report.txt]
 Parameters:
 in=<dir,dir>    Input director(ies) to scan for .fna/.gff pairs.  A bare
                 directory path may also be given as a positional argument.
+                Pairs in the same directory are matched first. Repeated
+                basenames are reported with their directory. A unique
+                remaining FASTA and GFF can pair across directories.
+                Ambiguous matches or unreadable input directories are errors.
 out=<file>      Write the per-pair FAIL report here (default: stderr).
 printpass=f     Also print a line for each passing pair.
 bidirectional=t Report FNA seqids absent from the GFF (the 'vice-versa'

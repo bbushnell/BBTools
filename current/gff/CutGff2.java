@@ -146,7 +146,7 @@ public class CutGff2 implements Accumulator<CutGff2.ProcessThread> {
 		parser.overwrite=overwrite;
 		for(int i=0; i<args.length; i++){
 			String arg=args[i];
-			String[] split=arg.split("=");
+			String[] split=arg.split("=", 2);
 			String a=split[0].toLowerCase();
 			String b=split.length>1 ? split[1] : null;
 			if(b!=null && b.equalsIgnoreCase("null")){b=null;}
@@ -155,10 +155,14 @@ public class CutGff2 implements Accumulator<CutGff2.ProcessThread> {
 				//do nothing
 			}else if(a.equals("in") || a.equals("infna") || a.equals("fnain") || a.equals("fna") || a.equals("ref")){
 				assert(b!=null) : "Bad parameter: "+arg;
-				Tools.addFiles(b, fnaList);
+				if(!Tools.addFiles(b, fnaList)){
+					throw new RuntimeException("Can't read input file(s): "+b);
+				}
 			}else if(a.equals("gff") || a.equals("ingff") || a.equals("gffin")){
 				assert(b!=null) : "Bad parameter: "+arg;
-				Tools.addFiles(b, gffList);
+				if(!Tools.addFiles(b, gffList)){
+					throw new RuntimeException("Can't read GFF file(s): "+b);
+				}
 			}else if(a.equals("verbose")){
 				verbose=Parse.parseBoolean(b);
 			}else if(a.equals("alignribo") || a.equals("align")){
@@ -653,10 +657,7 @@ public class CutGff2 implements Accumulator<CutGff2.ProcessThread> {
 						ArrayList<Read> cut=processLines(sub, r, invert, gcCacheT, sourceBasenameT);
 						if(cut!=null){outList.addAll(cut);}
 					}
-					//TODO: Probable bug - invert emits the streamed scaffold as-is, but FastaStreamer leaves
-					//soft-masked (lowercase) bases un-upper-cased, so invert output diverges from CutGff (whose
-					//reader upper-cases the whole scaffold). If invert-mode case parity matters, upper-case
-					//r.bases here when Read.TO_UPPER_CASE. (Noted alongside the extract-path fix, G11 2026-09-11.)
+					if(invert && Read.TO_UPPER_CASE){Tools.toUpperCase(r.bases);}
 					if(invert){outList.add(r);}//invert emits every (possibly masked) scaffold
 				}
 				if(fw!=null){fw.add(outList, ln.id);}

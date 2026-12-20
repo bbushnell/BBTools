@@ -38,7 +38,7 @@ The CompareGff class performs precision and recall analysis on genomic annotatio
 
 **Usage/Command-Line**:
 ```bash
-java gff.CompareGff ref=reference.gff query.gff [options]
+comparegff.sh in=query.gff ref=reference.gff [options]
 ```
 Options include:
 - `ref=`: Reference GFF file path
@@ -50,11 +50,13 @@ Options include:
 - `fileIO.FileFormat`
 - `prok.ProkObject`
 - `shared.Tools`
-- `shared.Parser`
+- `parse.Parser`
 - `structures.StringNum`
 
 ### CompareGff_old (CompareGff_old.java)
-**Purpose**: Legacy tool for comparing GFF (Gene Feature Format) files to evaluate gene-calling accuracy.
+This historical class is absent from the current package. Use `comparegff.sh` for current comparisons.
+
+**Purpose**: Legacy tool for comparing GFF (General Feature Format) files to evaluate gene-calling accuracy.
 
 **Core Function**: Performs detailed comparison between reference and query GFF files, focusing on CDS (Coding Sequence) features, and calculates various statistical metrics about gene start and stop positions.
 
@@ -94,7 +96,7 @@ java gff.CompareGff_old input.gff ref.gff
 ## Feature Extraction and Processing
 
 ### CutGff (CutGff.java)
-**Purpose**: GFF (Gene Feature Format) file processing utility for extracting and filtering genomic feature annotations.
+**Purpose**: GFF (General Feature Format) file processing utility for extracting and filtering genomic feature annotations.
 
 **Core Function**: 
 Processes GFF and FASTA files to extract, filter, and transform genomic feature annotations based on multiple configurable criteria. Supports single-threaded and multi-threaded processing of multiple input files.
@@ -122,7 +124,7 @@ Processes GFF and FASTA files to extract, filter, and transform genomic feature 
 
 **Usage/Command-Line**:
 ```bash
-java CutGff in=input.fna gff=input.gff types=CDS attributes=gene_name maxlen=1000
+cutgff.sh in=input.fna gff=input.gff types=CDS attributes=gene_name maxlen=1000
 ```
 
 **Dependencies**:
@@ -152,7 +154,7 @@ java CutGff in=input.fna gff=input.gff types=CDS attributes=gene_name maxlen=100
 
 **Usage/Command-Line**:
 ```bash
-java CutGff_ST in=sequences.fna gff=annotations.gff types=CDS minlen=10 maxlen=1000 attributes=gene_name banattributes=partial=true
+java -cp current gff.CutGff_ST in=sequences.fna gff=annotations.gff types=CDS minlen=10 maxlen=1000 attributes=gene_name banattributes=partial=true
 ```
 
 **Dependencies**:
@@ -175,7 +177,7 @@ java CutGff_ST in=sequences.fna gff=annotations.gff types=CDS minlen=10 maxlen=1
 - Supports command-line usage for direct file conversion
 - Sequentially processes genomic locus records
 - Generates GFF3 headers with BBTools version information
-- Thread-safe file processing with synchronized reset method
+- Emits non-pseudo CDS, tRNA and rRNA features. A known positive locus length supplies the bounds of the GFF3 sequence-region directive.
 
 **Technical Implementation**:
 - Uses `ByteFile` for low-level file reading
@@ -186,10 +188,10 @@ java CutGff_ST in=sequences.fna gff=annotations.gff types=CDS minlen=10 maxlen=1
 
 **Usage/Command-Line**:
 ```bash
-java gff.GbffFile input.gbff [output.gff]
+gbff2gff.sh input.gbff [output.gff]
 # Examples:
-# java gff.GbffFile genome.gbff
-# java gff.GbffFile genome.gbff annotations.gff
+# gbff2gff.sh genome.gbff
+# gbff2gff.sh genome.gbff annotations.gff
 ```
 
 **Dependencies**:
@@ -237,7 +239,7 @@ locus.toGff(byteStreamWriter); // convert to GFF format
 **Core Function**: Processes raw GenBank feature annotation lines, extracting biological feature details like coordinates, strand information, and qualifiers. Transforms these annotations into a consistent, machine-readable format suitable for genomic analysis.
 
 **Key Features**:
-- Parses complex coordinate specifications for genomic features
+- Parses single positions and intervals. A supported join is emitted as a single span, with the strand taken from the enclosing complement if present.
 - Supports multiple feature types: gene, CDS, rRNA, tRNA, ncRNA, etc.
 - Handles strand-specific information (complement and join annotations)
 - Converts GenBank annotations to GFF format with precise attribute extraction
@@ -334,7 +336,7 @@ String header = GffLine.toHeader(properPairRate, qualityAvg, mapqAvg, rarity,
 - `var2.Var`
 
 ### GtfLine (GtfLine.java)
-**Purpose**: Parses GTF (Gene Transfer Format) file lines and converts them to GFF (Gene Feature Format) representation
+**Purpose**: Parses GTF (Gene Transfer Format) file lines and converts them to GFF (General Feature Format) representation
 
 **Core Function**: Converts GTF file entries into a structured format by parsing tab-separated values from each line, extracting genomic feature information such as sequence name, source, start and end positions, strand, and attributes.
 
@@ -352,20 +354,20 @@ String header = GffLine.toHeader(properPairRate, qualityAvg, mapqAvg, rarity,
 
 **Technical Implementation**:
 - Uses `LineParser1` for robust tab-separated value parsing
-- Handles missing or default values by converting to -1 (score, frame)
+- Uses -1 internally for missing scores and frames. A numeric score of -1 remains distinguishable from a missing score in the GFF output.
 - Supports byte array input for efficient parsing
 - Main method demonstrates conversion from GTF to GFF format
 
 **Usage/Command-Line**:
 ```bash
-java GtfLine input.gtf [output.gff]
+java -cp current gff.GtfLine input.gtf [output.gff]
 ```
-Converts GTF file to GFF format, writing to stdout.gff by default
+Converts GTF to GFF and writes to standard output when the output filename is omitted.
 
 **Dependencies**:
 - `fileIO.ByteFile`
 - `fileIO.ByteStreamWriter`
-- `shared.LineParser1`
+- `parse.LineParser1`
 - `shared.Tools`
 - `structures.ByteBuilder`
 - `gff.GffLine`
@@ -375,7 +377,7 @@ Converts GTF file to GFF format, writing to stdout.gff by default
 ## Format Conversion Utilities
 
 ### VcfToGff (VcfToGff.java)
-**Purpose**: Converts Variant Call Format (VCF) files to Gene Feature Format (GFF) files.
+**Purpose**: Converts Variant Call Format (VCF) files to General Feature Format (GFF) files.
 
 **Core Function**: A command-line utility that parses input VCF files and transforms variant information into GFF format, preserving metadata and generating a standard GFF3 output with genomic feature annotations.
 
@@ -396,7 +398,7 @@ Converts GTF file to GFF format, writing to stdout.gff by default
 
 **Usage/Command-Line**:
 ```bash
-java gff.VcfToGff in=input.vcf out=output.gff
+vcf2gff.sh in=input.vcf out=output.gff
 ```
 
 **Dependencies**:
@@ -405,13 +407,15 @@ java gff.VcfToGff in=input.vcf out=output.gff
 - `var2.VCFLine`: VCF line parsing
 - `gff.GffLine`: GFF line generation
 - `shared.Tools`: Utility methods
-- `shared.Parser`: Argument parsing
+- `parse.Parser`: Argument parsing
 
 ---
 
 ## Specialized Processing Tools
 
 ### ParseCrispr (ParseCrispr.java)
+This unfinished development utility has no launcher and stops at its startup assertion when assertions are enabled.
+
 **Purpose**: Command-line utility for parsing and extracting CRISPR annotation sequences from GFF files.
 
 **Core Function**: Processes input GFF files to extract direct repeat CRISPR sequences, converting them into a FASTA-like format with sequential identifiers. Supports filtering CRISPR annotations, handling file compression, and separating valid and invalid entries.

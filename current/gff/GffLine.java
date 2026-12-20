@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map.Entry;
+import java.util.Objects;
 
 import dna.AminoAcid;
 import dna.Data;
@@ -93,7 +94,10 @@ public class GffLine implements Comparable<GffLine>, Feature, Cloneable {
 		}
 		assert(b>a) : "Missing field 5: "+new String(line);
 		if(b==a+1 && line[a]=='.'){score=-1;}
-		else{score=Parse.parseFloat(line, a, b);}
+		else{
+			score=Float.parseFloat(new String(line, a, b-a, StandardCharsets.US_ASCII));
+			explicitMinusOne=(score==-1);
+		}
 		b++;
 		a=b;
 		
@@ -131,33 +135,13 @@ public class GffLine implements Comparable<GffLine>, Feature, Cloneable {
 		start=gtf.start;
 		stop=gtf.end;
 		score=gtf.score;
+		explicitMinusOne=(gtf.hasScore && score==-1);
 		strand=find(gtf.strand, STRANDS);
 		phase=gtf.frame;
-		String att=gtf.attribute;
+//		String att=gtf.attribute;
 //		if(att.indexOf(';')<0) {att=att.replace(',', ';');}
 //		if(att.contains("; ")) {att.replaceAll("; ", ";");}
-		//Reformat each ';'-separated GTF attribute term into GFF "key=value", in this precedence order:
-		//  space>0       -> split at the FIRST space into key=value (this wins even if '=' appears earlier in the term);
-		//  else equals>0 -> keep the term as-is (already key=value);
-		//  else          -> synthesize "attrib<N>=value" (N = term index).
-		//Correct for normal GTF (key "value"); a term with '=' before its first space would be mis-split, but real GTF doesn't produce that.
-		StringBuilder sb=new StringBuilder();
-		int tnum=0;
-		for(String term : att.split(";")) {
-			int space=term.indexOf(' ');
-			int equals=term.indexOf('=');
-			if(tnum>0) {sb.append(';');}
-			if(space>0) {
-				sb.append(term.substring(0, space)).append('=')
-				.append(term.substring(space+1, term.length()));
-			}else if(equals>0) {
-				sb.append(term);
-			}else {
-				sb.append("attrib").append(tnum).append('=').append(term);
-			}
-			tnum++;
-		}
-		attributes=sb.toString();
+		attributes=gtf.toGffAttributes();
 	}
 	
 	/** Creates sequence_variant_obs GffLine from VCF variant call. */
@@ -345,10 +329,17 @@ public class GffLine implements Comparable<GffLine>, Feature, Cloneable {
 		
 		ArrayList<GffLine> list=new ArrayList<GffLine>();
 		ByteFile bf=ByteFile.makeByteFile(ff);
-		for(byte[] line=bf.nextLine(); line!=null; line=bf.nextLine()){
-			if(line[0]=='#'){
-				//skip
-			}else{
+		boolean error;
+		try{
+			for(byte[] line=bf.nextLine(); line!=null; line=bf.nextLine()){
+				if(line.length==0){continue;}
+				if(line[0]=='#' || line[0]=='>'){
+					if(line[0]=='>' || (line.length==7 && Tools.startsWith(line, "##FASTA"))){
+						while(bf.nextLine()!=null){}//Consume the sequence tail so decompression errors are reported.
+						break;
+					}
+					continue;
+				}
 				GffLine gline=new GffLine(line);
 				assert(gline.strand>=0) : "\n"+gline.toString()+"\n"+new String(line)+"\n";
 				if(set==null || (gline.type!=null && set.contains(gline.type))){
@@ -357,10 +348,10 @@ public class GffLine implements Comparable<GffLine>, Feature, Cloneable {
 					}
 				}
 			}
+		}finally{
+			error=bf.close();
 		}
-		
-		boolean error=bf.close();
-		assert(!error) : "Problem with file "+ff.name();
+		if(error){throw new RuntimeException("Problem reading GFF file "+ff.name());}
 		return list;
 	}
 	
@@ -446,7 +437,7 @@ public class GffLine implements Comparable<GffLine>, Feature, Cloneable {
 	/**
 	 * Appends tab-separated GFF3 format to ByteBuilder.
 	 * Handles missing fields by substituting '.' placeholder.
-	 * Formats score with 2 decimal places when present.
+	 * Formats a present score with up to two decimal places.
 	 *
 	 * @param bb ByteBuilder to append to
 	 * @return The same ByteBuilder for method chaining
@@ -457,7 +448,7 @@ public class GffLine implements Comparable<GffLine>, Feature, Cloneable {
 		bb.append(type==null ? "." : type).append('\t');
 		bb.append(start).append('\t');
 		bb.append(stop).append('\t');
-		if(score<0){bb.append('.').append('\t');}
+		if(score==-1 && !explicitMinusOne){bb.append('.').append('\t');}
 		else{bb.append(score, 2).append('\t');}
 		
 		bb.append((strand>=0 ? STRANDS[strand] : (byte)'.')).append('\t');
@@ -500,17 +491,19 @@ public class GffLine implements Comparable<GffLine>, Feature, Cloneable {
 	
 	@Override
 	public int hashCode(){
-		return trueStop()^seqid.hashCode();
+		return trueStop()^Objects.hashCode(seqid);
 	}
 	
 	@Override
 	public boolean equals(Object o){
+		if(this==o){return true;}
+		if(!(o instanceof GffLine)){return false;}
 		GffLine b=(GffLine)o;
 		if(start!=b.start){return false;}
 		if(stop!=b.stop){return false;}
 		if(strand!=b.strand){return false;}
-		if(!seqid.equals(b.seqid)){return false;}
-		if(!type.equals(b.type)){return false;}
+		if(!Objects.equals(seqid, b.seqid)){return false;}
+		if(!Objects.equals(type, b.type)){return false;}
 		return true;
 	}
 	
@@ -726,6 +719,8 @@ public class GffLine implements Comparable<GffLine>, Feature, Cloneable {
 	public int stop;
 	/** Feature score (-1 if missing) */
 	public float score;
+	/** Textual GFF and GTF accept -1 as a real score as well as '.' for missing. */
+	private boolean explicitMinusOne;
 	/** Strand (0=+, 1=-, 2=?, 3=.) */
 	public int strand;
 	/** Coding phase (0, 1, 2, or -1 if missing) */

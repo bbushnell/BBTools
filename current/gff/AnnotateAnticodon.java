@@ -1,9 +1,18 @@
 package gff;
 
 import java.io.File;
+import java.io.IOException;
 import java.io.PrintStream;
+import java.io.UncheckedIOException;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -63,8 +72,8 @@ public class AnnotateAnticodon {
 	public static void main(String[] args){
 		Timer t=new Timer();
 		AnnotateAnticodon x=new AnnotateAnticodon(args);
-		x.process(t);
-		Shared.closeStream(x.outstream);
+		try{x.process(t);}
+		finally{Shared.closeStream(x.outstream);}
 	}
 
 	/**
@@ -101,7 +110,7 @@ public class AnnotateAnticodon {
 		Parser parser=new Parser();
 		for(int i=0; i<args.length; i++){
 			String arg=args[i];
-			String[] split=arg.split("=");
+			String[] split=arg.split("=", 2);
 			String a=split[0].toLowerCase();
 			String b=split.length>1 ? split[1] : null;
 			if(b!=null && b.equalsIgnoreCase("null")){b=null;}
@@ -134,7 +143,6 @@ public class AnnotateAnticodon {
 	/** Infers a .gff.gz path from each .fna path when gff= was not supplied. */
 	private void inferGff(){
 		if(!gffList.isEmpty()){
-			assert(gffList.size()==fnaList.size()) : "fna/gff count mismatch: "+fnaList.size()+" vs "+gffList.size();
 			return;
 		}
 		for(String s : fnaList){
@@ -142,7 +150,9 @@ public class AnnotateAnticodon {
 			String gff=prefix+".gff";
 			if(!new File(gff).exists()){
 				String gz=gff+".gz";
-				assert(new File(gz).exists()) : "Can't find gff for "+s+" (tried "+gff+" and "+gz+")";
+				if(!new File(gz).isFile()){
+					throw new IllegalArgumentException("Can't find GFF for "+s+" (tried "+gff+" and "+gz+")");
+				}
 				gff=gz;
 			}
 			gffList.add(gff);
@@ -152,7 +162,9 @@ public class AnnotateAnticodon {
 	/** Validates inputs and output target. */
 	private void checkFileExistence(){
 		if(fnaList.isEmpty()){throw new RuntimeException("Error - at least one input (in=) is required.");}
-		assert(gffList.size()==fnaList.size()) : "fna/gff count mismatch: "+fnaList.size()+" vs "+gffList.size();
+		if(gffList.size()!=fnaList.size()){
+			throw new IllegalArgumentException("FASTA/GFF count mismatch: "+fnaList.size()+" vs "+gffList.size());
+		}
 		ArrayList<String> in=new ArrayList<String>();
 		in.addAll(fnaList); in.addAll(gffList);
 		if(!Tools.testInputFiles(false, true, in.toArray(new String[0]))){
@@ -164,8 +176,60 @@ public class AnnotateAnticodon {
 		}
 		if(outdir!=null){
 			File d=new File(outdir);
-			if(!d.exists()){d.mkdirs();}
-			assert(d.isDirectory()) : "outdir is not a directory: "+outdir;
+			if(d.exists() && !d.isDirectory()){
+				throw new IllegalArgumentException("outdir is not a directory: "+outdir);
+			}
+		}
+		try{
+			HashSet<Path> inputs=new HashSet<Path>();
+			for(String source : in){inputs.add(localPath(source));}
+			HashSet<Path> outputs=new HashSet<Path>();
+			for(String gff : gffList){
+				String name=outputName(gff);
+				if(streamOutput(name)){continue;}
+				Path destination=localPath(name);
+				boolean exists=Files.exists(destination);
+				Path inputAlias=findAlias(inputs, destination, exists);
+				if(inputAlias!=null){
+					throw new IOException("Input and output refer to the same file: "+inputAlias+" and "+name);
+				}
+				if(findAlias(outputs, destination, exists)!=null){
+					throw new IOException("Several inputs use the same output: "+name);
+				}
+				checkDestination(destination);
+				outputs.add(destination);
+			}
+		}catch(IOException e){
+			throw new UncheckedIOException("Invalid annotation output", e);
+		}
+	}
+
+	private String outputName(String gff){return outdir==null ? out : outdir+"/"+new File(gff).getName();}
+
+	private static boolean streamOutput(String name){
+		return FileFormat.isStdout(name) || FileFormat.isStderr(name) || name.equals("/dev/null");
+	}
+
+	private static Path localPath(String name) throws IOException {
+		return new File(name.trim().replace('\\', '/')).getCanonicalFile().toPath();
+	}
+
+	private static Path findAlias(HashSet<Path> paths, Path destination, boolean exists) throws IOException {
+		if(paths.contains(destination)){return destination;}
+		if(exists){
+			for(Path path : paths){
+				if(Files.exists(path) && Files.isSameFile(path, destination)){return path;}
+			}
+		}
+		return null;
+	}
+
+	private void checkDestination(Path path) throws IOException {
+		if(Files.exists(path, LinkOption.NOFOLLOW_LINKS)){
+			if(!Files.isRegularFile(path) || !Files.isWritable(path)){
+				throw new IOException("Output is not a writable regular file: "+path);
+			}
+			if(!overwrite && !append){throw new FileAlreadyExistsException(path.toString());}
 		}
 	}
 
@@ -178,8 +242,7 @@ public class AnnotateAnticodon {
 	void process(Timer t){
 		for(int i=0; i<fnaList.size(); i++){
 			String fna=fnaList.get(i), gff=gffList.get(i);
-			String outPath=(outdir!=null ? outdir+"/"+new File(gff).getName() : out);
-			annotateFile(fna, gff, outPath);
+			annotateFile(fna, gff, outputName(gff));
 		}
 		t.stop();
 		outstream.println("Files:             \t"+fnaList.size());
@@ -207,13 +270,50 @@ public class AnnotateAnticodon {
 	 */
 	private void annotateFile(String fna, String gff, String outPath){
 		final HashMap<String, byte[]> genome=loadFasta(fna);
+		if(streamOutput(outPath)){
+			writeAnnotation(gff, outPath, genome, overwrite && !append);
+		}else{
+			try{
+				Path destination=localPath(outPath);
+				checkDestination(destination);
+				Files.createDirectories(destination.getParent());
+				Path directory=Files.createTempDirectory(destination.getParent(), ".annotate-");
+				Path staged=directory.resolve(Paths.get(outPath.trim().replace('\\', '/')).getFileName());
+				try{
+					if(append && Files.exists(destination)){Files.copy(destination, staged);}
+					writeAnnotation(gff, staged.toString(), genome, !append);
+					if(overwrite || append){
+						Files.move(staged, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+					}else{
+						Files.move(staged, destination);
+					}
+				}finally{
+					Files.deleteIfExists(staged);
+					Files.delete(directory);
+				}
+			}catch(IOException e){
+				throw new UncheckedIOException("Could not write "+outPath, e);
+			}
+		}
+		if(verbose){outstream.println("Wrote "+outPath);}
+	}
 
+	private void writeAnnotation(String gff, String outPath, HashMap<String, byte[]> genome, boolean canOverwrite){
 		final FileFormat ffgff=FileFormat.testInput(gff, FileFormat.GFF, null, true, true);
-		final FileFormat ffout=FileFormat.testOutput(outPath, FileFormat.GFF, null, true, overwrite, append, false);
+		final FileFormat ffout=FileFormat.testOutput(outPath, FileFormat.GFF, null, true, canOverwrite, append, false);
 		final ByteFile bf=ByteFile.makeByteFile(ffgff);
-		final ByteStreamWriter bsw=new ByteStreamWriter(ffout);
-		bsw.start();
+		try{
+			final ByteStreamWriter bsw=new ByteStreamWriter(ffout);
+			bsw.start();
+			try{writeLines(bf, bsw, genome);}
+			finally{errorState|=bsw.poisonAndWait();}
+		}finally{
+			errorState|=bf.close();
+		}
+		if(errorState){throw new IllegalStateException("Error reading "+gff+" or writing "+outPath);}
+	}
 
+	private void writeLines(ByteFile bf, ByteStreamWriter bsw, HashMap<String, byte[]> genome){
 		final ByteBuilder bb=new ByteBuilder();
 		for(byte[] line=bf.nextLine(); line!=null; line=bf.nextLine()){
 			linesProcessed++;
@@ -228,9 +328,6 @@ public class AnnotateAnticodon {
 			String annotatedLine=annotateTrnaLine(new String(line), genome, bb);
 			bsw.println(annotatedLine);
 		}
-		errorState|=bf.close();
-		bsw.poisonAndWait();
-		if(verbose){outstream.println("Wrote "+outPath);}
 	}
 
 	/** True if the 3rd tab-separated field of a GFF line equals "tRNA". */

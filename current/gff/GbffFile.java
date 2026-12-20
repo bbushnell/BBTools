@@ -1,5 +1,6 @@
 package gff;
 
+import java.io.File;
 import java.util.ArrayList;
 
 import fileIO.ByteFile;
@@ -12,7 +13,7 @@ import shared.Tools;
  * Parses GenBank flat file (.gbff) format and converts it to GFF3 annotation files.
  * Provides sequential file parsing for GenBank files, extracting genomic feature
  * annotations from LOCUS records and transforming them into standardized GFF3 output.
- * Supports command-line usage for direct file conversion with thread-safe processing.
+ * Supports command-line usage for direct, sequential file conversion.
  *
  * @author Brian Bushnell
  */
@@ -25,19 +26,29 @@ public class GbffFile {
 	 * @param args Command-line arguments: [input.gbff] [output.gff]
 	 */
 	public static void main(String[] args){
+		if(args.length<1 || args.length>2){throw new IllegalArgumentException("Usage: GbffFile input.gbff [output.gff]");}
 		String gbff=args[0];
 		String gff=(args.length>1 ? args[1] : "stdout.gff");
 
-		if(gbff.indexOf('=')>=0){gbff=gbff.split("=")[1];}
-		if(gff.indexOf('=')>=0){gff=gff.split("=")[1];}
+		if(!new File(gbff).exists() && (gbff.startsWith("in=") || gbff.startsWith("gbff="))){
+			gbff=gbff.substring(gbff.indexOf('=')+1);
+		}
+		if(gff.startsWith("out=") || gff.startsWith("gff=")){gff=gff.substring(gff.indexOf('=')+1);}
 		
 		FileFormat ffin=FileFormat.testInput(gbff, ".gbff", true);
 		FileFormat ffout=FileFormat.testOutput(gff, FileFormat.GFF, null, true, true, false, false);
+		GffConversion.checkDistinct(ffin, ffout);
 		GbffFile file=new GbffFile(ffin);
 		ByteStreamWriter bsw=new ByteStreamWriter(ffout);
 		bsw.start();
-		file.toGff(bsw, true);
-		bsw.poisonAndWait();
+		boolean error;
+		try{
+			file.toGff(bsw, true);
+		}finally{
+			error=file.bf.close();
+			error|=bsw.poisonAndWait();
+		}
+		if(error){throw new RuntimeException("I/O error converting "+gbff+" to "+gff);}
 	}
 	
 	
@@ -84,7 +95,7 @@ public class GbffFile {
 	
 	/**
 	 * Resets the file reader to the beginning of the GenBank file.
-	 * Thread-safe method that closes existing reader and creates new ByteFile reader.
+	 * Synchronized method that closes the existing reader and creates new ByteFile reader.
 	 * Reads first line to prepare for locus parsing, handling empty files gracefully.
 	 */
 	public synchronized void reset(){
@@ -117,7 +128,7 @@ public class GbffFile {
 				final byte b=line[0];
 				if(b=='/'){
 					//skip
-				}else if(b=='O' && Tools.startsWith(line, "ORIGIN ")){
+				}else if(b=='O' && (Tools.equals(line, "ORIGIN") || Tools.startsWith(line, "ORIGIN "))){
 					sequence=true;
 				}else if(b==' ' && sequence){
 						//skip ORIGIN sequence data (indented). FEATURES lines are indented too, but reach the else below because sequence is still false until ORIGIN.

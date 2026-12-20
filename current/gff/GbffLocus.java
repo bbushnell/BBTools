@@ -65,12 +65,13 @@ public class GbffLocus {
 			parseFeatures(lines);
 		}else if(Tools.startsWith(line, "CONTIG ")){
 			parseContig(lines);
-		}else if(Tools.startsWith(line, "ORIGIN ")){
+		}else if(Tools.equals(line, "ORIGIN") || Tools.startsWith(line, "ORIGIN ")){
 			parseOrigin(lines);
 		}else if(Tools.startsWith(line, "PRIMARY ")){
 			parsePrimary(lines);
 		}else{
 			assert(false) : "Unhandled block type: "+new String(line);
+			advanceBlock(lines);
 		}
 		return num;
 	}
@@ -84,11 +85,11 @@ public class GbffLocus {
 	private byte[] nextLine(ArrayList<byte[]> lines){
 		byte[] line=null;
 		//GbffFile.nextLocus only adds non-empty lines, so the empty-skip never fires in practice; this just
-		//advances num by one. The size-1 bound keeps num a valid index for the get below.
-		for(final int lim=lines.size()-1; num<lim && (line==null || line.length==0); ){
+		//advances num by one, including advancing past the final line at EOF.
+		while(num<lines.size() && (line==null || line.length==0)){
 //			System.err.println(num+", "+lim);
 			num++;
-			line=lines.get(num);
+			line=getLine(lines);
 		}
 //		System.err.println(line);
 //		assert(line!=null);
@@ -164,10 +165,11 @@ public class GbffLocus {
 	private int parseLocus(ArrayList<byte[]> lines){
 		byte[] line=lines.get(num);
 //		assert(Tools.startsWith(line, "LOCUS")) : new String(line);
-		if(accession==null){
-			String s=trimBlockName(line);
-			String[] split=Tools.whitespacePlus.split(s);
-			accession=split.length>0 ? split[0] : null;
+		String[] split=Tools.whitespacePlus.split(trimBlockName(line).trim());
+		if(accession==null && split.length>0){accession=split[0];}
+		if(split.length>=3 && split[2].equalsIgnoreCase("bp")){
+			stop=Integer.parseInt(split[1]);
+			start=1;
 		}
 		return advanceBlock(lines);
 	}
@@ -210,8 +212,7 @@ public class GbffLocus {
 	
 	/**
 	 * Parses the VERSION block to extract versioned accession information.
-	 * Updates the accession with version information if the version is longer
-	 * than the current accession or if no accession exists.
+	 * Uses the first VERSION token when it has more than one character or no accession exists.
 	 *
 	 * @param lines ArrayList of byte arrays containing GenBank file lines
 	 * @return Line number after advancing past this block
@@ -372,13 +373,12 @@ public class GbffLocus {
 	 * @param bsw ByteStreamWriter for output writing
 	 */
 	public void toGff(ByteStreamWriter bsw) {
-		final byte[] accessionB=accession.getBytes();
-		bsw.print(seqRegB);
-		bsw.print(accessionB);
-		if(start>0 && stop>0){
+		if(start>0 && stop>=start){
+			bsw.print(seqRegB);
+			bsw.print(accession.getBytes());
 			bsw.print(' ').print(start).print(' ').print(stop);
+			bsw.println();
 		}
-		bsw.println();
 		for(GbffFeature f : features){
 			if(f.type==GbffFeature.CDS || f.type==GbffFeature.tRNA || f.type==GbffFeature.rRNA){
 				if(!f.pseudo && !f.error){

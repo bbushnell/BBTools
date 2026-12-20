@@ -1,6 +1,8 @@
 package gff;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -105,7 +107,9 @@ public class TrnaFN {
 					if(match!=null){
 						int[] dv=byDomain.get(domain);
 						dv[5]++;
-						boolean fiveEx=(r.start==match.start), threeEx=(r.stop==match.stop);
+						boolean lowExact=(r.start==match.start), highExact=(r.stop==match.stop);
+						boolean minus=(r.strand==GffLine.MINUS);
+						boolean fiveEx=(minus ? highExact : lowExact), threeEx=(minus ? lowExact : highExact);
 						if(fiveEx && threeEx){dv[6]++;}
 						if(fiveEx){dv[7]++;}
 						if(threeEx){dv[8]++;}
@@ -242,7 +246,7 @@ public class TrnaFN {
 				line=line.trim();
 				if(line.length()>0 && !line.startsWith("#")){out.add(line);}
 			}
-		}catch(Exception e){e.printStackTrace();}
+		}catch(IOException e){throw new UncheckedIOException("Could not read benchmark list: "+path, e);}
 		return out;
 	}
 
