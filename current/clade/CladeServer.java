@@ -521,7 +521,8 @@ public class CladeServer {
 		private void structuredError(HttpExchange exchange, Throwable cause, int code){
 			if(verbose || verbose2){cause.printStackTrace(outstream);}
 			final JsonObject error=new JsonObject("error", code==400 ?
-					"Invalid structured QuickClade request: "+cause.getMessage() : "Structured QuickClade search failed");
+					"Invalid structured QuickClade request: "+cause.getMessage() :
+					cause instanceof Comparison.ReferenceSketchException ? cause.getMessage() : "Structured QuickClade search failed");
 			ServerTools.reply(error.toStringln().getBytes(StandardCharsets.UTF_8), "application/json; charset=utf-8",
 					exchange, verbose2, code, true);
 		}

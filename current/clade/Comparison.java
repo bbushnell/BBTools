@@ -372,15 +372,36 @@ public class Comparison extends CladeObject implements Comparable<Comparison> {
 		//was never replaced by an attached sketch) would trip the length assertion in
 		//SIMDLogLog.compareDetailed. Skip the DDL metrics for this pair rather than crash; oversized query
 		//sketches are pre-folded to the DB resolution in CladeIndex.findBest.
-		if(query.ddl.buckets!=ref.ddl.buckets){return;}
+		if(query.ddl.buckets!=ref.ddl.buckets || query.ddl.k!=ref.ddl.k){return;}
 		int[] cmp=Vector.compareDDL(query.ddl.maxArray(), ref.ddl.maxArray());
 		int lower=cmp[0], equal=cmp[1], higher=cmp[2];
 		kmerMatches=equal;
 		wkid=DynamicDemiLog.wkid(lower, equal, higher);
 		int maxDiv=Math.max(equal+lower, equal+higher);
 		kid=(maxDiv>0 && equal>0) ? Math.min(1f, (float)equal/maxDiv) : 0;
-		ani=DynamicDemiLog.ani(lower, equal, higher, Clade.DDL_K);
+		ani=DynamicDemiLog.ani(lower, equal, higher, query.ddl.k);
 		completeness=DynamicDemiLog.completeness(lower, equal, higher);
+	}
+
+	/** Require this resident's pair metrics before ranking, including a measured zero. */
+	void requireSketchComparison(){
+		assert(query!=null && ref!=null) : "A ranked candidate requires a query and a resident reference";
+		if(kmerMatches>=0){return;}
+		compareDDL();
+		if(kmerMatches>=0){return;}
+
+		if(query.ddl==null){throw new IllegalArgumentException("Missing genome sketch for query "+query.name);}
+		final String pair="query "+query.name+" and reference "+ref.name+" (taxID "+ref.taxID+")";
+		if(ref.ddl==null){throw new ReferenceSketchException("Missing reference genome sketch for "+pair);}
+		throw new ReferenceSketchException("Incompatible genome sketches for "+pair+
+				": query buckets="+query.ddl.buckets+", k="+query.ddl.k+
+				", reference buckets="+ref.ddl.buckets+", k="+ref.ddl.k);
+	}
+
+	/** A reference-data error whose diagnostic can be returned by the structured HTTP API. */
+	static final class ReferenceSketchException extends IllegalStateException {
+		private static final long serialVersionUID=1L;
+		ReferenceSketchException(String message){super(message);}
 	}
 
 	public float confidence(int taxLevel){

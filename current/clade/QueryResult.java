@@ -81,6 +81,13 @@ public class QueryResult {
 			return qr;
 		}
 
+		// Every source nominates resident Clades. Rank each using its own sketch and spectra.
+		if(structured || Clade.MAKE_DDLS){
+			for(Comparison c : all){
+				if(c.ref!=null){c.requireSketchComparison();}
+			}
+		}
+
 		// SSU align all entries
 		if(Clade.callSSU && ssa!=null){
 			for(Comparison comp : all){comp.align(ssa);}
