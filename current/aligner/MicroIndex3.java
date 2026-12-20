@@ -78,10 +78,13 @@ public class MicroIndex3 {
 	 * @return Reference sequence as Read object
 	 */
 	public static Read loadRef(String path, boolean setSamStatics) {
+		if(path==null){throw new IllegalArgumentException("A reference file is required.");}
 		ArrayList<Read> list=ConcurrentGenericReadInputStream.getReads(1, false, 
 				FileFormat.testInput(path, null, false), null, null, null);
 //		assert(false && !list.isEmpty() && list.get(0)!=null) : list;
+		if(list.isEmpty()){throw new IllegalArgumentException("Reference contains no sequences: "+path);}
 		Read r=list.get(0);
+		if(!setSamStatics){return r;}
 		
 		int numChroms=Data.numChroms=1;
 		SamHeader.PN="MicroAligner3";
@@ -163,11 +166,11 @@ public class MicroIndex3 {
 	 * @return Encoded position and strand ((offset<<1)|strand) or NO_HIT if no match
 	 */
 	public long map(Read r) {
+		if(r==null){return NO_HIT;}
 		assert(!r.mapped() && r.match==null && r.samline==null);
+		if(r.length()<k || r.match!=null || r.samline!=null){return NO_HIT;}
 		r.chrom=-1;
-		if(r==null || r.length()<k || r.match!=null || r.samline!=null) {return 0;}
 		byte[] bases=r.bases;
-		if(bases==null || bases.length<k){return 0;}
 		final int bitsPerBase=2;
 		final int shift=bitsPerBase*k;
 		final int shift2=shift-bitsPerBase;

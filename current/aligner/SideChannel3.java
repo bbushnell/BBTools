@@ -334,14 +334,16 @@ public class SideChannel3 {
 	/**
 	 * Parses comma-separated k-mer values from a command line argument.
 	 * Returns an array with up to two k-mer values for dual k-mer configuration.
-	 * @param arg Original argument name (unused)
+	 * @param arg Original argument for diagnostics
 	 * @param a Argument key (unused)
 	 * @param b Comma-separated k-mer values
 	 * @return Array containing parsed k-mer integers
 	 */
 	public static int[] parseK(String arg, String a, String b) {
+		if(b==null){throw new IllegalArgumentException("Expected one or two k-mer lengths: "+arg);}
 		int[] ret=new int[2];
-		String[] terms=b.split(",");
+		String[] terms=b.split(",", -1);
+		if(terms.length>ret.length){throw new IllegalArgumentException("Expected one or two k-mer lengths: "+arg);}
 		for(int i=0; i<terms.length; i++) {
 			ret[i]=Integer.parseInt(terms[i]);
 		}

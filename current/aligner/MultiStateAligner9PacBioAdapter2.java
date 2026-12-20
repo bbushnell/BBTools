@@ -14,8 +14,7 @@ import stream.SiteScore;
 public final class MultiStateAligner9PacBioAdapter2 implements Aligner {
 	
 	
-	/** Constructs a new MultiStateAligner9PacBioAdapter2 with default parameters.
-	 * Initializes internal data structures for alignment scoring matrices. */
+	/** Constructs an aligner that allocates its scoring matrices on demand. */
 	public MultiStateAligner9PacBioAdapter2(){
 ////		assert(maxColumns_>=200);
 ////		assert(maxRows_>=200);
@@ -143,11 +142,20 @@ public final class MultiStateAligner9PacBioAdapter2 implements Aligner {
 		}
 	}
 	
-	/** return new int[] {rows, maxC, maxS, max};
-	 * Will not fill areas that cannot match minScore */
+	/** Returns {rows, maxCol, maxState, maxScore}, or null for an empty query
+	 * or interval. The limited fill may prune low-scoring cells. */
 	@Override
 	public final int[] fillLimited(byte[] read, byte[] ref, int refStartLoc, int refEndLoc, int minScore){
+		if(!hasWindow(read, ref, refStartLoc, refEndLoc)){return null;}
 		return fillLimitedX(read, ref, refStartLoc, refEndLoc, minScore);
+	}
+
+	private static boolean hasWindow(byte[] read, byte[] ref, int from, int to){
+		if(read.length==0 || to<from){return false;}
+		if(from<0 || to>=ref.length){
+			throw new IndexOutOfBoundsException("Invalid reference window "+from+".."+to);
+		}
+		return true;
 	}
 	
 	
@@ -575,9 +583,10 @@ public final class MultiStateAligner9PacBioAdapter2 implements Aligner {
 		return fillUnlimited(read, ref, refStartLoc, refEndLoc);
 	}
 	
-	/** return new int[] {rows, maxCol, maxState, maxScore, maxStart}; */
+	/** Returns {rows, maxCol, maxState, maxScore}, or null for an empty query or interval. */
 	@Override
 	public final int[] fillUnlimited(byte[] read, byte[] ref, int refStartLoc, int refEndLoc){
+		if(!hasWindow(read, ref, refStartLoc, refEndLoc)){return null;}
 		initialize(read.length, refEndLoc-refStartLoc+1);
 		
 		final int maxGain=(read.length-1)*POINTSoff_MATCH2+POINTSoff_MATCH;
@@ -1131,22 +1140,10 @@ public final class MultiStateAligner9PacBioAdapter2 implements Aligner {
 	 * @return {score, bestRefStart, bestRefStop}  */
 	@Override
 	public final int[] fillAndScoreLimited(byte[] read, byte[] ref, int refStartLoc, int refEndLoc, int minScore){
-		initialize(read.length, refEndLoc-refStartLoc+1);
-		int a=Tools.max(0, refStartLoc);
-		int b=Tools.min(ref.length-1, refEndLoc);
-		assert(b>=a);
-		
-		int[] score;
-		
-		if(b-a>=maxColumns){
-			System.err.println("Warning: Max alignment columns exceeded; restricting range. "+(b-a+1)+" > "+maxColumns);//TODO: For testing; remove
-			assert(false) : refStartLoc+", "+refEndLoc;
-			b=Tools.min(ref.length-1, a+maxColumns-1);
-		}
-		int[] max=fillLimited(read, ref, a, b, minScore);
-		score=(max==null ? null : score(read, ref, a, b, max[0], max[1], max[2]));
-		
-		return score;
+		final int a=Tools.max(0, refStartLoc);
+		final int b=Tools.min(ref.length-1, refEndLoc);
+		final int[] max=fillLimited(read, ref, a, b, minScore);
+		return max==null ? null : score(read, ref, a, b, max[0], max[1], max[2]);
 	}
 	
 	

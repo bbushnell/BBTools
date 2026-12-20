@@ -51,15 +51,20 @@ public class AlignRandom {
 		
 		final boolean mt=true;
 		ByteStreamWriter bsw=ByteStreamWriter.makeBSW(out, true, false, false);
-		bsw.println(header(buckets));
-		for(int i=0, len=min; i<intervals; i++, len*=step) {
-			long iters2=(maxLoops/len)/len;
-			int iters3=(int)Tools.min(iters, iters2);
-			System.err.println(len+", "+iters+", "+iters2+", "+iters3);
-			int[] hist=(mt ? runMT(len, iters3, buckets) : runInterval(len, iters3, buckets));
-			printInterval(len, iters3, hist, bsw);
+		boolean writeError;
+		try{
+			bsw.println(header(buckets));
+			for(int i=0, len=min; i<intervals; i++, len*=step) {
+				long iters2=(maxLoops/len)/len;
+				int iters3=(int)Tools.min(iters, iters2);
+				System.err.println(len+", "+iters+", "+iters2+", "+iters3);
+				int[] hist=(mt ? runMT(len, iters3, buckets) : runInterval(len, iters3, buckets));
+				printInterval(len, iters3, hist, bsw);
+			}
+		}finally{
+			writeError=bsw.poisonAndWait();
 		}
-		bsw.poisonAndWait();
+		if(writeError){throw new RuntimeException("Could not write the alignment histogram to "+out);}
 	}
 
 	/**
@@ -141,30 +146,30 @@ public class AlignRandom {
 		final AtomicIntegerArray atomicHist = new AtomicIntegerArray(buckets + 1);
 
 		List<Future<?>> futures = new ArrayList<>();
-		for (int i = 0; i < iters; i++) {
-		    futures.add(executor.submit(new Runnable() {
-		        public void run() {
-		            Random randy = shared.Shared.random(); // Thread-local
-		            byte[] a = randomSequence(len, randy);
-		            byte[] b = randomSequence(len, randy);
-		            float id = GlocalPlusAligner5.alignStatic(a, b, null);
-		            int bucket = Math.round(id * buckets);
-		            atomicHist.incrementAndGet(bucket);
-		        }
-		    }));
-		}
+		try{
+			for (int i = 0; i < iters; i++) {
+			    futures.add(executor.submit(new Runnable() {
+			        public void run() {
+			            Random randy = shared.Shared.random(); // Thread-local
+			            byte[] a = randomSequence(len, randy);
+			            byte[] b = randomSequence(len, randy);
+			            float id = GlocalPlusAligner5.alignStatic(a, b, null);
+			            int bucket = Math.round(id * buckets);
+			            atomicHist.incrementAndGet(bucket);
+			        }
+			    }));
+			}
 
-		// Wait for completion
-		for (Future<?> f : futures) { try {
-			f.get();
-		} catch (InterruptedException e) {
-			// TODO Auto-generated catch block
-			e.printStackTrace();
-		} catch (ExecutionException e) {
-			// TODO Auto-generated catch block
-			e.printStackTrace();
-		} }
-		executor.shutdown();
+			// Wait for completion
+			for(Future<?> f : futures){f.get();}
+		}catch(InterruptedException e){
+			Thread.currentThread().interrupt();
+			throw new IllegalStateException("Interrupted while waiting for alignment workers", e);
+		}catch(ExecutionException e){
+			throw new IllegalStateException("Alignment worker failed", e.getCause());
+		}finally{
+			executor.shutdownNow();
+		}
 
 		// Convert to regular array
 		int[] hist = new int[buckets + 1];

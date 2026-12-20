@@ -18,8 +18,8 @@ import stream.WriterFactory;
 /**
  * Side channel mapper for performing lightweight alignment of reads to reference sequences.
  * Uses one or two k-mer-based indices for fast mapping.
- * * Updated to use stream.Writer instead of ConcurrentReadOutputStream to match BBDukS architecture.
- * * @author Brian Bushnell
+ * Updated to use stream.Writer instead of ConcurrentReadOutputStream to match BBDukS architecture.
+ * @author Brian Bushnell
  */
 public class SideChannel4 {
 	
@@ -282,12 +282,7 @@ public class SideChannel4 {
 	/*--------------------------------------------------------------*/
 	
 	public static int[] parseK(String arg, String a, String b) {
-		int[] ret=new int[2];
-		String[] terms=b.split(",");
-		for(int i=0; i<terms.length; i++) {
-			ret[i]=Integer.parseInt(terms[i]);
-		}
-		return ret;
+		return SideChannel3.parseK(arg, a, b);
 	}
 	
 	static float fixID(float id) {

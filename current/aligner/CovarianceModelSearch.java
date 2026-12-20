@@ -1,10 +1,8 @@
 package aligner;
 
-import java.util.Locale;
 import fileIO.ByteStreamWriter;
 import fileIO.FileFormat;
 import map.ObjectSet;
-import parse.Parse;
 import parse.Parser;
 import parse.PreParser;
 import shared.Shared;
@@ -23,20 +21,11 @@ import structures.ListNum;
 public final class CovarianceModelSearch {
 
 	public static void main(String[] args){
-		final PreParser pp=new PreParser(args, CovarianceModelSearch.class, false);final Parser p=new Parser();
-		String cm=null, trace=null, coordinates=null, ties=null;long maxCells=200000000;int maxWindow=0;
-		for(String arg:pp.args){final int eq=arg.indexOf('=');require(eq>0, "Expected flag=value");
-			final String key=arg.substring(0, eq).toLowerCase(Locale.ROOT), value=arg.substring(eq+1);
-			if(key.equals("model")){cm=value;}else if(key.equals("trace")){trace=value;}else if(key.equals("coordinates")){coordinates=value;}
-			else if(key.equals("ties")){ties=value;}else if(key.equals("maxcells")){maxCells=Parse.parseKMG(value);}
-			else if(key.equals("maxwindow")){maxWindow=Parse.parseIntKMG(value);}
-			else{require(p.parse(arg, key, value), "Unknown argument: "+key);}}
-		require(cm!=null && p.in1!=null && p.out1!=null && trace!=null && coordinates!=null && ties!=null && maxWindow>0,
-			"Bind model, in, out, trace, coordinates, ties and positive maxwindow; oracle W must match");
-		final String[] paths={cm,p.in1,p.out1,trace,coordinates,ties};for(int i=0; i<paths.length; i++){for(int j=0; j<i; j++){require(!paths[i].equals(paths[j]), "Input/output paths must differ");}}
+		final CovarianceModelCli cli=new CovarianceModelCli(args, CovarianceModelSearch.class, CovarianceModelCli.Mode.SEARCH);
+		final PreParser pp=cli.preParser;final Parser p=cli.parser;final int maxWindow=cli.maxWindow;
 		CovarianceModelAlphabet.configureStandaloneInput();
-		Shared.setThreads(1);final CovarianceModel model=CovarianceModelParser.read(cm);final CovarianceModelCyk scorer=new CovarianceModelCyk(model, maxCells);
-		final ByteStreamWriter scores=writer(p.out1, p.overwrite), traces=writer(trace, p.overwrite), coords=writer(coordinates, p.overwrite), tied=writer(ties, p.overwrite);
+		final CovarianceModel model=CovarianceModelParser.read(cli.model);final CovarianceModelCyk scorer=new CovarianceModelCyk(model, cli.maxCells);
+		final ByteStreamWriter scores=writer(p.out1, p.overwrite), traces=writer(cli.trace, p.overwrite), coords=writer(cli.coordinates, p.overwrite), tied=writer(cli.ties, p.overwrite);
 		final Streamer reader=StreamerFactory.makeStreamer(FileFormat.testInput(p.in1, FileFormat.FASTA, null, true, true), null, true, -1, false, true, 1);
 		final ByteBuilder b=new ByteBuilder();final ObjectSet<String> ids=new ObjectSet<String>(String.class);int count=0, unsupported=0, impossible=0;boolean success=false;
 		try{scores.println("sequence\tstrand\tmodel\tlength\tmaxWindow\tstatus\trawCykBits\ttargetStart1\ttargetStop1\tbestIntervalTies\tmatchedResidues\tinsertedResidues\tdeletedModelPositions\tmodelFrom1\tmodelTo1\tcells\tevalue\tevalueReason");

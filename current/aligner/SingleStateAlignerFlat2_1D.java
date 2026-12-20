@@ -1,5 +1,7 @@
 package aligner;
 
+import java.util.Arrays;
+
 import dna.AminoAcid;
 import idaligner.IDAligner;
 import shared.KillSwitch;
@@ -28,7 +30,7 @@ public final class SingleStateAlignerFlat2_1D implements Aligner, IDAligner {
 	@Override
 	public final float align(byte[] a, byte[] b, int[] pos) {return align(a, b, pos, 0, b.length-1, -9999);}
 	@Override
-	public final float align(byte[] a, byte[] b, int[] posVector, int minScore) {return align(a, b, null, 0, b.length-1, minScore);}
+	public final float align(byte[] a, byte[] b, int[] posVector, int minScore) {return align(a, b, posVector, 0, b.length-1, minScore);}
 	@Override
 	public final float align(byte[] a, byte[] b, int[] pos, int from, int to) {return align(a, b, pos, from, to, -9999);}
 	/**
@@ -43,7 +45,16 @@ public final class SingleStateAlignerFlat2_1D implements Aligner, IDAligner {
 	 * @return Identity score as float between 0 and 1, or 0 if no valid alignment
 	 */
 	public float align(byte[] q, byte[] r, int[] pos, int from, int to, int minScore) {
-		if(q.length>r.length && pos==null) {byte[] s=q; q=r; r=s;}
+		if(q.length>r.length && pos==null){
+			if(from<0 || to<from || to>=r.length){
+				throw new IndexOutOfBoundsException("Invalid reference window "+from+".."+to);
+			}
+			final byte[] longer=q;
+			q=(from==0 && to==r.length-1 ? r : Arrays.copyOfRange(r, from, to+1));
+			r=longer;
+			from=0;
+			to=r.length-1;
+		}
 		assert(q.length<=r.length);
 		int[] max=fillUnlimited(q, r, from, to, minScore);
 		if(max==null){return 0;}
@@ -120,10 +131,10 @@ public final class SingleStateAlignerFlat2_1D implements Aligner, IDAligner {
 		if(matrix==null || size>matrix.length){
 			matrix=KillSwitch.allocInt1D((rows+5)*(columns+10));
 		}
-		prefillTopRow();
 		if(rows>rows0 || columns!=columns0){
 			prefillLeftColumnStartingAt(1);
 		}
+		prefillTopRow();//Set the origin consistently on resized and reused matrices.
 	}
 	
 	/**

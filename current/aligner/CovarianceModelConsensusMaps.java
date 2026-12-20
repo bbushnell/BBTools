@@ -27,23 +27,49 @@ public final class CovarianceModelConsensusMaps {
 			indices.put(id, i);
 		}
 		final ByteFile in=ByteFile.makeByteFile(FileFormat.testInput(path, FileFormat.TEXT, null, true, true));
-		final LineParser1 p=new LineParser1(' ');final ByteBuilder rf=new ByteBuilder();boolean ended=false;
+		final LineParser1 p=new LineParser1(' ');final ByteBuilder rf=new ByteBuilder();
+		final int[] rowBlock=new int[names.length];
+		boolean ended=false, hasRf=false;
+		int blocks=0, width=0, rowCount=0, expectedRows=0, lineNumber=1;
 		try{
 			require(Arrays.equals(in.nextLine(), "# STOCKHOLM 1.0".getBytes(StandardCharsets.US_ASCII)), "Expected a single global Stockholm alignment");
 			for(byte[] line; (line=in.nextLine())!=null;){
-				line=compact(line);if(line.length==0){continue;}
-				require(!ended, "Unexpected content after Stockholm terminator");
-				p.set(line);
-				if(p.termEquals("//", 0)){require(p.terms()==1, "Malformed Stockholm terminator");ended=true;continue;}
-				if(line[0]=='#'){
-					if(p.termEquals("#=GC", 0) && p.terms()>=2 && p.termEquals("RF", 1)){
-						require(p.terms()==3, "RF annotation requires one alignment fragment");p.appendTerm(rf, 2);
+				lineNumber++;
+				line=compact(line);
+				if(line.length>0){require(!ended, "Unexpected content after Stockholm terminator");p.set(line);}
+				final boolean terminator=line.length>0 && p.termEquals("//", 0);
+				if(line.length==0 || terminator){
+					if(width>0){
+						if(!hasRf || rowCount==0 || blocks>0 && rowCount!=expectedRows){
+							throw invalid(path, lineNumber, "Stockholm block requires RF and the same consensus rows as the first block");
+						}
+						expectedRows=rowCount;blocks++;
+						width=0;rowCount=0;hasRf=false;
 					}
+					if(terminator){require(p.terms()==1, "Malformed Stockholm terminator");ended=true;}
 					continue;
 				}
-				require(p.terms()==2, "Consensus alignment row requires name and sequence");
-				final String id=p.parseString(0);require(indices.contains(id), "Alignment contains a consensus absent from the caller library: "+id);
-				final int index=indices.get(id);if(rows[index]==null){rows[index]=new ByteBuilder();}p.appendTerm(rows[index], 1);
+				final ByteBuilder target;
+				final int field;
+				if(line[0]=='#'){
+					if(!p.termEquals("#=GC", 0) || p.terms()<2 || !p.termEquals("RF", 1)){continue;}
+					require(p.terms()==3, "RF annotation requires one alignment fragment");
+					if(hasRf){throw invalid(path, lineNumber, "Duplicate RF annotation in Stockholm block");}
+					hasRf=true;target=rf;field=2;
+				}else{
+					require(p.terms()==2, "Consensus alignment row requires name and sequence");
+					final String id=p.parseString(0);require(indices.contains(id), "Alignment contains a consensus absent from the caller library: "+id);
+					final int index=indices.get(id);
+					if(rowBlock[index]==blocks+1){throw invalid(path, lineNumber, "Duplicate consensus row in Stockholm block: "+id);}
+					if(blocks>0 && rows[index]==null){throw invalid(path, lineNumber, "Consensus row first appears after the initial Stockholm block: "+id);}
+					rowBlock[index]=blocks+1;rowCount++;
+					if(rows[index]==null){rows[index]=new ByteBuilder();}
+					target=rows[index];field=1;
+				}
+				final int fragmentWidth=p.length(field);
+				if(width!=0 && width!=fragmentWidth){throw invalid(path, lineNumber, "Sequence and RF fragments must have the same width in each Stockholm block");}
+				width=fragmentWidth;
+				p.appendTerm(target, field);
 			}
 		}finally{require(!in.close(), "Consensus alignment read failed: "+path);}
 		require(ended && rf.length()>0, "Placement resource requires complete RF annotation and a terminator");
@@ -52,6 +78,9 @@ public final class CovarianceModelConsensusMaps {
 			if(rows[i]!=null){result[i]=new CovarianceModelConsensusMap(model, consensus[i], rows[i].toBytes(), reference);mapped++;}
 		}
 		require(mapped>0, "Empty placement resources cannot silently disable all anchors");return result;
+	}
+	private static IllegalArgumentException invalid(String path, int line, String reason){
+		return new IllegalArgumentException(path+":"+line+": "+reason);
 	}
 	private static String first(String name){
 		require(name!=null && !name.isEmpty(), "Caller consensus needs a stable identifier");

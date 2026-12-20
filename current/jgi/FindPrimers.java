@@ -140,12 +140,10 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread>{
 		sharedHeader.add("@HD\tVN:1.4\tSO:unsorted".getBytes());
 		if(ref_!=null){//A retained file selection takes precedence over the literal slot.
 			ArrayList<Read> list=FastaReadInputStream.toReads(ref_, FileFormat.FASTA, -1);
-			int max=0;
 			queries=new ArrayList<Read>();
 //			assert(false) : list;
 			for(int i=0; i<list.size(); i++){
 				Read r=list.get(i);
-				max=Tools.max(max, r.length());
 				if(swapQuery){
 					sharedHeader.add(("@SQ\tSN:"+r.name()+"\tLN:"+r.length()).getBytes());
 				}
@@ -158,23 +156,18 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread>{
 //					queries.add(r);
 //				}
 			}
-			maxqlen=max;
 		}else if(literal_!=null){
-			int max=0;
 			String[] s2=literal_.split(",");
 			queries=new ArrayList<Read>();
 			for(int i=0; i<s2.length; i++){
 				Read r=new Read(s2[i].getBytes(), null, "query"+i, i);
-				max=Tools.max(max, r.length());
 				queries.add(r);
 				if(swapQuery){
 					sharedHeader.add(("@SQ\tSN:"+r.name()+"\tLN:"+r.length()).getBytes());
 				}
 			}
-			maxqlen=max;
 		}else{
 			queries=null;
-			maxqlen=0;
 		}
 		
 		SamReadInputStream.setSharedHeader(sharedHeader);//Publish the shared reference before generating variants.
@@ -432,13 +425,14 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread>{
 		 */
 		boolean processRead(final Read r){
 			
-			final int a=0, b=(swapQuery ? maxqlen-1 : r.length()-1);
+			final int a=0;
 			int[] max;
 			
 			SiteScore bestSite=null;
 			Read bestQuery=null;
 			for(int qnum=0; qnum<queries.size(); qnum++){
 				final Read query=queries.get(qnum);
+				final int b=(swapQuery ? query.length() : r.length())-1;
 				
 //				System.err.println("msa.maxColumns()="+msa.maxColumns()+", msa.maxRows()="+msa.maxRows()+
 //						", maxqlen="+maxqlen+", rlen="+r.length()+", qlen="+query.length());
@@ -706,8 +700,6 @@ public class FindPrimers implements Accumulator<FindPrimers.ProcessThread>{
 	private final FileFormat ffout1;
 	/** List of query/primer sequences to align against input reads. Workers share the prepared variants for the duration of processing. */
 	private ArrayList<Read> queries;
-	/** Maximum length among the original query entries, measured before variant generation. */
-	private final int maxqlen;
 	/** Supplies ThreadWaiter's lock for startup/join and counter aggregation. */
 	@Override
 	public final ReadWriteLock rwlock(){return rwlock;}

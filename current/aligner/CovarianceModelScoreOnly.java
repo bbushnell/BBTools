@@ -1,11 +1,9 @@
 package aligner;
 
 import java.util.Arrays;
-import java.util.Locale;
 import fileIO.ByteStreamWriter;
 import fileIO.FileFormat;
 import map.ObjectSet;
-import parse.Parse;
 import parse.Parser;
 import parse.PreParser;
 import shared.Shared;
@@ -25,17 +23,10 @@ import static aligner.CovarianceModel.*;
 public final class CovarianceModelScoreOnly {
 
 	public static void main(String[] args){
-		final PreParser pp=new PreParser(args, CovarianceModelScoreOnly.class, false);final Parser p=new Parser();
-		String cm=null;long maxCells=50000000;boolean local=false;
-		for(String arg:pp.args){final int eq=arg.indexOf('=');require(eq>0, "Expected flag=value");
-			final String key=arg.substring(0, eq).toLowerCase(Locale.ROOT), value=arg.substring(eq+1);
-			if(key.equals("model")){cm=value;}else if(key.equals("maxcells")){maxCells=Parse.parseKMG(value);}
-			else if(key.equals("local")){local=Parse.parseBoolean(value);}
-			else{require(p.parse(arg, key, value), "Unknown argument: "+key);}}
-		require(cm!=null && p.in1!=null && p.out1!=null, "Bind model=, in= and out=");
-		require(!cm.equals(p.in1) && !cm.equals(p.out1) && !p.in1.equals(p.out1), "Input and output paths must differ");
+		final CovarianceModelCli cli=new CovarianceModelCli(args, CovarianceModelScoreOnly.class, CovarianceModelCli.Mode.SCORE_ONLY);
+		final PreParser pp=cli.preParser;final Parser p=cli.parser;final boolean local=cli.local;
 		CovarianceModelAlphabet.configureStandaloneInput();
-		Shared.setThreads(1);final CovarianceModelScoreOnly scorer=new CovarianceModelScoreOnly(CovarianceModelParser.read(cm), maxCells, local);
+		final CovarianceModelScoreOnly scorer=new CovarianceModelScoreOnly(CovarianceModelParser.read(cli.model), cli.maxCells, local);
 		final ByteStreamWriter out=new ByteStreamWriter(FileFormat.testOutput(p.out1, FileFormat.TEXT, null, true, p.overwrite, false, false));
 		final Streamer reader=StreamerFactory.makeStreamer(FileFormat.testInput(p.in1, FileFormat.FASTA, null, true, true), null, true, -1, false, true, 1);
 		final ObjectSet<String> ids=new ObjectSet<String>(String.class);final ByteBuilder b=new ByteBuilder();

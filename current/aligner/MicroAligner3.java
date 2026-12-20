@@ -106,8 +106,7 @@ public class MicroAligner3 implements MicroAligner {
 		assert(!r.mapped());
 		{
 			final float id=quickAlign(r, ref, a, minid);
-			if(id>minid) {
-				assert(r.mapped());
+			if(r.mapped()) {
 				return id;
 			}
 		}
@@ -156,28 +155,25 @@ public class MicroAligner3 implements MicroAligner {
 	 */
 	public float quickAlign(Read read, byte[] ref, int a, float minid) {
 		byte[] bases=read.bases;
+		if(bases.length==0 || a<0 || a>ref.length-bases.length){return 0;}
 		ByteBuilder buffer=getBuffer();
 		buffer.clear();
 		int subs=0, ns=0;
 		for(int i=0, j=a; i<bases.length; i++, j++) {
-			if(j<0 || j>=ref.length) {
-				buffer.append('C');
+			final byte q=bases[i], r=ref[j];
+			if(q=='N' || r=='N') {
+				buffer.append('N');
+				ns++;
+			}else if(r==q) {
+				buffer.append('m');
 			}else {
-				final byte q=bases[i], r=ref[j];
-				if(q=='N') {
-					buffer.append('N');
-					ns++;
-				}else if(r=='N' || r==q) {
-					buffer.append('m');
-				}else {
-					buffer.append('S');
-					subs++;
-				}
+				buffer.append('S');
+				subs++;
 			}
 		}
 		int matches=bases.length-subs-ns;
 		if(subs>3 || matches*4<bases.length) {return 0;}
-		float id=(subs+ns*0.0625f)/Tools.max(1f, matches+0.25f*ns+subs);
+		float id=(matches+0.25f*ns)/bases.length;
 		if(id>=minid) {
 			read.match=buffer.toBytes();
 			read.start=a;

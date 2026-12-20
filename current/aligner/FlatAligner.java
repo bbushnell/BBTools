@@ -5,7 +5,7 @@ package aligner;
 /**
  * Dynamic programming sequence aligner using flat array implementation.
  * Provides forward alignment with early exit optimizations for speed.
- * Uses stack-allocated arrays for memory efficiency on shorter sequences.
+ * Keeps two score rows in flat arrays.
  * @author Brian Bushnell
  */
 public final class FlatAligner {
@@ -14,48 +14,54 @@ public final class FlatAligner {
 	
 	/**
 	 * Performs forward dynamic programming alignment of query against reference.
-	 * Uses stack-allocated arrays and aggressive early exit for performance.
-	 * Implements standard Smith-Waterman-like algorithm with custom scoring.
+	 * Consumes the full query using custom scores and an aggressive early exit.
 	 *
 	 * @param query Query sequence to align
 	 * @param ref Reference sequence
-	 * @param rstart Start position in reference sequence
-	 * @param rstop Stop position in reference sequence
-	 * @param minScore Minimum score threshold for early exit
-	 * @param minRatio Minimum score ratio relative to perfect match
-	 * @return AlignmentResult with score and positions, or null if below thresholds
+	 * @param rstart Inclusive start position in the reference
+	 * @param rstop Inclusive stop position in the reference
+	 * @param minScore Raw score threshold checked after each query row
+	 * @param minRatio Minimum rescaled score divided by the query length
+	 * @return AlignmentResult with a match-equivalent score and positions, or null if no alignment passes
 	 */
 	public AlignmentResult alignForward(final byte[] query, final byte[] ref, final int rstart, final int rstop, final int minScore,
 			final float minRatio) {
 //		if(ref.length<16300){return ica16.alignForward(query, ref, qstart, rstart, rstop, minScore, minRatio);}
+		if(rstart<0 || rstart>ref.length || rstop<rstart-1 || rstop>=ref.length){
+			throw new IndexOutOfBoundsException("Invalid reference window "+rstart+".."+rstop);
+		}
+		if(query.length==0 || rstop<rstart){return null;}
 		final int arrayLength=rstop-rstart+1;
+		final boolean shortWindow=arrayLength<query.length;
 		//		if(array1==null || arrayLength+1>array1.length){
 		//			array1=new int[(int)((arrayLength+2)*1.2)];
 		//			array2=new int[(int)((arrayLength+2)*1.2)];
 		//		}
 
-		//Stack allocated; faster.
+		//Two rows over the reference window.
 		final int[] array1=new int[arrayLength+1], array2=new int[arrayLength+1];
 
 		final int minPassingScore=(int)(query.length*minRatio*pointsMatch);
 		final int minPassingScore3=minPassingScore-query.length*pointsMatch;
 
 		int[] prev=array1, next=array2;
-		int maxScore=-999999;
+		int maxScore=Integer.MIN_VALUE;
 		int maxQpos=-1;
 		int maxRpos=-1;
 
-		for(int i=0; i<=arrayLength-query.length; i++){prev[i]=0;}
-		for(int i=arrayLength-query.length, score=0; i<=arrayLength; i++, score+=pointsDel) {
+		final int freePrefix=Math.max(0, arrayLength-query.length);
+		for(int i=freePrefix, score=0; i<=arrayLength; i++, score+=pointsDel) {
 			prev[i]=score;
 		}
 
 		int currentRstart=rstart;
 		for(int qpos=0; qpos<query.length; qpos++){
 			prev[0]=pointsIns*qpos;
+			// A short window can require insertions before the first reference base.
+			if(shortWindow){next[0]=pointsIns*(qpos+1);}
 
 			final byte q=query[qpos];
-			int maxScoreThisPass=-9999;
+			int maxScoreThisPass=Integer.MIN_VALUE;
 			final int remainingBases=(query.length-qpos);
 			final int remainingPoints=remainingBases*pointsMatch;
 			final int minViableScore=minPassingScore3-remainingPoints;
@@ -110,7 +116,7 @@ public final class FlatAligner {
 		}
 		//		System.err.print('*');
 
-		maxScore=-999999;
+		maxScore=Integer.MIN_VALUE;
 		for(int rpos=rstart, apos=1; rpos<=rstop; rpos++, apos++){//Grab high score from last iteration
 			int score=prev[apos];
 			if(score>=maxScore){
@@ -141,7 +147,7 @@ public final class FlatAligner {
 	 * @param rstart Start position in reference sequence
 	 * @param rstop Stop position in reference sequence
 	 * @param minRatio Minimum score ratio relative to perfect match
-	 * @return AlignmentResult with score and positions, or null if below threshold
+	 * @return AlignmentResult with a raw score and positions, or null if the ratio threshold is not met
 	 */
 	public AlignmentResult alignForwardShort(final byte[] query, final byte[] ref, final int rstart, final int rstop,
 			final float minRatio) {
@@ -153,7 +159,7 @@ public final class FlatAligner {
 		//			array2=new int[(int)((arrayLength+2)*1.2)];
 		//		}
 
-		//Stack allocated; faster.
+		//Two rows over the query.
 		final int[] array1=new int[arrayLength+1], array2=new int[arrayLength+1];
 
 		final int minPassingScore=(int)(pointsMatch*query.length*minRatio);

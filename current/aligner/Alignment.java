@@ -18,8 +18,8 @@ public class Alignment implements Comparable<Alignment>{
 	}
 	
 	/**
-	 * Compares alignments by identity score first, then by read length so higher
-	 * quality alignments sort ahead of lower ones.
+	 * Compares alignments by identity score first, then by read length. Ascending order puts
+	 * the lowest identity first and the shortest read first on a tie.
 	 * @param o The alignment to compare against
 	 * @return Negative if this alignment is lower quality, positive if higher, zero if equal
 	 */
@@ -35,10 +35,10 @@ public class Alignment implements Comparable<Alignment>{
 	 * @return Identity score between 0.0 and 1.0
 	 */
 	public float align(byte[] ref){
-		id=align(r, ref);
-		match=r.match;
-		start=r.start;
-		stop=r.stop;
+		match=alignAndTrace(r, ref);
+		id=(match==null ? 0 : Read.identity(match));
+		start=(match==null ? -1 : r.start);
+		stop=(match==null ? -1 : r.stop);
 		return id;
 	}
 	
@@ -52,10 +52,15 @@ public class Alignment implements Comparable<Alignment>{
 	 * @return Identity score calculated from the match string using Read.identity
 	 */
 	public static final float align(Read r, byte[] ref){
+		byte[] match=alignAndTrace(r, ref);
+		return match==null ? 0 : Read.identity(match);
+	}
+
+	private static byte[] alignAndTrace(Read r, byte[] ref){
 		SingleStateAlignerFlat2 ssa=GeneCaller.getSSA();
 		final int a=0, b=ref.length-1;
 		int[] max=ssa.fillUnlimited(r.bases, ref, a, b, 0);
-		if(max==null){return 0;}
+		if(max==null){return null;}
 		
 		final int rows=max[0];
 		final int maxCol=max[1];
@@ -69,9 +74,7 @@ public class Alignment implements Comparable<Alignment>{
 		r.start=rstart;
 		r.stop=rstop;
 		
-		byte[] match=ssa.traceback(r.bases, ref, a, b, rows, maxCol, maxState);
-		float id=Read.identity(match);
-		return id;
+		return ssa.traceback(r.bases, ref, a, b, rows, maxCol, maxState);
 	}
 	
 	public final Read r;

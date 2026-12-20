@@ -78,7 +78,12 @@ public final class CovarianceModelParser {
 		// retaining no filter fields; this parser never claims to parse or use the HMM.
 		if(nextLine()){
 			check(lp.termStartsWith("HMMER3/", 0), "Expected optional filter HMM after CM");
-			boolean closed=false;while(nextLine()){if(lp.termEquals("//", 0)){fields(1);closed=true;break;}}
+			boolean closed=false;
+			while(nextLine()){
+				if(lp.termEquals("//", 0)){fields(1);closed=true;break;}
+				check(!lp.termStartsWith("INFERNAL1/", 0) && !lp.termStartsWith("HMMER3/", 0),
+					"Unexpected model header inside optional filter HMM");
+			}
 			check(closed, "Unterminated optional filter HMM");check(!nextLine(), "Multiple models or trailing content unsupported");
 		}
 		validateTopology();normalize(model.nullModel);
@@ -140,6 +145,7 @@ public final class CovarianceModelParser {
 	private void parseState(int v, int nd){
 		assert(nd>=0):"Every state belongs to the preceding node record";
 		check(lp.terms()>=10, "State requires ten structural fields");final byte t=code(0, STATE_NAMES);
+		check(t!=EL, "Virtual EL cannot appear in the stored state table");
 		check(integer(1)==v, "Nonsequential state index; expected "+v);
 		model.type[v]=t;model.node[v]=nd;model.parentLast[v]=integer(2);model.parentCount[v]=integer(3);
 		model.childFirst[v]=integer(4);model.childCount[v]=integer(5);
@@ -160,12 +166,19 @@ public final class CovarianceModelParser {
 		for(int v=0; v<model.states(); v++){
 			final byte t=model.type[v];final int first=model.childFirst[v], count=model.childCount[v];
 			check(model.parentCount[v]>=0 && model.parentLast[v]>=-1 && model.parentLast[v]<model.states(), "Invalid parent reference at state "+v);
-			if(t==B){check(first>v && count>v && first<model.states() && count<model.states(), "B stores two descendant indices, not a child range");
-				check(model.nodeType[model.node[first]]==BEGL && model.nodeType[model.node[count]]==BEGR, "B children must start left/right subtrees");}
-			else if(t==E || t==EL){check(count==0, "Terminal state must not have children");}
+			if(t==B){
+				check(model.nodeType[model.node[v]]==BIF && model.nodeState[model.node[v]]==v, "B must start a BIF node");
+				check(first>v && count>v && first<model.states() && count<model.states(), "B stores two descendant indices, not a child range");
+				check(isBranchStart(first, BEGL) && isBranchStart(count, BEGR), "B children must be principal start states of left/right subtrees");
+			}
+			else if(t==E){check(count==0, "Terminal state must not have children");}
 			else{check(count>0 && first>=v && (long)first+count<=model.states(), "Invalid child interval at state "+v);
 				check(first!=v || t==IL || t==IR, "Only consuming insertion states may self-loop");}
 		}
+	}
+	private boolean isBranchStart(int state, byte type){
+		final int n=model.node[state];
+		return model.nodeType[n]==type && model.nodeState[n]==state && model.type[state]==S;
 	}
 	private void consensusMap(){
 		assert(model.nodes()>0):"Consensus traversal requires the validated root node";

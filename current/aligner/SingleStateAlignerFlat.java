@@ -1,5 +1,7 @@
 package aligner;
 
+import java.util.Arrays;
+
 import dna.AminoAcid;
 import idaligner.IDAligner;
 import shared.KillSwitch;
@@ -38,10 +40,11 @@ public final class SingleStateAlignerFlat implements Aligner, IDAligner {
 	@Override
 	public final float align(byte[] a, byte[] b, int[] pos) {return align(a, b, pos, 0, b.length-1, -9999);}
 	/**
-	 * Aligns full-length sequences while enforcing `minScore`; `posVector` is ignored in this legacy overload
+	 * Aligns the full sequences with the given minimum score. On success, a supplied
+	 * {@code posVector} receives the inclusive start and stop in the reference.
 	 */
 	@Override
-	public final float align(byte[] a, byte[] b, int[] posVector, int minScore) {return align(a, b, null, 0, b.length-1, minScore);}
+	public final float align(byte[] a, byte[] b, int[] posVector, int minScore) {return align(a, b, posVector, 0, b.length-1, minScore);}
 	/**
 	 * Aligns query against the specified reference window `[from, to]` with default sentinel minScore (-9999)
 	 */
@@ -49,7 +52,8 @@ public final class SingleStateAlignerFlat implements Aligner, IDAligner {
 	public final float align(byte[] a, byte[] b, int[] pos, int from, int to) {return align(a, b, pos, from, to, -9999);}
 	/**
 	 * Main alignment method performing dynamic programming matrix fill and traceback.
-	 * Swaps sequences if query is longer than reference for optimization.
+	 * When the query is longer than the reference and coordinates are omitted,
+	 * the selected reference window becomes the query.
 	 * @param q Query sequence
 	 * @param r Reference sequence
 	 * @param pos Position array to store alignment coordinates (may be null)
@@ -59,7 +63,16 @@ public final class SingleStateAlignerFlat implements Aligner, IDAligner {
 	 * @return Alignment identity score or 0 if below threshold
 	 */
 	public float align(byte[] q, byte[] r, int[] pos, int from, int to, int minScore) {
-		if(q.length>r.length && pos==null) {byte[] s=q; q=r; r=s;}
+		if(q.length>r.length && pos==null){
+			if(from<0 || to<from || to>=r.length){
+				throw new IndexOutOfBoundsException("Invalid reference window "+from+".."+to);
+			}
+			final byte[] longer=q;
+			q=(from==0 && to==r.length-1 ? r : Arrays.copyOfRange(r, from, to+1));
+			r=longer;
+			from=0;
+			to=r.length-1;
+		}
 		assert(q.length<=r.length);
 		int[] max=fillUnlimited(q, r, from, to, minScore);
 		if(max==null){return 0;}

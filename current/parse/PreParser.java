@@ -4,6 +4,7 @@ import java.io.FileNotFoundException;
 import java.io.PrintStream;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.function.BiConsumer;
 
 import fileIO.ByteFile1;
 import json.JsonObject;
@@ -80,6 +81,17 @@ public class PreParser{
 	public PreParser(final String[] args0, PrintStream defaultPrintStream,
 			final Class<?> c, boolean printVersion, boolean removeKnown,
 			boolean autoExit, boolean preserveNumericSigns){
+		this(args0, defaultPrintStream, c, printVersion, removeKnown, autoExit, preserveNumericSigns, null);
+	}
+
+	/**
+	 * Optionally validates the filtered arguments and all diagnostic redirects
+	 * in command order, after config expansion and before opening any redirect.
+	 * An empty redirect list means the default print stream is used.
+	 */
+	public PreParser(final String[] args0, PrintStream defaultPrintStream,
+			final Class<?> c, boolean printVersion, boolean removeKnown,
+			boolean autoExit, boolean preserveNumericSigns, BiConsumer<String[], String[]> validateDestinations){
 		original=args0;
 		if(Shared.COMMAND_LINE==null){Shared.COMMAND_LINE=(original==null ? null : original.clone());}
 		if(Shared.mainClass==null){Shared.mainClass=c;}
@@ -92,8 +104,8 @@ public class PreParser{
 		final ArrayList<String> unknown=new ArrayList<String>(args.length);
 		int removed=0, hyphens=0;
 
-		PrintStream outstream=((defaultPrintStream==null) ? System.err : defaultPrintStream);
-		boolean outstreamOwned=false;
+		OutstreamReplacement output=new OutstreamReplacement(defaultPrintStream==null ? System.err : defaultPrintStream, false);
+		final ArrayList<String> redirects=(validateDestinations==null ? null : new ArrayList<String>());
 		boolean help=false, jflag=false, json=false;
 		for(int i=0; i<args.length; i++){
 			String s=args[i];
@@ -133,16 +145,8 @@ public class PreParser{
 				}
 				
 				if(a.equals("outstream")){
-					try{
-						final OutstreamReplacement replacement=parseOutstream(b);
-						if(outstreamOwned){outstream.close();}
-						outstream=replacement.outstream;
-						outstreamOwned=replacement.owned;
-					}catch(FileNotFoundException e){
-						e.printStackTrace();
-						if(outstreamOwned){outstream.close();}
-						KillSwitch.kill("Unable to process argument outstream="+b);
-					}
+					if(redirects==null){output=replaceOutstream(output, b);}
+					else{redirects.add(b);}
 					remove=removeKnown;
 				}else if(a.equals("json")){
 					json=Parse.parseBoolean(b);
@@ -170,7 +174,11 @@ public class PreParser{
 			else{unknown.add(s);}
 		}
 		this.args=(removed==0 ? args : unknown.toArray(new String[0]));
-		this.outstream=outstream;
+		if(redirects!=null){
+			validateDestinations.accept(this.args, redirects.toArray(new String[0]));
+			for(String redirect:redirects){output=replaceOutstream(output, redirect);}
+		}
+		outstream=output.outstream;
 		this.help=help;
 		this.jflag=jflag;
 		this.hyphens=hyphens;
@@ -264,14 +272,32 @@ public class PreParser{
 			throws FileNotFoundException{
 		if(b==null || b.equalsIgnoreCase("null")){
 			return new OutstreamReplacement(new PrintStream(new NullOutputStream()), true);
-		}else if(b.equalsIgnoreCase("stdout") || b.startsWith("stdout.") ||
-				b.equals("System.out") || b.equalsIgnoreCase("sysout")){
-			return new OutstreamReplacement(System.out, false);
-		}else if(b.equalsIgnoreCase("stderr") || b.startsWith("stderr.") ||
-				b.equals("System.err")){
-			return new OutstreamReplacement(System.err, false);
 		}
-		return new OutstreamReplacement(new PrintStream(b), true);
+		final PrintStream stream=diagnosticStandardStream(b);
+		return stream==null ? new OutstreamReplacement(new PrintStream(b), true) : new OutstreamReplacement(stream, false);
+	}
+
+	/** Returns the borrowed standard stream for a diagnostic redirect, if any. */
+	public static PrintStream diagnosticStandardStream(String name){
+		if(name==null){return null;}
+		if(name.equalsIgnoreCase("stdout") || name.startsWith("stdout.") ||
+				name.equals("System.out") || name.equalsIgnoreCase("sysout")){return System.out;}
+		if(name.equalsIgnoreCase("stderr") || name.startsWith("stderr.") || name.equals("System.err")){return System.err;}
+		return null;
+	}
+
+	/** Opens the replacement before closing the previous owned stream. */
+	private static OutstreamReplacement replaceOutstream(OutstreamReplacement current, String name){
+		try{
+			final OutstreamReplacement replacement=parseOutstream(name);
+			if(current.owned){current.outstream.close();}
+			return replacement;
+		}catch(FileNotFoundException e){
+			e.printStackTrace();
+			if(current.owned){current.outstream.close();}
+			KillSwitch.kill("Unable to process argument outstream="+name);
+			return current;
+		}
 	}
 
 	/** Stream resolved from an outstream option and whether this constructor owns it. */

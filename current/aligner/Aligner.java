@@ -9,15 +9,15 @@ package aligner;
 public interface Aligner {
 
 	/**
-	 * Fills alignment matrix with minimum score constraint for efficiency.
-	 * Skips areas that cannot achieve the minimum score to reduce computation.
+	 * Fills the alignment matrix with a minimum score threshold.
+	 * Implementations may prune the search, filter the result or fall back to an unrestricted fill.
 	 *
 	 * @param read Query sequence bytes
 	 * @param ref Reference sequence bytes
 	 * @param refStartLoc Starting position in reference
 	 * @param refEndLoc Ending position in reference
 	 * @param minScore Minimum alignment score threshold
-	 * @return Array containing [rows, maxCol, maxState, maxScore, maxStart]
+	 * @return Endpoint row, column, state and score, optionally followed by the start field
 	 */
 	int[] fillLimited(byte[] read, byte[] ref, int refStartLoc, int refEndLoc, int minScore);
 	
@@ -29,7 +29,7 @@ public interface Aligner {
 	 * @param ref Reference sequence bytes
 	 * @param refStartLoc Starting position in reference
 	 * @param refEndLoc Ending position in reference
-	 * @return Array containing [rows, maxCol, maxState, maxScore, maxStart]
+	 * @return Endpoint row, column, state and score, optionally followed by the start field
 	 */
 	int[] fillUnlimited(byte[] read, byte[] ref, int refStartLoc, int refEndLoc);
 	
@@ -42,7 +42,7 @@ public interface Aligner {
 	 * @param refStartLoc Starting position in reference
 	 * @param refEndLoc Ending position in reference
 	 * @param minScore Optional minimum score threshold
-	 * @return Array containing [rows, maxCol, maxState, maxScore, maxStart]
+	 * @return Endpoint row, column, state and score, optionally followed by the start field
 	 */
 	int[] fillUnlimited(byte[] read, byte[] ref, int refStartLoc, int refEndLoc, int minScore);
 
@@ -88,21 +88,22 @@ public interface Aligner {
 	 * @param maxRow Matrix row with maximum score
 	 * @param maxCol Matrix column with maximum score
 	 * @param maxState Alignment state with maximum score
-	 * @return Array containing [score, bestRefStart, bestRefStop]
+	 * @return Score and inclusive reference endpoints, optionally followed by left and right padding
 	 */
 	int[] score(byte[] read, byte[] ref, int refStartLoc, int refEndLoc, int maxRow, int maxCol,
 			int maxState/*, final int maxScore, final int maxStart*/);
 
 	/**
-	 * Combined fill and scoring operation with minimum score constraint.
-	 * Efficiently computes alignment while skipping low-scoring regions.
+	 * Fills the matrix and returns the score and reference endpoints.
+	 * Implementations may fall back to unrestricted scoring. Callers requiring a hard cutoff
+	 * should compare the returned score with their requested minimum.
 	 *
 	 * @param read Query sequence bytes
 	 * @param ref Reference sequence bytes
 	 * @param refStartLoc Starting position in reference
 	 * @param refEndLoc Ending position in reference
 	 * @param minScore Minimum alignment score threshold
-	 * @return Array containing [score, bestRefStart, bestRefStop]
+	 * @return Score and inclusive reference endpoints, optionally followed by left and right padding
 	 */
 	int[] fillAndScoreLimited(byte[] read, byte[] ref, int refStartLoc, int refEndLoc, int minScore);
 	
@@ -119,7 +120,7 @@ public interface Aligner {
 //	int maxRows();
 //	int maxColumns();
 	/**
-	 * Returns the number of rows in the alignment matrix (typically read length + padding).
+	 * Returns the number of rows in the alignment matrix (typically the query length).
 	 * Useful for diagnostics and buffer sizing.
 	 * @return Row count in the alignment matrix
 	 */

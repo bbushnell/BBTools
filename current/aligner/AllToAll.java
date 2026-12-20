@@ -50,10 +50,9 @@ public class AllToAll implements Accumulator<AllToAll.ProcessThread> {
 		AllToAll x=new AllToAll(args);
 		
 		//Run the object
-		x.process(t);
-		
+		try{x.process(t);}
 		//Close the print stream if it was redirected
-		Shared.closeStream(x.outstream);
+		finally{Shared.closeStream(x.outstream);}
 	}
 	
 	/**
@@ -219,21 +218,24 @@ public class AllToAll implements Accumulator<AllToAll.ProcessThread> {
 		readsProcessed=alignments=0;
 		basesProcessed=0;
 		
-		//Fetch data
-		reads=ConcurrentReadInputStream.getReads(maxReads, true, ffin1, null, qfin1, null); //getReads now crashes LOUD (KillSwitch) on a read error rather than returning partial reads — the error state is no longer silently lost here.
-		results=new float[reads.size()][];
-		
-		outstream.println("Loaded "+reads.size()+" sequences.");
-		
-		//Process the reads in separate threads
-		spawnThreads();
-		mirrorMatrix(results);
-		if(verbose){outstream.println("Finished alignment.");}
-		
-		printResults();
-		
-		//Reset read validation
-		Read.VALIDATE_IN_CONSTRUCTOR=vic;
+		try{
+			//Fetch data
+			reads=ConcurrentReadInputStream.getReads(maxReads, true, ffin1, null, qfin1, null); //getReads now crashes LOUD (KillSwitch) on a read error rather than returning partial reads — the error state is no longer silently lost here.
+			results=new float[reads.size()][];
+			
+			outstream.println("Loaded "+reads.size()+" sequences.");
+			
+			//Process the reads in separate threads
+			spawnThreads();
+			if(errorState){throw new IllegalStateException("Pairwise alignment did not complete.");}
+			mirrorMatrix(results);
+			if(verbose){outstream.println("Finished alignment.");}
+			
+			printResults();
+		}finally{
+			//Reset read validation
+			Read.VALIDATE_IN_CONSTRUCTOR=vic;
+		}
 		
 		//Report timing and results
 		t.stop();
@@ -266,21 +268,24 @@ public class AllToAll implements Accumulator<AllToAll.ProcessThread> {
 		if(ffout1==null){return;}
 		ByteStreamWriter bsw=new ByteStreamWriter(ffout1);
 		bsw.start();
-		final int max=reads.size();
-		bsw.print("Name");
-		for(int rnum=0; rnum<max; rnum++){
-			bsw.tab().print(reads.get(rnum).id);
-		}
-		bsw.println();
-		for(int qnum=0; qnum<max; qnum++){
-			bsw.print(reads.get(qnum).id);
-			final float[] scores=results[qnum];
+		try{
+			final int max=reads.size();
+			bsw.print("Name");
 			for(int rnum=0; rnum<max; rnum++){
-				bsw.tab().print(100*scores[rnum], 2);
+				bsw.tab().print(reads.get(rnum).id);
 			}
 			bsw.println();
+			for(int qnum=0; qnum<max; qnum++){
+				bsw.print(reads.get(qnum).id);
+				final float[] scores=results[qnum];
+				for(int rnum=0; rnum<max; rnum++){
+					bsw.tab().print(100*scores[rnum], 2);
+				}
+				bsw.println();
+			}
+		}finally{
+			errorState|=bsw.poisonAndWait();
 		}
-		bsw.poisonAndWait();
 	}
 	
 	/*--------------------------------------------------------------*/

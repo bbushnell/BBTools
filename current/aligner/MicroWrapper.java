@@ -30,10 +30,8 @@ import template.ThreadWaiter;
 import tracker.ReadStats;
 
 /**
- * This class does nothing.
- * It is designed to be easily modified into a program
- * that processes reads in multiple threads, by
- * filling in the processReadPair method.
+ * Maps reads to a single reference using MicroAligner3 workers and writes
+ * mapped and unmapped reads to their configured outputs.
  * 
  * @author Brian Bushnell
  * @date November 19, 2015
@@ -103,6 +101,7 @@ public class MicroWrapper implements Accumulator<MicroWrapper.ProcessThread> {
 		doPoundReplacement(); //Replace # with 1 and 2
 		adjustInterleaving(); //Make sure interleaving agrees with number of input and output files
 		fixExtensions(); //Add or remove .gz or .bz2 as needed
+		ref=SideChannel3.fixRefPath(ref);
 		checkFileExistence(); //Ensure files can be read and written
 		checkStatics(); //Adjust file-related static fields as needed for this program 
 		
@@ -119,14 +118,13 @@ public class MicroWrapper implements Accumulator<MicroWrapper.ProcessThread> {
 		samOutput=(ffout1!=null && ffout1.samOrBam()) || (ffoutu1!=null && ffoutu1.samOrBam());
 		if(samOutput) {ReadStreamByteWriter.USE_ATTACHED_SAMLINE=true;}
 		fixK();
-		ref=SideChannel3.fixRefPath(ref);
 		minIdentity1=SideChannel3.fixID(minIdentity1);
 		minIdentity2=SideChannel3.fixID(minIdentity2);
 		assert(k1>0);
 		
 		final Read r=MicroIndex3.loadRef(ref, samOutput);
 		index1=new MicroIndex3(k1, mm1, r);
-		index2=(k2<1 ? null : new MicroIndex3(k2, mm1, r));
+		index2=(k2<1 ? null : new MicroIndex3(k2, mm2, r));
 	}
 	
 	/** Ensures k1 is greater than or equal to k2 by swapping if necessary.
@@ -226,6 +224,7 @@ public class MicroWrapper implements Accumulator<MicroWrapper.ProcessThread> {
 		
 		//Ensure there is an input file
 		if(in1==null){throw new RuntimeException("Error - at least one input file is required.");}
+		if(ref==null){throw new IllegalArgumentException("A reference file is required (ref=<file>).");}
 
 		//Ensure out2 is not set without out1
 		if(out1==null && out2!=null){throw new RuntimeException("Error - cannot define out2 without defining out1.");}
@@ -240,9 +239,9 @@ public class MicroWrapper implements Accumulator<MicroWrapper.ProcessThread> {
 	/** Ensure files can be read and written */
 	private void checkFileExistence(){
 		//Ensure output files can be written
-		if(!Tools.testOutputFiles(overwrite, append, false, out1, out2)){
-			outstream.println((out1==null)+", "+(out2==null)+", "+out1+", "+out2);
-			throw new RuntimeException("\n\noverwrite="+overwrite+"; Can't write to output files "+out1+", "+out2+"\n");
+		if(!Tools.testOutputFiles(overwrite, append, false, out1, out2, outu1, outu2)){
+			throw new RuntimeException("\n\noverwrite="+overwrite+"; Can't write to output files "
+					+out1+", "+out2+", "+outu1+", "+outu2+"\n");
 		}
 		
 		//Ensure input files can be read
@@ -251,7 +250,8 @@ public class MicroWrapper implements Accumulator<MicroWrapper.ProcessThread> {
 		}
 		
 		//Ensure that no file was specified multiple times
-		if(!Tools.testForDuplicateFiles(true, in1, in2, out1, out2)){
+		if(!Tools.testForDuplicateFiles(true, in1, in2, out1, out2, outu1, outu2) ||
+				!Tools.testForDuplicateFiles(true, ref, out1, out2, outu1, outu2)){
 			throw new RuntimeException("\nSome file names were specified multiple times.\n");
 		}
 	}

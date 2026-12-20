@@ -2,7 +2,7 @@ package aligner;
 
 import map.ObjectMap;
 
-/** Parsed INFERNAL1/a model. Arrays are package-private and read-only after parsing.
+/** Parsed INFERNAL1/a model. Callers treat its arrays as read-only after parsing.
  * Scores are reconstructed from normalized probabilities, not copied from rounded text.
  * @author Brian Bushnell, Raiden
  */

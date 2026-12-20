@@ -76,13 +76,13 @@ public final class SingleStateAlignerPacBioAdapter {
 	
 	
 	/**
-	 * Fills alignment matrix with minimum score threshold for early termination.
+	 * Fills the alignment matrix and filters the best final-row score.
 	 * @param read Query sequence bytes
 	 * @param ref Reference sequence bytes
 	 * @param refStartLoc Starting position in reference
 	 * @param refEndLoc Ending position in reference
-	 * @param minScore Minimum score threshold for early termination
-	 * @return Array containing {rows, maxCol, maxState, maxScore, maxStart}
+	 * @param minScore Minimum score to report
+	 * @return Array containing {rows, maxCol, maxState, maxScore, maxStart} or null below the threshold
 	 */
 	public final int[] fillLimited(byte[] read, byte[] ref, int refStartLoc, int refEndLoc, int minScore){
 		return fillLimitedX(read, ref, refStartLoc, refEndLoc, minScore);
@@ -207,7 +207,7 @@ public final class SingleStateAlignerPacBioAdapter {
 	 * @param row Final row position
 	 * @param col Final column position
 	 * @param state Final alignment state
-	 * @return Byte array containing alignment operations in reverse order
+	 * @return Alignment operations in forward order
 	 */
 	public final byte[] traceback(int refStartLoc, int refEndLoc, int row, int col, int state){
 //		assert(false);
@@ -284,7 +284,7 @@ public final class SingleStateAlignerPacBioAdapter {
 		int col=maxCol;
 		int state=maxState;
 
-		assert(maxState>=0 && maxState<packed.length) :
+		assert(maxState>=MODE_DEL && maxState<=MODE_MATCH) :
 			maxState+", "+maxRow+", "+maxCol+"\n"+new String(read)+"\n"+toString(ref, refStartLoc, refEndLoc);
 		assert(maxRow>=0 && maxRow<packed.length) :
 			maxState+", "+maxRow+", "+maxCol+"\n"+new String(read)+"\n"+toString(ref, refStartLoc, refEndLoc);

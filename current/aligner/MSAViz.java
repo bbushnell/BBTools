@@ -59,7 +59,8 @@ public final class MSAViz implements Aligner, IDAligner {
 	
 	/**
 	 * Main alignment method with full parameter control.
-	 * Performs optimal sequence swapping and matrix filling with score thresholding.
+	 * When coordinates are omitted, a longer query may become the reference
+	 * and the selected reference window becomes the query.
 	 *
 	 * @param q Query sequence
 	 * @param r Reference sequence
@@ -70,7 +71,16 @@ public final class MSAViz implements Aligner, IDAligner {
 	 * @return Alignment identity as fraction
 	 */
 	public float align(byte[] q, byte[] r, int[] pos, int from, int to, int minScore) {
-		if(q.length>r.length && pos==null) {byte[] s=q; q=r; r=s;}
+		if(q.length>r.length && pos==null) {
+			if(from<0 || to<from || to>=r.length){
+				throw new IndexOutOfBoundsException("Invalid reference window "+from+".."+to);
+			}
+			final byte[] longer=q;
+			q=(from==0 && to==r.length-1 ? r : Arrays.copyOfRange(r, from, to+1));
+			r=longer;
+			from=0;
+			to=r.length-1;
+		}
 		assert(q.length<=r.length);
 		int[] max=fillLimited(q, r, from, to, minScore);
 		if(max==null){return 0;}
@@ -98,7 +108,7 @@ public final class MSAViz implements Aligner, IDAligner {
 	public void setLoops(long x) {};//Not supported
 	
 	
-	/** Default constructor initializing alignment matrices */
+	/** Default constructor. Alignment matrices are allocated on demand. */
 	public MSAViz(){}
 	
 	

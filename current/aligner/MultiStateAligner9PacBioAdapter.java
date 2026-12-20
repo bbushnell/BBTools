@@ -83,9 +83,13 @@ public final class MultiStateAligner9PacBioAdapter {
 	}
 	
 	
-	/** return new int[] {rows, maxC, maxS, max};
-	 * Will not fill areas that cannot match minScore */
+	/** Returns {rows, maxCol, maxState, maxScore}, or null for an empty query,
+	 * empty reference interval, or a score below this fill's cutoff. */
 	public final int[] fillLimited(byte[] read, byte[] ref, int refStartLoc, int refEndLoc, int minScore){
+		if(read.length==0 || refEndLoc<refStartLoc){return null;}
+		if(refStartLoc<0 || refEndLoc>=ref.length){
+			throw new IndexOutOfBoundsException("Invalid reference window "+refStartLoc+".."+refEndLoc);
+		}
 		return fillLimitedX(read, ref, refStartLoc, refEndLoc, minScore);
 	}
 	
@@ -951,7 +955,7 @@ public final class MultiStateAligner9PacBioAdapter {
 	public final int[] fillAndScoreLimited(byte[] read, byte[] ref, int refStartLoc, int refEndLoc, int minScore){
 		int a=Tools.max(0, refStartLoc);
 		int b=Tools.min(ref.length-1, refEndLoc);
-		assert(b>=a);
+		if(read.length==0 || b<a){return null;}
 		
 		int[] score;
 		

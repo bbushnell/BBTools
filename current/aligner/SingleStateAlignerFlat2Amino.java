@@ -1,5 +1,7 @@
 package aligner;
 
+import java.util.Arrays;
+
 import dna.AminoAcid;
 import idaligner.IDAligner;
 import idaligner.Test;
@@ -43,12 +45,13 @@ public final class SingleStateAlignerFlat2Amino implements Aligner, IDAligner {
 	@Override
 	public final float align(byte[] a, byte[] b, int[] pos) {return align(a, b, pos, 0, b.length-1, -9999);}
 	@Override
-	public final float align(byte[] a, byte[] b, int[] posVector, int minScore) {return align(a, b, null, 0, b.length-1, minScore);}
+	public final float align(byte[] a, byte[] b, int[] posVector, int minScore) {return align(a, b, posVector, 0, b.length-1, minScore);}
 	@Override
 	public final float align(byte[] a, byte[] b, int[] pos, int from, int to) {return align(a, b, pos, from, to, -9999);}
 	/**
 	 * Aligns query sequence against reference sequence within specified bounds.
-	 * Swaps sequences if query is longer than reference for optimization.
+	 * When the query is longer than the reference and coordinates are omitted,
+	 * the selected reference window becomes the query.
 	 * Returns identity score as a fraction.
 	 *
 	 * @param q Query sequence bytes
@@ -60,7 +63,16 @@ public final class SingleStateAlignerFlat2Amino implements Aligner, IDAligner {
 	 * @return Identity fraction (0.0-1.0) or 0 if alignment fails
 	 */
 	public float align(byte[] q, byte[] r, int[] pos, int from, int to, int minScore) {
-		if(q.length>r.length && pos==null) {byte[] s=q; q=r; r=s;}
+		if(q.length>r.length && pos==null){
+			if(from<0 || to<from || to>=r.length){
+				throw new IndexOutOfBoundsException("Invalid reference window "+from+".."+to);
+			}
+			final byte[] longer=q;
+			q=(from==0 && to==r.length-1 ? r : Arrays.copyOfRange(r, from, to+1));
+			r=longer;
+			from=0;
+			to=r.length-1;
+		}
 		assert(q.length<=r.length);
 		int[] max=fillUnlimited(q, r, from, to, minScore);
 		if(max==null){return 0;}

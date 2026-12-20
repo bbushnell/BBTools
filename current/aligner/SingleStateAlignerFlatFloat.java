@@ -1,6 +1,7 @@
 package aligner;
 
 import dna.AminoAcid;
+import idaligner.AlignmentStats;
 import idaligner.IDAligner;
 import idaligner.Test;
 import shared.KillSwitch;
@@ -33,12 +34,45 @@ public final class SingleStateAlignerFlatFloat implements Aligner, IDAligner {
 	@Override
 	public final float align(byte[] a, byte[] b, int[] pos) {return align(a, b, pos, 0, b.length-1, -9999);}
 	@Override
-	public final float align(byte[] a, byte[] b, int[] posVector, int minScore) {return align(a, b, null, 0, b.length-1, minScore);}
+	public final float align(byte[] a, byte[] b, int[] posVector, int minScore) {return align(a, b, posVector, 0, b.length-1, minScore);}
 	@Override
 	public final float align(byte[] a, byte[] b, int[] pos, int from, int to) {return align(a, b, pos, from, to, -9999);}
+
+	/** Aligns a reference window and reports positions in the original reference. */
+	@Override
+	public float align(byte[] q, byte[] r, AlignmentStats stats, int from, int to){
+		from=Tools.max(from, 0);
+		to=Tools.min(to, r.length-1);
+		final int length=(to<from ? 0 : to-from+1);
+		// Keep support for callers that supplied weights for the window alone.
+		if(length>0 && (refWeights==null || refWeights.length==length)){
+			return IDAligner.super.align(q, r, stats, from, to);
+		}
+		// Match the interface's case normalization while keeping the weight indexes.
+		byte[] reference=r;
+		if(length<r.length){
+			for(int i=from; i<=to; i++){
+				final byte upper=AminoAcid.toUpperCase[r[i]&0xFF];
+				if(upper!=r[i]){
+					if(reference==r){reference=r.clone();}
+					reference[i]=upper;
+				}
+			}
+		}
+		if(stats==null){return align(q, reference, (int[])null, from, to);}
+		stats.clear();
+		assert(!stats.doTrace) : "Class "+getClass()+" needs to override this method.";
+		final int[] pos={from, from, -1, -1};
+		final float id=align(q, reference, pos, from, to);
+		stats.setFromPos(pos, id);
+		stats.qLen=q.length;
+		stats.rLen=length;
+		return id;
+	}
+
 	/**
 	 * Core alignment method with full parameter control.
-	 * Swaps query and reference if query is longer to optimize memory usage.
+	 * Keeps the supplied reference orientation so its position weights stay attached.
 	 *
 	 * @param q Query sequence
 	 * @param r Reference sequence
@@ -49,8 +83,8 @@ public final class SingleStateAlignerFlatFloat implements Aligner, IDAligner {
 	 * @return Alignment identity score (0.0 to 1.0), or 0 if below minScore
 	 */
 	public float align(byte[] q, byte[] r, int[] pos, int from, int to, int minScore) {
-		if(q.length>r.length && pos==null) {byte[] s=q; q=r; r=s;}
-		assert(q.length<=r.length);
+		from=Tools.max(from, 0);
+		to=Tools.min(to, r.length-1);
 		int[] max=fillUnlimited(q, r, from, to, minScore);
 		if(max==null){return 0;}
 
@@ -156,9 +190,12 @@ public final class SingleStateAlignerFlatFloat implements Aligner, IDAligner {
 	 * Min score is optional */
 	@Override
 	public final int[] fillUnlimited(byte[] read, byte[] ref, int refStartLoc, int refEndLoc, int minScore){
+		final float[] weights=refWeights;
+		if(weights!=null && weights.length!=ref.length){
+			throw new IllegalArgumentException("Expected "+ref.length+" reference weights, got "+weights.length);
+		}
+		if(read.length==0 || refEndLoc<refStartLoc){return null;}
 		initialize(read.length, refEndLoc-refStartLoc+1);
-		
-		assert(refWeights==null || refWeights.length==ref.length);
 		
 		//temporary, for finding a bug
 		if(rows>maxRows || columns>maxColumns){
@@ -198,7 +235,7 @@ public final class SingleStateAlignerFlatFloat implements Aligner, IDAligner {
 				
 //				final int diagScore=scoreFromDiag+(defined ? (match ? diagScoreM : diagScoreS) : POINTS_NOREF);
 				float diagScore=(match ? diagScoreM : diagScoreS);
-				diagScore=scoreFromDiag+(defined ? diagScore : POINTS_NOREF)*refWeights[rpos];
+				diagScore=scoreFromDiag+(defined ? diagScore : POINTS_NOREF)*(weights==null ? 1f : weights[rpos]);
 				
 				float score=diagScore>=delScore ? diagScore : delScore;
 				score=score>=insScore ? score : insScore;
@@ -223,7 +260,8 @@ public final class SingleStateAlignerFlatFloat implements Aligner, IDAligner {
 //				assert(rows-1<read.length) : (rows-1)+", "+read.length;
 //				assert(refOffset+col<ref.length) : refOffset+", "+col+", "+ref.length;
 //				maxState=getState(rows, col, read[rows-1], ref[refOffset+col], refWeights[refOffset+col], insWeights[refOffset+col], delWeights[refOffset+col]);
-				maxState=getState(rows, col, read[rows-1], ref[refOffset+col], refWeights[refOffset+col]);
+				final int rpos=refOffset+col;
+				maxState=getState(rows, col, read[rows-1], ref[rpos], (weights==null ? 1f : weights[rpos]));
 				maxStart=x;
 			}
 		}
@@ -332,7 +370,7 @@ public final class SingleStateAlignerFlatFloat implements Aligner, IDAligner {
 			byte r=ref[rpos];
 			boolean defined=(AminoAcid.isFullyDefined(q) && AminoAcid.isFullyDefined(r));
 //			state=getState(row, col, q, r, refWeights[rpos], insWeights[rpos], delWeights[rpos]);
-			state=getState(row, col, q, r, refWeights[rpos]);
+			state=getState(row, col, q, r, referenceWeight(rpos));
 			if(state==MODE_MATCH){
 				col--;
 				row--;
@@ -405,7 +443,7 @@ public final class SingleStateAlignerFlatFloat implements Aligner, IDAligner {
 			byte r=ref[rpos];
 			boolean defined=(AminoAcid.isFullyDefined(q) && AminoAcid.isFullyDefined(r));
 //			state=getState(row, col, q, r, refWeights[rpos], insWeights[rpos], delWeights[rpos]);
-			state=getState(row, col, q, r, refWeights[rpos]);
+			state=getState(row, col, q, r, referenceWeight(rpos));
 			if(state==MODE_MATCH){
 				col--;
 				row--;
@@ -504,7 +542,7 @@ public final class SingleStateAlignerFlatFloat implements Aligner, IDAligner {
 			final byte r=ref[rpos];
 //			final boolean defined=(AminoAcid.isFullyDefined(q) && AminoAcid.isFullyDefined(r));
 //			state=getState(row, col, q, r, refWeights[rpos], insWeights[rpos], delWeights[rpos]);
-			state=getState(row, col, q, r, refWeights[rpos]);
+			state=getState(row, col, q, r, referenceWeight(rpos));
 			if(state==MODE_MATCH){
 				col--;
 				row--;
@@ -641,7 +679,7 @@ public final class SingleStateAlignerFlatFloat implements Aligner, IDAligner {
 	 * Sets position-specific scoring weights.
 	 * Only reference weights are currently used; insertion/deletion weights ignored.
 	 *
-	 * @param refWeights_ Per-position weights for match/substitution scoring
+	 * @param refWeights_ Per-position weights for match/substitution scoring, or null for unit weights
 	 * @param insWeights_ Per-position insertion weights (ignored)
 	 * @param delWeights_ Per-position deletion weights (ignored)
 	 */
@@ -652,9 +690,13 @@ public final class SingleStateAlignerFlatFloat implements Aligner, IDAligner {
 	}
 	
 	/** Sets position-specific reference weights for scoring.
-	 * @param refWeights_ Per-position weights for match/substitution scoring */
+	 * @param refWeights_ Per-position weights for match/substitution scoring, or null for unit weights */
 	public void setWeights(float[] refWeights_){
 		refWeights=refWeights_;
+	}
+
+	private float referenceWeight(int position){
+		return refWeights==null ? 1f : refWeights[position];
 	}
 	
 	/** Maximum number of rows allocated in DP matrix */

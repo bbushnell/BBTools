@@ -14,8 +14,7 @@ import stream.Read;
 /**
  * Lightweight aligner designed for identity testing without generating match strings.
  * Uses k-mer indexing of reference sequence to quickly identify potential matches
- * and determine alignment identity. Optimized for boolean matching rather than
- * full alignment output.
+ * and calculate alignment identity, with a dynamic-programming fallback.
  *
  * @author Brian Bushnell
  * @date May 24, 2024
@@ -47,10 +46,10 @@ public class MicroAligner2 implements MicroAligner {
 	 * Loads reference sequence from file path.
 	 * Handles special case of "phix" keyword to load PhiX reference.
 	 * @param path File path or special keyword
-	 * @return Reference sequence bases or null if path invalid
+	 * @return Reference sequence bases
 	 */
 	private static byte[] loadRef(String path) {
-		if(path==null) {return null;}
+		if(path==null) {throw new IllegalArgumentException("A reference file is required.");}
 		if(!Tools.isReadableFile(path)) {
 			if(path.equalsIgnoreCase("phix")) {
 				path=Data.findPath("?phix2.fa.gz");
@@ -58,13 +57,14 @@ public class MicroAligner2 implements MicroAligner {
 		}
 		ArrayList<Read> list=ConcurrentGenericReadInputStream.getReads(1, false, 
 				FileFormat.testInput(path, null, false), null, null, null);
+		if(list.isEmpty()){throw new IllegalArgumentException("Reference contains no sequences: "+path);}
 		return list.get(0).bases;
 	}
 	
 	//TODO: Add MaskMiddle and/or hdist
 	/**
 	 * Creates k-mer index of reference sequence for fast lookup.
-	 * Stores canonical k-mers (lexicographically smaller of forward/reverse)
+	 * Stores canonical k-mers (the larger encoded value of forward/reverse)
 	 * with position and orientation information encoded in values.
 	 *
 	 * @param k K-mer length (must be ≤32)
@@ -72,12 +72,13 @@ public class MicroAligner2 implements MicroAligner {
 	 * @return Hash map of canonical k-mers to encoded positions
 	 */
 	private static LongHashMap indexRef(int k, byte[] ref) {
+		if(ref==null){throw new IllegalArgumentException("A reference sequence is required.");}
 		LongHashMap map=new LongHashMap(ref.length*2);
 		byte[] bases=ref;
 		
 		assert(k<=32);
 		
-		if(bases==null || bases.length<k){return null;}
+		if(bases.length<k){return map;}
 		final int bitsPerBase=2;
 		final int shift=bitsPerBase*k;
 		final int shift2=shift-bitsPerBase;
@@ -199,13 +200,13 @@ public class MicroAligner2 implements MicroAligner {
 		int pad=5;
 		if(orientation==1 || orientation==3) {
 			r.reverseComplement();
-			id=align(r, ref, offset, offset+r.length(), pad, minIdentity, null);
+			id=align(r, ref, offset, offset+r.length(), pad, minid, null);
 			r.reverseComplement();
 		}else {
-			id=align(r, ref, offset, offset+r.length(), pad, minIdentity, null);
+			id=align(r, ref, offset, offset+r.length(), pad, minid, null);
 		}
-		metCutoff+=(id>=minIdentity ? 1 : 0);
-		idSum+=(id>=minIdentity ? id : 0);
+		metCutoff+=(id>=minid ? 1 : 0);
+		idSum+=(id>=minid ? id : 0);
 		return id;
 	}
 	
@@ -223,7 +224,7 @@ public class MicroAligner2 implements MicroAligner {
 	 * @return Identity score (0.0-1.0)
 	 */
 	public float align(Read r, byte[] ref, int a, int b, int pad, float minIdentity, int[] extra){
-		float id=quickAlign(r, ref, a);
+		float id=quickAlign(r, ref, a, (int)((1-minIdentity)*r.length()));
 		if(id>=minIdentity) {return id;}
 		
 		slowAligns++;
@@ -252,10 +253,13 @@ public class MicroAligner2 implements MicroAligner {
 	 * @return Identity score based on matches/read_length
 	 */
 	public float quickAlign(Read read, byte[] ref, int a) {
+		return quickAlign(read, ref, a, (int)(maxSubFraction*read.length()));
+	}
+
+	private float quickAlign(Read read, byte[] ref, int a, int maxSubs) {
 		quickAligns++;
 		byte[] bases=read.bases;
 		int subs=0, ns=0, matches=0;
-		int maxSubs=(int)(maxSubFraction*read.length());
 		//This starts it at the lowest index preventing either from going off the left end
 		for(int i=Tools.max(0, -a), j=Tools.max(0, a); 
 				i<bases.length && j<ref.length && subs<maxSubs; i++, j++) {
