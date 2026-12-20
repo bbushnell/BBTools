@@ -58,7 +58,7 @@ public interface IDAligner {
 		if(region!=ref){Tools.toUpperCase(region);}
 		final float id=align(query, region, pos);
 		if(pos!=null){
-			assert(pos[1]>0) : id+", "+Arrays.toString(pos)+", "+rStart;
+			assert(pos[1]>=0 || (id==0 && pos[1]==-1)) : id+", "+Arrays.toString(pos)+", "+rStart;
 			pos[0]+=rStart;
 			pos[1]+=rStart;
 		}
@@ -113,7 +113,7 @@ public interface IDAligner {
 		if(region!=ref){Tools.toUpperCase(region);}
 		final float id=align(query, region, stats);
 		if(stats!=null){
-			assert(stats.rStop>0) : id+", "+stats.toString()+", "+rStart;
+			assert(stats.rStop>=0 || (id==0 && stats.rStop==-1)) : id+", "+stats.toString()+", "+rStart;
 			stats.rStart+=rStart;
 			stats.rStop+=rStart;
 		}
@@ -122,7 +122,7 @@ public interface IDAligner {
 	
 	/**
 	 * Retrofit swapping AlignmentStats in for posVector.
-	 * Performs sequence alignment within a specified reference window.
+	 * Performs sequence alignment against the supplied reference.
 	 * If stats is null, sequences may be swapped to make query shorter.
 	 *
 	 * @param q Query sequence
@@ -134,7 +134,7 @@ public interface IDAligner {
 		int[] pos=null;
 		if(stats!=null) {
 			stats.clear();
-			pos=new int[4];
+			pos=new int[]{0, 0, -1, -1};
 			assert(!stats.doTrace) : "Class "+getClass()+" needs to override this method.";
 		}
 		float id=align(q, r, pos);
@@ -142,7 +142,7 @@ public interface IDAligner {
 			stats.setFromPos(pos, id);
 			stats.qLen=q.length;
 			stats.rLen=r.length;
-			stats.solve();
+			if(stats.dels>=0){stats.solve();}
 		}
 		return id;
 	}

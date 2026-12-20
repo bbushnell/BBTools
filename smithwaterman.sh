@@ -58,9 +58,9 @@ setEnv(){
 }
 
 launch() {
-	CMD="java $EA $EOOM $SIMD $XMX $XMS -cp $CP aligner.SmithWaterman $@"
+	CMD="java $EA $EOOM $SIMD $XMX $XMS -cp $CP idaligner.SmithWaterman $@"
 	echo "$CMD" >&2
-	java $EA $EOOM $SIMD $XMX $XMS -cp "$CP" aligner.SmithWaterman "$@"
+	java $EA $EOOM $SIMD $XMX $XMS -cp "$CP" idaligner.SmithWaterman "$@"
 }
 
 resolveSymlinks

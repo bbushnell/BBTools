@@ -56,9 +56,9 @@ setEnv(){
 }
 
 launch() {
-	CMD="java $EA $EOOM $SIMD $XMX $XMS -cp $CP aligner.Parallelogram $@"
+	CMD="java $EA $EOOM $SIMD $XMX $XMS -cp $CP idaligner.Parallelogram $@"
 	echo "$CMD" >&2
-	java $EA $EOOM $SIMD $XMX $XMS -cp "$CP" aligner.Parallelogram "$@"
+	java $EA $EOOM $SIMD $XMX $XMS -cp "$CP" idaligner.Parallelogram "$@"
 }
 
 resolveSymlinks

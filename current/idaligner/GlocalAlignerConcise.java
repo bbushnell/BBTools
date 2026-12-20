@@ -122,8 +122,8 @@ public class GlocalAlignerConcise implements IDAligner{
 	 * @param ref Reference sequence
 	 * @param posVector Optional int[2] for returning {rStart, rStop} of the optimal alignment.
 	 * If the posVector is null, sequences may be swapped so that the query is shorter.
-	 * @param rStart Alignment window start.
-	 * @param to Alignment window stop.
+	 * @param refStart Initial window index.
+	 * @param refEnd Last window index.
 	 * @return Identity (0.0-1.0).
 	 */
 	public static final float alignStatic(final byte[] query, final byte[] ref, 
@@ -135,7 +135,7 @@ public class GlocalAlignerConcise implements IDAligner{
 		if(region!=ref){Tools.toUpperCase(region);}
 		final float id=alignStatic(query, region, posVector);
 		if(posVector!=null) {
-			assert(posVector[1]>0) : id+", "+Arrays.toString(posVector)+", "+refStart;
+			assert(posVector[1]>=0): id+", "+Arrays.toString(posVector)+", "+refStart;
 			posVector[0]+=refStart;
 			posVector[1]+=refStart;
 		}

@@ -334,7 +334,7 @@ public class WobblePlusAligner2 implements IDAligner{
 		if(region!=ref){Tools.toUpperCase(region);}
 		final float id=alignStatic(query, region, posVector);
 		if(posVector!=null) {
-			assert(posVector[1]>0) : id+", "+Arrays.toString(posVector)+", "+refStart;
+			assert(posVector[1]>=0) : id+", "+Arrays.toString(posVector)+", "+refStart;
 			posVector[0]+=refStart;
 			posVector[1]+=refStart;
 		}

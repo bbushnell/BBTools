@@ -69,6 +69,7 @@ public class TestAlignerLength {
 					2048, 3072, 4096, 6144, 8192, 12288, 16384, 24576, 32768, 49152, 65536};
 		}
 
+		if(threads<1 || samples<1){throw new IllegalArgumentException("threads and samples must be positive.");}
 		int mutMode = subsOnly ? 1 : (equalRates ? 2 : 0);
 
 		System.err.println("TestAlignerLength: ani=" + targetANI + " samples=" + samples
@@ -152,12 +153,9 @@ public class TestAlignerLength {
 					rStopOut[i] = pos[1];
 				}
 			});
-			workers[t].start();
 		}
 
-		for(Thread w : workers) {
-			try { w.join(); } catch(InterruptedException e) { e.printStackTrace(); }
-		}
+		Test.runWorkers(workers);
 	}
 
 	static void printRow(String name, int len, int samples,

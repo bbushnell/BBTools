@@ -10,7 +10,7 @@ import structures.LongList;
 
 /**
  * Test harness for comparing aligners against ground-truth synthetic reads.
- * Generates reads with randomreads.sh, parses SYN headers for truth coordinates,
+ * Reads output from randomreads.sh, parses SYN headers for truth coordinates,
  * extracts padded reference windows, and aligns with any IDAligner or the 4SA (MSA11ts).
  *
  * Usage:

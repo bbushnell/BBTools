@@ -9,7 +9,7 @@ import structures.IntList;
 /**
  * Sequence aligner optimized for calculating ANI (Average Nucleotide Identity).
  * Uses a banded dynamic programming approach with IntList data structures to
- * minimize memory usage while avoiding traceback. Computes exact alignment scores
+ * select active cells while avoiding traceback. Scores alignments within the band
  * and calculates reference start/stop positions without storing the full traceback matrix.
  * Limited to sequences up to 2Mbp due to 21-bit position encoding.
  *
@@ -80,7 +80,7 @@ public class IntListAligner implements IDAligner{
 	
 	/**
 	 * Core alignment method using banded dynamic programming with IntList optimization.
-	 * Computes optimal local alignment between query and reference sequences without
+	 * Aligns the full query to a reference interval within the band without
 	 * storing the full traceback matrix. Uses bit-packed scoring to track alignment
 	 * score, deletions, and positions in a single long value.
 	 *

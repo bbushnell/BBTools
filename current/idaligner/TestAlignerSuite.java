@@ -66,6 +66,13 @@ public class TestAlignerSuite {
 			}
 		}
 
+		if(threads<1 || iterations<1 || length<1){
+			throw new IllegalArgumentException("threads, iterations and length must be positive.");
+		}
+		if(!(minANI>=0 && maxANI<=100 && minANI<=maxANI && Float.isFinite(step) &&
+				maxANI-step<maxANI)){
+			throw new IllegalArgumentException("Require 0 <= minANI <= maxANI <= 100 and a positive step large enough to advance the sweep.");
+		}
 		// Create aligners to test
 		ArrayList<IDAligner> aligners = new ArrayList<>();
 //		aligners.add(new GlocalAligner());
@@ -87,6 +94,7 @@ public class TestAlignerSuite {
 		for(float ani = maxANI; ani >= (minANI-0.00001f); ani -= step) {
 			System.err.println(header());// Print header
 			runTestsForANI(aligners, ani, iterations, length, threads, sinewaves, mutMode);
+			if(ani<=minANI){break;}
 		}
 	}
 
@@ -131,6 +139,7 @@ public class TestAlignerSuite {
 	        }
 	    }
 	    
+	    if(jobsProcessed.get()!=iterations){throw new IllegalStateException("Completed "+jobsProcessed+" of "+iterations+" alignment jobs.");}
 	    // Capture loop counts AFTER all jobs complete
 	    for(int a=0; a<aligners.size(); a++){
 	        long totalLoops=aligners.get(a).loops()-loopsBefore[a];
@@ -226,7 +235,7 @@ public class TestAlignerSuite {
 				}
 
 				// Thread-safe accumulation
-				float stateSpace = query.length * ref.length;
+				double stateSpace = (double)query.length * ref.length;
 				synchronized(results[a]){
 				    results[a][0]+=id; // ANI
 				    results[a][1]+=pos[0]; // rStart

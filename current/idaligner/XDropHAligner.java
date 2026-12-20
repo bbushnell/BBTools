@@ -10,8 +10,8 @@ import structures.IntList;
 
 /**
  * X-drop heuristic aligner for calculating Average Nucleotide Identity (ANI).
- * Uses a sparse dynamic programming approach with only two arrays to avoid traceback.
- * Calculates exact alignment identity and reference start/stop positions without full traceback.
+ * Uses two score arrays and active-position lists to avoid traceback.
+ * Calculates identity and reference start/stop positions for a surviving alignment.
  * Limited to sequences up to 2Mbp due to 21-bit position encoding.
  * @author Brian Bushnell
  * @contributor Isla
@@ -395,7 +395,7 @@ public class XDropHAligner implements IDAligner{
 		if(region!=ref){Tools.toUpperCase(region);}
 		final float id=alignStatic(query, region, posVector);
 		if(posVector!=null) {
-			assert(posVector[1]>0) : id+", "+Arrays.toString(posVector)+", "+refStart;
+			assert(posVector[1]>=0) : id+", "+Arrays.toString(posVector)+", "+refStart;
 			posVector[0]+=refStart;
 			posVector[1]+=refStart;
 		}

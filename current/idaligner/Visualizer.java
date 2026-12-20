@@ -4,7 +4,7 @@
  * <p>
  * Produces text files showing how the Bridge Building Aligner (BBA) explores
  * the dynamic programming matrix, highlighting explored cells, their scores,
- * and the optimal alignment path.
+ * and the best cell in each row.
  *
  * @author Brian Bushnell
  * @date April 2024
@@ -22,7 +22,7 @@ import structures.IntList;
  * <p>
  * Produces text files showing how the Bridge Building Aligner (BBA) explores
  * the dynamic programming matrix, highlighting explored cells, their scores,
- * and the optimal alignment path.
+ * and the best cell in each row.
  *
  * @author Brian Bushnell
  * @date April 2024
@@ -63,7 +63,7 @@ public class Visualizer {
 			bb.set(cell, '@');
 		}
 
-		//Mark the best path
+		//Mark the best cell in this row
 		if(maxPos>=0) {bb.set(maxPos, '*');}
 		bb.nl();
 		bsw.print(bb);
@@ -132,7 +132,7 @@ public class Visualizer {
 				(byte)' ' : scoreToSymbol(score, maxScore);
 			bb.append(symbol);
 		}
-		//Mark the best path
+		//Mark the best cell in this row
 		bb.set(maxPos, '*');
 		bb.nl();
 		bsw.print(bb);
@@ -161,7 +161,7 @@ public class Visualizer {
 			bb.append(symbol);
 			//          bb.append(score).tab();
 		}
-		//Mark the best path
+		//Mark the best cell in this row
 		bb.set(maxPos, '*');
 		bb.nl();
 		bsw.print(bb);
@@ -204,7 +204,7 @@ public class Visualizer {
 				if(pos<=rLen &&bb.get(pos)==' ') {bb.set(pos, '.');}
 			}
 		}
-		//Mark the best path
+		//Mark the best cell in this row
 		bb.set(maxPos, '*');
 		bb.nl();
 		bsw.print(bb);
@@ -234,7 +234,7 @@ public class Visualizer {
 			byte symbol=(rawScore>=bad ? (byte)' ' : symbols[score]);
 			bb.append(symbol);
 		}
-		//Mark the best path
+		//Mark the best cell in this row
 		if(minPos>=0) {bb.set(minPos, '*');}
 		bb.nl();
 		bsw.print(bb);

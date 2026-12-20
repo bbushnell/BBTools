@@ -163,8 +163,6 @@ public class WobblePlusAligner4 implements IDAligner{
 		int maxPos=0;
 		long maxScore=2*SUB;
 		
-		int posFromSimd=0;
-		
 		// Fill alignment matrix
 		for(int i=1; i<=qLen; i++){
 			// Calculate bonus bandwidth due to low local alignment quality
@@ -203,7 +201,7 @@ public class WobblePlusAligner4 implements IDAligner{
 			maxPos=0;
 			
 			//Inner loop
-			posFromSimd=simd.SIMDAlign.alignBandVectorAndReturnMaxPos(q, ref, bandStart, bandEnd, prev, curr);
+			simd.SIMDAlign.alignBandVector(q, ref, bandStart, bandEnd, prev, curr);
 			
 			
 			//Tail loop for deletions
@@ -213,9 +211,12 @@ public class WobblePlusAligner4 implements IDAligner{
 				final long leftScore=leftCell+DEL_INCREMENT;
 				leftCell=(maxDiagUp&SCORE_MASK)>=leftScore ? maxDiagUp : leftScore;
 				curr[j]=leftCell;
+
+				// Track best score in row
+				final boolean better=((leftCell&SCORE_MASK)>maxScore);
+				maxScore=better ? leftCell : maxScore;
+				maxPos=better ? j : maxPos;
 			}
-			maxPos=posFromSimd;
-			maxScore=curr[posFromSimd];
 			
 			if(viz!=null) {viz.print(curr, bandStart, bandEnd, rLen);}
 			mloops+=(bandEnd-bandStart+1);
@@ -317,7 +318,7 @@ public class WobblePlusAligner4 implements IDAligner{
 		if(region!=ref){Tools.toUpperCase(region);}
 		final float id=alignStatic(query, region, posVector);
 		if(posVector!=null) {
-			assert(posVector[1]>0) : id+", "+Arrays.toString(posVector)+", "+refStart;
+			assert(posVector[1]>=0) : id+", "+Arrays.toString(posVector)+", "+refStart;
 			posVector[0]+=refStart;
 			posVector[1]+=refStart;
 		}

@@ -54,8 +54,8 @@ setEnv(){
 }
 
 launch() {
-	CMD="java $EA $EOOM $SIMD $XMX $XMS -cp $CP aligner.VisualizationConverter $@"
-	java $EA $EOOM $SIMD $XMX $XMS -cp "$CP" aligner.VisualizationConverter "$@"
+	CMD="java $EA $EOOM $SIMD $XMX $XMS -cp $CP idaligner.VisualizationConverter $@"
+	java $EA $EOOM $SIMD $XMX $XMS -cp "$CP" idaligner.VisualizationConverter "$@"
 }
 
 resolveSymlinks

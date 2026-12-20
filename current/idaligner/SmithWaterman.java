@@ -51,9 +51,9 @@ public class SmithWaterman implements IDAligner{
 	/**
 	 * @param query Query sequence
 	 * @param ref Reference sequence
-	 * @param posVector Optional int[2] for returning {rStart, rStop} of the optimal alignment.
+	 * @param posVector Optional int[2] for returning the zero-based inclusive reference bounds of the optimal alignment.
 	 * If the posVector is null, sequences may be swapped so that the query is shorter.
-	 * @return Identity (0.0-1.0).
+	 * @return Identity of the highest-scoring local alignment, or 0 with coordinates {0,-1} if none scores above zero.
 	 */
 	public static final float alignStatic(byte[] query, byte[] ref, int[] posVector) {
 		// Swap to ensure query is not longer than ref
@@ -67,23 +67,23 @@ public class SmithWaterman implements IDAligner{
 		final int qLen=query.length;
 		final int rLen=ref.length;
 		long mloops=0;
-		Visualizer viz=(output==null ? null : new Visualizer(output, POSITION_BITS, DEL_BITS));
+		Visualizer viz=(output==null ? null : new Visualizer(output, POSITION_BITS, INS_BITS));
 
 		// Create arrays for current and previous rows
 		long[] prev=new long[rLen+1], curr=new long[rLen+1];
 
-		{// Initialize first row - in Smith-Waterman, first row is all zeros (no global alignment penalty)
-			for(int j=0; j<=rLen; j++){prev[j]=0;}
+		{// Initialize first row - in Smith-Waterman, all initial scores are zero (no global alignment penalty)
+			for(int j=0; j<=rLen; j++){prev[j]=INS_MASK|j;}//Zero score; a new alignment starts after this prefix.
 		}
 
 		// Track global maximum score and position for local alignment
-		long globalMaxScore=0;
-		int globalMaxI=0, globalMaxJ=0;
+		long globalMaxScore=INS_MASK;
+		int globalMaxJ=0;
 
 		// Fill alignment matrix
 		for(int i=1; i<=qLen; i++){
 			// Clear first column score - in Smith-Waterman, first column is zero (no global alignment penalty)
-			curr[0]=0;
+			curr[0]=INS_MASK;
 
 			//Cache the query
 			final byte q=query[i-1];
@@ -99,22 +99,21 @@ public class SmithWaterman implements IDAligner{
 				// Read adjacent scores
 				final long pj1=prev[j-1], pj=prev[j], cj1=curr[j-1];
 				final long diagScore=pj1+scoreAdd;// Match/Sub
-				final long upScore=pj+INS;
-				final long leftScore=cj1+DEL_INCREMENT;
+				final long upScore=pj+INS_INCREMENT;
+				final long leftScore=cj1+DEL;
 
-				// Find max using conditional expressions
+				// Compare packed cells: score first, then fewer insertions, then later reference start.
 				final long maxDiagUp=Math.max(diagScore, upScore);
-				final long maxThree=(maxDiagUp&SCORE_MASK)>=leftScore ? maxDiagUp : leftScore;
+				final long maxThree=Math.max(maxDiagUp, leftScore);
 
-				// KEY SMITH-WATERMAN MODIFICATION: Reset to zero if negative
-				final long maxValue=Math.max(0, maxThree);
+				// KEY SMITH-WATERMAN MODIFICATION: Restart at this reference column if no positive score remains
+				final long maxValue=Math.max(INS_MASK|j, maxThree);
 
 				curr[j]=maxValue;
 
 				// Track global maximum for local alignment
 				if((maxValue&SCORE_MASK) > (globalMaxScore&SCORE_MASK)) {
 					globalMaxScore=maxValue;
-					globalMaxI=i;
 					globalMaxJ=j;
 				}
 			}
@@ -130,19 +129,17 @@ public class SmithWaterman implements IDAligner{
 		loops.addAndGet(mloops);
 
 		// For Smith-Waterman, use the global maximum found during computation
-		return postprocess(globalMaxScore, globalMaxI, globalMaxJ, qLen, rLen, posVector);
+		return postprocess(globalMaxScore, globalMaxJ, posVector);
 	}
 
 	/**
 	 * Use alignment information to calculate identity and starting coordinate.
-	 * @param maxScore Highest score found during alignment
-	 * @param maxPos Position of highest score
-	 * @param qLen Query length
-	 * @param rLen Reference length
+	 * @param maxScore Packed cell containing the highest score found during alignment
+	 * @param maxPos Exclusive reference end of the first cell to attain the highest score
 	 * @param posVector Optional array for returning reference start/stop coordinates.
 	 * @return Identity
 	 */
-	private static final float postprocess(long maxScore, int maxI, int maxPos, int qLen, int rLen, int[] posVector) {
+	private static final float postprocess(long maxScore, int maxPos, int[] posVector) {
 		// Extract alignment information
 		final long bestScore=maxScore;
 		final int originPos=(int)(bestScore&POSITION_MASK);
@@ -152,34 +149,24 @@ public class SmithWaterman implements IDAligner{
 			posVector[1]=endPos-1;
 		}
 
-		// The bit field tracks deletion events
-		final int deletions=(int)((bestScore & DEL_MASK) >> POSITION_BITS);
-		final int refAlnLength=(endPos-originPos);
+		// Each alignment column either consumes a reference base or is an insertion in the query.
+		final int insertions=(int)((INS_MASK-(bestScore & INS_MASK)) >> POSITION_BITS);
+		final int refAlnLength=endPos-originPos;
+		final int columns=refAlnLength+insertions;
 		final int rawScore=(int)(bestScore >> SCORE_SHIFT);
-
-		// Solve the system of equations using aligned query length (maxI), not full qLen:
-		// 1. M + S + I = alignedQLen
-		// 2. M + S + D = refAlnLength
-		// 3. M - S - I - D = Score
-		final int alignedQLen=maxI; //local alignment ends at query row maxI
-
-		// Calculate operation counts
-		final int insertions=Math.max(0, alignedQLen+deletions-refAlnLength);
-		final float matches=((rawScore+alignedQLen+deletions)/2f);
-		final float substitutions=Math.max(0, alignedQLen-matches-insertions);
-	    final float identity=matches/(matches+substitutions+insertions+deletions);
+		// A match scores +1, an N scores 0, and a substitution or gap scores -1.
+		// Thus (columns+score)/2 counts matches, with half credit for N as before.
+		final float matches=(columns+rawScore)*0.5f;
+		final float identity=(columns==0 ? 0 : matches/columns);
 
 		if(PRINT_OPS) {
 			System.err.println("originPos="+originPos);
 			System.err.println("endPos="+endPos);
-			System.err.println("qLen="+qLen);
-			System.err.println("matches="+matches);
 			System.err.println("refAlnLength="+refAlnLength);
 			System.err.println("rawScore="+rawScore);
-			System.err.println("deletions="+deletions);
 			System.err.println("matches="+matches);
-			System.err.println("substitutions="+substitutions);
 			System.err.println("insertions="+insertions);
+			System.err.println("columns="+columns);
 			System.err.println("identity="+identity);
 		}
 
@@ -192,8 +179,8 @@ public class SmithWaterman implements IDAligner{
 	 * @param ref Reference sequence
 	 * @param posVector Optional int[2] for returning {rStart, rStop} of the optimal alignment.
 	 * If the posVector is null, sequences may be swapped so that the query is shorter.
-	 * @param rStart Alignment window start.
-	 * @param to Alignment window stop.
+	 * @param refStart Alignment window start.
+	 * @param refEnd Alignment window stop.
 	 * @return Identity (0.0-1.0).
 	 */
 	public static final float alignStatic(final byte[] query, final byte[] ref,
@@ -222,13 +209,13 @@ public class SmithWaterman implements IDAligner{
 
 	// Bit field definitions
 	private static final int POSITION_BITS=21;
-	private static final int DEL_BITS=21;
-	private static final int SCORE_SHIFT=POSITION_BITS+DEL_BITS;
+	private static final int INS_BITS=21;
+	private static final int SCORE_SHIFT=POSITION_BITS+INS_BITS;
 
 	// Masks
 	private static final long POSITION_MASK=(1L << POSITION_BITS)-1;
-	private static final long DEL_MASK=((1L << DEL_BITS)-1) << POSITION_BITS;
-	private static final long SCORE_MASK=~(POSITION_MASK | DEL_MASK);
+	private static final long INS_MASK=((1L << INS_BITS)-1) << POSITION_BITS;//All ones represents zero insertions.
+	private static final long SCORE_MASK=~(POSITION_MASK | INS_MASK);
 
 	// Scoring constants
 	private static final long MATCH=1L << SCORE_SHIFT;
@@ -237,7 +224,7 @@ public class SmithWaterman implements IDAligner{
 	private static final long DEL=(-1L) << SCORE_SHIFT;
 	private static final long N_SCORE=0L;
 	private static final long BAD=Long.MIN_VALUE/2;
-	private static final long DEL_INCREMENT=(1L<<POSITION_BITS)+DEL;
+	private static final long INS_INCREMENT=INS-(1L<<POSITION_BITS);
 
 	// Run modes
 	private static final boolean PRINT_OPS=false;

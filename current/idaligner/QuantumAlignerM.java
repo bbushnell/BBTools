@@ -105,8 +105,8 @@ public class QuantumAlignerM implements IDAligner{
 		long[] prev=new long[rLen+1], curr=new long[rLen+1];
 
 		// Create IntLists for tracking active positions
-		IntList activeList = new IntList(rLen+3);
-		IntList nextList = new IntList(rLen+3);
+		IntList activeList = new IntList(rLen+4);
+		IntList nextList = new IntList(rLen+4);
 
 		{// Initialize first row with starting position in the lower bits
 			final long mult=(GLOBAL ? DEL : 1);

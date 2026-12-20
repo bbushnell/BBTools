@@ -10,6 +10,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 import fileIO.FileFormat;
 import parse.Parse;
@@ -20,8 +21,20 @@ import shared.Timer;
 import shared.Tools;
 import stream.ReadInputStream;
 import structures.ByteBuilder;
+import template.ThreadWaiter;
 
 public class Test {
+
+	/** Joins every benchmark worker and propagates the first failure before its results are used. */
+	static void runWorkers(Thread[] workers){
+		AtomicReference<Throwable> failure=new AtomicReference<Throwable>();
+		for(Thread worker : workers){
+			worker.setUncaughtExceptionHandler((thread, cause) -> failure.compareAndSet(null, cause));
+			worker.start();
+		}
+		ThreadWaiter.waitForThreadsToFinish(workers);
+		if(failure.get()!=null){throw new IllegalStateException("Alignment worker failed", failure.get());}
+	}
 
 	public static void main(String[] args) {
 
@@ -219,7 +232,7 @@ public class Test {
 		double totalSeconds=t.elapsed/1000000000.0;
 		double perIter=totalSeconds/iters;
 
-		float stateSpace=a.length*b.length;
+		float stateSpace=(long)a.length*b.length;
 		float fraction=loops/stateSpace;
 		ByteBuilder bb=new ByteBuilder();
 
@@ -507,6 +520,7 @@ public class Test {
 		//    	}
 
 		boolean success=processThreads(list, threads);
+		if(!success){throw new IllegalStateException("Alignment worker failed");}
 
 		float id=-1;
 		int[] pos=null;

@@ -303,7 +303,7 @@ public class ScrabbleAffine2{
 
 	static long pack(long score, int timeInState, int start){
 		return (score<<SCORE_SHIFT)
-			| (((long)timeInState & POSITION_MASK)<<POSITION_BITS)
+			| (((long)timeInState & TIME_MASK)<<POSITION_BITS)
 			| (start & POSITION_MASK);
 	}
 	static long scoreOf(long w){return w>>SCORE_SHIFT;}

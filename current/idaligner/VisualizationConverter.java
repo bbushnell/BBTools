@@ -17,7 +17,7 @@ import javax.imageio.ImageIO;
  * Color mappings:
  * - Space: Black (unexplored regions)
  * - Period: Dark gray (explored but pruned)
- * - Asterisk: White (optimal alignment path)
+ * - Asterisk: White (highlighted position)
  * - Letters a-z: Low scores (green/blue gradient)
  * - Digits 0-9: Medium scores (yellow/cyan gradient)
  * - Letters A-Z: High scores (red/purple gradient)
@@ -43,11 +43,11 @@ public class VisualizationConverter {
 	 */
 	public static void main(String[] args) {
 		if(args.length==1 && args[0].endsWith(".txt")) {
-			args=new String[] {args[0], args[0].replace(".txt", ".png")};
+			args=new String[] {args[0], args[0].substring(0, args[0].length()-4)+".png"};
 		}
 		if(args.length>2) {colorScheme=Integer.parseInt(args[2]);}
 		if (args.length < 2) {
-			System.err.println("Usage: java aligner.VisualizationConverter <input_text_file> <output_image>");
+			System.err.println("Usage: java idaligner.VisualizationConverter <input_text_file> [output_image] [color_scheme]");
 			System.exit(1);
 		}
 
@@ -60,6 +60,7 @@ public class VisualizationConverter {
 		} catch (IOException e) {
 			System.err.println("Error during conversion: " + e.getMessage());
 			e.printStackTrace();
+			System.exit(1);
 		}
 	}
 
@@ -101,7 +102,7 @@ public class VisualizationConverter {
 			while ((line = reader.readLine()) != null && y < height) {
 				for (int x = 0; x < line.length(); x++) {
 					char c = line.charAt(x);
-					Color color = (colorScheme==1 ? getColorForChar1(c) : getColorForChar2(c));
+					Color color = getColorForChar(c, colorScheme);
 
 					// Fill the scaled pixel block
 					for (int sy = 0; sy < scale; sy++) {
@@ -140,6 +141,7 @@ public class VisualizationConverter {
 	 * @return Color object for the character
 	 */
 	private static Color getColorForChar(char level0, int scheme) {
+		if(level0>=Visualizer.symbolMap.length){return Color.GRAY;}
 		return scheme==1 ? getColorForChar1(level0) : getColorForChar2(level0);
 	}
 
@@ -156,7 +158,7 @@ public class VisualizationConverter {
 		switch (level0) {
 			case ' ': return Color.BLACK;            // Unexplored
 			case '.': return new Color(80, 80, 80);  // Explored but pruned
-			case '*': return Color.WHITE;            // Optimal path
+			case '*': return Color.WHITE;            // Highlighted position
 		}
 		
 		final int level=Visualizer.symbolMap[level0];
@@ -218,7 +220,7 @@ public class VisualizationConverter {
 	    switch (level0) {
 	        case ' ': return Color.BLACK;            // Unexplored
 	        case '.': return new Color(80, 80, 80);  // Explored but pruned
-	        case '*': return Color.WHITE;            // Optimal path
+	        case '*': return Color.WHITE;            // Highlighted position
 	    }
 	    
 	    final int level=Visualizer.symbolMap[level0];

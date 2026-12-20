@@ -9,7 +9,7 @@ import structures.LongList;
 
 /**
  * Aligns two sequences to return ANI using dynamic banded alignment.
- * Uses only 2 arrays and avoids traceback for memory efficiency.
+ * Uses two score arrays, with additional storage when traceback is requested.
  * Calculates rstart and rstop without traceback.
  * Limited to length 2Mbp with 21 position bits.
  * Center of band drifts toward highest score.
@@ -246,7 +246,7 @@ public class ScrabbleAligner implements IDAligner{
 		if(region!=ref){Tools.toUpperCase(region);}
 		final float id=alignStatic(query, region, posVector);
 		if(posVector!=null){
-			assert(posVector[1]>0) : id+", "+Arrays.toString(posVector)+", "+refStart;
+			assert(posVector[1]>=0) : id+", "+Arrays.toString(posVector)+", "+refStart;
 			posVector[0]+=refStart;
 			posVector[1]+=refStart;
 		}

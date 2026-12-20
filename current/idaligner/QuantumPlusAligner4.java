@@ -11,7 +11,8 @@ import structures.IntList;
  * Aligns two sequences to compute Average Nucleotide Identity (ANI) using a sparse dynamic programming core.
  * Uses only two score arrays, avoids traceback, and still computes rstart and rstop for the optimal alignment.
  * Employs a \"quantum teleportation\" deletion model that can jump between high-scoring regions across gaps.
- * Limited to sequences up to ~2Mbp with 21 position bits and encodes ACGTN as 1,2,4,8,15/31 in long arrays.
+ * Limited to sequences up to ~2Mbp with 21 position bits. The dense top band
+ * encodes bases in long arrays, while sparse rows read the input byte arrays.
  * Combines a dense SIMD-optimized top band with sparse matrix traversal for the remainder of the alignment.
  * @author Brian Bushnell
  * @contributor Isla

@@ -8,7 +8,7 @@ import shared.Tools;
 import structures.RingBuffer;
 
 /**
- * Banded sequence aligner optimized for high-identity sequences.
+ * Wobble sequence aligner optimized for high-identity sequences.
  * Uses only 2 arrays without traceback to calculate ANI (Average Nucleotide Identity).
  * Features dynamic band adjustment, drift tracking, and position encoding.
  * Limited to sequences ≤2Mbp with 21-bit position encoding.
@@ -209,9 +209,8 @@ public class WobblePlusAligner5 implements IDAligner{
 //			prevRowScore=maxScore; //Not needed
 			maxScore=BAD;
 			maxPos=0;
-			int posFromSimd=0;
 			if(Shared.SIMD && simd.Vector.simd256) {
-				posFromSimd=simd.SIMDAlign.alignBandVectorAndReturnMaxPos2(q, ref, bandStart, bandEnd, prev, curr);
+				simd.SIMDAlign.alignBandVector(q, ref, bandStart, bandEnd, prev, curr);
 			}else {
 				// Process only cells within the band
 				for(int j=bandStart; j<=bandEnd; j++){
@@ -243,9 +242,12 @@ public class WobblePlusAligner5 implements IDAligner{
 					final long leftScore=leftCell+DEL_INCREMENT;
 					leftCell=(maxDiagUp&SCORE_MASK)>=leftScore ? maxDiagUp : leftScore;
 					curr[j]=leftCell;
+
+					// Track best score in row
+					final boolean better=((leftCell&SCORE_MASK)>maxScore);
+					maxScore=better ? leftCell : maxScore;
+					maxPos=better ? j : maxPos;
 				}
-				maxPos=posFromSimd;
-				maxScore=curr[posFromSimd];
 			}else {
 				for(int j=bandStart; j<=bandEnd; j++){
 					final long maxDiagUp=curr[j];
@@ -368,7 +370,7 @@ public class WobblePlusAligner5 implements IDAligner{
 		if(region!=ref){Tools.toUpperCase(region);}
 		final float id=alignStatic(query, region, posVector);
 		if(posVector!=null) {
-			assert(posVector[1]>0) : id+", "+Arrays.toString(posVector)+", "+refStart;
+			assert(posVector[1]>=0) : id+", "+Arrays.toString(posVector)+", "+refStart;
 			posVector[0]+=refStart;
 			posVector[1]+=refStart;
 		}

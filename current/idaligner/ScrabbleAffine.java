@@ -14,16 +14,16 @@ import structures.LongList;
  * do affine gaps. That forces 6 rolling arrays (3 states x {prev,curr}) instead
  * of 2: three independent max-tracked scores cannot share one 64-bit cell.
  *
- * Packed long per cell: score (high 22 bits) | timeInState (mid 21) | start (low 21).
+ * Packed long per cell: score (high 27 bits) | timeInState (mid 18) | start (low 19).
  * "timeInState" replaces ScrabbleAligner's deletion-count field; it is the length
  * of the current run in this state and is fed to the cost hooks, so the scoring
- * model can be retuned (open/extend now, full tiers later) by editing only the
+ * model can be retuned by editing only the
  * cost functions -- the recurrence never hardcodes a penalty.
  *
  * v1 scope (deliberately simplified -- see inline NOTEs):
  *  - Adaptive band (from ScrabbleAligner) in both alignStatic (Mode 1) and
  *    alignWithTrace (Mode 2); USE_BANDING / TRACE_BANDING toggle full DP.
- *  - Affine 2-tier costs: open=2, extend=1, via subCost/insCost/delCost(timeInState).
+ *  - Tiered substitution, insertion and deletion costs via the state-length hooks.
  *  - Returns correct score + rStart/rStop. identity() is a STUB pending a decision
  *    (parallel match/length counters, vs packing one) -- exact affine identity
  *    cannot be inverted from the score the way ScrabbleAligner does.
@@ -675,7 +675,7 @@ public class ScrabbleAffine implements IDAligner{
 	/** Pack a raw (unshifted) score, timeInState, and start into one cell word. */
 	public static long pack(long score, int timeInState, int start){
 		return (score<<SCORE_SHIFT)
-			| (((long)timeInState & POSITION_MASK)<<POSITION_BITS)
+			| (((long)timeInState & TIME_MASK)<<POSITION_BITS)
 			| (start & POSITION_MASK);
 	}
 	public static long scoreOf(long w){return w>>SCORE_SHIFT;}

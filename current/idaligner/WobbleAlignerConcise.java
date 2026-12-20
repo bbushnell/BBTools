@@ -185,8 +185,8 @@ public class WobbleAlignerConcise implements IDAligner{
 	 * @param ref Reference sequence
 	 * @param posVector Optional int[2] for returning {rStart, rStop} of the optimal alignment.
 	 * If the posVector is null, sequences may be swapped so that the query is shorter.
-	 * @param rStart Alignment window start.
-	 * @param to Alignment window stop.
+	 * @param refStart Initial window index.
+	 * @param refEnd Last window index.
 	 * @return Identity (0.0-1.0).
 	 */
 	public static final float alignStatic(final byte[] query, final byte[] ref, 

@@ -84,7 +84,8 @@ public class TestAlignerBatch {
 		}
 
 		int mutMode = subsOnly ? 1 : (equalRates ? 2 : 0);
-		int totalPairs = targetANIs.length * samplesPerANI;
+		if(threads<1 || samplesPerANI<1 || length<1){throw new IllegalArgumentException("threads, samples and length must be positive.");}
+		int totalPairs = Math.multiplyExact(targetANIs.length, samplesPerANI);
 
 		System.err.println("TestAlignerBatch: length=" + length + " samples=" + samplesPerANI
 				+ " aniLevels=" + targetANIs.length + " totalPairs=" + totalPairs
@@ -196,12 +197,9 @@ public class TestAlignerBatch {
 					timeOut[i] = elapsed;
 				}
 			});
-			workers[t].start();
 		}
 
-		for(Thread w : workers) {
-			try { w.join(); } catch(InterruptedException e) { e.printStackTrace(); }
-		}
+		Test.runWorkers(workers);
 	}
 
 	/** Print per-ANI-level averaged results with per-pair error vs truth. */

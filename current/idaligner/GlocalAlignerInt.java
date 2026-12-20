@@ -91,9 +91,9 @@ public class GlocalAlignerInt implements IDAligner{
 	/**
 	 * Core alignment method using dynamic programming to compute ANI.
 	 * Implements space-efficient algorithm with integer scoring and position tracking.
-	 * Automatically swaps sequences when posVector is null to ensure query <= ref length.
+	 * Automatically swaps sequences when posVector is null to ensure query length is at most ref length.
 	 *
-	 * @param query Query sequence (may be swapped with ref if shorter)
+	 * @param query Query sequence (may be swapped with ref if longer)
 	 * @param ref Reference sequence
 	 * @param posVector Optional int[2] for returning {rStart, rStop} of optimal alignment
 	 * @return Identity score between 0.0 and 1.0

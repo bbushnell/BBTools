@@ -96,20 +96,7 @@ public class QuantumAligner implements IDAligner{
 
 	@Override
 	public final float align(byte[] a, byte[] b, AlignmentStats stats){
-		if(stats!=null && stats.doTrace){return alignAndTraceStatic(a, b, stats);}
-		//TODO: Probable bug - nontrace stats discard this first fill and repeat it
-		//with positions below. The null-position fill may also swap the sequences.
-		//Avoid the redundant fill without changing the positional call's direction.
-		float id=alignStatic(a, b, null);
-		if(stats!=null){
-			// Quantum cannot do ordinary matrix traceback; fill stats from a fresh call
-			int[] pos=new int[4];
-			id=alignStatic(a, b, pos);
-			stats.setFromPos(pos, id);
-			stats.qLen=a.length;
-			stats.rLen=b.length;
-		}
-		return id;
+		return alignAndTraceStatic(a, b, stats);
 	}
 
 	/*--------------------------------------------------------------*/
@@ -645,7 +632,7 @@ public class QuantumAligner implements IDAligner{
 		final float id=alignStatic(query, region, posVector);
 		if(posVector!=null) {
 			int a=posVector[0], b=posVector[1];
-			assert(posVector[1]>0) : id+", "+Arrays.toString(posVector)+", "+refStart+"-"+refEnd+", "+a+"-"+b;
+			assert(posVector[1]>=0) : id+", "+Arrays.toString(posVector)+", "+refStart+"-"+refEnd+", "+a+"-"+b;
 			posVector[0]+=refStart;
 			posVector[1]+=refStart;
 		}

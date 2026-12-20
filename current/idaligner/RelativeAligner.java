@@ -8,8 +8,8 @@ import shared.Tools;
 /**
  * Aligns two sequences to return ANI using relative scoring.
  * Uses only 2 arrays and avoids traceback for memory efficiency.
- * Gives an exact answer and calculates alignment positions without traceback.
- * Limited to sequences up to 2Mbp with 21 position bits.
+ * Estimates identity from the final-row score and query length.
+ * Reports the best reference end; the reference start is set to zero.
  *
  * @author Brian Bushnell
  * @contributor Isla
@@ -119,7 +119,7 @@ public class RelativeAligner implements IDAligner{
 	    final byte MIDPOINT=60;
 	    for(int j=0; j<=rLen; j++) {
 	        // Start at midpoint minus deletion penalty
-	        prev[j]=(byte)(MIDPOINT-j);
+	        prev[j]=(byte)Math.max(Byte.MIN_VALUE, MIDPOINT-j);
 	    }
 	    
 	    // Track total score adjustment from recalibrations
@@ -139,7 +139,7 @@ public class RelativeAligner implements IDAligner{
 	    // Fill the matrix
 	    for(int i=1; i<=qLen; i++) {
 	        // First column - gap in reference (insertion penalty)
-	        curr[0]=(byte)(prev[0]-1);
+	        curr[0]=(byte)Math.max(Byte.MIN_VALUE, prev[0]-1);
 	        
 	        // Get current query base
 	        byte q=query[i-1];
@@ -164,13 +164,13 @@ public class RelativeAligner implements IDAligner{
 	            
 	            // Read adjacent scores
 	            final byte pj1=prev[j-1], pj=prev[j], cj1=curr[j-1];
-	            final byte diagScore=(byte)(pj1+scoreAdd); // Match/Sub
-	            final byte upScore=(byte)(pj-1);  // Insertion
-	            final byte leftScore=(byte)(cj1-1); // Deletion
+	            final int diagScore=pj1+scoreAdd; // Match/Sub
+	            final int upScore=pj-1;  // Insertion
+	            final int leftScore=cj1-1; // Deletion
 	            
 	            // Find max score 
-	            final byte maxDiagUp=Tools.max(diagScore, upScore);
-	            final byte score=Tools.max(maxDiagUp, leftScore);
+	            final int maxDiagUp=Tools.max(diagScore, upScore);
+	            final byte score=(byte)Math.max(Byte.MIN_VALUE, Tools.max(maxDiagUp, leftScore));
 	            
 	            // Write score to current cell
 	            curr[j]=score;
@@ -201,7 +201,7 @@ public class RelativeAligner implements IDAligner{
 	        }
 	        
 	        // Recalibrate when needed to keep scores in byte range
-	        if(i==timeToRecalibrate) {
+	        if(i==timeToRecalibrate && i<qLen) {
 	            int offset=MIDPOINT-maxScore;
 	            
 	            // Always recalibrate to prevent underflow
@@ -231,9 +231,9 @@ public class RelativeAligner implements IDAligner{
 	    
 	    // For alignment scoring with match=1, mismatch=-1, gap=-1:
 	    // score = matches - (mismatches + gaps)
-	    // When aligning a query of length qLen:
-	    // matches + mismatches + gaps = qLen
-	    // So: matches = (score + qLen) / 2
+	    // With no deletions, matches + mismatches + insertions = qLen.
+	    // Then (score + qLen) / 2 estimates matches, with half credit for N.
+	    // Deletions add alignment columns which this query-length estimate omits.
 	    // Special case for single base: if absScore > 0, it's a match
 	    int matches=Math.max(0, (absScore+qLen)/2);
 	    if(qLen==1 && absScore>0) matches=1;
@@ -242,7 +242,7 @@ public class RelativeAligner implements IDAligner{
 	    
 	    // Set output coordinates if posVector is provided
 	    if(posVector!=null) {
-	        posVector[0]=0; // For glocal alignment we start at 0
+	        posVector[0]=0; // Reference start is not tracked
 	        posVector[1]=finalRowMaxPos-1; // Convert to 0-based inclusive
 	    }
 	    

@@ -29,6 +29,7 @@ public class AlignmentStats {
 	public void clear() {
 		opposingIndelsRepaired=false;
 		identity=0;
+		score=0;
 		matches=0;
 		subs=0;
 		ins=0;
