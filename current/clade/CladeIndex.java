@@ -4,6 +4,7 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -190,6 +191,10 @@ public class CladeIndex implements Cloneable {
 	}
 	
 	public ArrayList<Comparison> findBestCladesOnly(final Clade c, final int maxHits) {
+		return findBestCladesOnly(c, maxHits, banSelf);
+	}
+
+	private ArrayList<Comparison> findBestCladesOnly(final Clade c, final int maxHits, boolean excludeQueryTaxId) {
 		assert(c.finished());
 		final int center=Math.round(c.gc*100);
 		final Comparison temp=new Comparison();
@@ -201,12 +206,12 @@ public class CladeIndex implements Cloneable {
 		}
 		synchronized(heap) {
 			synchronized(c) {//Probably unnecessary...
-				findBestBinary(c, gcDex[center], heap, temp, center);
+				findBestBinary(c, gcDex[center], heap, temp, center, excludeQueryTaxId);
 				//Expand GC buckets +/-i out to maxSteps; but if no REAL hit landed yet (worst still the ref==null sentinel), keep expanding to lim so at least one hit is found when any exists.
 				for(int i=1, lim=maxSteps*2+2; i<=maxSteps || (heap.worst().ref==null && i<lim); i++) {
 					int low=center-i, high=center+i;
-					if(low>=0) {findBestBinary(c, gcDex[low], heap, temp, low);}
-					if(high<gcDex.length) {findBestBinary(c, gcDex[high], heap, temp, high);}
+					if(low>=0) {findBestBinary(c, gcDex[low], heap, temp, low, excludeQueryTaxId);}
+					if(high<gcDex.length) {findBestBinary(c, gcDex[high], heap, temp, high, excludeQueryTaxId);}
 				}
 			}
 		}
@@ -239,13 +244,23 @@ public class CladeIndex implements Cloneable {
 	/** The SSU self filter can be stronger for an individual server request. */
 	public ArrayList<Comparison> findBest(final Clade c, final int maxHits, final int sketchHits,
 			final boolean useSharedTree, final boolean useSsuIndex, final boolean banSelfForSsu) {
+		return findBest(c, maxHits, sketchHits, useSharedTree, useSsuIndex, banSelfForSsu, null);
+	}
+
+	ArrayList<Comparison> findBest(final Clade c, final int maxHits, final int sketchHits,
+			final boolean useSharedTree, final boolean useSsuIndex, final boolean banSelfForSsu,
+			final List<SsuCandidateIndex.CopyHits> copies) {
 		normalizeQueryDDL(c);//Fold an oversized query sketch down to the DB resolution (fold queries, never the DB).
-		ArrayList<Comparison> results=findBestCladesOnly(c, maxHits);
+		final boolean structured=copies!=null;
+		final boolean excludeQueryTaxId=structured && banSelfForSsu && c.taxID>0;
+		ArrayList<Comparison> results=structured ? findBestCladesOnly(c, maxHits, excludeQueryTaxId) :
+				findBestCladesOnly(c, maxHits);
 		if(ddlIndex!=null){
-			addSketchInfo(results, c, sketchHits, useSharedTree);
+			if(excludeQueryTaxId){addSketchInfo(results, c, sketchHits, useSharedTree, c.taxID);}
+			else{addSketchInfo(results, c, sketchHits, useSharedTree);}
 		}
 		if(useSsuIndex && ssuIndex!=null && Clade.callSSU){
-			addSsuCandidates(results, c, sketchHits, banSelfForSsu);
+			addSsuCandidates(results, c, sketchHits, structured ? excludeQueryTaxId : banSelfForSsu, copies);
 		}
 		return results;
 	}
@@ -255,6 +270,9 @@ public class CladeIndex implements Cloneable {
 	public int refDDLBuckets(){
 		return (sketchRecords!=null && !sketchRecords.isEmpty()) ? sketchRecords.get(0).ddl.buckets : -1;
 	}
+
+	int sketchRecordCount(){return sketchRecords==null ? 0 : sketchRecords.size();}
+	int refDDLK(){return sketchRecordCount()==0 ? -1 : sketchRecords.get(0).ddl.k;}
 
 	/** Folds an oversized query DDL down to the sketch-DB resolution so it can be compared against the DB
 	 *  sketches. A larger sketch condenses cleanly to a smaller bucket count (bigger->smaller only), which
@@ -271,7 +289,7 @@ public class CladeIndex implements Cloneable {
 	}
 
 	private void findBestLinear(Clade a, ArrayList<Clade> list, ComparisonHeap heap,
-		Comparison temp, int gcLevel) {
+		Comparison temp, int gcLevel, boolean excludeQueryTaxId) {
 		if(list==null || list.isEmpty()) {return;}
 		//		System.err.println("\nSearching a list of size "+list.size());
 		Comparison worst=heap.worst();
@@ -283,7 +301,7 @@ public class CladeIndex implements Cloneable {
 		//Early exit because GC won't match this list
 		if(Math.abs((gcLevel*0.01f)-a.gc)>gcLimit+0.005f) {return;}
 		for(Clade b : list) {//TODO: binary search using hh
-			if(b==a || (b.taxID==a.taxID && banSelf)) {continue;}
+			if(b==a || (b.taxID==a.taxID && excludeQueryTaxId)) {continue;}
 			//			System.err.println("Comparing to "+b);
 			comparisons++;
 			if(!temp.quickCompare(a, b, gcLimit, strLimit, cagaLimit)) {continue;}
@@ -304,9 +322,9 @@ public class CladeIndex implements Cloneable {
 	}
 
 	private void findBestBinary(Clade a, ArrayList<Clade> list, ComparisonHeap heap,
-		Comparison temp, int gcLevel) {
+		Comparison temp, int gcLevel, boolean excludeQueryTaxId) {
 		if(list==null || list.isEmpty()) {return;}
-		if(LINEAR_SEARCH) {findBestLinear(a, list, heap, temp, gcLevel);return;}
+		if(LINEAR_SEARCH) {findBestLinear(a, list, heap, temp, gcLevel, excludeQueryTaxId);return;}
 		//		System.err.println("\nSearching a list of size "+list.size());
 		Comparison worst=heap.worst();
 		float k5Limit=worst.k5dif;
@@ -320,7 +338,7 @@ public class CladeIndex implements Cloneable {
 		final int center=binarySearchHH(list, a.hh);
 		for(int i=center; i>=0; i--) {
 			Clade b=list.get(i);
-			if(b==a || (b.taxID==a.taxID && banSelf)) {continue;}
+			if(b==a || (b.taxID==a.taxID && excludeQueryTaxId)) {continue;}
 			comparisons++;
 			boolean pass=temp.quickCompare(a, b, gcLimit, strLimit, cagaLimit);
 			if(temp.hhdif>hhLimit && i<center) {break;}//Never break at center
@@ -340,7 +358,7 @@ public class CladeIndex implements Cloneable {
 		}
 		for(int i=center+1; i<list.size(); i++) {
 			Clade b=list.get(i);
-			if(b==a || (b.taxID==a.taxID && banSelf)) {continue;}
+			if(b==a || (b.taxID==a.taxID && excludeQueryTaxId)) {continue;}
 			comparisons++;
 			boolean pass=temp.quickCompare(a, b, gcLimit, strLimit, cagaLimit);
 			if(temp.hhdif>hhLimit) {break;}
@@ -396,6 +414,22 @@ public class CladeIndex implements Cloneable {
 		return list;
 	}
 
+	/** Stable taxID, then position in the sorted resident index for duplicate/unassigned IDs. */
+	int compareReferenceOrder(Clade a, Clade b){
+		if(a==b){return 0;}
+		int diff=Integer.compare(a.taxID>0 ? a.taxID : Integer.MAX_VALUE,
+				b.taxID>0 ? b.taxID : Integer.MAX_VALUE);
+		if(diff!=0){return diff;}
+		final int ga=Math.round(a.gc*100), gb=Math.round(b.gc*100);
+		if(ga!=gb){return Integer.compare(ga, gb);}
+		final ArrayList<Clade> residents=gcDex[ga];
+		for(Clade resident : residents){
+			if(resident==a){return -1;}
+			if(resident==b){return 1;}
+		}
+		throw new IllegalStateException("Comparison refers to clades outside the search index");
+	}
+
 	@SuppressWarnings("unchecked")
 	final ArrayList<Clade>[] gcDex=new ArrayList[101];
 
@@ -449,6 +483,8 @@ public class CladeIndex implements Cloneable {
 
 	DDLIndexBase ddlIndex;
 	private SsuCandidateIndex ssuIndex;
+	QuickCladeResult.Reference structuredReference;
+	TaxTree structuredTree;
 	ArrayList<DDLRecord> sketchRecords;
 	ConcurrentHashMap<Integer, Clade> cladeMap;
 
@@ -615,8 +651,18 @@ public class CladeIndex implements Cloneable {
 		return built;
 	}
 
-	private void addSsuCandidates(ArrayList<Comparison> results, Clade query, int limit, boolean banSelfForSsu){
-		for(SsuCandidateIndex.Hit hit : ssuIndex.topHits(query, limit, banSelfForSsu)){
+	SsuCandidateIndex ssuIndex(){return ssuIndex;}
+
+	private void addSsuCandidates(ArrayList<Comparison> results, Clade query, int limit, boolean banSelfForSsu,
+			List<SsuCandidateIndex.CopyHits> copies){
+		final List<SsuCandidateIndex.Hit> hits;
+		if(copies==null){
+			hits=ssuIndex.topHits(query, limit, banSelfForSsu);
+		}else{
+			copies.addAll(ssuIndex.nominateCopies(query, limit, banSelfForSsu));
+			hits=SsuCandidateIndex.mergeCopyHits(copies);
+		}
+		for(SsuCandidateIndex.Hit hit : hits){
 			Comparison candidate=null;
 			for(Comparison comp : results){
 				if(comp.ref==hit.ref){
@@ -645,12 +691,19 @@ public class CladeIndex implements Cloneable {
 	/** False uses cached-lineage sketch LCA, independent of unrelated loaded taxonomy. */
 	public void addSketchInfo(ArrayList<Comparison> results, Clade query, final int maxSketchHits,
 			final boolean useSharedTree){
+		addSketchInfo(results, query, maxSketchHits, useSharedTree, -1);
+	}
+
+	private void addSketchInfo(ArrayList<Comparison> results, Clade query, int maxSketchHits,
+			boolean useSharedTree, int excludedTaxId){
 		if(ddlIndex==null || query.ddl==null || maxSketchHits<1){return;}
 		//The DDL index is sized to the DB bucket count; a query at a different resolution (an undersized
 		//sketch that findBest could not fold) would index out of range in DDLIndex.query. Skip the sketch
 		//lookup on a size mismatch rather than throwing AIOOBE.
 		if(query.ddl.buckets!=refDDLBuckets()){return;}
-		int[][] topSketch=ddlIndex.topHits(query.ddl, maxSketchHits);
+		final int[][] topSketch=excludedTaxId>0 ?
+				ddlIndex.topHits(query.ddl, maxSketchHits, i -> sketchRecords.get(i).taxID!=excludedTaxId) :
+				ddlIndex.topHits(query.ddl, maxSketchHits);
 		if(topSketch==null || topSketch.length==0){return;}
 
 		int bestIdx=topSketch[0][0];

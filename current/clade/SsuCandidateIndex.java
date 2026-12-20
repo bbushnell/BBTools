@@ -49,10 +49,15 @@ final class SsuCandidateIndex {
 	int size(){return refs.length;}
 	int size16(){return marker16==null ? 0 : marker16.ordinals.length;}
 	int size18(){return marker18==null ? 0 : marker18.ordinals.length;}
+	boolean hasMarker(boolean is16S){return is16S ? marker16!=null : marker18!=null;}
 
 	List<Hit> topHits(Clade query, int limit, boolean banSelf){
 		if(limit<1 || !query.hasSSU()){return Collections.emptyList();}
-		final List<CopyHits> copies=nominateCopies(query, limit, banSelf);
+		return mergeCopyHits(nominateCopies(query, limit, banSelf));
+	}
+
+	static List<Hit> mergeCopyHits(List<CopyHits> copies){
+		if(copies.isEmpty()){return Collections.emptyList();}
 		if(copies.size()==1){return copies.get(0).hits;}
 
 		// Each copy has already used its own quota. Keep the strongest vote for

@@ -92,9 +92,10 @@ composition=    Output a taxonomy composition report to this file.  Shows
                 summary= is an alias for composition=.
 		
 Output Format:
-format=human    Output format.  Options: human (multi-line per hit),
-                machine (one line per hit, tab-delimited header),
-                tabular (compact one-line per hit with column headers).
+format=human    Output format. Options include human, machine and tabular.
+                Use format=struct for structured TSV or format=json for JSON.
+                Both use normal ranking and report alternatives and SSU copies.
+taxonomyrelease=  Optional release identifier for structured reference metadata.
 showrecords=t   Set to false to suppress per-record output.  Useful with
                 composition to display only the taxonomy summary.
 color=t         ANSI color coding of hits by taxonomic level.  Default on

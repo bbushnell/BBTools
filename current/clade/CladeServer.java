@@ -4,7 +4,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.PrintStream;
 import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -16,6 +18,7 @@ import java.util.Collections;
 
 import fileIO.ReadWrite;
 import idaligner.IDAligner;
+import json.JsonObject;
 import parse.LineParser1;
 import parse.Parse;
 import parse.Parser;
@@ -100,6 +103,8 @@ public class CladeServer {
 				verbose=Parse.parseBoolean(b);
 			}else if(a.equals("verbose2")){
 				verbose2=Parse.parseBoolean(b);
+			}else if(a.equals("taxonomyrelease")){
+				taxonomyRelease=b;
 			}else if(a.equals("port")){
 				port_=Integer.parseInt(b);
 			}else if(a.equals("kill") || a.equals("killcode")){
@@ -150,6 +155,7 @@ public class CladeServer {
 
 		//Initialize CladeIndex with reference files
 		if(verbose){System.err.println("[" + new Date() + "] Loading reference database from: " + ref_);}
+		final QuickCladeReference structuredSources=new QuickCladeReference(ref_, taxonomyRelease);
 		index=CladeIndex.loadIndex(ref_);
 		if(verbose){System.err.println("[" + new Date() + "] Database loaded successfully with " + index.size() + " clades");}
 
@@ -161,11 +167,13 @@ public class CladeServer {
 		ArrayList<ddl.DDLRecord> sketchRecords=null;
 		if(CladeIndex.USE_SKETCHES && CladeIndex.sketchFile!=null){
 			outstream.println("Loading sketch file: "+CladeIndex.sketchFile);
+			structuredSources.addSketch(CladeIndex.sketchFile);
 			sketchRecords=ddl.DDLLoaderMT.loadFile(CladeIndex.sketchFile, Clade.DDL_K);
 			//Record the loaded sketch resolution so the /bucketsize endpoint can advertise it to clients.
 			sketchBuckets=(sketchRecords.isEmpty() ? Clade.DDL_BUCKETS : sketchRecords.get(0).ddl.buckets);
 		}
 		index.finishReferenceIndexes(sketchRecords, true);
+		structuredSources.finish(index);
 		if(sketchRecords!=null){
 			sketchTimer.stop();
 			outstream.println("Loaded "+sketchRecords.size()+" sketches and finished reference indexes in "+sketchTimer);
@@ -292,9 +300,10 @@ public class CladeServer {
 			switch(type) {
 				case CLADE:
 				case PRECLADE:
-					response=cladeClassificationHandler.getResponse(request);
+					cladeClassificationHandler.classifyAndReply(t, request);
 					cladeQueries.incrementAndGet();
-					break;
+					logQuery(t, "request", System.nanoTime()-startTime, null);
+					return;
 				case FETCH_CLADE:
 					response=fetchCladeHandler.getResponse(request);
 					break;
@@ -405,12 +414,116 @@ public class CladeServer {
 				return;
 			}
 
-			byte[] response=getResponse(request);
-			if(response!=null){
-				reply(t, response, 200);
-			}else{
-				reply(t, "Classification failed".getBytes(), 500);
+			classifyAndReply(t, request);
+		}
+
+		void classifyAndReply(HttpExchange exchange, ByteBuilder request){
+			final byte[] body=request.toBytes();
+			if(!CladeContext.requestsStructured(body)){
+				final byte[] legacy=getResponse(request);
+				if(legacy!=null){reply(exchange, legacy, 200);}
+				else{reply(exchange, "Handler returned null response".getBytes(), 500);}
+				return;
 			}
+
+			final CladeContext context=new CladeContext();
+			final ArrayList<Clade> queries;
+			try{
+				context.parseStructuredRequest(body);
+				queries=parseStructuredClades(body);
+			}catch(RuntimeException | AssertionError e){
+				structuredError(exchange, e, 400);
+				return;
+			}
+			try{
+				final QuickCladeResult result=QuickCladeSearch.classify(queries, index, context, 1);
+				final boolean json=context.format==CladeSearcher.JSON;
+				ServerTools.reply(QuickCladeCodec.encode(result, json),
+						json ? "application/json; charset=utf-8" : "text/tab-separated-values; charset=utf-8",
+						exchange, verbose2, 200, true);
+			}catch(IllegalArgumentException e){
+				structuredError(exchange, e, 400);
+			}catch(RuntimeException | AssertionError e){
+				structuredError(exchange, e, 500);
+			}
+		}
+
+		private ArrayList<Clade> parseStructuredClades(byte[] data){
+			final LineParser1 newline=new LineParser1('\n');
+			newline.set(data);
+			if(newline.terms()>1 && newline.termStartsWith("//PreClade", 1)){
+				return parseStructuredPreClade(newline);
+			}
+			final ArrayList<Clade> results=new ArrayList<>();
+			final ArrayList<byte[]> record=new ArrayList<>();
+			final LineParser1 tab=new LineParser1('\t');
+			for(int i=1; i<newline.terms(); i++){
+				final byte[] line=structuredLine(newline, i);
+				if(structuredBlank(line)){continue;}
+				if(line[0]=='#'){
+					if(!record.isEmpty()){
+						results.add(Clade.parseCladeFlex(record, tab, true));
+						record.clear();
+					}
+				}else if(record.isEmpty()){
+					throw new IllegalArgumentException("Expected a Clade record header");
+				}
+				record.add(line);
+			}
+			if(!record.isEmpty()){results.add(Clade.parseCladeFlex(record, tab, true));}
+			return results;
+		}
+
+		private ArrayList<Clade> parseStructuredPreClade(LineParser1 newline){
+			final ArrayList<Clade> results=new ArrayList<>();
+			for(int i=2; i<newline.terms();){
+				final byte[] separator=structuredLine(newline, i++);
+				if(structuredBlank(separator)){continue;}
+				if(separator.length!=1 || separator[0]!='#' || i+5>=newline.terms()){
+					throw new IllegalArgumentException("Incomplete or invalid PreClade record");
+				}
+				final String name=structuredText(newline, i++);
+				final PreClade pre=new PreClade(name, structuredCounts(newline, i), structuredCounts(newline, i+1),
+						structuredCounts(newline, i+2), structuredCounts(newline, i+3), structuredCounts(newline, i+4));
+				i+=5;
+				for(int k=1; k<=5; k++){
+					for(long count : pre.rawCounts[k]){
+						if(count<0){throw new IllegalArgumentException("Negative PreClade k-mer count");}
+					}
+				}
+				results.add(pre.toClade());
+			}
+			return results;
+		}
+
+		private String structuredCounts(LineParser1 newline, int term){
+			final String counts=structuredText(newline, term);
+			if(counts.endsWith(",")){throw new IllegalArgumentException("Empty PreClade k-mer count");}
+			return counts;
+		}
+
+		private boolean structuredBlank(byte[] line){
+			for(byte value : line){
+				if(value!=' ' && value!='\t'){return false;}
+			}
+			return true;
+		}
+
+		private byte[] structuredLine(LineParser1 newline, int term){
+			final byte[] line=newline.parseByteArray(term);
+			return line.length>0 && line[line.length-1]=='\r' ? Arrays.copyOf(line, line.length-1) : line;
+		}
+
+		private String structuredText(LineParser1 newline, int term){
+			return new String(structuredLine(newline, term), StandardCharsets.UTF_8);
+		}
+
+		private void structuredError(HttpExchange exchange, Throwable cause, int code){
+			if(verbose || verbose2){cause.printStackTrace(outstream);}
+			final JsonObject error=new JsonObject("error", code==400 ?
+					"Invalid structured QuickClade request: "+cause.getMessage() : "Structured QuickClade search failed");
+			ServerTools.reply(error.toStringln().getBytes(StandardCharsets.UTF_8), "application/json; charset=utf-8",
+					exchange, verbose2, code, true);
 		}
 
 		/**
@@ -982,6 +1095,7 @@ public class CladeServer {
 
 	/** Required address prefix */
 	private static String addressPrefix;
+	private String taxonomyRelease;
 
 	/** Reference clade index */
 	private static CladeIndex index;

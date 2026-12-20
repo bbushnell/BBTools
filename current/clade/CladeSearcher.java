@@ -7,7 +7,9 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
@@ -242,6 +244,7 @@ public class CladeSearcher extends CladeObject implements Accumulator<CladeSearc
 		Timer t=(showLoading ? new Timer(outstream, false) : null);
 		final ArrayList<ddl.DDLRecord> loaded=new ArrayList<>();
 		if(CladeIndex.sketchFile!=null){
+			if(structuredSources!=null){structuredSources.addSketch(CladeIndex.sketchFile);}
 			if(showLoading){outstream.println("Loading sketch file "+CladeIndex.sketchFile);}
 			loaded.addAll(ddl.DDLLoaderMT.loadFile(CladeIndex.sketchFile, Clade.DDL_K));
 		}else{
@@ -251,6 +254,7 @@ public class CladeSearcher extends CladeObject implements Accumulator<CladeSearc
 			if(files!=null){
 				java.util.Arrays.sort(files, (a, b)->Long.compare(b.length(), a.length()));
 				for(File f : files){
+					if(structuredSources!=null){structuredSources.addSketch(f.getAbsolutePath());}
 					if(showLoading){outstream.println("Loading sketch file "+f.getAbsolutePath());}
 					loaded.addAll(ddl.DDLLoaderMT.loadFile(f.getAbsolutePath(), Clade.DDL_K));
 				}
@@ -333,6 +337,8 @@ public class CladeSearcher extends CladeObject implements Accumulator<CladeSearc
 				CladeRanking.enabled=Parse.parseBoolean(b); //wires the quickclade.sh useranking= flag (was documented but unparsed)
 			}else if(a.equals("confidence") || a.equals("useconfidence") || a.equals("confidencenet") || a.equals("useconf")){
 				CladeConfidence.enabled=Parse.parseBoolean(b); //confidence=f disables the confidence NN -> analytic sigmoid fallback
+			}else if(a.equals("taxonomyrelease")){
+				taxonomyRelease=b;
 			}else if(a.equals("caprecords") || a.equals("maxrecords")){
 				caprecords=Integer.parseInt(b);
 			}else if(a.equals("percontig") || a.equals("persequence")){
@@ -345,6 +351,10 @@ public class CladeSearcher extends CladeObject implements Accumulator<CladeSearc
 					format=MACHINE;
 				}else if(b.equals("human")){
 					format=HUMAN;
+				}else if(b.equals("struct")){
+					format=STRUCT;
+				}else if(b.equals("json")){
+					format=JSON;
 				}else if(b.equals("tabular") || b.equals("tab") || b.equals("table")){
 					format=TABULAR;
 				}else {
@@ -565,6 +575,7 @@ public class CladeSearcher extends CladeObject implements Accumulator<CladeSearc
 			outstream.println("https://github.com/bbushnell/BBTools/releases/ and place in BBTools/resources/\n");
 		}
 		
+		if(!serverMode && structuredFormat(format)){structuredSources=new QuickCladeReference(ref, taxonomyRelease);}
 		if(!parallelSetup) {
 			if(useTree) {CladeObject.loadTree(true);}
 			loadIndex();
@@ -599,6 +610,7 @@ public class CladeSearcher extends CladeObject implements Accumulator<CladeSearc
 		}
 		if(!ata){loadQueries(serverMode);}
 		if(index!=null){index.finishReferenceIndexes(sketchRecords, parallelSetup);}
+		if(structuredSources!=null){structuredSources.finish(index);}
 		if(ata){
 			queries=(index==null ? new ArrayList<Clade>() : index.allClades());
 			if(showLoading){outstream.println("ata: comparing "+queries.size()+" reference clades against the reference set.");}
@@ -608,6 +620,19 @@ public class CladeSearcher extends CladeObject implements Accumulator<CladeSearc
 		t.start();
 		
 		final int maxHits=CladeIndex.heapSize;
+		if(structuredFormat(format)){
+			final CladeContext options=new CladeContext();
+			options.hits=maxHitsToPrint;
+			options.caprecords=caprecords;
+			options.banSelf=CladeIndex.banSelf;
+			options.useSsuIndex=requestSsuIndex;
+			for(Clade query : queries){query.finish();}
+			final QuickCladeResult result=serverMode ? SendClade.sendStructured(queries, serverAddress, options) :
+					QuickCladeSearch.classify(queries, index, options,
+							multithreaded ? Math.min(maxCompareThreads, Shared.threads()) : 1);
+			QuickCladeSearch.write(ffout, result, format==JSON);
+			return;
+		}
 		if(serverMode) {
 			String s=SendClade.sendClades(queries, serverAddress, format==MACHINE,
 				maxHitsToPrint, true, CladeIndex.banSelf, CladeIndex.heapSize, false, caprecords, requestSsuIndex);
@@ -792,14 +817,30 @@ public class CladeSearcher extends CladeObject implements Accumulator<CladeSearc
 	}
 
 	/** Loads the local reference once per exact sketch choice and verifies explicit 32k pins. */
+	/** Classifies finished queries using the same typed normal search as structured HTTP. */
+	public static synchronized QuickCladeResult classifyLocalStructured(List<Clade> queries, String sketchFile,
+			int expectedBuckets, CladeContext options){
+		if(options==null){throw new IllegalArgumentException("Structured QuickClade options are required");}
+		final CladeContext request=new CladeContext(options);
+		final CladeSearcher searcher=localSearcher(sketchFile, expectedBuckets, true, true, request.taxonomyRelease);
+		return QuickCladeSearch.classify(queries, searcher.index, request, 1);
+	}
+
 	private static CladeSearcher localSearcher(String sketchFile, int expectedBuckets, boolean require){
+		return localSearcher(sketchFile, expectedBuckets, require, false, null);
+	}
+
+	private static CladeSearcher localSearcher(String sketchFile, int expectedBuckets, boolean require,
+			boolean structured, String taxonomyRelease){
 		final String ref=defaultRef();
 		if(ref==null){
 			if(require){throw new IllegalStateException("No local QuickClade reference is available");}
 			return null;
 		}
 		final String sketchKey=sketchFile==null ? "" : new File(sketchFile).getAbsoluteFile().toString();
-		if(cachedLocalSearcher!=null && sketchKey.equals(cachedLocalSketchFile) && expectedBuckets==cachedLocalBuckets){
+		if(cachedLocalSearcher!=null && sketchKey.equals(cachedLocalSketchFile) && expectedBuckets==cachedLocalBuckets &&
+				(!structured || (cachedLocalSearcher.index.structuredReference!=null &&
+				Objects.equals(taxonomyRelease, cachedLocalSearcher.index.structuredReference.taxonomyRelease)))){
 			return cachedLocalSearcher;
 		}
 		CladeIndex.sketchFile=sketchFile;
@@ -811,6 +852,7 @@ public class CladeSearcher extends CladeObject implements Accumulator<CladeSearc
 		final CladeSearcher cs=new CladeSearcher();
 		cs.serverMode=false;
 		cs.ref.add(ref);
+		if(structured){cs.structuredSources=new QuickCladeReference(cs.ref, taxonomyRelease);}
 		cs.checkSketchFile();
 		if(sketchFile!=null && !sketchFile.equals(CladeIndex.sketchFile)){
 			throw new IllegalStateException("QuickClade loaded the wrong sketch file: expected "+
@@ -819,6 +861,7 @@ public class CladeSearcher extends CladeObject implements Accumulator<CladeSearc
 		cs.loadIndex();
 		cs.loadSketches();
 		if(cs.index!=null){cs.index.finishReferenceIndexes(cs.sketchRecords, cs.parallelSetup);}
+		if(cs.structuredSources!=null){cs.structuredSources.finish(cs.index);}
 		if(expectedBuckets>0 && (cs.index==null || cs.index.refDDLBuckets()!=expectedBuckets)){
 			final int observed=cs.index==null ? -1 : cs.index.refDDLBuckets();
 			throw new IllegalStateException("QuickClade sketch bucket mismatch: expected "+
@@ -1403,7 +1446,10 @@ public class CladeSearcher extends CladeObject implements Accumulator<CladeSearc
 	/** Output format (HUMAN or MACHINE) */
 	int format=1;
 	/** Format constants */
-	public static final int HUMAN=1, MACHINE=2, TABULAR=3;
+	public static final int HUMAN=1, MACHINE=2, TABULAR=3, STRUCT=4, JSON=5;
+	static boolean structuredFormat(int value){return value==STRUCT || value==JSON;}
+	private QuickCladeReference structuredSources;
+	private String taxonomyRelease;
 
 	private String compositionFile=null;
 	private int topCount=10;

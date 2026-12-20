@@ -48,6 +48,8 @@ address=<url>   Specify custom server address.  Should include full URL with
 Basic Parameters:
 hits=1          Number of top taxonomic hits to return per query.  More hits
                 provide alternative classifications but increase output size.
+format=struct   Return structured TSV with normal ranking. Use format=json
+                for a single JSON result across all input batches.
 oneline=f       Print results in tab-delimited format with one line per query.
                 Default format is human-readable with detailed information.
                 Oneline format includes: QueryName, Q_GC, Q_Bases, Q_Contigs,

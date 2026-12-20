@@ -64,7 +64,9 @@ heap=1          Default number of intermediate comparison results to store
 format=human    Default output format.  Options are 'human' for readable
                 output with detailed information, or 'oneline'/'machine' for
                 tab-delimited format suitable for parsing.  Clients can
-                specify format preferences in their requests.
+                specify format preferences in their requests. Use format=struct
+                or format=json for structured results with normal ranking.
+taxonomyrelease=  Optional release identifier for structured reference metadata.
 ssuindex=t      Build the 16S/18S candidate index from loaded reference sequences.
                 Clients can disable SSU nominations per request with ssuindex=f.
 parallelindex   Overlap genome and SSU index builds by default when the

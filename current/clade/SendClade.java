@@ -4,6 +4,7 @@ import java.io.File;
 import java.io.PrintStream;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -153,6 +154,7 @@ public class SendClade extends CladeObject {
 				oneline=Parse.parseBoolean(b);
 			}else if(a.equals("format")){
 				oneline="oneline".equals(b) || "machine".equals(b);
+				structuredFormat="json".equals(b) ? CladeSearcher.JSON : "struct".equals(b) ? CladeSearcher.STRUCT : 0;
 			}else if(a.equals("hits")){
 				hits=Integer.parseInt(b);
 				assert(hits > 0) : "Hits must be positive: " + hits;
@@ -256,7 +258,14 @@ public class SendClade extends CladeObject {
 
 		//Set up unified output stream - always use TextStreamWriter for consistency
 		final TextStreamWriter tsw;
-		if(ffout!=null) {
+		if(structuredFormat!=0){
+			structuredResponses=new StructuredResponses();
+			if(Clade.MAKE_DDLS){
+				final int buckets=queryBucketSize(address);
+				if(buckets>0){Clade.DDL_BUCKETS=Math.max(Clade.DDL_BUCKETS, buckets);}
+			}
+		}
+		if(ffout!=null && structuredResponses==null) {
 			tsw=new TextStreamWriter(ffout);
 			tsw.start();
 		}else {tsw=null;}
@@ -304,6 +313,12 @@ public class SendClade extends CladeObject {
 
 		//Clean up
 		if(tsw!=null) {tsw.poisonAndWait();}
+		if(structuredResponses!=null){
+			if(structuredResponses.reference==null){
+				structuredResponses.append(requestStructured(Collections.emptyList(), address, structuredOptions()), 0);
+			}
+			QuickCladeSearch.write(ffout, structuredResponses.result(), structuredFormat==CladeSearcher.JSON);
+		}
 		assert(sequencesProcessed >= 0) : "Invalid total sequence count: " + sequencesProcessed;
 
 		//Report timing and results
@@ -481,11 +496,79 @@ public class SendClade extends CladeObject {
 	 * @param tsw Unified output writer for server response
 	 */
 	private void sendAndPrint(ArrayList<Clade> clades, TextStreamWriter tsw) {
+		if(structuredResponses!=null){
+			appendStructured(structuredResponses, clades, address, structuredOptions());
+			return;
+		}
 		String s=sendClades(clades);
 		//Write response to unified output
 		if(tsw!=null) {tsw.print(s);}
 	}
 	
+	private CladeContext structuredOptions(){
+		final CladeContext options=new CladeContext();
+		options.hits=hits;
+		options.banSelf=banSelf;
+		options.useSsuIndex=useSsuIndex;
+		return options;
+	}
+
+	static QuickCladeResult sendStructured(Collection<Clade> clades, String address, CladeContext options){
+		final StructuredResponses responses=new StructuredResponses();
+		appendStructured(responses, clades, address, options);
+		return responses.result();
+	}
+
+	private static void appendStructured(StructuredResponses all, Collection<Clade> clades, String address,
+			CladeContext options){
+		final ArrayList<Clade> batch=new ArrayList<>(MAX_CLADES_PER_BATCH);
+		for(Clade clade : clades){
+			batch.add(clade);
+			if(batch.size()==MAX_CLADES_PER_BATCH){
+				all.append(requestStructured(batch, address, options), batch.size());
+				batch.clear();
+			}
+		}
+		if(!batch.isEmpty() || clades.isEmpty()){
+			all.append(requestStructured(batch, address, options), batch.size());
+		}
+	}
+
+	private static QuickCladeResult requestStructured(Collection<Clade> batch, String address, CladeContext options){
+		final ByteBuilder body=new ByteBuilder();
+		body.append("format=json/hits=").append(options.hits).append("/caprecords=").append(options.caprecords).append('/');
+		if(options.banSelf){body.append("banself=t/");}
+		if(!options.useSsuIndex){body.append("ssuindex=f/");}
+		body.nl();
+		for(Clade clade : batch){clade.toBytes(body, true);}
+		if(body.length()>=100000000){throw new IllegalArgumentException("Structured QuickClade message is too large");}
+		final StringNum response=sendAndReceive(body.toBytes(), address==null ? defaultAddress : address);
+		if(response==null || response.n<200 || response.n>=300){
+			throw new IllegalStateException("Structured QuickClade request failed"+
+					(response==null ? "" : " (HTTP "+response.n+"): "+response.s));
+		}
+		return QuickCladeCodec.decodeJson(response.s);
+	}
+
+	private static final class StructuredResponses {
+		void append(QuickCladeResult batch, int expected){
+			if(reference==null){reference=batch.reference;}
+			else if(!reference.equals(batch.reference)){
+				throw new IllegalStateException("QuickClade reference changed between response batches");
+			}
+			if(batch.queries.size()!=expected){throw new IllegalStateException("QuickClade omitted query results");}
+			int ordinal=1;
+			for(QuickCladeResult.Query query : batch.queries){
+				if(query.ordinal!=ordinal++){throw new IllegalStateException("QuickClade returned queries out of order");}
+				queries.add(query.withOrdinal(queries.size()+1));
+			}
+		}
+		QuickCladeResult result(){return new QuickCladeResult(reference, queries);}
+
+		private QuickCladeResult.Reference reference;
+		private final ArrayList<QuickCladeResult.Query> queries=new ArrayList<>();
+	}
+
 	public static boolean sendAndLabel(List<Clade> clades) {
 		String response=sendClades(clades, null, true, 1, false, false, 1, false, 1);
 		ArrayList<Comparison> comps=null;
@@ -805,6 +888,8 @@ public class SendClade extends CladeObject {
 	private boolean perContig=false;
 	/** Print in one-line format */
 	private boolean oneline=false;
+	private int structuredFormat;
+	private StructuredResponses structuredResponses;
 	/** Number of hits to return */
 	private int hits=1;
 	/** Heap size for comparisons */

@@ -1,6 +1,8 @@
 package clade;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Base64;
 
 import bin.AdjustEntropy;
 import bin.SimilarityMeasures;
@@ -26,7 +28,7 @@ import tracker.KmerTracker;
  * @author Brian Bushnell
  * @date April 12, 2025
  */
-public class Clade extends CladeObject implements Comparable<Clade>{
+public class Clade extends CladeObject implements Comparable<Clade>, Cloneable{
 
 	/**
 	 * Constructs a Clade with the specified taxonomic information.
@@ -193,9 +195,9 @@ public class Clade extends CladeObject implements Comparable<Clade>{
 	//Field-name -> id for the ORDER-INDEPENDENT parser (parseCladeFlex). Extend by adding a name here AND a
 	//switch case. Dispatch is zero-allocation (BytePrefixDispatcher on the line bytes -- no per-line String).
 	private static final String[] FLEX_NAMES={"tid","level","name","lineage","domain","gc","entropy",
-		"strandedness","bases","contigs","ddl","16S","18S"};
+		"strandedness","bases","contigs","ddl","16S","18S","qc_name64","qc_lineage64"};
 	private static final int F_TID=0, F_LEVEL=1, F_NAME=2, F_LINEAGE=3, F_DOMAIN=4, F_ENTROPY=6,
-		F_CONTIGS=9, F_DDL=10, F_16S=11, F_18S=12;//gc(5)/strandedness(7)/bases(8) recognized-but-derived
+		F_CONTIGS=9, F_DDL=10, F_16S=11, F_18S=12, F_NAME64=13, F_LINEAGE64=14;//gc(5)/strandedness(7)/bases(8) recognized-but-derived
 	private static final BytePrefixDispatcher FLEX=new BytePrefixDispatcher(FLEX_NAMES, (byte)'\t');
 	//A record must carry these; bases/contigs are optional (bases recomputed from monomers, contigs->0).
 	private static final long FLEX_REQUIRED=(1L<<F_TID)|(1L<<F_LEVEL)|(1L<<F_NAME);
@@ -209,6 +211,11 @@ public class Clade extends CladeObject implements Comparable<Clade>{
 	 * Strings, same as parseClade. Kept as a peer of parseClade for A/B benchmarking.
 	 */
 	public static Clade parseCladeFlex(ArrayList<byte[]> list, LineParser1 lp) {
+		return parseCladeFlex(list, lp, false);
+	}
+
+	static Clade parseCladeFlex(ArrayList<byte[]> list, LineParser1 lp, boolean strict) {
+		if(strict && list.size()<7){throw new IllegalArgumentException("Incomplete Clade record");}
 		int coding=Clade.DECIMAL;
 		int maxk=5;
 
@@ -225,8 +232,10 @@ public class Clade extends CladeObject implements Comparable<Clade>{
 				}
 			}
 			pos++;
+			if(strict && pos>=list.size()){throw new IllegalArgumentException("Clade header has no record");}
 			lp.set(list.get(pos));
 		}
+		if(strict && (maxk<3 || maxk>5)){throw new IllegalArgumentException("Clade MAXK must be between 3 and 5");}
 
 		//Order-independent metadata dispatch, up to the first k-mer line (starts with a digit).
 		int tid=-1, level=-1, domain=-1;
@@ -238,17 +247,23 @@ public class Clade extends CladeObject implements Comparable<Clade>{
 			if(line==null || line.length==0 || line[0]=='#') {continue;}
 			if(line[0]>='0' && line[0]<='9') {break;}//k-mer data begins
 			lp.set(line);
-			switch(FLEX.lookup(line, 0, line.length)) {
-				case F_TID: tid=lp.parseInt(1); used|=(1L<<F_TID); break;
-				case F_LEVEL: level=lp.parseInt(1); used|=(1L<<F_LEVEL); break;
+			final int field=FLEX.lookup(line, 0, line.length);
+			if(strict && lp.terms()<2){throw new IllegalArgumentException("Invalid Clade metadata");}
+			switch(field) {
+				case F_TID: tid=strict ? Integer.parseInt(lp.parseString(1)) : lp.parseInt(1); used|=(1L<<F_TID); break;
+				case F_LEVEL: level=strict ? Integer.parseInt(lp.parseString(1)) : lp.parseInt(1); used|=(1L<<F_LEVEL); break;
 				case F_NAME: name=lp.parseString(1); used|=(1L<<F_NAME); break;
 				case F_LINEAGE: lineage=lp.parseString(1); break;
-				case F_DOMAIN: domain=lp.parseInt(1); break;
-				case F_ENTROPY: entropy=lp.parseFloat(1); break;
-				case F_CONTIGS: contigs=lp.parseLong(1); break;
+				case F_DOMAIN: domain=strict ? Integer.parseInt(lp.parseString(1)) : lp.parseInt(1); break;
+				case F_ENTROPY: entropy=strict ? Float.parseFloat(lp.parseString(1)) : lp.parseFloat(1); break;
+				case F_CONTIGS: contigs=strict ? Long.parseLong(lp.parseString(1)) : lp.parseLong(1); break;
 				default: break;//gc/strandedness/bases: derived/recomputed; unknown: ignored (extensible)
 			}
 		}
+		if(strict && (used&FLEX_REQUIRED)!=FLEX_REQUIRED){
+			throw new IllegalArgumentException("Clade record is missing tid, level or name");
+		}
+		if(strict && pos+maxk>list.size()){throw new IllegalArgumentException("Incomplete Clade k-mer spectra");}
 		assert((used&FLEX_REQUIRED)==FLEX_REQUIRED) :
 			"Record missing a required field (tid/level/name); usedMask="+used;
 
@@ -265,15 +280,24 @@ public class Clade extends CladeObject implements Comparable<Clade>{
 				assert(lp.startsWith((char)(k+'0'))) : "Expected "+k+"-mer counts at line "+pos+": "+lp;
 				final int terms=lp.terms();
 				final int expected=arrayLength[k]+1+(offset ? 1 : 0);
+				if(strict && (!lp.termEquals(k+"mers", 0) || (terms!=expected && (k<=3 || terms!=1)))){
+					throw new IllegalArgumentException("Invalid Clade "+k+"-mer spectrum");
+				}
 				assert(k<2 || terms==1 || terms==canonicalKmers[k]+1+(offset ? 1 : 0)) :
 					k+", "+c.counts[k].length+", "+canonicalKmers[k]+", "+terms+", "+expected+", "+c.bases;
 				assert(terms==expected || (k>3 && terms==1)) :
 					k+", "+c.counts[k].length+", "+canonicalKmers[k]+", "+terms+", "+expected+", "+c.bases;
 				if(offset ? terms>=expected : terms>=arrayLength[k]+1) {
+					if(strict){validateStructuredCounts(list.get(pos), coding);}
 					if(coding==Clade.DECIMAL) {lp.parseLongArray(1, c.counts[k]);}
 					else if(coding==Clade.A48) {lp.parseLongArrayA48(1, c.counts[k]);}
 					else if(coding==Clade.OFFSET_DEC) {lp.parseLongArrayOffsetDec(1, c.counts[k]);}
 					else {lp.parseLongArrayOffsetA48(1, c.counts[k]);}
+					if(strict && offset){
+						for(long count : c.counts[k]){
+							if(count<0){throw new IllegalArgumentException("Clade k-mer count overflow");}
+						}
+					}
 				}else{
 					c.counts[k]=null;
 				}
@@ -286,9 +310,16 @@ public class Clade extends CladeObject implements Comparable<Clade>{
 				final byte[] line=list.get(pos);
 				if(line==null || line.length==0 || line[0]=='#') {continue;}
 				lp.set(line);
-				switch(FLEX.lookup(line, 0, line.length)) {
+				final int field=FLEX.lookup(line, 0, line.length);
+				// An explicitly empty SSU copy retains its position in saved spectra.
+				if(strict && (lp.terms()<2 || (field>=0 && field!=F_16S && field!=F_18S && lp.length(1)==0))){
+					throw new IllegalArgumentException("Invalid trailing Clade data");
+				}
+				switch(field) {
 					case F_16S: c.readSsuCopy(true, lp.parseByteArray(1)); break;
 					case F_18S: c.readSsuCopy(false, lp.parseByteArray(1)); break;
+					case F_NAME64: c.name=decodeStructuredText(lp); break;
+					case F_LINEAGE64: c.lineage=decodeStructuredText(lp); break;
 					case F_DDL:
 						if(lp.terms()>1) {
 							char[] loaded=new char[lp.terms()-1];
@@ -505,6 +536,18 @@ public class Clade extends CladeObject implements Comparable<Clade>{
 	}
 	
 	synchronized boolean hasSSU() {return ssuCopyCount(true)>0 || ssuCopyCount(false)>0;}
+
+	boolean hasSsuSequence(){
+		return hasSsuSequence(true) || hasSsuSequence(false);
+	}
+
+	private boolean hasSsuSequence(boolean is16S){
+		for(int i=0, copies=ssuCopyCount(is16S); i<copies; i++){
+			final byte[] bases=ssuCopy(is16S, i);
+			if(bases!=null && bases.length>0){return true;}
+		}
+		return false;
+	}
 	
 	public synchronized void clear() {
 		finished=false;
@@ -577,6 +620,10 @@ public class Clade extends CladeObject implements Comparable<Clade>{
 	}
 	
 	public synchronized ByteBuilder toBytes(ByteBuilder bb) {
+		return toBytes(bb, false);
+	}
+
+	synchronized ByteBuilder toBytes(ByteBuilder bb, boolean structured) {
 		if(bb==null) {bb=new ByteBuilder();}
 		assert(finished);
 		if(!finished) {finish();}
@@ -585,6 +632,7 @@ public class Clade extends CladeObject implements Comparable<Clade>{
 			if(domain>=0){lines++;}
 			if(ddl!=null){lines++;}
 			lines+=ssuCopyCount(true)+ssuCopyCount(false);
+			if(structured){lines+=2;}
 			bb.append('#').tab().append(lines);
 			bb.tab().append(outputCoding==DECIMAL ? "DEC" : outputCoding==A48 ? "A48" :
 				outputCoding==OFFSET_DEC ? "DECo" : "A48o");
@@ -593,11 +641,14 @@ public class Clade extends CladeObject implements Comparable<Clade>{
 		}
 		bb.append("tid\t").append(taxID).nl();
 		bb.append("level\t").append(level).tab().append(TaxTree.levelToString(Math.max(0, level))).nl();
-		bb.append("name\t").append(name).nl();
-		if(writeLineage && taxID>1) {bb.append("lineage\t").append(lineage()).nl();}
+		bb.append("name\t").append(structured ? "-" : name).nl();
+		if(!structured && writeLineage && taxID>1) {bb.append("lineage\t").append(lineage()).nl();}
 		if(domain>=0) {bb.append("domain\t").append(domain).nl();}
 		bb.append("gc\t").append(gc, 4).nl();
-		bb.append("entropy\t").append(entropy, 8).nl();
+		bb.append("entropy\t");
+		if(structured){bb.append(Float.toString(entropy));}
+		else{bb.append(entropy, 8);}
+		bb.nl();
 		bb.append("strandedness\t").append(strandedness, 8).nl();
 		bb.append("bases\t").append(bases).nl();
 		bb.append("contigs\t").append(contigs).nl();
@@ -605,7 +656,7 @@ public class Clade extends CladeObject implements Comparable<Clade>{
 //		assert(false) : MAXK+", "+bases+", "+outDEC+", "+Arrays.toString(counts);
 		for(int k=1; k<counts.length && k<=MAXK; k++) {
 			bb.append(k).append("mers");
-			if(counts[k]!=null && (k<=maxK || !CONCISE)) {
+			if(counts[k]!=null && (structured || k<=maxK || !CONCISE)) {
 				bb.tab();
 				if(outputCoding==DECIMAL) {bb.append(counts[k], '\t');}
 				else if(outputCoding==A48) {bb.appendA48(counts[k], '\t');}
@@ -617,9 +668,49 @@ public class Clade extends CladeObject implements Comparable<Clade>{
 		if(ddl!=null){bb.append("ddl\t"); ddl.toBytes(bb); bb.nl();}
 		appendSsuRows(bb, true);
 		appendSsuRows(bb, false);
+		if(structured){
+			appendStructuredText(bb, "qc_name64", name);
+			appendStructuredText(bb, "qc_lineage64", lineage);
+		}
 		return bb;
 	}
 	
+	private static void appendStructuredText(ByteBuilder out, String label, String text){
+		out.append(label).tab();
+		if(text==null){out.append('-');}
+		else{out.append('+').append(Base64.getEncoder().encodeToString(text.getBytes(StandardCharsets.UTF_8)));}
+		out.nl();
+	}
+
+	/** Validates encoded counts without allocating a string for each field. */
+	private static void validateStructuredCounts(byte[] line, int coding){
+		final int radix=(coding==DECIMAL || coding==OFFSET_DEC) ? 10 : 64;
+		final int tab=Tools.indexOf(line, '\t');
+		long count=0;
+		int digits=0;
+		for(int i=tab+1; i<=line.length; i++){
+			if(i==line.length || line[i]=='\t'){
+				if(digits==0){throw new IllegalArgumentException("Empty Clade k-mer count");}
+				count=0;
+				digits=0;
+				continue;
+			}
+			final int digit=line[i]-'0';
+			if(digit<0 || digit>=radix || count>(Long.MAX_VALUE-digit)/radix){
+				throw new IllegalArgumentException("Invalid Clade k-mer count");
+			}
+			count=count*radix+digit;
+			digits++;
+		}
+	}
+
+	private static String decodeStructuredText(LineParser1 parser){
+		final String value=parser.parseString(1);
+		if(value.equals("-")){return null;}
+		if(!value.startsWith("+")){throw new IllegalArgumentException("Invalid structured query text");}
+		return new String(Base64.getDecoder().decode(value.substring(1)), StandardCharsets.UTF_8);
+	}
+
 	private void appendSsuRows(ByteBuilder bb, boolean is16S) {
 		final String label=is16S ? "16S\t" : "18S\t";
 		final ArrayList<byte[]> extra=extraSsu(is16S);
@@ -628,6 +719,12 @@ public class Clade extends CladeObject implements Comparable<Clade>{
 		}
 		final byte[] primary=primarySsu(is16S);
 		if(primary!=null) {bb.append(label).append(primary).nl();}
+	}
+
+	/** A search may replace its own sketch field when folding a finished query. */
+	Clade copyForSearch(){
+		try{return (Clade)super.clone();}
+		catch(CloneNotSupportedException e){throw new AssertionError(e);}
 	}
 
 	public boolean finished() {return finished;}

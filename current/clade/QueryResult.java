@@ -1,7 +1,10 @@
 package clade;
 
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 import idaligner.IDAligner;
 import tax.TaxTree;
@@ -64,6 +67,13 @@ public class QueryResult {
 
 	private static QueryResult rank(ArrayList<Comparison> all, int recordsToGenerate,
 			int recordsToDisplay, boolean showRecords, IDAligner ssa, int maxSketchHits){
+		return rank(all, recordsToGenerate, recordsToDisplay, showRecords, ssa, maxSketchHits,
+				false, Clade.DDL_BUCKETS, CladeConfidence.defaultBuckets());
+	}
+
+	private static QueryResult rank(ArrayList<Comparison> all, int recordsToGenerate,
+			int recordsToDisplay, boolean showRecords, IDAligner ssa, int maxSketchHits,
+			boolean structured, int rankingBuckets, int confidenceBuckets){
 		QueryResult qr=new QueryResult();
 
 		if(all==null || all.isEmpty()){
@@ -92,15 +102,13 @@ public class QueryResult {
 		sketchHits.sort((a, b) -> Float.compare(sketchScore(b), sketchScore(a)));
 
 		// Collect the per-source nominees and the best aligned SSU.
-		LinkedHashMap<Integer, Comparison> kept=new LinkedHashMap<Integer, Comparison>();
+		LinkedHashMap<Object, Comparison> kept=new LinkedHashMap<>();
 
 		// Top clade hits by kmer
 		int cladeCount=0;
 		for(Comparison c : cladeHits){
 			if(cladeCount>=recordsToGenerate) break;
-			if(!kept.containsKey(c.ref.taxID)){
-				kept.put(c.ref.taxID, c);
-			}
+			kept.putIfAbsent(resultKey(c.ref, structured), c);
 			cladeCount++;
 		}
 		Clade topCladeRef=cladeHits.isEmpty() ? null : cladeHits.get(0).ref;
@@ -110,9 +118,7 @@ public class QueryResult {
 		int sketchCount=0;
 		for(Comparison c : sketchHits){
 			if(sketchCount>=maxSketchHits) break;
-			if(!kept.containsKey(c.ref.taxID)){
-				kept.put(c.ref.taxID, c);
-			}
+			kept.putIfAbsent(resultKey(c.ref, structured), c);
 			sketchCount++;
 		}
 		Clade topSketchRef=null;
@@ -125,7 +131,7 @@ public class QueryResult {
 
 		// A reference can be nominated by multiple sources. Keep the original comparison and its metrics.
 		for(Comparison c : all){
-			if(c.ssuIndexMatches>0){kept.putIfAbsent(c.ref.taxID, c);}
+			if(c.ssuIndexMatches>0){kept.putIfAbsent(resultKey(c.ref, structured), c);}
 		}
 
 		// Top 1 SSU hit
@@ -137,9 +143,7 @@ public class QueryResult {
 		}
 		if(bestSSU!=null){
 			qr.topSSUTID=bestSSU.ref.taxID;
-			if(!kept.containsKey(bestSSU.ref.taxID)){
-				kept.put(bestSSU.ref.taxID, bestSSU);
-			}
+			kept.putIfAbsent(resultKey(bestSSU.ref, structured), bestSSU);
 		}
 
 		// Build display list sorted by composite score (higher = better)
@@ -162,7 +166,7 @@ public class QueryResult {
 		// saw the ranking dim; it also cached the pre-ranking top-N while write() prints the
 		// post-ranking top-N, leaving promoted hits uncached (they fell to the legacy path).
 		if(CladeRanking.ready() && Clade.MAKE_DDLS){
-			CladeRanking.scoreAndResort(display, Clade.DDL_BUCKETS);
+			CladeRanking.scoreAndResort(display, rankingBuckets);
 		}
 
 		// Cache confidence over the FINAL (ranking-sorted) list, so the cached hits are EXACTLY the
@@ -173,10 +177,87 @@ public class QueryResult {
 		// were built from. Only the displayable rows are scored (the pool is generated to
 		// TOP_EXAMINE depth regardless of records=, so scoring all of it would be wasted work).
 		final int nConf=Math.min(showRecords ? Math.max(recordsToDisplay, 1) : 1, display.size());
-		for(int i=0; i<nConf; i++){display.get(i).cacheConfidence(display, i);}
+		for(int i=0; i<nConf; i++){
+			if(structured){display.get(i).cacheConfidence(display, i, confidenceBuckets);}
+			else{display.get(i).cacheConfidence(display, i);}
+		}
 
 		qr.displayList=display;
 		return qr;
+	}
+
+	private static Object resultKey(Clade ref, boolean structured){
+		return structured && ref.taxID<=0 ? ref : Integer.valueOf(ref.taxID);
+	}
+
+	static QuickCladeResult.Query structured(Clade query, int ordinal, CladeIndex index, CladeContext options,
+			TaxTree tree, IDAligner aligner, QuickCladeAlt.Workspace workspace){
+		if(query==null || !query.finished()){throw new IllegalArgumentException("Structured QuickClade requires finished queries");}
+		final int refBuckets=index.refDDLBuckets();
+		// Use a query value for both direct and wire callers. Resident Java identity is never a filter.
+		final Clade search=query.copyForSearch();
+		final int records=Math.max(CladeConfidence.TOP_EXAMINE, options.hits);
+		final int sketchHits=Math.min(records, Math.max(index.size(), index.sketchRecordCount()));
+		final int displayLimit=Math.min(options.hits, options.caprecords);
+		final int depth=Math.min(Math.max(50, options.hits), Math.max(1, index.size()));
+		final boolean banSelf=options.banSelf || CladeIndex.banSelf;
+		final boolean enableSsu=options.useSsuIndex && CladeIndex.USE_SSU_INDEX && Clade.callSSU;
+		final ArrayList<SsuCandidateIndex.CopyHits> copies=new ArrayList<>();
+		final ArrayList<Comparison> pool=index.findBest(search, depth, sketchHits, false, enableSsu, banSelf, copies);
+		final int effectiveBuckets=refBuckets>0 ? refBuckets : search.ddl==null ? 0 : search.ddl.buckets;
+		final QueryResult ranked=rank(pool, records, displayLimit, true, aligner, sketchHits,
+				true, effectiveBuckets, CladeIndex.USE_SKETCH_INDEX ? Math.max(refBuckets, 0) : 0);
+		final ArrayList<Comparison> display=ranked.displayList;
+		final Comparison top=display.isEmpty() ? null : display.get(0);
+		final IdentityHashMap<Clade, QuickCladeTaxonomy> taxonomies=new IdentityHashMap<>();
+		final QuickCladeAlt.Evidence evidence=QuickCladeAlt.select(index, top, pool, taxonomies, tree, workspace);
+
+		final int count=Math.min(displayLimit, display.size());
+		final ArrayList<QuickCladeResult.Hit> hits=new ArrayList<>(count);
+		for(int i=0; i<count; i++){
+			final Comparison c=display.get(i);
+			final QuickCladeTaxonomy tax=QuickCladeAlt.taxonomy(taxonomies, c.ref, tree);
+			final Map<String, Float> confidence=new LinkedHashMap<>();
+			for(int level=TaxTree.SUBSPECIES; level<=TaxTree.DOMAIN; level++){
+				confidence.put(TaxTree.levelToString(level), numeric(c.confidence(level)));
+			}
+			hits.add(new QuickCladeResult.Hit(i+1, c.ref.taxID>0 ? c.ref.taxID : -1, c.ref.name, tax.lineage,
+					tax.ranks, numeric(c.ani), numeric(c.wkid), numeric(c.kid),
+					c.k5Measured ? numeric(c.k5dif) : -1, c.kmerMatches, numeric(c.composite),
+					confidence, numeric(c.exactSsuIdentity), numeric(c.gcdif), numeric(c.cagadif), numeric(c.hhdif)));
+		}
+		final ArrayList<QuickCladeResult.SsuCopy> ssu=new ArrayList<>();
+		projectCopies(ssu, search, true, index.ssuIndex(), enableSsu, copies, 0);
+		projectCopies(ssu, search, false, index.ssuIndex(), enableSsu, copies, search.ssuCopyCount(true));
+		return new QuickCladeResult.Query(ordinal, query.name, query.hasSsuSequence(), boxed(evidence.total),
+				boxed(evidence.exclusive), hits, evidence.alternatives, ssu);
+	}
+
+	private static List<Integer> boxed(int[] counts){
+		final ArrayList<Integer> values=new ArrayList<>(counts.length);
+		for(int count : counts){values.add(count);}
+		return values;
+	}
+
+	private static void projectCopies(List<QuickCladeResult.SsuCopy> out, Clade query, boolean is16S,
+			SsuCandidateIndex index, boolean enabled, List<SsuCandidateIndex.CopyHits> copies, int offset){
+		final boolean available=enabled && index!=null && index.hasMarker(is16S);
+		final String status=!enabled ? "disabled" : available ? "evaluated" : "unavailable";
+		for(int copy=0; copy<query.ssuCopyCount(is16S); copy++){
+			List<QuickCladeResult.Nomination> nominations=null;
+			if(available){
+				final SsuCandidateIndex.CopyHits evidence=copies.get(offset+copy);
+				nominations=new ArrayList<>(evidence.hits.size());
+				for(SsuCandidateIndex.Hit hit : evidence.hits){
+					nominations.add(new QuickCladeResult.Nomination(hit.ref.taxID>0 ? hit.ref.taxID : -1, hit.matches));
+				}
+			}
+			out.add(new QuickCladeResult.SsuCopy(QuickCladeAlt.marker(is16S), copy+1, status, nominations));
+		}
+	}
+
+	private static float numeric(float value){
+		return Float.isFinite(value) && value>=0 ? value : -1;
 	}
 
 	private static float effectiveKdif(Comparison c){

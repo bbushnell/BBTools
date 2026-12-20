@@ -8,6 +8,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.IntPredicate;
 
 import cardinality.DynamicDemiLog;
 
@@ -137,11 +138,17 @@ public abstract class DDLIndexBase {
 	/** Finds the top N clades by match count.
 	 * @return int[][2] of {cladeID, matchCount}, sorted by matchCount descending. */
 	public int[][] topHits(DynamicDemiLog query, int maxHits){
+		return topHits(query, maxHits, null);
+	}
+
+	/** Applies an ordinal filter before selecting the highest-vote rows. */
+	public int[][] topHits(DynamicDemiLog query, int maxHits, IntPredicate eligible){
 		final int[] counts=query(query);
 		final int[][] hits=new int[maxHits][2];
 		int minVal=0, minIdx=0;
 		int filled=0;
 		for(int id=0; id<counts.length; id++){
+			if(eligible!=null && !eligible.test(id)){continue;}
 			final int c=counts[id];
 			if(c<=minVal && filled>=maxHits){continue;}
 			if(filled<maxHits){

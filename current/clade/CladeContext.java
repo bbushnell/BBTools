@@ -35,6 +35,7 @@ public class CladeContext {
 		this.caprecords = other.caprecords;//[clade/CladeContext#001] FIXED - copy ctor omitted caprecords (a later-added field); a cloned context would silently revert the record cap to MAX_VALUE. Latent: copy ctor currently has no callers (CladeServer uses new CladeContext() + parseRequestBody). Added for correctness.
 		this.normalSearch = other.normalSearch;
 		this.useSsuIndex = other.useSsuIndex;
+		this.taxonomyRelease = other.taxonomyRelease;
 	}
 	
 
@@ -49,7 +50,15 @@ public class CladeContext {
 
 		LineParser1 lp=new LineParser1('/');
 		lp.set(line);
-		
+		parseParameters(lp);
+	}
+
+	void parseStructuredRequest(byte[] body){
+		parseParameters(structuredHeader(body));
+		if(!structured()){throw new IllegalArgumentException("Expected a structured format");}
+	}
+
+	private void parseParameters(LineParser1 lp){
 		for(int i=0; i<lp.terms(); i++){
 			//TODO: lp.termContains('=') would be nice
 			String part=lp.parseString(i);
@@ -61,11 +70,7 @@ public class CladeContext {
 			String value=kv[1];
 			
 			if(key.equals("format")){
-				if(value.equals("oneline") || value.equals("machine")){
-					format=CladeSearcher.MACHINE;
-				}else{
-					format=CladeSearcher.HUMAN;
-				}
+				format=parseFormat(value);
 			}else if(key.equals("hits")){
 				hits=Integer.parseInt(value);
 			}else if(key.equals("heap")){
@@ -82,7 +87,36 @@ public class CladeContext {
 				normalSearch=Parse.parseBoolean(value);
 			}
 		}
+		if(structured()){normalSearch=true;}
 	}
+
+
+	static boolean requestsStructured(byte[] body){
+		final LineParser1 parser=structuredHeader(body);
+		int format=CladeSearcher.HUMAN;
+		for(int i=0; i<parser.terms(); i++){
+			final String[] parts=parser.parseString(i).split("=");
+			if(parts.length==2 && parts[0].equalsIgnoreCase("format")){format=parseFormat(parts[1]);}
+		}
+		return CladeSearcher.structuredFormat(format);
+	}
+
+	private static LineParser1 structuredHeader(byte[] body){
+		int end=Tools.indexOf(body, '\n');
+		if(end<0){end=body.length;}
+		if(end>0 && body[end-1]=='\r'){end--;}
+		final LineParser1 parser=new LineParser1('/');
+		parser.set(Arrays.copyOf(body, end));
+		return parser;
+	}
+
+	private static int parseFormat(String value){
+		if(value.equals("json")){return CladeSearcher.JSON;}
+		if(value.equals("struct")){return CladeSearcher.STRUCT;}
+		return value.equals("oneline") || value.equals("machine") ? CladeSearcher.MACHINE : CladeSearcher.HUMAN;
+	}
+
+	boolean structured(){return CladeSearcher.structuredFormat(format);}
 
 	int searchDepth(){
 		return normalSearch ? Math.max(NORMAL_HEAP, hits) : Math.max(hits, heap);
@@ -123,6 +157,9 @@ public class CladeContext {
 
 	/** Permit nominations from the resident server SSU index for this request. */
 	public boolean useSsuIndex = true;
+
+	/** Optional identifier supplied by a local caller for its reference's taxonomy release. */
+	public String taxonomyRelease;
 
 	private static final int NORMAL_HEAP=50;
 }

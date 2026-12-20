@@ -61,11 +61,15 @@ public class CladeConfidence {
 	 * hits) dominate its cost, so building it per level would be wasteful.
 	 */
 	public static float[] profile(ArrayList<Comparison> group, int index){
+		return profile(group, index, defaultBuckets());
+	}
+
+	static float[] profile(ArrayList<Comparison> group, int index, int buckets){
 		if(!v2Ready() || group==null || index<0 || index>=group.size()){return null;}
 		final Comparison self=group.get(index);
 		if(self.query==null || self.ref==null){return null;}
 		final FloatList fl=getThreadInput();
-		buildVector(fl, group, index);
+		buildVector(fl, group, index, buckets);
 		//Slow (49-dim) net: used ONLY when ranking actually ran for this hit -- slow mode sets rankingScore,
 		//fast mode leaves it -Inf. Append the raw ranking score as dim 49, matching ConfidenceVectorizer,
 		//whose training dim came through the 6-decimal RankingScore column, so round to 6 here too.
@@ -118,7 +122,7 @@ public class CladeConfidence {
 	 * inference would present the networks a subtly different distribution than
 	 * the one they were fit on.
 	 */
-	private static void buildVector(FloatList fl, ArrayList<Comparison> group, int i){
+	private static void buildVector(FloatList fl, ArrayList<Comparison> group, int i, int buckets){
 		final Comparison h=group.get(i);
 		fl.size=0;
 
@@ -156,7 +160,7 @@ public class CladeConfidence {
 		final boolean lcaValid=(h.sketchLCA>0);
 		fl.add(lcaValid ? encodeLevel(h.sketchLCA) : 0);   //24 cross-method LCA
 		fl.add(lcaValid ? 1 : 0);                          //25 cross-method LCA valid
-		fl.add(log2Buckets());                             //26 log2(#buckets)/16
+		fl.add((float)(Math.log(Math.max(buckets, 1))/Math.log(2)/16.0));                             //26 log2(#buckets)/16
 
 		//--- small #1: strongest competitor; small #2: most remote among the top ten ---
 		smallVector(altTopOther(i, group), h, group, fl);
@@ -242,10 +246,9 @@ public class CladeConfidence {
 		for(int k=0; k<7; k++){fl.add(k==domain ? 1 : 0);}
 	}
 
-	/** log2(bucket count)/16, matching ConfidenceVectorizer's buckets= parameter. 0 in no-sketch (fast) mode. */
-	private static float log2Buckets(){
-		final int b=CladeIndex.USE_SKETCH_INDEX ? Clade.DDL_BUCKETS : 0;
-		return (float)(Math.log(Math.max(b, 1))/Math.log(2)/16.0);
+	/** The legacy confidence feature uses the process-wide sketch settings. */
+	static int defaultBuckets(){
+		return CladeIndex.USE_SKETCH_INDEX ? Clade.DDL_BUCKETS : 0;
 	}
 
 	/** Round to the 5 decimals appendResultMachine printed for the dif columns. */

@@ -156,6 +156,7 @@ public class Comparison extends CladeObject implements Comparable<Comparison> {
 		k4dif=maxK<4 ? k3dif : difABS(4);
 		if(earlyExit && k4dif*comparisonCutoffMult>k5Limit) {return k4dif*2;}
 		k5dif=maxK<5 ? k4dif : difABS(5);
+		k5Measured=maxK>=5 && comparableAt(5);
 		return k5dif;
 	}
 	
@@ -182,6 +183,7 @@ public class Comparison extends CladeObject implements Comparable<Comparison> {
 		
 		//TODO: Compensating every time is very slow.  Precompensated vectors are needed.
 		k5dif=maxK<5 ? k4dif : difABSCOMP(5);
+		k5Measured=maxK>=5 && true;
 //		k5dif=maxK<5 ? k4dif : Vector.absDifComp(query.counts[5], ref.counts[5], 5, BinObject.gcmapMatrix[5]);
 		return k5dif;
 	}
@@ -226,6 +228,7 @@ public class Comparison extends CladeObject implements Comparable<Comparison> {
 		k4dif=maxK<4 ? k3dif : SimilarityMeasures.cosineDifference(query.counts[4], ref.counts[4]);
 		if(earlyExit && k4dif*comparisonCutoffMult>k5Limit) {return k4dif*2;}
 		k5dif=maxK<5 ? k4dif : SimilarityMeasures.cosineDifference(query.counts[5], ref.counts[5]);
+		k5Measured=maxK>=5 && query.counts[5]!=null && ref.counts[5]!=null;
 		return k5dif;
 	}
 	
@@ -242,6 +245,7 @@ public class Comparison extends CladeObject implements Comparable<Comparison> {
 		k4dif=maxK<4 ? k3dif : SimilarityMeasures.hellingerDistance(query.counts[4], ref.counts[4]);
 		if(earlyExit && k4dif*comparisonCutoffMult>k5Limit) {return k4dif*2;}
 		k5dif=maxK<5 ? k4dif : SimilarityMeasures.hellingerDistance(query.counts[5], ref.counts[5]);
+		k5Measured=maxK>=5 && query.counts[5]!=null && ref.counts[5]!=null;
 		return k5dif;
 	}
 	
@@ -258,6 +262,7 @@ public class Comparison extends CladeObject implements Comparable<Comparison> {
 		k4dif=maxK<4 ? k3dif : SimilarityMeasures.euclideanDistance(query.counts[4], ref.counts[4]);
 		if(earlyExit && k4dif*comparisonCutoffMult>k5Limit) {return k4dif*2;}
 		k5dif=maxK<5 ? k4dif : SimilarityMeasures.euclideanDistance(query.counts[5], ref.counts[5]);
+		k5Measured=maxK>=5 && query.counts[5]!=null && ref.counts[5]!=null;
 		return k5dif;
 	}
 	
@@ -268,6 +273,8 @@ public class Comparison extends CladeObject implements Comparable<Comparison> {
 		gcdif=entdif=strdif=hhdif=cagadif=k3dif=k4dif=k5dif=ssudif=1;
 		ani=wkid=kid=completeness=-1;
 		kmerMatches=-1;
+		k5Measured=false;
+		clearExactSsu();
 	}
 	
 	/**
@@ -286,7 +293,11 @@ public class Comparison extends CladeObject implements Comparable<Comparison> {
 		k3dif=b.k3dif;
 		k4dif=b.k4dif;
 		k5dif=b.k5dif;
+		k5Measured=b.k5Measured;
 		ssudif=b.ssudif;
+		exactSsuIdentity=b.exactSsuIdentity;
+		exactSsuCopy=b.exactSsuCopy;
+		exactSsuIs16=b.exactSsuIs16;
 		ani=b.ani;
 		wkid=b.wkid;
 		kid=b.kid;
@@ -311,6 +322,7 @@ public class Comparison extends CladeObject implements Comparable<Comparison> {
 	 */
 	public final boolean align(IDAligner ssa){
 		ssudif=1;
+		clearExactSsu();
 		if(query==null || ref==null) {return false;}
 		final boolean is16S=(query.r16S!=null && ref.r16S!=null);
 		final byte[] r=is16S ? ref.r16S : ref.r18S;
@@ -320,6 +332,7 @@ public class Comparison extends CladeObject implements Comparable<Comparison> {
 		// query sequence can improve the exact identity against the reference primary.
 		final byte[] primary=query.ssuCopy(is16S, 0);
 		float id=ssa.align(primary, r);
+		recordExactSsu(is16S, 1, id);
 		final int copies=query.ssuCopyCount(is16S);
 		if(copies>1 && id!=1f) {
 			HashSet<ByteBuffer> seen=new HashSet<>();
@@ -328,12 +341,27 @@ public class Comparison extends CladeObject implements Comparable<Comparison> {
 				final byte[] bases=query.ssuCopy(is16S, i);
 				if(seen.add(ByteBuffer.wrap(bases))) {
 					final float identity=ssa.align(bases, r);
+					recordExactSsu(is16S, i+1, identity);
 					if(Float.isNaN(id) || identity>id) {id=identity;}
 				}
 			}
 		}
 		ssudif=1-id;
 		return id>0;
+	}
+
+	private void clearExactSsu(){
+		exactSsuIdentity=-1;
+		exactSsuCopy=-1;
+		exactSsuIs16=false;
+	}
+
+	private void recordExactSsu(boolean is16S, int copy, float identity){
+		if(identity>=0 && identity<=1 && identity>exactSsuIdentity){
+			exactSsuIdentity=identity;
+			exactSsuCopy=copy;
+			exactSsuIs16=is16S;
+		}
 	}
 
 	/** Computes ANI, wkid, kid, and completeness from DDL bucket comparison.
@@ -390,8 +418,12 @@ public class Comparison extends CladeObject implements Comparable<Comparison> {
 	 * no V2 model is loaded, so behavior is unchanged without the new bundle.
 	 */
 	public void cacheConfidence(ArrayList<Comparison> group, int index){
+		cacheConfidence(group, index, CladeConfidence.defaultBuckets());
+	}
+
+	void cacheConfidence(ArrayList<Comparison> group, int index, int buckets){
 		if(query==null || !CladeConfidence.enabled){return;}
-		float[] vals=CladeConfidence.profile(group, index);
+		float[] vals=CladeConfidence.profile(group, index, buckets);
 		int[] levels=CladeConfidence.activeLevels();
 		if(vals==null){vals=legacyProfile(); levels=CONF_LEVELS;}
 		//Sorted ascending to enforce monotonicity: a hit cannot be likelier correct
@@ -811,6 +843,10 @@ public class Comparison extends CladeObject implements Comparable<Comparison> {
 	 * Small subunit rRNA sequence difference (1 - identity) between query and reference
 	 */
 	float ssudif=1;
+	boolean k5Measured;
+	float exactSsuIdentity=-1;
+	int exactSsuCopy=-1;
+	boolean exactSsuIs16;
 
 	/** ANI estimated from DDL 31-mer identity. -1 when not computed. */
 	float ani=-1;
