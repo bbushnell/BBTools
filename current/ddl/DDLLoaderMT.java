@@ -102,8 +102,7 @@ public class DDLLoaderMT {
 		}
 	}
 
-	private static final byte[] PREFIX_TID="#tid".getBytes();
-	private static final byte[] PREFIX_ID="#id".getBytes();
+	private static final byte[] PREFIX_HAS_KMERS="#haskmers\t".getBytes();
 	private static final byte[] PREFIX_EXPONENT="#exponent".getBytes();
 	private static final byte[] PREFIX_K="#k".getBytes();
 
@@ -113,35 +112,44 @@ public class DDLLoaderMT {
 		ArrayList<ArrayList<byte[]>> bundle=new ArrayList<>(RECORDS_PER_BUNDLE);
 		ArrayList<byte[]> currentRecord=new ArrayList<>(12);
 
+		final LineParser1 header=new LineParser1('\t');
+		boolean hasKmers=false;
 		for(byte[] line=bf.nextLine(); line!=null; line=bf.nextLine()){
 			if(failure.get()!=null || Thread.currentThread().isInterrupted()){return;}
+			if(line.length<1){continue;}
 			if(Tools.startsWith(line, PREFIX_EXPONENT, 0)){
-				LineParser1 hlp=new LineParser1('\t');
-				hlp.set(line);
-				if(hlp.terms()>=2){DynamicDemiLog.setExponent((int)hlp.parseLong(1), true, path);}
+				header.set(line);
+				if(header.terms()>=2){DynamicDemiLog.setExponent((int)header.parseLong(1), true, path);}
 				continue;
 			}
 			if(Tools.startsWith(line, PREFIX_K, 0)){
-				LineParser1 hlp=new LineParser1('\t');
-				hlp.set(line);
-				if(hlp.terms()>=2){DDLLoader.setFileK((int)hlp.parseLong(1), path);}
+				header.set(line);
+				if(header.terms()>=2){DDLLoader.setFileK((int)header.parseLong(1), path);}
 				continue;
 			}
-			if((Tools.startsWith(line, PREFIX_TID, 0) || Tools.startsWith(line, PREFIX_ID, 0))
-					&& !currentRecord.isEmpty()){
-				bundle.add(currentRecord);
-				currentRecord=new ArrayList<>(12);
-				currentRecord.add(line);
-				if(bundle.size()>=RECORDS_PER_BUNDLE){
-					queue.add(new ListNum<>(bundle, id++));
-					bundle=new ArrayList<>(RECORDS_PER_BUNDLE);
+			currentRecord.add(line);
+			if(line[0]=='#'){
+				if(Tools.startsWith(line, PREFIX_HAS_KMERS, 0)){
+					header.set(line);
+					hasKmers=header.terms()>=2 && header.parseLong(1)>0;
 				}
-			}else{
-				currentRecord.add(line);
+				continue;
+			}
+			// The bucket array ends the record, followed by its optional literal k-mer array.
+			// Record IDs and taxIDs are independent headers and may occur together or be absent.
+			if(hasKmers){
+				byte[] kmers=bf.nextLine();
+				if(kmers!=null){currentRecord.add(kmers);}
+				hasKmers=false;
+			}
+			bundle.add(currentRecord);
+			currentRecord=new ArrayList<>(12);
+			if(bundle.size()>=RECORDS_PER_BUNDLE){
+				queue.add(new ListNum<>(bundle, id++));
+				bundle=new ArrayList<>(RECORDS_PER_BUNDLE);
 			}
 		}
 
-		if(!currentRecord.isEmpty()){bundle.add(currentRecord);}
 		if(!bundle.isEmpty()){
 			queue.add(new ListNum<>(bundle, id++, false, true));
 		}else{
