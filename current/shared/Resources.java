@@ -251,7 +251,7 @@ public class Resources {
 	private static final String ANNOTATEGENES_ARCHIVE="BBGAP_models_v1_20261016.tar.gz";
 	private static final String ANNOTATEGENES_DOWNLOAD=SOURCEFORGE_URL+ANNOTATEGENES_ARCHIVE+"/download";
 	/** One archive contains the matching ProkCC release config, model files and tables. */
-	private static final String PROKCC_ARCHIVE=GITHUB_V4007+"prokcc_v1.9.3.tar";
+	private static final String PROKCC_ARCHIVE=SOURCEFORGE_URL+"prokcc_v1.9.3.tar";
 	private static final String PROKCC_V188_ARCHIVE=SOURCEFORGE_URL+"prokcc_v1.8.8.tar";
 	private static final String PROKCC_V15_ARCHIVE=SOURCEFORGE_URL+"prokcc_v1.5.tar";
 	private static final String PROKCC_LEGACY_ARCHIVE=SOURCEFORGE_URL+"prokcc_v1.2.1.tar";

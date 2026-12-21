@@ -1170,39 +1170,24 @@ public final class MagQCAssemblyBatch {
 	/** Resource paths use the config directory; user paths use the working directory. A bare input file is accepted. */
 	public static HashMap<String,String> parseOptions(String[] args){
 		Path base=Paths.get("").toAbsolutePath();
-		boolean configSeen=false;
+		String config=null;
+		final ArrayList<String> explicit=new ArrayList<String>();
 		for(String arg:args){
 			if(arg.toLowerCase(Locale.ROOT).startsWith("config=")){
 				final String value=arg.substring(7);
-				if(configSeen || value.isEmpty() || value.indexOf(',')>=0){throw new IllegalArgumentException("Use one release config file");}
+				if(config!=null || value.isEmpty() || value.indexOf(',')>=0){throw new IllegalArgumentException("Use one release config file");}
 				if(value.startsWith("jar:")){
 					throw new IllegalArgumentException("ProkCC release configs require a filesystem directory for their relative resources.\n"+
 						shared.Resources.prokccDownloadInstructions());
 				}
-				base=Paths.get(value).toAbsolutePath().getParent(); configSeen=true;
-			}
+				config=arg; base=Paths.get(value).toAbsolutePath().getParent();
+			}else{explicit.add(arg);}
 		}
 		final HashMap<String,String> values=new HashMap<String,String>();
 		// Expand config with the native reader, but do not run PreParser's output
 		// redirection or global setters before this public allowlist is validated.
-		for(String arg:Parser.parseConfig(args)){
-			// The wrapper prepends config=, so recognize the first bare input even
-			// after config expansion. Explicit or repeated inputs still fail below.
-			if(arg.indexOf('=')<0 && !values.containsKey("in") && Files.isRegularFile(Paths.get(arg))){arg="in="+arg;}
-			final int equals=arg.indexOf('=');
-			if(equals<1){throw new IllegalArgumentException("Expected key=value: "+arg);}
-			String key=arg.substring(0, equals).toLowerCase(Locale.ROOT);
-			if(key.equals("threads")){key="t";}
-			if(key.equals("swapln")){key="swapnl";}
-			if(key.equals("overwrite")){key="ow";}
-			final String value=arg.substring(equals+1);
-			if(!ALLOWED.contains(key) || values.put(key, value)!=null || value.isEmpty()){
-				throw new IllegalArgumentException("Unknown, duplicate or empty public option: "+key);
-			}
-			for(int i=0; i<value.length(); i++){
-				if(Character.isISOControl(value.charAt(i))){throw new IllegalArgumentException("Option must fit one report field: "+key);}
-			}
-		}
+		if(config!=null){parseOptions(Parser.parseConfig(new String[]{config}), values);}
+		parseOptions(explicit.toArray(new String[explicit.size()]), values);
 		for(String key:RESOURCE_PATHS){
 			if(values.containsKey(key)){
 				final Path path=Paths.get(values.get(key));
@@ -1234,6 +1219,31 @@ public final class MagQCAssemblyBatch {
 		}
 		return values;
 	}
+
+	/** Parses one option source, rejecting duplicates inside that source while allowing explicit options to replace config defaults. */
+	private static void parseOptions(String[] args, HashMap<String,String> values){
+		final HashSet<String> seen=new HashSet<String>();
+		for(String arg:args){
+			// The wrapper prepends config=, so recognize the first bare input even
+			// after config expansion. Explicit or repeated inputs still fail below.
+			if(arg.indexOf('=')<0 && !seen.contains("in") && Files.isRegularFile(Paths.get(arg))){arg="in="+arg;}
+			final int equals=arg.indexOf('=');
+			if(equals<1){throw new IllegalArgumentException("Expected key=value: "+arg);}
+			String key=arg.substring(0, equals).toLowerCase(Locale.ROOT);
+			if(key.equals("threads")){key="t";}
+			if(key.equals("swapln")){key="swapnl";}
+			if(key.equals("overwrite")){key="ow";}
+			final String value=arg.substring(equals+1);
+			if(!ALLOWED.contains(key) || !seen.add(key) || value.isEmpty()){
+				throw new IllegalArgumentException("Unknown, duplicate or empty public option: "+key);
+			}
+			for(int i=0; i<value.length(); i++){
+				if(Character.isISOControl(value.charAt(i))){throw new IllegalArgumentException("Option must fit one report field: "+key);}
+			}
+			values.put(key, value);
+		}
+	}
+
 
 	/** V1.4 releases require both feature resources and their pins, or no schema extension at all. */
 	static boolean v14Configured(HashMap<String,String> options){

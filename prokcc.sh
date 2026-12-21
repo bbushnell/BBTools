@@ -53,6 +53,8 @@ config=<file>         Release configuration. Default: resources/prokcc/release.c
                       config directory; in/out/summary paths use the working directory.
 rawtranslations=<file>  Optional ordered gene-translation TSV; also requires
                       rawtranslationsummary=<file> and expanded-family configuration.
+rawtranslationsummary=<file>  Per-bin summary TSV for rawtranslations;
+                      required when rawtranslations is set.
 rawtranslationmetrics=f
                       Add gene GC and raw-dimer HH/CAGA beside protein length.
                       Measurements use each called CDS, including its stop codon.
@@ -65,17 +67,24 @@ t=<integer>           Defaults to available threads. Multiple bins use bin worke
                       explicitly allows up to 32, still bounded by t=, contig
                       count and assembly size.
 taxaddress=refseq     QuickClade server for taxonomy. Input-header taxonomy is ignored.
+taxmode=server        Taxonomy source: server or local. The local mode loads
+                      the taxonomy sketch named by taxsketch. The validated
+                      RefSeq local run completed at -Xmx32g.
+taxsketch=../refseqSketchDDL_k25e5b32768.tsv.gz
+                      Local taxonomy sketch file.
+taxsketchsha80=78ff5f42dc7543348859
+                      Expected sha80 for taxsketch; checked when local taxonomy loads.
+v1.9 fixed choices:  taxdomain=, taxphylum=, passes=, pgmmode=,
+                      errorcalibration=, and errorcalibrationsha80= cannot be
+                      changed in this release.
 normalsearch=t        Uses the normal candidate pool and reranking for taxonomy.
                       Set false for the legacy one-hit search. Normal server
                       search requires a server that acknowledges this mode.
-taxdomain=<name>      Bacteria or Archaea; bypasses QuickClade when supplied.
-taxphylum=<name>      Optional phylum with taxdomain=. Rows are marked user-supplied.
-pgmmode=taxonomy      Gene-caller model selection: taxonomy or default.
-passes=1              Gene-calling passes.
-deterministic=t        Preserves the reference inference arithmetic.
-loadmode=overlap      Resource loading: overlap, parallel, or serial. Independent of t=.
-                      For one server-classified genome with a caller profile,
-                      overlap the taxonomy request with caller startup.
+deterministic=t       Preserves the reference inference arithmetic.
+loadmode=serial       Resource loading: overlap, parallel, or serial. Independent of t=.
+                      Set loadmode=overlap to overlap the taxonomy request
+                      with caller startup for one server-classified genome
+                      with a caller profile.
 singleassignthreads=auto
                       Protein assignment workers for one genome using cascade.
                       Auto uses up to 8 from t=. Specify 1 through 64.
@@ -89,11 +98,16 @@ familyassigner=cascade  Uses saved whole-gene assignment by default on assembly
                       and all three resource options below. Set exhaustive to
                       select the legacy backend; the explicit value default is
                       retained as an alias for exhaustive.
-familyresource=<dir>   Saved family resource directory; loaded once per batch.
-familyresourcesha80=<pin>  sha80 of its identity.tsv file.
-familyassignmentconfig=<file>  Matching whole-gene assignment settings.
-                      Direct HBM is the default. Set hbmonly=f in this file to retain
-                      the ordinary-alignment gate before HBM refinement.
+familyresource=family_sketches_key14  Saved family resource directory;
+                      loaded once per batch.
+familyresourcesha80=b0700d981ed4d6531bdb
+                      sha80 of the family resource identity.tsv file.
+familyassignmentconfig=assignment_v193.config
+                      Matching whole-gene assignment settings.
+                      Packaged settings skip the matrix alignment gate;
+                      positional alignment and scoring decide.
+                      In the settings file, set hbmonly=f to apply a matrix
+                      alignment gate before the same positional scoring.
                       hbmband=0.5 selects a fixed band half as wide as the model;
                       hbmband=0 or 1 selects the dense matrix. The default dense
                       exceptions are families 3513, 3823 and 7628. Set
@@ -117,8 +131,10 @@ familyassignmentconfig=<file>  Matching whole-gene assignment settings.
                       comparison-only I/O fields in this file are ignored.
                       This option changes family assignment only; it does not
                       select a different gene caller or network model.
-compositemode=locked  Composite sharing: locked or worker (private copies).
-subnetmode=locked     Subnet sharing: locked or worker (private copies).
+assignmentstats=<file>  Optional exhaustive-family assignment statistics output;
+                      rejected with familyassigner=cascade.
+compositemode=worker  Composite sharing: locked or worker (private copies).
+subnetmode=worker     Subnet sharing: locked or worker (private copies).
                       Subnet decoding uses up to 8 workers independently of sharing.
                       Diagnostic JVM options may be supplied in JAVA_TOOL_OPTIONS:
                       -Dbbtools.hbm.ondemand=false restores eager HBM construction.
@@ -126,16 +142,12 @@ subnetmode=locked     Subnet sharing: locked or worker (private copies).
                       -Dbbtools.magqc.compositemetadatareuse=false rereads reporting
                       metadata instead of reusing the validated preloaded contract.
 timings=f             Reports process-phase wall times to stderr when enabled.
+timingdetail=f        Reports per-stage timing rows to stderr with timings=t.
 verbose=f             Prints resource-loading and inference diagnostics to stderr.
 swapnl=f              N is count and L is length by default. Set true to reverse
                       the N/L labels, as in stats.sh. Alias: swapln.
 comperrormultiplier=1.0    Positive finite multiplier for completeness error.
 contamerrormultiplier=1.0  Positive finite multiplier for contamination error.
-errorcalibration=<file>   Optional gene-error multiplier grid for this exact model.
-errorcalibrationsha80=<pin>  Required decoded-text sha80 when a table is supplied.
-                      Table lookup uses predicted completeness/contamination;
-                      raw model heads remain unchanged. Legacy scalar multipliers
-                      must both be 1 when using a table. No table is loaded by default.
 selftest=f            Runs small CLI/input fixtures instead of scoring assemblies.
 
 Java parameters:
