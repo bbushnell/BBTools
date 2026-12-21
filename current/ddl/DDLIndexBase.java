@@ -145,6 +145,7 @@ public abstract class DDLIndexBase {
 	public int[][] topHits(DynamicDemiLog query, int maxHits, IntPredicate eligible){
 		final int[] counts=query(query);
 		final int[][] hits=new int[maxHits][2];
+		if(maxHits==0){return hits;}
 		int minVal=0, minIdx=0;
 		int filled=0;
 		for(int id=0; id<counts.length; id++){

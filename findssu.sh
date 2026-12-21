@@ -22,7 +22,6 @@ Usage:  findssu.sh ssu1.fa [ssu2.fa ...] [records=5]
 
 Required resource files are loaded automatically from BBTools/resources/:
   riboSketchDDL.tsv.gz         Combined SSU/ITS DDL reference sketches
-  itsSketchDDL.tsv.gz          ITS DDL reference sketches (35k organisms)
   all_prok_16S_best_taxsorted.fa.gz   16S rRNA sequences (for alignment ANI)
   all_euk_18S_best_taxsorted.fa.gz    18S rRNA sequences (for alignment ANI)
   all_ITS_best_taxsorted.fa.gz        ITS sequences (for alignment ANI)
@@ -45,9 +44,11 @@ ref=<file>      Pre-built SSU DDL reference file (TSV format).
                 Default: resources/riboSketchDDL.tsv.gz
 ref16s=<file>   Separate 16S reference file.
 ref18s=<file>   Separate 18S reference file.
-refits=<file>   Separate ITS reference file.
-                Default: resources/itsSketchDDL.tsv.gz (if present)
-qf=<file>       Pre-built DDL query file for batch comparison.
+refits=<file>   Separate ITS reference file (alias: itsref). Use it alone or
+                alongside the SSU references. For the ITS sketches (35k
+                organisms), specify refits=resources/itsSketchDDL.tsv.gz.
+qf=<file>       Pre-built DDL query file for local batch comparison. Use
+                local=t with an installed or explicitly supplied reference.
 call            Enable gene-calling mode for genomic input.
 literal=<seq>   Provide a query sequence directly on the command line
                 instead of from a file.
@@ -73,11 +74,11 @@ index=t         Use inverted index for query acceleration.
 align=t         Perform SSU alignment for ANI calculation.
 banself=f       Skip self-comparisons (when query and ref share a TaxID).
 sequence=f      Print SSU/ITS sequence as last output column.
-rank=f          Print rank column in output.
+rank=t          Print rank column in comparison output.
 lineage=f       Print lineage column in output.
 printname=t     Show Name column in output.
 printtid=t      Show TID column in output.
-loud=f          Print detailed timing and configuration info.
+loud=f          Print detailed timing and configuration for local comparisons.
 local=f         Force local processing (skip server, load refs locally).
 server=t        Use the JGI SSU server (default).  Equivalent to local=f.
 k=19            K-mer length for hashing.

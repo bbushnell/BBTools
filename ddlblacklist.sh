@@ -16,23 +16,24 @@ Also supports condense mode (condense=t blacklist=X): condenses double-sized
 sketches to half size while preferring non-blacklisted kmers, then validates.
 Approximates full re-sketching without re-reading raw genome data.
 
-Usage:  ddlblacklist.sh in=sketches.tsv out=dump.fa [mincount=5] [k=31]
+Usage:  ddlblacklist.sh in=sketches.tsv out=dump.fa [mincount=20] [k=19]
         ddlblacklist.sh in=a.tsv,b.tsv out=dump.fa k=31 exponent=5 mincount=5
         ddlblacklist.sh in=sketches.tsv condense=t validate=t blacklist=bl.fa
 
 Parameters:
 in=<file>       Input DDL sketch file(s), comma-delimited.
                 Must have been built with kmers=t.
+                Use the same bucket count for all sketches contributing kmers.
 out=<file>      Output FASTA of overrepresented kmers.
                 Headers: >kmer_HEX raw=N g=N f=N o=N c=N p=N k=N sk=N e=0.XXX
-mincount=5      Minimum genus count to include in output.
+mincount=20     Minimum genus count to include in output.
 k=19            K-mer length (must match input sketches).
 exponent=5      Exponent bits (must match input sketches).
 blacklist=<file> FASTA blacklist for condense mode.
 condense=f      Condense 4096-bucket sketches to 2048, preferring
                 non-blacklisted kmers.  Use with validate=t.
 validate=f      Validate shared keys at each taxonomic distance.
-samples=200000  Number of random pairs for validation.
+samples=100000  Number of random pairs for validation.
 
 Output header format:
   raw = distinct genus-level TaxIDs containing this kmer

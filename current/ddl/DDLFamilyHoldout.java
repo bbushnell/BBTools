@@ -1,11 +1,15 @@
 package ddl;
 
+import static ddl.DDLTableFields.numericField;
+
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -93,8 +97,8 @@ public final class DDLFamilyHoldout{
 			require(Arrays.equals(metadata.nextLine(), FAMILY_HEADER.getBytes(StandardCharsets.US_ASCII)), "Wrong family count header");
 			for(byte[] line=metadata.nextLine(); line!=null; line=metadata.nextLine()){
 				lp.set(line);
-				require(lp.terms()==3 && rank<nf && lp.parseInt(0)==rank, "Family roster must be dense and ordered");
-				final String id=lp.parseString(1); final int n=lp.parseInt(2);
+				require(lp.terms()==3 && rank<nf && numericField(lp,0,Integer.MAX_VALUE,"roster_rank",families)==rank, "Family roster must be dense and ordered");
+				final String id=lp.parseString(1); final int n=(int)numericField(lp,2,Integer.MAX_VALUE,"assigned",families);
 				require(id.matches("[A-Za-z0-9_.-]+") && seen.add(id) && n>=0, "Unsafe/duplicate family or negative count");
 				ids[rank]=id; counts[rank]=n; countSum=Math.addExact(countSum, n);
 				if(rank%buckets==bucket){selected=Math.addExact(selected, n);}
@@ -106,6 +110,8 @@ public final class DDLFamilyHoldout{
 		for(int i=bucket; i<nf; i+=buckets){rows[i]=new byte[counts[i]][];}
 		final ByteFile parts=ByteFile.makeByteFile1(chunks.toString(), false);
 		final HashSet<String> paths=new HashSet<String>();
+		final HashSet<Object> selectedFiles=new HashSet<>();
+		final HashMap<String,ArrayList<Path>> selectedByPin=new HashMap<>();
 		final HashSet<String> genomes=new HashSet<String>();
 		long selectedRows=0, selectedBases=0, retainedBytes=0, declared=0; int part=0;
 		try{
@@ -114,14 +120,26 @@ public final class DDLFamilyHoldout{
 				lp.set(line);
 				require(lp.terms()==6 && part<(long)nb*buckets, "Wrong or extra chunk manifest row");
 				final int b=part%buckets, batch=part/buckets;
-				require(lp.termEquals(String.format(Locale.ROOT, "b%02d", batch), 0) && lp.parseInt(1)==b, "Chunks must be ordered batch then bucket");
+				require(lp.termEquals(String.format(Locale.ROOT, "b%02d", batch), 0) && numericField(lp,1,Integer.MAX_VALUE,"bucket",chunks)==b, "Chunks must be ordered batch then bucket");
 				final String path=lp.parseString(2), hash=lp.parseString(3);
-				final long n=lp.parseLong(4), bases=lp.parseLong(5);
+				final long n=numericField(lp,4,Long.MAX_VALUE,"members",chunks), bases=numericField(lp,5,Long.MAX_VALUE,"residues",chunks);
 				require(Paths.get(path).isAbsolute() && paths.add(path) && hash.matches("[0-9a-f]{20}") && n>=0
 					&& memberRange.containsTotal(n, bases), "Invalid chunk binding/counts or member range "+memberRange);
 				declared=Math.addExact(declared, n);
 				if(b==bucket){
-					final long[] got=loadChunk(Paths.get(path), hash, rows, loaded, ids, bucket, buckets, maxBytes-retainedBytes, genomes, memberRange);
+					final Path chunk=Paths.get(path);
+					final Object fileKey=Files.readAttributes(chunk, BasicFileAttributes.class).fileKey();
+					if(fileKey!=null){
+						require(selectedFiles.add(fileKey), "Selected chunk file appears more than once: "+chunk);
+					}else{
+						// Without file keys, compare identity only among chunks with the same declared content pin.
+						ArrayList<Path> samePin=selectedByPin.computeIfAbsent(hash, key->new ArrayList<>());
+						for(Path previous : samePin){
+							require(!Files.isSameFile(previous,chunk), "Selected chunk file appears more than once: "+chunk);
+						}
+						samePin.add(chunk);
+					}
+					final long[] got=loadChunk(chunk, hash, rows, loaded, ids, bucket, buckets, maxBytes-retainedBytes, genomes, memberRange);
 					require(got[0]==n && got[1]==bases, "Chunk member/residue counts differ from pinned manifest");
 					selectedRows+=n; selectedBases+=bases; retainedBytes+=got[2];
 					System.err.println("holdout_chunk_loaded\t"+batch+"\t"+bucket+"\t"+selectedRows);
@@ -134,15 +152,17 @@ public final class DDLFamilyHoldout{
 		Files.createDirectory(output);
 		final ByteStreamWriter profiles=writer(output.resolve("profiles.tsv")), split=writer(output.resolve("split.tsv")), held=writer(output.resolve("heldout.faa"));
 		long train=0, test=0, trainBases=0, testBases=0, trainWords=0; int nonempty=0, empty=0, small=0;
-		final ByteBuilder lineOut=new ByteBuilder(); final byte[][] buffers=new byte[201][];
+		final ByteBuilder lineOut=new ByteBuilder(); final byte[][] buffers=new byte[MemberLengthRange.LEGACY.max+1][];
 		try{
 			profiles.println(DDLFamilyProfiles.HEADER16); split.println(SPLIT_HEADER);
 			for(int i=bucket; i<nf; i+=buckets){
 				final FamilyBuilder builder=new FamilyBuilder(counts[i], seed, "tail", ids[i]);
 				for(int ordinal=0; ordinal<rows[i].length; ordinal++){
 					final byte[] row=rows[i][ordinal]; lp.set(row); final int len=lp.length(5);
-					if(buffers[len]==null){buffers[len]=new byte[len];}
-					final byte[] sequence=buffers[len];
+					// Larger configured lengths share the last slot; allocate only for lengths actually read.
+					final int slot=Math.min(len, buffers.length-1);
+					if(buffers[slot]==null || buffers[slot].length!=len){buffers[slot]=new byte[len];}
+					final byte[] sequence=buffers[slot];
 					// Sequence is the last field; avoid a fresh Read/String/sequence allocation per member.
 					System.arraycopy(row, row.length-len, sequence, 0, len);
 					if(builder.add(sequence)){
@@ -193,10 +213,10 @@ public final class DDLFamilyHoldout{
 			require(Arrays.equals(input.nextLine(), MEMBER_HEADER.getBytes(StandardCharsets.US_ASCII)), "Wrong joined member header");
 			for(byte[] line=input.nextLine(); line!=null; line=input.nextLine()){
 				lp.set(line); require(lp.terms()==6, "Joined member must have six fields");
-				final int rank=lp.parseInt(0), len=lp.length(5);
+				final int rank=(int)numericField(lp,0,Integer.MAX_VALUE,"family_rank",path), len=lp.length(5);
 				require(rank>=0 && rank<ids.length && rank%buckets==bucket && lp.termEquals(ids[rank], 1), "Joined family rank/identity/bucket mismatch");
-				if(loaded[rank]>=rows[rank].length || !memberRange.contains(len) || lp.parseLong(4)<0){
-					throw new IllegalArgumentException("Extra member, sequence outside "+memberRange+" or invalid source ordinal; length="+len);
+				if(loaded[rank]>=rows[rank].length || !memberRange.contains(len)){
+					throw new IllegalArgumentException("Extra member or sequence outside "+memberRange+"; length="+len);
 				}
 				for(int term=2; term<=3; term++){
 					require(lp.length(term)>0, "Empty query/genome identity");
@@ -205,7 +225,7 @@ public final class DDLFamilyHoldout{
 				if(genome==null || !lp.termEquals(genome, 3)){
 					genome=lp.parseString(3); require(genomes.add(genome), "Reordered/repeated genome across joined chunks"); lastOrdinal=-1;
 				}
-				final long sourceOrdinal=lp.parseLong(4);
+				final long sourceOrdinal=numericField(lp,4,Long.MAX_VALUE,"source_ordinal",path);
 				require(sourceOrdinal>lastOrdinal, "Duplicate or reordered original member ordinal"); lastOrdinal=sourceOrdinal;
 				require(lp.length(2)>genome.length()+1 && lp.parseByte(2, genome.length())=='|', "Query ID lacks genome namespace");
 				for(int j=0; j<genome.length(); j++){require(lp.parseByte(2, j)==genome.charAt(j), "Query/genome namespace mismatch");}

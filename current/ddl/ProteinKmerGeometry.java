@@ -244,18 +244,20 @@ public final class ProteinKmerGeometry{
 		return word;
 	}
 
-	/** Projects a dimer geometry into a dense base-symbolCount key for direct row scans. */
+	/** Projects a dimer geometry into a dense base-symbolCount key for direct row scans.
+	 * @throws IllegalArgumentException if the projected key exceeds int capacity */
 	public int denseDimerWord(final long rolling){
 		if(dimerPairs==null || dimerSymbols<2){
 			throw new IllegalArgumentException("Dense dimer projection requires dimer geometry");
 		}
-		int word=0;
+		long word=0;
 		for(int shift:dimerShifts){
 			final int symbol=dimerPairs[(int)((rolling>>>shift)&1023)];
 			if(symbol<0){throw new IllegalArgumentException("Dimer word contains a noncanonical raw residue");}
 			word=word*dimerSymbols+symbol;
 		}
-		return word;
+		if(word>Integer.MAX_VALUE){throw new IllegalArgumentException("Dense dimer key exceeds int capacity: "+word);}
+		return (int)word;
 	}
 
 	/** Returns the dense key-space cardinality of this ordered-dimer geometry. */

@@ -8,12 +8,12 @@ import shared.Timer;
 
 /**
  * Directly measures the heap footprint of a DDL sketch index. Loads a sketch file, snapshots
- * used heap, builds the index (matrix or CSR via {@code csr=t/f}), snapshots again, and reports
+ * used heap, builds the index (matrix or either CSR variant), snapshots again, and reports
  * the delta -- so matrix vs CSR memory can be compared apples-to-apples on the same data. Uses
  * System.gc() around the snapshots (a hint, but adequate for a coarse comparative number).
  *
- * Usage: DDLIndexMem <sketch.tsv.gz> [csr=f] [k=25] [t=32]
- *
+ * Usage: DDLIndexMem <sketch.tsv.gz> [csr=t] [csr2=t] [k=25] [t=32]
+ * Use csr=f for matrix, csr=t csr2=f for 32-bit CSR, or csr=t csr2=t for packed CSR (default).
  * @author Noire
  * @date August 3, 2026
  */
@@ -33,11 +33,13 @@ public class DDLIndexMem {
 			else if(a.equals("exponent") || a.equals("ebits")){DynamicDemiLog.setExponent(Integer.parseInt(b));}
 			else if(inFile==null){inFile=arg;}
 		}
-		if(inFile==null){System.err.println("Usage: DDLIndexMem <sketch.tsv.gz> [csr=f] [k=25] [t=32]"); System.exit(1);}
+		if(inFile==null){System.err.println("Usage: DDLIndexMem <sketch.tsv.gz> [csr=t] [csr2=t] [k=25] [t=32]"); System.exit(1);}
+		if(threads<1){throw new IllegalArgumentException("Threads must be positive: "+threads);}
 
 		final Runtime rt=Runtime.getRuntime();
 		System.err.println("Loading "+inFile+"...");
 		final ArrayList<DDLRecord> records=DDLLoaderMT.loadFile(inFile, k, threads);
+		if(records.isEmpty()){throw new IllegalArgumentException("No DDL records in "+inFile);}
 		final int buckets=records.get(0).ddl.buckets;
 		System.err.println("Loaded "+records.size()+" records ("+buckets+" buckets).");
 
@@ -64,7 +66,14 @@ public class DDLIndexMem {
 	}
 
 	private static void gc(){
-		for(int i=0; i<3; i++){System.gc(); try{Thread.sleep(200);}catch(InterruptedException e){}}
+		for(int i=0; i<3; i++){
+			System.gc();
+			try{Thread.sleep(200);}
+			catch(InterruptedException e){
+				Thread.currentThread().interrupt();
+				throw new IllegalStateException("Interrupted while measuring DDL index memory", e);
+			}
+		}
 	}
 
 	private static long mb(long bytes){return bytes/(1L<<20);}

@@ -1,6 +1,6 @@
 package ddl;
 
-import java.util.ArrayList;
+import java.util.concurrent.atomic.AtomicReference;
 
 import cardinality.CardinalityTracker;
 import cardinality.DynamicDemiLog;
@@ -19,8 +19,8 @@ import structures.ListNum;
  * N worker threads, each holding its own per-thread tracker.  After all threads
  * finish, the per-thread trackers are merged into a single result via add().
  *
- * When maxThreads == 1 the Streamer + thread overhead is skipped and sequences
- * are hashed directly on the calling thread.
+ * When maxThreads == 1, the calling thread hashes the Streamer's batches
+ * without starting a sketch worker.
  *
  * @author Brian Bushnell, Noire
  * @date May 2026
@@ -45,7 +45,7 @@ public class MultithreadedSketchLoader {
 	 * @param minProb     Minimum per-base probability for quality filtering; 0 disables.
 	 * @param makeCounts  If true and tracker is DDL, allocate count/GC arrays for
 	 *                    composition analysis.
-	 * @param maxThreads  Maximum worker threads.  1 skips thread overhead entirely.
+	 * @param maxThreads  Maximum sketch worker threads. 1 hashes on the calling thread.
 	 * @return A fully populated CardinalityTracker ready for cardinality() or comparison.
 	 */
 	public static CardinalityTracker loadTrackerFromSequence(
@@ -58,12 +58,42 @@ public class MultithreadedSketchLoader {
 			final boolean makeCounts,
 			final int maxThreads) {
 
-		final FileFormat ff = FileFormat.testInput(fname, FileFormat.FASTA, null, true, true);
-
-		if (maxThreads <= 1) {
-			return loadSingleThreaded(ff, trackerType, buckets, k, seed, minProb, makeCounts);
+		final FileFormat ff=FileFormat.testInput(fname, FileFormat.FASTA, null, true, true);
+		final CardinalityTracker result=createTracker(trackerType, buckets, k, seed, minProb, makeCounts);
+		final Streamer input=StreamerFactory.getReadInputStream(-1, false, ff, null, -1);
+		final AtomicReference<Throwable> failure=new AtomicReference<>();
+		Throwable primary=null;
+		try{
+			if(maxThreads<=1){
+				input.start();
+				consume(input, result, failure);
+			}else{
+				final SketchThread[] workers=new SketchThread[maxThreads]; // Multi-threaded path: N worker threads share one Streamer.
+				for(int t=0; t<maxThreads; t++){
+					workers[t]=new SketchThread(createTracker(trackerType, buckets, k, seed, minProb, makeCounts),
+						input, failure);
+				}
+				input.start();
+				runWorkers(workers);
+				if(failure.get()==null){
+					for(SketchThread worker : workers){result.add(worker.tracker);}
+				}
+			}
+			if(failure.get()!=null){throw new IllegalStateException("Could not sketch input: "+fname, failure.get());}
+		}catch(RuntimeException | Error e){
+			primary=e;
+			throw e;
+		}finally{
+			try{
+				if(ReadWrite.closeStream(input) && primary==null){
+					throw new IllegalStateException("Error reading sketch input: "+fname);
+				}
+			}catch(RuntimeException | Error closing){
+				if(primary==null){throw closing;}
+				if(primary!=closing){primary.addSuppressed(closing);}
+			}
 		}
-		return loadMultiThreaded(ff, trackerType, buckets, k, seed, minProb, makeCounts, maxThreads);
+		return result;
 	}
 
 	/**
@@ -81,68 +111,42 @@ public class MultithreadedSketchLoader {
 	/*----------------        Implementation         ----------------*/
 	/*--------------------------------------------------------------*/
 
-	/** Single-threaded path: avoids Streamer + Thread overhead for maxThreads=1. */
-	private static CardinalityTracker loadSingleThreaded(
-			final FileFormat ff,
-			final String trackerType,
-			final int buckets,
-			final int k,
-			final long seed,
-			final float minProb,
-			final boolean makeCounts) {
-
-		final CardinalityTracker tracker = createTracker(trackerType, buckets, k, seed, minProb, makeCounts);
-
-		final Streamer cris = StreamerFactory.getReadInputStream(-1, false, ff, null, -1);
-		cris.start();
-
-		ListNum<Read> ln = cris.nextList();
-		ArrayList<Read> reads = (ln != null ? ln.list : null);
-		while (ln != null && reads != null && reads.size() > 0) {
-			for (final Read r : reads) {
-				tracker.hash(r);
+	/** Returns every borrowed batch. A hashing error leaves the reader free to reach EOF. */
+	private static void consume(Streamer input, CardinalityTracker tracker, AtomicReference<Throwable> failure){
+		for(ListNum<Read> batch=input.nextList(); batch!=null; batch=input.nextList()){
+			try{
+				if(!batch.isEmpty() && failure.get()==null){
+					for(Read read : batch){tracker.hash(read);}
+				}
+			}catch(RuntimeException | Error e){
+				failure.compareAndSet(null, e);
+			}finally{
+				input.returnList(batch);
 			}
-			cris.returnList(ln);
-			ln = cris.nextList();
-			reads = (ln != null ? ln.list : null);
 		}
-		cris.returnList(ln);
-		ReadWrite.closeStreams(cris);
-		return tracker;
 	}
 
-	/** Multi-threaded path: N worker threads share one Streamer. */
-	private static CardinalityTracker loadMultiThreaded(
-			final FileFormat ff,
-			final String trackerType,
-			final int buckets,
-			final int k,
-			final long seed,
-			final float minProb,
-			final boolean makeCounts,
-			final int maxThreads) {
-
-		final CardinalityTracker merged = createTracker(trackerType, buckets, k, seed, minProb, makeCounts);
-
-		final Streamer cris = StreamerFactory.getReadInputStream(-1, false, ff, null, -1);
-		cris.start();
-
-		final SketchThread[] workers = new SketchThread[maxThreads];
-		for (int t = 0; t < maxThreads; t++) {
-			workers[t] = new SketchThread(
-					createTracker(trackerType, buckets, k, seed, minProb, makeCounts),
-					cris);
-		}
-		for (final SketchThread w : workers) { w.start(); }
-		for (final SketchThread w : workers) {
-			while (w.getState() != Thread.State.TERMINATED) {
-				try { w.join(); } catch (final InterruptedException e) { e.printStackTrace(); }
+	/** Waits for every started worker before closing the shared input. */
+	private static void runWorkers(SketchThread[] workers){
+		int started=0;
+		InterruptedException interrupted=null;
+		try{
+			for(SketchThread worker : workers){
+				worker.start();
+				started++;
 			}
-			merged.add(w.tracker);
+		}finally{
+			for(int t=0; t<started; t++){
+				while(workers[t].isAlive()){
+					try{workers[t].join();}
+					catch(InterruptedException e){interrupted=e;}
+				}
+			}
+			if(interrupted!=null){Thread.currentThread().interrupt();}
 		}
-
-		ReadWrite.closeStreams(cris);
-		return merged;
+		if(interrupted!=null){
+			throw new IllegalStateException("Interrupted while waiting for sketch workers", interrupted);
+		}
 	}
 
 	/** Creates a tracker, routing through DynamicDemiLog.create when makeCounts is needed. */
@@ -163,29 +167,25 @@ public class MultithreadedSketchLoader {
 	 *  into its own per-thread CardinalityTracker. */
 	private static class SketchThread extends Thread {
 
-		SketchThread(final CardinalityTracker tracker_, final Streamer cris_) {
-			tracker = tracker_;
-			cris = cris_;
+		SketchThread(CardinalityTracker tracker_, Streamer input_, AtomicReference<Throwable> failure_){
+			tracker=tracker_;
+			input=input_;
+			failure=failure_;
 		}
 
 		@Override
 		public void run() {
-			ListNum<Read> ln = cris.nextList();
-			ArrayList<Read> reads = (ln != null ? ln.list : null);
-			while (ln != null && reads != null && reads.size() > 0) {
-				for (final Read r : reads) {
-					tracker.hash(r);
-				}
-				cris.returnList(ln);
-				ln = cris.nextList();
-				reads = (ln != null ? ln.list : null);
+			try{
+				consume(input, tracker, failure);
+			}catch(RuntimeException | Error e){
+				failure.compareAndSet(null, e);
 			}
-			cris.returnList(ln);
 		}
 
 		/** Per-thread tracker; merged into the combined result after join(). */
 		final CardinalityTracker tracker;
-		private final Streamer cris;
+		private final Streamer input;
+		private final AtomicReference<Throwable> failure;
 	}
 
 }

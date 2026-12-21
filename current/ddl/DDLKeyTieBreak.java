@@ -89,7 +89,7 @@ public final class DDLKeyTieBreak{
 				long sketchSeed_,ProteinPositionMode positionMode_,int partitions_,int overlap_,
 				String blacklistSha80_,String rawInputBinding_,long consensusMemberBonus_){
 			if(consensusMemberBonus_<0 || consensusMemberBonus_>MAX_VOTES){
-				throw new IllegalArgumentException("Consensus member bonus must fit nonnegative40-bit selection scores");
+				throw new IllegalArgumentException("Consensus member bonus must fit nonnegative 40-bit selection scores");
 			}
 			if(policy_==null || geometry_==null || positionMode_==null || width_<1 ||
 				width_>DDLFamilyProfiles.MAX_BUCKETS || Integer.bitCount(width_)!=1 || partitions_<0 || overlap_<0){
@@ -143,7 +143,7 @@ public final class DDLKeyTieBreak{
 	 */
 	public static long pack(long votes,int signal){
 		if(votes<0 || votes>MAX_VOTES || signal<0 || signal>MAX_SIGNAL){
-			throw new IllegalArgumentException("Pivot requires unsigned40-bit votes and24-bit signal");
+			throw new IllegalArgumentException("Pivot requires unsigned 40-bit votes and a 24-bit signal");
 		}
 		return (votes<<SIGNAL_BITS)|(long)signal;
 	}
@@ -156,7 +156,7 @@ public final class DDLKeyTieBreak{
 	public static int signal(long pivot){return (int)(pivot&MAX_SIGNAL);}
 
 	/** Family labels are exact retained IDs, including shard and split suffixes.
-	 * Deliberate modulo2^64 arithmetic belongs only to this named hash recipe.
+	 * Deliberate modulo 2^64 arithmetic belongs only to this named hash recipe.
 	 */
 	public static long familySeed(String familyId){
 		if(familyId==null || familyId.isEmpty()){throw new IllegalArgumentException("Require a retained family ID");}
@@ -191,7 +191,7 @@ public final class DDLKeyTieBreak{
 			case LARGEST: return key;
 			case RAW_TAIL_RARITY:
 				if(rawTailCount<0 || rawTailCount>MAX_SIGNAL){
-					throw new IllegalArgumentException("Raw-tail key count exceeds24 bits: "+rawTailCount);
+					throw new IllegalArgumentException("Raw-tail key count exceeds 24 bits: "+rawTailCount);
 				}
 				return MAX_SIGNAL-rawTailCount;
 			case DIVERSITY: return diversity(familySeed,key);
@@ -211,7 +211,7 @@ public final class DDLKeyTieBreak{
 		if(pivots==null || keys==null || pivotScratch==null || keyScratch==null || bins==null ||
 			pivots==pivotScratch || keys==keyScratch || size<0 || size>pivots.length || size>keys.length ||
 			size>pivotScratch.length || size>keyScratch.length || bins.length!=256){
-			throw new IllegalArgumentException("Stable pivot sort requires distinct adequate scratch and256 bins");
+			throw new IllegalArgumentException("Stable pivot sort requires distinct adequate scratch and 256 bins");
 		}
 		for(int i=0; i<size; i++){
 			if(keys[i]==0 || i>0 && keys[i-1]>=keys[i]){
@@ -497,7 +497,7 @@ public final class DDLKeyTieBreak{
 	}
 
 	/** Single-owner streaming accumulator. Add one already-reduced DDL per raw tail.
-	 * At512 bins counts use128MiB; freezing retains another64MiB for exact ranks.
+	 * At 512 bins counts use 128 MiB; freezing retains another 64 MiB for exact ranks.
 	 * No serialized intermediate.
 	 */
 	public static final class RawTailCounter{

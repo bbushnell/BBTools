@@ -1,6 +1,7 @@
 package ddl;
 
 import java.util.ArrayList;
+import java.util.concurrent.atomic.AtomicReference;
 
 import bin.GeneTools;
 import cardinality.DynamicDemiLog;
@@ -17,14 +18,14 @@ import structures.ListNum;
 /**
  * Single-file DDL query loader with multithreaded hashing and inline gene-calling.
  * Supports two modes:
- *   perFile=false: N threads share one Streamer, each accumulating a partial DDL.
+ *   perContig=false: N threads share one Streamer, each accumulating a partial DDL.
  *     After join, partial DDLs are merged into one DDLRecord.
- *   perFile=true (perContig): N threads share one Streamer, each producing one
- *     DDLRecord per contig.  Contigs shorter than minSketchLength are skipped.
+ *   perContig=true: N threads share one Streamer, each producing one
+ *     DDLRecord per contig.  Contigs shorter than minSketchLen are skipped.
  *
- * Gene-calling behavior:
+ * Gene-calling behavior when useSSU is enabled:
  *   perFile mode: each thread stops gene-calling after finding its first 16S or 18S.
- *   perContig mode: every contig >= MIN_GENE_CALL_LENGTH is gene-called independently.
+ *   perContig mode: every retained contig >= MIN_GENE_CALL_LENGTH is gene-called independently.
  *
  * @author Noire, Brian Bushnell
  * @date May 19, 2026
@@ -44,20 +45,13 @@ public class DDLQueryLoaderSF {
 			boolean useSSU, int maxThreads){
 		FileFormat ff=FileFormat.testInput(fname, FileFormat.FASTA, null, true, true);
 		Streamer cris=StreamerFactory.getReadInputStream(-1, false, ff, null, -1);
-		cris.start();
 
 		final int threads=Math.max(1, maxThreads);
 		ProcessThread[] workers=new ProcessThread[threads];
 		for(int i=0; i<threads; i++){
 			workers[i]=new ProcessThread(cris, buckets, k, useSSU, false, 0);
-			workers[i].start();
 		}
-		for(ProcessThread w : workers){
-			while(w.getState()!=Thread.State.TERMINATED){
-				try{w.join();}catch(InterruptedException e){e.printStackTrace();}
-			}
-		}
-		ReadWrite.closeStreams(cris);
+		runWorkers(cris, fname, workers);
 
 		DynamicDemiLog merged=DynamicDemiLog.create(buckets, k, 12345L, 0f, true);
 		long bases=0;
@@ -94,20 +88,13 @@ public class DDLQueryLoaderSF {
 			boolean useSSU, int maxThreads, int minSketchLen){
 		FileFormat ff=FileFormat.testInput(fname, FileFormat.FASTA, null, true, true);
 		Streamer cris=StreamerFactory.getReadInputStream(-1, false, ff, null, -1);
-		cris.start();
 
 		final int threads=Math.max(1, maxThreads);
 		ProcessThread[] workers=new ProcessThread[threads];
 		for(int i=0; i<threads; i++){
 			workers[i]=new ProcessThread(cris, buckets, k, useSSU, true, minSketchLen);
-			workers[i].start();
 		}
-		for(ProcessThread w : workers){
-			while(w.getState()!=Thread.State.TERMINATED){
-				try{w.join();}catch(InterruptedException e){e.printStackTrace();}
-			}
-		}
-		ReadWrite.closeStreams(cris);
+		runWorkers(cris, fname, workers);
 
 		ArrayList<long[]> entries=new ArrayList<>();
 		for(int t=0; t<workers.length; t++){
@@ -137,20 +124,13 @@ public class DDLQueryLoaderSF {
 	public static ArrayList<SSURecord> findAllSSU(String fname, int maxThreads, int minGeneCallLen){
 		FileFormat ff=FileFormat.testInput(fname, FileFormat.FASTA, null, true, true);
 		Streamer cris=StreamerFactory.getReadInputStream(-1, false, ff, null, -1);
-		cris.start();
 
 		final int threads=Math.max(1, maxThreads);
 		SSUFindThread[] workers=new SSUFindThread[threads];
 		for(int i=0; i<threads; i++){
 			workers[i]=new SSUFindThread(cris, minGeneCallLen, fname);
-			workers[i].start();
 		}
-		for(SSUFindThread w : workers){
-			while(w.getState()!=Thread.State.TERMINATED){
-				try{w.join();}catch(InterruptedException e){e.printStackTrace();}
-			}
-		}
-		ReadWrite.closeStreams(cris);
+		runWorkers(cris, fname, workers);
 
 		ArrayList<long[]> entries=new ArrayList<>();
 		for(int t=0; t<workers.length; t++){
@@ -181,24 +161,28 @@ public class DDLQueryLoaderSF {
 		final GeneCaller caller=GeneTools.makeGeneCaller();
 		ArrayList<SSURecord> results=new ArrayList<>();
 		for(int i=0; i<reads.size(); i++){
-			Read r=reads.get(i);
-			if(r.bases==null || r.length()<minGeneCallLen){continue;}
-			ArrayList<Orf> genes=caller.callGenes(r);
-			if(genes==null){continue;}
-			for(Orf orf : genes){
-				if(!orf.is16S() && !orf.is18S()){continue;}
-				SSURecord rec=new SSURecord();
-				rec.bases=CallGenes.fetch(orf, r).bases;
-				rec.riboType=(orf.is16S() ? DDLRecord.RIBO_16S : DDLRecord.RIBO_18S);
-				rec.contigName=r.id;
-				rec.start=orf.start;
-				rec.strand=(byte)(orf.strand==0 ? '+' : '-');
-				rec.numericID=i;
-				rec.fileName=sourceName;
-				results.add(rec);
-			}
+			addSSUs(reads.get(i), i, caller, sourceName, minGeneCallLen, results);
 		}
 		return results;
+	}
+
+	private static void addSSUs(Read r, long numericID, GeneCaller caller, String sourceName,
+			int minGeneCallLen, ArrayList<SSURecord> results){
+		if(r.bases==null || r.length()<minGeneCallLen){return;}
+		ArrayList<Orf> genes=caller.callGenes(r);
+		if(genes==null){return;}
+		for(Orf orf : genes){
+			if(!orf.is16S() && !orf.is18S()){continue;}
+			SSURecord rec=new SSURecord();
+			rec.bases=CallGenes.fetch(orf, r).bases;
+			rec.riboType=(orf.is16S() ? DDLRecord.RIBO_16S : DDLRecord.RIBO_18S);
+			rec.contigName=r.id;
+			rec.start=orf.start;
+			rec.strand=(byte)(orf.strand==0 ? '+' : '-');
+			rec.numericID=numericID;
+			rec.fileName=sourceName;
+			results.add(rec);
+		}
 	}
 
 	/*--------------------------------------------------------------*/
@@ -217,29 +201,17 @@ public class DDLQueryLoaderSF {
 		@Override
 		public void run(){
 			final GeneCaller caller=GeneTools.makeGeneCaller();
-			ListNum<Read> ln=cris.nextList();
-			while(ln!=null && ln.size()>0){
-				for(Read r : ln){
-					if(r.bases==null || r.length()<minGeneCallLen){continue;}
-					ArrayList<Orf> genes=caller.callGenes(r);
-					if(genes==null){continue;}
-					for(Orf orf : genes){
-						if(!orf.is16S() && !orf.is18S()){continue;}
-						SSURecord rec=new SSURecord();
-						rec.bases=CallGenes.fetch(orf, r).bases;
-						rec.riboType=(orf.is16S() ? DDLRecord.RIBO_16S : DDLRecord.RIBO_18S);
-						rec.contigName=r.id;
-						rec.start=orf.start;
-						rec.strand=(byte)(orf.strand==0 ? '+' : '-');
-						rec.numericID=r.numericID;
-						rec.fileName=fileName;
-						ssuRecords.add(rec);
+			for(ListNum<Read> ln=cris.nextList(); ln!=null; ln=cris.nextList()){
+				try{
+					for(int i=0; i<ln.size(); i++){
+						Read r=ln.get(i);
+						addSSUs(r, r.numericID, caller, fileName, minGeneCallLen, ssuRecords);
+						if(r.mate!=null){addSSUs(r.mate, r.numericID, caller, fileName, minGeneCallLen, ssuRecords);}
 					}
+				}finally{
+					cris.returnList(ln);
 				}
-				cris.returnList(ln);
-				ln=cris.nextList();
 			}
-			cris.returnList(ln);
 		}
 
 		final ArrayList<SSURecord> ssuRecords=new ArrayList<>();
@@ -263,57 +235,61 @@ public class DDLQueryLoaderSF {
 		@Override
 		public void run(){
 			final GeneCaller caller=(useSSU ? GeneTools.makeGeneCaller() : null);
-			boolean needSSU=useSSU;
 
 			if(!perContig){
 				partialDDL=DynamicDemiLog.create(buckets, k, 12345L, 0f, true);
 			}
 
-			ListNum<Read> ln=cris.nextList();
-			while(ln!=null && ln.size()>0){
-				for(Read r : ln){
-					if(r.bases==null){continue;}
-					final int len=r.length();
+			for(ListNum<Read> ln=cris.nextList(); ln!=null; ln=cris.nextList()){
+				try{
+					for(int i=0; i<ln.size(); i++){
+						Read r=ln.get(i);
+						processRead(r, r.numericID, caller);
+						if(r.mate!=null){processRead(r.mate, r.numericID, caller);}
+					}
+				}finally{
+					cris.returnList(ln);
+				}
+			}
+		}
 
-					if(!perContig){
-						partialDDL.hash(r);
-						basesT+=len;
-						contigsT++;
-						if(r.mate!=null){basesT+=r.mate.length();}
-						if(needSSU && len>=MIN_GENE_CALL_LENGTH){
-							ArrayList<Orf> genes=caller.callGenes(r);
-							if(genes!=null){
-								for(Orf orf : genes){
-									if(orf.is16S()){r16S=CallGenes.fetch(orf, r).bases; needSSU=false; break;}
-									else if(orf.is18S()){r18S=CallGenes.fetch(orf, r).bases; needSSU=false; break;}
-								}
-							}
+		private void processRead(Read r, long numericID, GeneCaller caller){
+			if(r.bases==null){return;}
+			final int len=r.length();
+
+			if(!perContig){
+				if(len>=partialDDL.k){partialDDL.hash(r.bases, r.quality);}
+				basesT+=len;
+				contigsT++;
+				if(caller!=null && r16S==null && r18S==null && len>=MIN_GENE_CALL_LENGTH){
+					ArrayList<Orf> genes=caller.callGenes(r);
+					if(genes!=null){
+						for(Orf orf : genes){
+							if(orf.is16S()){r16S=CallGenes.fetch(orf, r).bases; break;}
+							else if(orf.is18S()){r18S=CallGenes.fetch(orf, r).bases; break;}
 						}
-					}else{
-						if(len<minSketchLen){continue;}
-						DynamicDemiLog ddl=DynamicDemiLog.create(buckets, k, 12345L, 0f, true);
-						ddl.hash(r);
-						DDLRecord rec=new DDLRecord(ddl, -1, -1, r.id);
-						rec.bases=len;
-						rec.contigs=1;
-						rec.cardinality=ddl.cardinality();
-						if(caller!=null && len>=MIN_GENE_CALL_LENGTH){
-							ArrayList<Orf> genes=caller.callGenes(r);
-							if(genes!=null){
-								for(Orf orf : genes){
-									if(orf.is16S()){rec.r16S=CallGenes.fetch(orf, r).bases; break;}
-									else if(orf.is18S()){rec.r18S=CallGenes.fetch(orf, r).bases; break;}
-								}
-							}
-						}
-						perContigRecords.add(rec);
-						numericIDs.add(r.numericID);
 					}
 				}
-				cris.returnList(ln);
-				ln=cris.nextList();
+			}else{
+				if(len<minSketchLen){return;}
+				DynamicDemiLog ddl=DynamicDemiLog.create(buckets, k, 12345L, 0f, true);
+				if(len>=ddl.k){ddl.hash(r.bases, r.quality);}
+				DDLRecord rec=new DDLRecord(ddl, -1, -1, r.id);
+				rec.bases=len;
+				rec.contigs=1;
+				rec.cardinality=ddl.cardinality();
+				if(caller!=null && len>=MIN_GENE_CALL_LENGTH){
+					ArrayList<Orf> genes=caller.callGenes(r);
+					if(genes!=null){
+						for(Orf orf : genes){
+							if(orf.is16S()){rec.r16S=CallGenes.fetch(orf, r).bases; break;}
+							else if(orf.is18S()){rec.r18S=CallGenes.fetch(orf, r).bases; break;}
+						}
+					}
+				}
+				perContigRecords.add(rec);
+				numericIDs.add(numericID);
 			}
-			cris.returnList(ln);
 		}
 
 		/* Per-file mode fields */
@@ -332,6 +308,50 @@ public class DDLQueryLoaderSF {
 		private final int buckets, k;
 		private final boolean useSSU, perContig;
 		private final int minSketchLen;
+	}
+
+	/** Joins every started query worker and closes the reader before any results are used. */
+	private static void runWorkers(Streamer input, String path, Thread[] workers){
+		AtomicReference<Throwable> failure=new AtomicReference<>();
+		Thread.UncaughtExceptionHandler handler=(thread, cause)->failure.compareAndSet(null, cause);
+		int started=0;
+		try{
+			input.start();
+			for(Thread worker : workers){
+				worker.setUncaughtExceptionHandler(handler);
+				worker.start();
+				started++;
+			}
+		}catch(RuntimeException | Error e){
+			failure.compareAndSet(null, e);
+		}
+
+		InterruptedException interrupted=null;
+		for(int i=0; i<started; i++){
+			while(workers[i].isAlive()){
+				try{workers[i].join();}
+				catch(InterruptedException e){interrupted=e;}
+			}
+		}
+
+		Throwable cause=failure.get();
+		boolean restoreInterrupt=Thread.interrupted() || interrupted!=null;
+		try{
+			closeInput(input, path);
+		}catch(RuntimeException | Error closing){
+			if(cause==null){throw closing;}
+			cause.addSuppressed(closing);
+		}finally{
+			if(restoreInterrupt){Thread.currentThread().interrupt();}
+		}
+		if(cause!=null){throw new IllegalStateException("Could not process DDL query: "+path, cause);}
+		if(Thread.currentThread().isInterrupted()){
+			throw new IllegalStateException("Interrupted while loading DDL query: "+path, interrupted);
+		}
+	}
+
+	private static void closeInput(Streamer input, String path){
+		if(ReadWrite.closeStream(input)){throw new IllegalStateException("Error reading DDL query: "+path);}
 	}
 
 	static final int MIN_GENE_CALL_LENGTH=800;

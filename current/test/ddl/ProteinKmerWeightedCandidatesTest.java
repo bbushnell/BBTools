@@ -104,6 +104,10 @@ public final class ProteinKmerWeightedCandidatesTest{
 	}
 	private static void malformed(Path root)throws Exception{
 		final Path p=root.resolve("bad_positive.tsv"),n=root.resolve("bad_negative.tsv");write(n,HEADER+"0\tAAAAAA\t1\n");
+		for(String row:new String[]{"4294967296\tAAAAAA\t1\n","0\tAAAAAA\t18446744073709551617\n"}){
+			write(p,HEADER+row);
+			reject(()->ProteinKmerWeightedCandidates.rankTables(p,1,1,n,1,1,1,0,null,4,1),"Overflow must fail even if the wrapped value matches");
+		}
 		for(String row:new String[]{"0\tAAAAAX\t1\n","1\tAAAAAA\t1\n","0\tAAAAAA\t0\n","0\tAAAAAA\t1\n0\tAAAAAA\t1\n","1\tAAAAAR\t1\n0\tAAAAAA\t1\n"}){
 			write(p,HEADER+row);reject(()->ProteinKmerWeightedCandidates.rankTables(p,1,1,n,1,1,1,0,null,4,1),"Malformed count table must fail");
 		}

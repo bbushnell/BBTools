@@ -1,6 +1,8 @@
 package ddl;
 
+import java.math.BigDecimal;
 import java.util.Arrays;
+import java.util.Locale;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 import cardinality.CardinalityTracker;
@@ -37,16 +39,16 @@ public class DDLBenchmark {
 		String type="ddl";
 		int n=50, size=5000000, buckets=2048, k=31, reps=20, refsize=5000000;
 		long seed=12345L;
-		double minrate=-1, maxrate=-1, ratestep=-1;
+		Double minrate=null, maxrate=null, ratestep=null;
 		int trials=20, refn=10000;
 		String sizesStr=null;
 		String in1=null, in2=null;
 		int threads=1;
 
 		for(String arg : args){
-			String[] ab=arg.split("=");
-			String a=ab[0].toLowerCase(), b=ab.length>1 ? ab[1] : "";
-			if(a.equals("mode")){mode=b;}
+			String[] ab=arg.split("=", 2);
+			String a=ab[0].toLowerCase(Locale.ROOT), b=ab.length>1 ? ab[1] : "";
+			if(a.equals("mode")){mode=b.toLowerCase(Locale.ROOT);}
 			else if(a.equals("type") || a.equals("loglogtype")){type=b;}
 			else if(a.equals("n")){n=Integer.parseInt(b);}
 			else if(a.equals("size")){size=Integer.parseInt(b);}
@@ -73,7 +75,7 @@ public class DDLBenchmark {
 		else if(mode.equals("collision")){collisionTest(type, n, size, buckets, k, seed);}
 		else if(mode.equals("ani")){aniTest(type, size, buckets, k, seed, minrate, maxrate, ratestep, trials);}
 		else if(mode.equals("speed")){speedTest(type, size, buckets, k, reps, seed);}
-		else if(mode.equals("scaling")){scalingTest(type, refsize, buckets, k, seed, trials);}
+		else if(mode.equals("scaling")){scalingTest(type, refsize, buckets, k, seed, trials, sizesStr);}
 		else if(mode.equals("cdf")){
 			int[] sizes;
 			if(sizesStr!=null){
@@ -96,7 +98,7 @@ public class DDLBenchmark {
 			}
 			cdfEstimateTest(type, n, sizes, buckets, k, seed, refsize, refn);
 		}
-		else{System.err.println("Unknown mode: "+mode);}
+		else{throw new IllegalArgumentException("Unknown mode: "+mode);}
 	}
 
 	/** Builds a sketch from random 64-bit values (simulating unique k-mers). */
@@ -165,6 +167,9 @@ public class DDLBenchmark {
 
 	/** Mode: collision — N random unrelated sketches, all-pairs, report false match stats. */
 	private static void collisionTest(String type, int n, int size, int buckets, int k, long seed){
+		if(n<0 || size<0 || buckets<1 || k<1){
+			throw new IllegalArgumentException("Expected nonnegative n and size, and positive buckets and k");
+		}
 		System.err.println("Collision test: type="+type+" n="+n+" size="+size+
 			" buckets="+buckets+" k="+k);
 
@@ -179,6 +184,7 @@ public class DDLBenchmark {
 			}
 		}
 		System.err.println("Built "+n+" sketches.");
+		if(n>0){System.err.println("Registers per sketch: "+bucketVals[0].length);}
 
 		long totalPairs=0, totalEqual=0;
 		int maxEqual=0;
@@ -205,23 +211,40 @@ public class DDLBenchmark {
 
 		System.err.println("Pairs: "+totalPairs);
 		System.err.println("Total false matches: "+totalEqual);
+		if(totalPairs==0){
+			System.err.println("No pairs; match averages, maximum and rate are unavailable.");
+			return;
+		}
 		System.err.println("Avg false matches/pair: "+String.format("%.4f",(double)totalEqual/totalPairs));
 		System.err.println("Max false matches in any pair: "+maxEqual);
 		System.err.println("Avg collision rate/bucket: "+String.format("%.6f",
-			(double)totalEqual/(totalPairs*buckets)));
+			totalEqual/((double)totalPairs*bucketVals[0].length)));
 		System.err.println("Avg WKID: "+String.format("%.6f",sumWkid/totalPairs));
 		System.err.println("Avg ANI: "+String.format("%.6f",sumAni/totalPairs));
 	}
 
 	/** Mode: ani — generate pairs at known mutation rates, measure accuracy. */
 	private static void aniTest(String type, int size, int buckets, int k, long seed,
-			double minrate, double maxrate, double ratestep, int trials){
+			Double minrate, Double maxrate, Double ratestep, int trials){
+		if(size<0 || trials<0 || buckets<1 || k<1){
+			throw new IllegalArgumentException("Expected nonnegative size and trials, and positive buckets and k");
+		}
 		final double[] rates;
-		if(minrate>=0 && maxrate>0 && ratestep>0){
-			int nRates=(int)Math.round((maxrate-minrate)/ratestep)+1;
+		if(minrate!=null || maxrate!=null || ratestep!=null){
+			if(minrate==null || maxrate==null || ratestep==null
+					|| !Double.isFinite(minrate) || !Double.isFinite(maxrate) || !Double.isFinite(ratestep)
+					|| minrate<0 || maxrate>1 || maxrate<minrate || ratestep<=0){
+				throw new IllegalArgumentException("Expected 0 <= minrate <= maxrate <= 1 and a positive finite ratestep");
+			}
+			final BigDecimal steps=BigDecimal.valueOf(maxrate).subtract(BigDecimal.valueOf(minrate))
+				.divideToIntegralValue(BigDecimal.valueOf(ratestep));
+			if(steps.compareTo(BigDecimal.valueOf(Integer.MAX_VALUE))>=0){
+				throw new IllegalArgumentException("Too many ANI rates");
+			}
+			final int nRates=steps.intValueExact()+1;
 			rates=new double[nRates];
 			for(int i=0; i<nRates; i++){
-				rates[i]=minrate+i*ratestep;
+				rates[i]=Math.min(maxrate, minrate+i*ratestep);
 			}
 		}else{
 			rates=new double[]{0.001, 0.002, 0.005, 0.01, 0.02, 0.03, 0.05, 0.07,
@@ -261,11 +284,21 @@ public class DDLBenchmark {
 
 	/** Mode: speed — time sketch construction. */
 	private static void speedTest(String type, int size, int buckets, int k, int reps, long seed){
+		if(size<0 || reps<0 || buckets<1 || k<1){
+			throw new IllegalArgumentException("Expected nonnegative size and reps, and positive buckets and k");
+		}
 		System.err.println("Speed test: type="+type+" size="+size+
 			" buckets="+buckets+" k="+k+" reps="+reps);
+		final String header="Type\tSize\tBuckets\tReps\tTotalSec\tPerRepSec\tAddsPerSec";
+		if(reps==0){
+			System.out.println(header);
+			System.err.println("No timed repetitions; speed summary is unavailable.");
+			return;
+		}
 
 		// Warmup
-		for(int i=0; i<3; i++){buildSketch(type, buckets, k, seed+i, size);}
+		final int registerCount=buildSketch(type, buckets, k, seed, size).buckets;
+		for(int i=1; i<3; i++){buildSketch(type, buckets, k, seed+i, size);}
 
 		long t0=System.nanoTime();
 		for(int i=0; i<reps; i++){
@@ -274,20 +307,43 @@ public class DDLBenchmark {
 		long elapsed=System.nanoTime()-t0;
 		double seconds=elapsed*1e-9;
 		double perRep=seconds/reps;
-		double addsPerSec=(double)size/perRep;
+		String addsPerSec=(elapsed==0 ? "N/A" : String.format("%.0f", size/perRep));
 
-		System.out.println("Type\tSize\tBuckets\tReps\tTotalSec\tPerRepSec\tAddsPerSec");
-		System.out.println(String.format("%s\t%d\t%d\t%d\t%.3f\t%.6f\t%.0f",
-			type, size, buckets, reps, seconds, perRep, addsPerSec));
+		System.out.println(header);
+		System.out.println(String.format("%s\t%d\t%d\t%d\t%.3f\t%.6f\t%s",
+			type, size, registerCount, reps, seconds, perRep, addsPerSec));
 	}
 
 	/** Mode: scaling — ref sketch vs sketches of varying sizes, multi-trial averaged. */
-	private static void scalingTest(String type, int refsize, int buckets, int k, long seed, int samples){
-		int[] sizes={2000, 4000, 8000, 16000, 32000, 64000, 128000, 256000,
-			512000, 1000000, 2000000, 4000000, 8000000, 16000000, 32000000, 64000000};
+	private static void scalingTest(String type, int refsize, int buckets, int k, long seed, int samples,
+			String sizesStr){
+		if(refsize<0 || samples<0 || buckets<1 || k<1){
+			throw new IllegalArgumentException("Expected nonnegative refsize and trials, and positive buckets and k");
+		}
+		final int[] sizes;
+		if(sizesStr==null){
+			sizes=new int[]{2000, 4000, 8000, 16000, 32000, 64000, 128000, 256000,
+				512000, 1000000, 2000000, 4000000, 8000000, 16000000, 32000000, 64000000};
+		}else{
+			String[] parts=sizesStr.split(",", -1);
+			sizes=new int[parts.length];
+			for(int i=0; i<parts.length; i++){
+				sizes[i]=Integer.parseInt(parts[i].trim());
+				if(sizes[i]<0){throw new IllegalArgumentException("Scaling sizes must be nonnegative");}
+			}
+		}
 
 		System.err.println("Scaling test: type="+type+" refsize="+refsize+
 			" buckets="+buckets+" k="+k+" samples="+samples);
+		System.err.println("Scaling sample sizes: "+Arrays.toString(sizes));
+		final String header="Size\tMode\tEqual\tLower\tHigher\tBothEmpty\tWKID\tANI\tGeoWKID";
+		if(samples==0){
+			System.out.println(header);
+			System.err.println("No scaling samples; averages are unavailable.");
+			return;
+		}
+		System.err.println("The subset series extends the reference stream at sizes above refsize.");
+		System.err.println("GeoWKID summarizes only trials with positive WKID.");
 
 		final int S=sizes.length;
 		final double[][] rndStats=new double[S][7];
@@ -333,7 +389,7 @@ public class DDLBenchmark {
 		}
 
 		final double n=samples;
-		System.out.println("Size\tMode\tEqual\tLower\tHigher\tBothEmpty\tWKID\tANI\tGeoWKID");
+		System.out.println(header);
 		for(int si=0; si<S; si++){
 			final double rndGeo=rndGeoCount[si]>0 ? Math.exp(rndStats[si][6]/rndGeoCount[si]) : 0;
 			System.out.println(String.format("%d\trandom\t%.1f\t%.1f\t%.1f\t%.1f\t%.6f\t%.6f\t%.6f",
@@ -352,6 +408,7 @@ public class DDLBenchmark {
 	 * NLZ (stored/2^m), and restored hash magnitude. Parallelized via streams.
 	 */
 	private static void cdfTest(String type, int n, int[] sizes, int buckets, int k, long seed){
+		validateCdfInputs(n, sizes, buckets, k);
 		final int eBits=DynamicDemiLog.exponentBits();
 		final int mBits=16-eBits;
 		final int mScale=1<<mBits;
@@ -361,15 +418,15 @@ public class DDLBenchmark {
 			" cardinalities="+sizes.length);
 
 		System.out.println("Cardinality\tRank\tAvgScore\tStdScore\tAvgFractNLZ\tAvgLogRestored");
+		if(n==0){
+			System.err.println("No CDF sketches; rank summaries are unavailable.");
+			return;
+		}
 
 		for(int size : sizes){
 			System.err.println("  Building "+n+" sketches at cardinality="+size+"...");
 			final long t0=System.nanoTime();
 
-			final double[] sumScore=new double[buckets];
-			final double[] sumSqScore=new double[buckets];
-			final double[] sumFractNLZ=new double[buckets];
-			final double[] sumLogRestored=new double[buckets];
 			final AtomicInteger progress=new AtomicInteger(0);
 
 			final int[][] allSorted=IntStream.range(0, n).parallel()
@@ -377,7 +434,7 @@ public class DDLBenchmark {
 					CardinalityTracker ct=buildSketch(type, buckets, k,
 						seed+i*99991L+size*7919L, size);
 					int[] vals=ct.bucketValues();
-					if(vals==null){return null;}
+					if(vals==null){throw new IllegalArgumentException("Type '"+type+"' does not support bucketValues().");}
 					Arrays.sort(vals);
 					int done=progress.incrementAndGet();
 					if(done%2000==0){System.err.println("    "+done+"/"+n);}
@@ -385,39 +442,51 @@ public class DDLBenchmark {
 				})
 				.toArray(int[][]::new);
 
-			int filled=buckets;
-			for(int r=0; r<buckets && allSorted[0][r]==0; r++){filled--;}
-			final int offset=buckets-filled;
+			final int width=allSorted[0].length;
+			int offset=width;
+			for(int[] vals : allSorted){
+				int first=0;
+				while(first<offset && vals[first]==0){first++;}
+				offset=first;
+			}
+			final int filled=width-offset;
+			final double[] sumScore=new double[filled];
+			final double[] sumSqScore=new double[filled];
+			final double[] sumFractNLZ=new double[filled];
+			final double[] sumLogRestored=new double[filled];
+			final int[] logSamples=new int[filled];
 
 			for(int i=0; i<n; i++){
 				int[] vals=allSorted[i];
-				if(vals==null){continue;}
 				for(int r=0; r<filled; r++){
 					int v=vals[offset+r];
 					sumScore[r]+=v;
 					sumSqScore[r]+=(double)v*v;
 					sumFractNLZ[r]+=(double)v/mScale;
-					long restored=restore(v);
-					if(restored>0){
-						sumLogRestored[r]+=Math.log((double)restored);
+					long restored=(v==0 ? 0 : restore(v));
+					if(restored!=0){
+						// The restored magnitude uses all 64 bits, including Java's sign bit.
+						final double magnitude=(restored<0 ? (restored&Long.MAX_VALUE)+0x1.0p63 : restored);
+						sumLogRestored[r]+=Math.log(magnitude);
+						logSamples[r]++;
 					}
 				}
 			}
 
 			double elapsed=(System.nanoTime()-t0)*1e-9;
-			System.err.println("  Done in "+String.format("%.1f",elapsed)+"s, filled="+filled+"/"+buckets);
+			System.err.println("  Done in "+String.format("%.1f",elapsed)+"s, ranks with samples="+filled+"/"+width);
 
 			for(int r=0; r<filled; r++){
 				double avg=sumScore[r]/n;
 				double variance=sumSqScore[r]/n-avg*avg;
 				double std=Math.sqrt(Math.max(0,variance));
 				double avgFNLZ=sumFractNLZ[r]/n;
-				double avgLogR=sumLogRestored[r]/n;
+				String avgLogR=(logSamples[r]==0 ? "N/A" : String.format("%.4f",sumLogRestored[r]/logSamples[r]));
 				System.out.println(size+"\t"+r+"\t"+
 					String.format("%.3f",avg)+"\t"+
 					String.format("%.3f",std)+"\t"+
 					String.format("%.5f",avgFNLZ)+"\t"+
-					String.format("%.4f",avgLogR));
+					avgLogR);
 			}
 		}
 	}
@@ -425,6 +494,10 @@ public class DDLBenchmark {
 	/** Mode: pairwise — compare two genome files and print detailed statistics. */
 	public static void pairwiseTest(String file1, String file2, int k, int buckets,
 			int threads, java.io.PrintStream outstream){
+		if(file1==null || file1.isEmpty() || file2==null || file2.isEmpty()){
+			throw new IllegalArgumentException("Pairwise mode requires two input paths");
+		}
+		if(k<1 || buckets<1){throw new IllegalArgumentException("Expected positive k and buckets");}
 		shared.Timer t=new shared.Timer();
 
 		DynamicDemiLog ddlA=(DynamicDemiLog)MultithreadedSketchLoader.loadTrackerFromSequence(
@@ -463,7 +536,7 @@ public class DDLBenchmark {
 		System.out.println("Cardinality1:\t"+cardA);
 		System.out.println("Cardinality2:\t"+cardB);
 		System.out.println("K:\t"+k);
-		System.out.println("Buckets:\t"+buckets);
+		System.out.println("Buckets:\t"+arrA.length);
 		System.out.println("Lower:\t"+lower);
 		System.out.println("Equal:\t"+equal);
 		System.out.println("Higher:\t"+higher);
@@ -511,27 +584,33 @@ public class DDLBenchmark {
 	 */
 	private static void cdfEstimateTest(String type, int n, int[] testSizes,
 			int buckets, int k, long seed, int refSize, int refN){
+		validateCdfInputs(n, testSizes, buckets, k);
+		if(refSize<0 || refN<0){throw new IllegalArgumentException("Expected nonnegative refsize and refn");}
+		// Estimator names
+		final String[] names={"Fnlz_IV","MLE_U","MLE_IV","MLE_Hn","MLE_Tr","MeanM"};
+		final int NE=names.length;
+		final StringBuilder header=new StringBuilder("TrueCard");
+		for(String name : names){header.append('\t').append(name);}
 		final int mBits=16-DynamicDemiLog.exponentBits();
 		final double mScale=1<<mBits;
 		final double twoTo64=(double)(1L<<62)*4.0;
 		final int trimPct=10;
-		final int trimLo=buckets*trimPct/100, trimHi=buckets-trimLo;
 
 		System.err.println("CDF estimate test: template="+refN+"x"+refSize+
 			" test="+n+" per cardinality, buckets="+buckets+
 			" exponent="+DynamicDemiLog.exponentBits());
+		if(n==0 || refN<2 || refSize==0){
+			System.out.println(header);
+			System.err.println("CDF error summaries require test samples and at least two nonempty template sketches.");
+			return;
+		}
 
 		// Phase 1: build templates in three representations
 		System.err.println("Phase 1: building templates from "+refN+" DDLs at card="+refSize+"...");
 		final long t0=System.nanoTime();
 
-		final double[] tmplFnlz=new double[buckets];
-		final double[] tmplFnlzVar=new double[buckets];
-		final double[] tmplRest=new double[buckets];
-		final double[] tmplRestVar=new double[buckets];
-		final double[] tmplInvR=new double[buckets];
-		final double[] tmplInvRVar=new double[buckets];
-		int tmplFilled;
+		final double[] tmplFnlz, tmplFnlzVar, tmplRest, tmplRestVar, tmplInvR, tmplInvRVar;
+		final int registerCount, tmplFilled;
 		{
 			final int[][] allSorted=IntStream.range(0, refN).parallel()
 				.mapToObj(i -> {
@@ -543,9 +622,22 @@ public class DDLBenchmark {
 				})
 				.toArray(int[][]::new);
 
+			registerCount=allSorted[0].length;
+			for(int[] values : allSorted){checkRegisterCount(values, registerCount);}
 			int offset=0;
-			while(offset<buckets && allSorted[0][offset]==0){offset++;}
-			tmplFilled=buckets-offset;
+			while(offset<registerCount && allSorted[0][offset]==0){offset++;}
+			tmplFilled=registerCount-offset;
+			if(tmplFilled==0){
+				System.out.println(header);
+				System.err.println("No occupied template ranks; CDF error summaries are unavailable.");
+				return;
+			}
+			tmplFnlz=new double[registerCount];
+			tmplFnlzVar=new double[registerCount];
+			tmplRest=new double[registerCount];
+			tmplRestVar=new double[registerCount];
+			tmplInvR=new double[registerCount];
+			tmplInvRVar=new double[registerCount];
 
 			for(int r=0; r<tmplFilled; r++){
 				double sf=0, sr=0, si=0;
@@ -576,6 +668,8 @@ public class DDLBenchmark {
 			}
 		}
 
+		final int trimLo=(int)((long)registerCount*trimPct/100), trimHi=registerCount-trimLo;
+		if(registerCount!=buckets){System.err.println("  Registers per sketch: "+registerCount);}
 		// Hann weights
 		final double[] hannW=new double[tmplFilled];
 		for(int r=0; r<tmplFilled; r++){
@@ -596,12 +690,13 @@ public class DDLBenchmark {
 					CardinalityTracker ct=buildSketch(type, buckets, k,
 						seed+i*99991L+refSize*31337L, refSize);
 					int[] vals=ct.bucketValues();
+					checkRegisterCount(vals, registerCount);
 					Arrays.sort(vals);
 					return vals;
 				})
 				.toArray(int[][]::new);
 			int offset=0;
-			while(offset<buckets && allSorted2[0][offset]==0){offset++;}
+			while(offset<registerCount && allSorted2[0][offset]==0){offset++;}
 			for(int r=0; r<tmplFilled; r++){
 				double sum=0;
 				for(int i=0; i<refN; i++){
@@ -626,17 +721,19 @@ public class DDLBenchmark {
 		}
 		System.err.println("  d' template built.");
 
-		// Estimator names
-		final String[] names={"Fnlz_IV","MLE_U","MLE_IV","MLE_Hn","MLE_Tr","MeanM"};
-		final int NE=names.length;
-
 		// Phase 2: test
-		StringBuilder header=new StringBuilder("TrueCard");
-		for(String nm : names){header.append('\t').append(nm);}
 		System.out.println(header);
+		System.err.println("CDF estimate table reports mean absolute percentage error.");
 
 		for(int testSize : testSizes){
 			System.err.println("  Testing card="+testSize+" ("+n+" trials)...");
+			if(testSize==0){
+				StringBuilder row=new StringBuilder("0");
+				for(int e=0; e<NE; e++){row.append("\tN/A");}
+				System.out.println(row);
+				System.err.println("  Relative error is unavailable at zero reference cardinality.");
+				continue;
+			}
 			final long t1=System.nanoTime();
 			final int ts=testSize;
 
@@ -645,12 +742,13 @@ public class DDLBenchmark {
 					CardinalityTracker ct=buildSketch(type, buckets, k,
 						seed+i*77777L+ts*13L+999999L, ts);
 					int[] rawVals=ct.bucketValues();
+					checkRegisterCount(rawVals, registerCount);
 					int[] vals=rawVals.clone();
 					Arrays.sort(vals);
 
 					int offset=0;
-					while(offset<vals.length && vals[offset]==0){offset++;}
-					int filled=vals.length-offset;
+					while(offset<registerCount && vals[offset]==0){offset++;}
+					int filled=registerCount-offset;
 					int usable=Math.min(filled, tmplFilled);
 
 					// FnlzIV: shift in fractNLZ, inverse variance weighted
@@ -695,7 +793,7 @@ public class DDLBenchmark {
 					// MLE variants: N = (-sumW / sumWL) * B
 					for(int wt=0; wt<4; wt++){
 						double nEst=(sumMWL[wt]!=0) ? -sumMW[wt]/sumMWL[wt] : 0;
-						ests[1+wt]=nEst*buckets;
+						ests[1+wt]=nEst*registerCount;
 					}
 					// MeanM
 					ests[5]=estimateMeanM(rawVals);
@@ -720,10 +818,31 @@ public class DDLBenchmark {
 
 			StringBuilder sb=new StringBuilder();
 			sb.append(String.format("  card=%-10d %5.1fs  MeanAbsErr:", testSize, testElapsed));
+			StringBuilder row=new StringBuilder().append(testSize);
 			for(int e=0; e<NE; e++){
-				sb.append(String.format(" %s=%.3f%%", names[e], 100*sumAbs[e]/n));
+				double percent=100*sumAbs[e]/n;
+				String cell=Double.isFinite(percent) ? String.format("%.3f", percent) : "N/A";
+				sb.append(' ').append(names[e]).append('=').append(cell);
+				if(Double.isFinite(percent)){sb.append('%');}
+				row.append('\t').append(cell);
 			}
+			System.out.println(row);
 			System.err.println(sb);
+		}
+	}
+
+	private static void checkRegisterCount(int[] values, int expected){
+		if(values.length!=expected){
+			throw new IllegalStateException("CDF register count "+values.length+" does not match "+expected);
+		}
+	}
+
+	private static void validateCdfInputs(int n, int[] sizes, int buckets, int k){
+		if(n<0 || buckets<1 || k<1){
+			throw new IllegalArgumentException("Expected nonnegative n and positive buckets and k");
+		}
+		for(int size : sizes){
+			if(size<0){throw new IllegalArgumentException("CDF sizes must be nonnegative");}
 		}
 	}
 }

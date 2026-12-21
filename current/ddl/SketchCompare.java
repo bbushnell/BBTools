@@ -1,7 +1,6 @@
 package ddl;
 
 import cardinality.CardinalityTracker;
-import cardinality.DynamicDemiLog;
 import fileIO.FileFormat;
 import fileIO.ReadWrite;
 import shared.Timer;
@@ -9,8 +8,6 @@ import stream.Read;
 import stream.Streamer;
 import stream.StreamerFactory;
 import structures.ListNum;
-
-import java.util.ArrayList;
 
 /**
  * Compares two genomes using any CardinalityTracker type that supports
@@ -46,14 +43,18 @@ public class SketchCompare {
 			else if(file1==null){file1=args[i];}
 			else if(file2==null){file2=args[i];}
 		}
+		if(file1==null || file2==null){
+			System.err.println("SketchCompare requires two input files.");
+			System.exit(1);
+		}
 
 		Timer t=new Timer();
 
 		CardinalityTracker ctA=CardinalityTracker.makeTracker(type, buckets, k, 12345L, 0f);
 		CardinalityTracker ctB=CardinalityTracker.makeTracker(type, buckets, k, 12345L, 0f);
 
-		long basesA=hashFile(file1, ctA, k);
-		long basesB=hashFile(file2, ctB, k);
+		long basesA=hashFile(file1, ctA);
+		long basesB=hashFile(file2, ctB);
 
 		long cardA=ctA.cardinality();
 		long cardB=ctB.cardinality();
@@ -66,8 +67,10 @@ public class SketchCompare {
 			System.exit(1);
 		}
 
+		final int effectiveK=ctA.k;
+		final int comparedBuckets=valsA.length;
 		int lower=0, equal=0, higher=0, bothEmpty=0;
-		for(int i=0; i<valsA.length; i++){
+		for(int i=0; i<comparedBuckets; i++){
 			int a=valsA[i], b=valsB[i];
 			if(a==0 && b==0){bothEmpty++; continue;}
 			if(a<b){lower++;}
@@ -78,7 +81,7 @@ public class SketchCompare {
 		int minDiv=Math.min(equal+lower, equal+higher);
 		if(minDiv<6){minDiv=6;}
 		float wkid=(equal<=0 ? 0 : Math.min(1f, (float)equal/minDiv));
-		float ani=(wkid>0 ? (float)Math.exp(Math.log(wkid)/k) : 0);
+		float ani=(wkid>0 ? (float)Math.exp(Math.log(wkid)/effectiveK) : 0);
 		float contAB=(equal+higher>0 ? Math.min(1f, (float)equal/(equal+higher)) : 0);
 		float contBA=(equal+lower>0 ? Math.min(1f, (float)equal/(equal+lower)) : 0);
 
@@ -91,8 +94,8 @@ public class SketchCompare {
 		System.out.println("Bases2:\t"+basesB);
 		System.out.println("Cardinality1:\t"+cardA);
 		System.out.println("Cardinality2:\t"+cardB);
-		System.out.println("K:\t"+k);
-		System.out.println("Buckets:\t"+buckets);
+		System.out.println("K:\t"+effectiveK);
+		System.out.println("Buckets:\t"+comparedBuckets);
 		System.out.println("Lower:\t"+lower);
 		System.out.println("Equal:\t"+equal);
 		System.out.println("Higher:\t"+higher);
@@ -108,26 +111,39 @@ public class SketchCompare {
 			type, ani*100, wkid, equal, lower+equal+higher, bothEmpty));
 	}
 
-	private static long hashFile(String path, CardinalityTracker ct, int k){
-		FileFormat ff=FileFormat.testInput(path, FileFormat.FASTA, null, true, true);
-		Streamer cris=StreamerFactory.getReadInputStream(-1, false, ff, null, -1);
-		cris.start();
-
+	/** Hashes the delivered reads and counts their bases, including mates. */
+	private static long hashFile(String path, CardinalityTracker ct){
+		final FileFormat ff=FileFormat.testInput(path, FileFormat.FASTA, null, true, true);
+		final Streamer input=StreamerFactory.getReadInputStream(-1, false, ff, null, -1);
 		long bases=0;
-		ListNum<Read> ln=cris.nextList();
-		ArrayList<Read> reads=(ln!=null ? ln.list : null);
-		while(ln!=null && reads!=null && reads.size()>0){
-			for(Read r : reads){
-				ct.hash(r);
-				bases+=r.length();
-				if(r.mate!=null){bases+=r.mate.length();}
+		Throwable primary=null;
+		try{
+			input.start();
+			for(ListNum<Read> batch=input.nextList(); batch!=null; batch=input.nextList()){
+				try{
+					if(batch.isEmpty()){continue;}
+					for(Read r : batch.list){
+						ct.hash(r);
+						bases+=r.length();
+						if(r.mate!=null){bases+=r.mate.length();}
+					}
+				}finally{
+					input.returnList(batch);
+				}
 			}
-			cris.returnList(ln);
-			ln=cris.nextList();
-			reads=(ln!=null ? ln.list : null);
+		}catch(RuntimeException | Error failure){
+			primary=failure;
+			throw failure;
+		}finally{
+			try{
+				if(ReadWrite.closeStream(input) && primary==null){
+					throw new IllegalStateException("Error reading sketch input: "+path);
+				}
+			}catch(RuntimeException | Error closing){
+				if(primary==null){throw closing;}
+				if(primary!=closing){primary.addSuppressed(closing);}
+			}
 		}
-		cris.returnList(ln);
-		ReadWrite.closeStreams(cris);
 		return bases;
 	}
 }

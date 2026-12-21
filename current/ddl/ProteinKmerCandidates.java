@@ -1,5 +1,7 @@
 package ddl;
 
+import static ddl.DDLTableFields.numericField;
+
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -183,8 +185,11 @@ public final class ProteinKmerCandidates{
 			try{
 				require(Arrays.equals(reader.nextLine(),"rank\tpacked_word\tnegative_occurrences\tpositive_occurrences\tinteger_score".getBytes(StandardCharsets.US_ASCII)),"Wrong score-table schema");
 				for(byte[] line=reader.nextLine();line!=null;line=reader.nextLine()){
-					parser.set(line);require(parser.terms()==5 && count<size && parser.parseInt(0)==count+1,"Invalid rank/count");
-					final int word=parser.parseInt(1);final long n=parser.parseLong(2),p=parser.parseLong(3),score=parser.parseLong(4);
+					parser.set(line);require(parser.terms()==5 && count<size && numericField(parser,0,Integer.MAX_VALUE,"rank",table)==count+1,"Invalid rank/count");
+					final int word=(int)numericField(parser,1,Integer.MAX_VALUE,"packed_word",table);
+					final long n=numericField(parser,2,Long.MAX_VALUE,"negative_occurrences",table);
+					final long p=numericField(parser,3,Long.MAX_VALUE,"positive_occurrences",table);
+					final long score=numericField(parser,4,Long.MAX_VALUE,"integer_score",table);
 					require(word>=0 && word<(1<<30) && n>=0 && n<=nn && p>=0 && p<=pn && score>0 &&
 						score==(weighted ? weights.score(n,p) : n),"Invalid word/count/score");
 					require(score<previousScore || (score==previousScore && word>previousWord),"Scores must descend with packed-word ties ascending");
@@ -290,11 +295,11 @@ public final class ProteinKmerCandidates{
 			require(header!=null && Arrays.equals(header,"rank\tpacked_word\tword\toccurrences".getBytes(StandardCharsets.US_ASCII)),"Wrong top-table schema");
 			for(byte[] line=reader.nextLine();line!=null;line=reader.nextLine()){
 				require(rows<expected,"Excess top rows");parser.set(line);
-				require(parser.terms()==4 && parser.parseInt(0)==rows+1 && parser.length(2)==k,"Wrong rank/word length/schema");
+				require(parser.terms()==4 && numericField(parser,0,Integer.MAX_VALUE,"rank",table)==rows+1 && parser.length(2)==k,"Wrong rank/word length/schema");
 				int packed=0;
 				for(int i=0;i<k;i++){final int aa=AA.indexOf((char)parser.parseByte(2,i));require(aa>=0,"Noncanonical word");packed=(packed<<5)|aa;}
-				final long count=parser.parseLong(3);
-				require(parser.parseInt(1)==packed && count>0,"Invalid packed key/count");
+				final long count=numericField(parser,3,Long.MAX_VALUE,"occurrences",table);
+				require(numericField(parser,1,Integer.MAX_VALUE,"packed_word",table)==packed && count>0,"Invalid packed key/count");
 				require(rows==0 || count<counts[rows-1] || (count==counts[rows-1] && packed>words[rows-1]),"Wrong frequency/tie order");
 				words[rows]=packed;counts[rows++]=count;
 			}
@@ -322,8 +327,8 @@ public final class ProteinKmerCandidates{
 					final int b=parser.parseByte(1,i),aa=b>=0 && b<ENCODE.length ? ENCODE[b] : -1;
 					require(aa>=0,"Noncanonical count word");word=(word<<5)|aa;
 				}
-				final long count=parser.parseLong(2);
-				require(word>previous && parser.parseInt(0)==word && count>0,"Count key/order/occurrences invalid");
+				final long count=numericField(parser,2,Long.MAX_VALUE,"occurrences",table);
+				require(word>previous && numericField(parser,0,Integer.MAX_VALUE,"packed_word",table)==word && count>0,"Count key/order/occurrences invalid");
 				previous=word;rows++;windows=Math.addExact(windows,count);
 				require(rows<=expectedRows && windows<=expectedWindows,"Count table exceeds accepted totals");heap.add(word,count);
 			}

@@ -3,6 +3,7 @@ package test.ddl;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.Arrays;
 
 import ddl.DDLFamilyProfiles;
@@ -18,6 +19,7 @@ import ddl.ProteinKmerGeometry;
 public final class DDLFamilySearchStructuralTest{
 
 	public static void main(String[] args) throws Exception{
+		checkBareListName();
 		final Path root=Files.createTempDirectory("ddl_structural_");
 		final Path good=fixture(root.resolve("good"),summary("",""),profiles(4));
 		final Path firstList=list(root.resolve("first.tsv"),good,PIN_A,PIN_B);
@@ -124,6 +126,27 @@ public final class DDLFamilySearchStructuralTest{
 			"Repeated track calls verify rather than replacing the baseline");
 
 		System.out.println("DDL_FAMILY_SEARCH_STRUCTURAL_TEST_PASS");
+	}
+
+	/** Both the list filename and the profile entry can be relative. */
+	private static void checkBareListName() throws Exception{
+		Path cwd=Paths.get(".");
+		Path dir=Files.createTempDirectory(cwd,"ddl-relative-profile-");
+		Path bare=Files.createTempFile(cwd,"ddl-relative-list-",".tsv").getFileName();
+		try{
+			Path profile=fixture(dir,summary("",""),profiles(4));
+			list(bare,profile,PIN_A,PIN_B);
+			StructuralInputs inputs=new StructuralInputs();
+			Index index=DDLFamilySearch.loadForAttributionStructural(bare,4,ProteinKmerGeometry.exact(5),0,
+				DDLFamilyProfiles.SKETCH_PLAIN,4,8,inputs);
+			inputs.verify();
+			check(Arrays.equals(index.names,new String[]{"fixture:a","fixture:b"}),"Wrong families from relative list");
+		}finally{
+			Files.deleteIfExists(bare);
+			Files.deleteIfExists(dir.resolve("summary.tsv"));
+			Files.deleteIfExists(dir.resolve("profiles.tsv"));
+			Files.delete(dir);
+		}
 	}
 
 	private static Path fixture(Path dir,String summary,String profiles) throws Exception{

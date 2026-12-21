@@ -84,6 +84,13 @@ public final class ProteinKmerCandidatesTest{
 		reject(()->ProteinKmerCandidates.readRanked(table,fasta,5,1),"Zero occurrences");
 		write(table,header+"2\t0\tAAAAA\t1\n");
 		reject(()->ProteinKmerCandidates.readRanked(table,fasta,5,1),"Wrong rank");
+		write(fasta,">1_count_1\nAAAAA\n");
+		write(table,header+"4294967297\t0\tAAAAA\t1\n");
+		rejectMessage(()->ProteinKmerCandidates.readRanked(table,fasta,5,1),"Invalid rank");
+		write(table,header+"1\t4294967296\tAAAAA\t1\n");
+		rejectMessage(()->ProteinKmerCandidates.readRanked(table,fasta,5,1),"Invalid packed_word");
+		write(table,header+"1\t0\tAAAAA\t18446744073709551617\n");
+		rejectMessage(()->ProteinKmerCandidates.readRanked(table,fasta,5,1),"Invalid occurrences");
 		write(table,header+"1\t658099827\tVVVVVV\t1\n");write(fasta,">1_count_1\nVVVVVV\n");
 		equal(ProteinKmerCandidates.readRanked(table,fasta,6,1),new int[]{658099827},"Retain all30 K6 key bits");
 	}
@@ -178,6 +185,10 @@ public final class ProteinKmerCandidatesTest{
 		reject(()->ProteinKmerCandidates.rankCounts(table,6,1,2,4),"Duplicate full-table key");
 		write(table,header+"1\tAAAAAR\t2\n0\tAAAAAA\t2\n");
 		reject(()->ProteinKmerCandidates.rankCounts(table,6,1,2,4),"Decreasing full-table key");
+		write(table,header+"4294967296\tAAAAAA\t1\n");
+		rejectMessage(()->ProteinKmerCandidates.rankCounts(table,6,1,1,1),"Invalid packed_word");
+		write(table,header+"0\tAAAAAA\t18446744073709551617\n");
+		rejectMessage(()->ProteinKmerCandidates.rankCounts(table,6,1,1,1),"Invalid occurrences");
 		write(table,header+"1\tAAAAAA\t2\n");
 		reject(()->ProteinKmerCandidates.rankCounts(table,6,1,1,2),"Mismatched full-table key");
 		write(table,header+"0\tAAAAAX\t2\n");
@@ -374,7 +385,18 @@ public final class ProteinKmerCandidatesTest{
 			gzip(score,invalid[i]);final Path bad=root.resolve("bad_export_score_"+i);
 			reject(()->ProteinKmerCandidates.main(new String[]{args[0],"out="+bad}),"Reject bad rank, score or truncated ranking");
 			check(!Files.exists(bad),"Invalid score table cannot publish ranked output");
-		}gzip(score,valid);
+		}
+		final int rowStart=valid.indexOf('\n')+1,rowEnd=valid.indexOf('\n',rowStart);
+		final String[] columns=valid.substring(0,rowStart-1).split("\t");
+		for(int col=0;col<columns.length;col++){
+			final String[] row=valid.substring(rowStart,rowEnd).split("\t");
+			row[col]=new java.math.BigInteger(row[col]).add(java.math.BigInteger.ONE.shiftLeft(col<2 ? 32 : 64)).toString();
+			gzip(score,valid.substring(0,rowStart)+String.join("\t",row)+valid.substring(rowEnd));
+			final Path bad=root.resolve("overflow_export_"+columns[col]);
+			rejectMessage(()->ProteinKmerCandidates.main(new String[]{args[0],"out="+bad}),"Invalid "+columns[col]+" in "+score);
+			check(!Files.exists(bad),"Overflowing score-table field published output");
+		}
+		gzip(score,valid);
 		final Path fasta=result.resolve("raw_shadow_k6_2048.faa");final String original=text(fasta);
 		write(fasta,original.replaceFirst(word(4096,6),"VVVVVV"));
 		reject(()->ProteinKmerCandidates.main(new String[]{args[0],"out="+root.resolve("bad_export_membership")}),"Score and FASTA word sets must agree");

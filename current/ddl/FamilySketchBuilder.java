@@ -87,8 +87,8 @@ public final class FamilySketchBuilder{
 		require(packedSelection || keyPolicy.policy==DDLKeyTieBreak.Policy.SMALLEST,
 			"Nondefault policies require packed selection");
 		keyScratch=packedSelection ? new DDLKeyTieBreak.Workspace(width) : null;
-		consensusKeys=keyPolicy.policy==DDLKeyTieBreak.Policy.CONSENSUS_DIVERSITY || keyPolicy.consensusMemberBonus>0 ?
-			new DDLKeyTieBreak.KeySet(width) : null;
+		consensusKeys=keyPolicy.policy.needsConsensusMembership() || keyPolicy.consensusMemberBonus>0 ?
+			new DDLKeyTieBreak.KeySet(width,geometry.keyLayout()) : null;
 	}
 
 	/*--------------------------------------------------------------*/
@@ -139,7 +139,7 @@ public final class FamilySketchBuilder{
 	/**
 	 * Writes the selected profile for this rebuild without changing accumulated member votes.
 	 * Nonpacked selection delegates to the default overload and ignores label/consensus.
-	 * Packed diversity policies require a nonempty familyLabel; consensus-diversity or
+	 * Packed diversity policies require a nonempty familyLabel; a consensus tie rule or
 	 * a positive bonus also requires encodedConsensus, enumerated afresh on every call.
 	 * Each argument is ignored when its corresponding condition does not apply.
 	 * Output must have exact width and is not retained.
@@ -147,8 +147,7 @@ public final class FamilySketchBuilder{
 	public void writeProfile(final char[] out,final String familyLabel,final byte[] encodedConsensus){
 		require(out!=null && out.length==width && profile.members()>0,"Require populated profile and exact-width output");
 		if(!packedSelection){writeProfile(out);return;}
-		final boolean hash=keyPolicy.policy==DDLKeyTieBreak.Policy.DIVERSITY || keyPolicy.policy==DDLKeyTieBreak.Policy.CONSENSUS_DIVERSITY;
-		final long seed=hash ? DDLKeyTieBreak.familySeed(familyLabel) : 0;
+		final long seed=keyPolicy.policy.needsFamilySeed() ? DDLKeyTieBreak.familySeed(familyLabel) : 0;
 		if(consensusKeys!=null){
 			require(encodedConsensus!=null,"Consensus policy requires the current encoded consensus");
 			// Adds all consensus keys to the selectable set before modal reduction.
@@ -206,7 +205,7 @@ public final class FamilySketchBuilder{
 	 * Does not compare selection policy, consensus bonus or raw-tail counts, and performs no file check. */
 	public boolean matchesGeometry(int width_,ProteinKmerGeometry geometry_,long seed_,ProteinPositionMode positionMode_,
 			int partitions_,int overlap_,String blacklistSha80){
-		return width==width_ && geometry.equals(geometry_) && sketchSeed==seed_ && positionMode==positionMode_ &&
+		return width==width_ && geometry.sameSketchGeometry(geometry_) && sketchSeed==seed_ && positionMode==positionMode_ &&
 			partitions==partitions_ && overlap==overlap_ &&
 			(blacklist==null ? blacklistSha80==null : blacklist.sha80().equals(blacklistSha80));
 	}

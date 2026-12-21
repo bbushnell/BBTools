@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.TreeSet;
 
 import cardinality.DynamicDemiLog;
@@ -13,7 +14,6 @@ import map.IntHashSet;
 import map.IntObjectMap;
 import parse.Parse;
 import parse.Parser;
-import shared.KillSwitch;
 import shared.Shared;
 import shared.Timer;
 import shared.Tools;
@@ -67,6 +67,7 @@ public class DDLMerger {
 
 			if(a.equals("k")){
 				k=Integer.parseInt(b);
+				if(k==0){throw new IllegalArgumentException("k= must be positive or -1 to use the input headers.");}
 			}else if(a.equals("buckets")){
 				targetBuckets=Integer.parseInt(b);
 			}else if(a.equals("exponent") || a.equals("ebits")){
@@ -123,28 +124,31 @@ public class DDLMerger {
 	/*--------------------------------------------------------------*/
 
 	void process(Timer t){
+		//Establish the authoritative k from the inputs before anything uses it (blacklist load,
+		//record parsing, output header): k PROPAGATES from the input #k headers, and setFileK
+		//(called per file during load) fails loud if the inputs disagree.  An explicit k= must
+		//match the inputs.
+		String kSource="command-line k=";
+		if(k<1 && baseFile!=null){kSource=baseFile; k=DDLLoader.peekK(baseFile);}
+		for(String path : inFiles){
+			if(k>0){break;}
+			kSource=path;
+			k=DDLLoader.peekK(path);
+		}
+		if(k<1){throw new IllegalArgumentException("No input declares a #k header; specify k= explicitly.");}
+		DDLLoader.setFileK(k, kSource);
+		//Load the blacklist once so condense can prefer non-blacklisted kmers (bake the blacklist
+		//into the condensed DB, equivalent to re-sketching with blacklist= but without reading genomes).
+		if(blacklistFile!=null){DynamicDemiLog.loadBlacklist(blacklistFile, k);}
 		//addnovelonly: keep the base DB whole, add only novel-tid records from in=.
 		if(baseFile!=null){processAddNovel(t); return;}
 		//Load all records from all files, tagged with source category
 		final ArrayList<TaggedRecord> all=new ArrayList<TaggedRecord>();
 		int condensed=0;
-		//Establish the authoritative k from the inputs before anything uses it (blacklist load,
-		//record parsing, output header): k PROPAGATES from the input #k headers, and setFileK
-		//(called per file during load) fails loud if the inputs disagree.  An explicit k= must
-		//match the inputs.
-		{
-			int inputK=DDLLoader.peekK(inFiles[0]);
-			assert(inputK>0) : KillSwitch.assertDie("No #k header in "+inFiles[0]+"; specify k= explicitly.");
-			assert(k<0 || k==inputK) : KillSwitch.assertDie("Requested k="+k+" but input "+inFiles[0]+" has k="+inputK+".");
-			k=inputK;
-		}
-		//Load the blacklist once so condense can prefer non-blacklisted kmers (bake the blacklist
-		//into the condensed DB, equivalent to re-sketching with blacklist= but without reading genomes).
-		if(blacklistFile!=null){DynamicDemiLog.loadBlacklist(blacklistFile, k);}
 		for(String path : inFiles){
 			int cat=categorize(path);
 			String origin=originFromFilename(path);
-			ArrayList<DDLRecord> records=DDLLoaderMT.loadFile(path, k);
+			ArrayList<DDLRecord> records=loadInput(path);
 			for(DDLRecord rec : records){
 				if(rec.origin==null){rec.origin=origin;}
 				//Filter AT LOAD, before anything accumulates: a dropped record never enters the
@@ -237,16 +241,10 @@ public class DDLMerger {
 	 * chloroplast/plasmid records), then add from in= only records whose taxID is ABSENT from
 	 * the base.  Duplicates within the additions collapse to the first seen. */
 	private void processAddNovel(Timer t){
-		int inputK=DDLLoader.peekK(baseFile);
-		assert(inputK>0) : KillSwitch.assertDie("No #k header in base="+baseFile+"; specify k= explicitly.");
-		assert(k<0 || k==inputK) : KillSwitch.assertDie("Requested k="+k+" but base "+baseFile+" has k="+inputK+".");
-		k=inputK;
-		if(blacklistFile!=null){DynamicDemiLog.loadBlacklist(blacklistFile, k);}
-
 		//Phase 1: the base is kept whole; collect its taxID set.
 		final IntHashSet baseTids=new IntHashSet(1<<20);
 		final ArrayList<DDLRecord> results=new ArrayList<DDLRecord>();
-		for(DDLRecord rec : DDLLoaderMT.loadFile(baseFile, k)){
+		for(DDLRecord rec : loadInput(baseFile)){
 			if(rec.origin==null){rec.origin=originFromFilename(baseFile);}
 			rec.cardinality=rec.ddl.cardinality();
 			results.add(rec);
@@ -258,7 +256,7 @@ public class DDLMerger {
 		final IntHashSet addedTids=new IntHashSet(1<<20);
 		int droppedInBase=0, droppedDup=0;
 		for(String path : inFiles){
-			for(DDLRecord rec : DDLLoaderMT.loadFile(path, k)){
+			for(DDLRecord rec : loadInput(path)){
 				final int tid=rec.taxID;
 				if(rec.origin==null){rec.origin=originFromFilename(path);}
 				if(tid>=0 && baseTids.contains(tid)){droppedInBase++; continue;}
@@ -272,6 +270,16 @@ public class DDLMerger {
 		finishAndWrite(results, t);
 	}
 
+	private ArrayList<DDLRecord> loadInput(String path){
+		final DDLLoader.FileHeader header=new DDLLoader.FileHeader(k);
+		final ArrayList<DDLRecord> records=DDLLoaderMT.loadFile(path, k, Shared.threads(), 0, header);
+		if(firstHeader==null){firstHeader=header;}
+		else if(!Objects.equals(firstHeader.seed, header.seed) || !Objects.equals(firstHeader.blacklist, header.blacklist)){
+			headersAgree=false;
+		}
+		return records;
+	}
+
 	/** Sorts (taxID, name, cardinality), renumbers #id sequentially, writes the DDL file and the
 	 * tids file, and reports.  Shared by the merge path and the addnovelonly path. */
 	private void finishAndWrite(ArrayList<DDLRecord> results, Timer t){
@@ -282,7 +290,7 @@ public class DDLMerger {
 			Collections.sort(results, (a, b) -> {
 				int x=ReadComparatorTaxa.compareNodes(nodeFor(a.taxID, tt), nodeFor(b.taxID, tt), tt);
 				if(x!=0){return x;}
-				int y=a.taxID-b.taxID;
+				int y=Integer.compare(a.taxID, b.taxID);
 				if(y!=0){return y;}
 				int z=(a.name==null ? "" : a.name).compareTo(b.name==null ? "" : b.name);
 				if(z!=0){return z;}
@@ -290,7 +298,7 @@ public class DDLMerger {
 			});
 		}else{
 			Collections.sort(results, (a, b) -> {
-				int x=a.taxID-b.taxID;
+				int x=Integer.compare(a.taxID, b.taxID);
 				if(x!=0){return x;}
 				int y=(a.name==null ? "" : a.name).compareTo(b.name==null ? "" : b.name);
 				if(y!=0){return y;}
@@ -313,8 +321,14 @@ public class DDLMerger {
 			numbered.add(fresh);
 		}
 
-		final String bl=(blacklistFile!=null ? blacklistFile : DDLLoader.lastBlacklistHeader);
-		DDLLoader.writeFile(numbered, out, overwrite, k, 12345L, bl);
+		if(headersAgree && firstHeader!=null){
+			firstHeader.k=k;
+			if(blacklistFile!=null){firstHeader.blacklist=blacklistFile;}
+			DDLLoader.writeFile(numbered, out, overwrite, firstHeader);
+		}else{
+			final String bl=(blacklistFile!=null ? blacklistFile : DDLLoader.lastBlacklistHeader);
+			DDLLoader.writeFile(numbered, out, overwrite, k, 12345L, bl);
+		}
 		writeTids(numbered);
 
 		t.stop();
@@ -560,6 +574,8 @@ public class DDLMerger {
 	/*--------------------------------------------------------------*/
 
 	private final ArrayList<String> inList=new ArrayList<String>();
+	private DDLLoader.FileHeader firstHeader;
+	private boolean headersAgree=true;
 	private String[] inFiles;
 	private String out;
 	private int k=-1;//-1 = adopt from input #k headers (all inputs must agree); k= forces/validates it

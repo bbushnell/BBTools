@@ -1,6 +1,10 @@
 package ddl;
 
+import static ddl.DDLSSULoader.addRiboReferences;
+
 import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.concurrent.atomic.AtomicLong;
@@ -22,6 +26,7 @@ import shared.Tools;
 import stream.Read;
 import stream.StreamerFactory;
 import structures.ByteBuilder;
+import structures.IntList;
 
 /**
  * SSU-specific comparison tool.  Compares 16S/18S ribosomal sequences
@@ -49,18 +54,21 @@ public class SSUCompare {
 		boolean useIndex=true, callMode=false, alignSSU=true, banSelf=false;
 		boolean local=false, loud=false, callSetByUser=false;
 		String address=null;
-		String refFile=null, ref16sFile=null, ref18sFile=null, queryFile=null;
+		String refFile=null, ref16sFile=null, ref18sFile=null, refITSFile=null, queryFile=null;
 		String lookupName=null;
 		int lookupTid=-1;
-		int filterType=-1;
+		int typeMask=0;
 		String literal=null;
 		ArrayList<String> inFiles=new ArrayList<>();
 		DDLFormatter formatter=new DDLFormatter();
+		formatter.printRank=true;
+		formatter.printQLen=true;
+		formatter.printRLen=true;
 		Parser parser=new Parser();
 		DynamicDemiLog.setExponent(4);
 
 		for(int i=0; i<args.length; i++){
-			String[] split=args[i].split("=");
+			String[] split=Parse.splitOnFirst(args[i], '=');
 			String a=split[0].toLowerCase();
 			String b=split.length>1 ? split[1] : null;
 			if(a.equals("name") || a.equals("organism")){lookupName=b;}
@@ -72,11 +80,12 @@ public class SSUCompare {
 			else if(a.equals("ref")){refFile=b;}
 			else if(a.equals("ref16s") || a.equals("ref16")){ref16sFile=b;}
 			else if(a.equals("ref18s") || a.equals("ref18")){ref18sFile=b;}
-			else if(a.equals("refits") || a.equals("itsref")){refFile=b;}
+			else if(a.equals("refits") || a.equals("itsref")){refITSFile=b;}
 			else if(a.equals("literal")){literal=b;}
-			else if(a.equals("its")){filterType=DDLRecord.RIBO_ITS;}
-			else if(a.equals("16s")){filterType=DDLRecord.RIBO_16S;}
-			else if(a.equals("18s")){filterType=DDLRecord.RIBO_18S;}
+			else if(a.equals("its")){typeMask|=1<<DDLRecord.RIBO_ITS;}
+			else if(a.equals("16s")){typeMask|=1<<DDLRecord.RIBO_16S;}
+			else if(a.equals("18s")){typeMask|=1<<DDLRecord.RIBO_18S;}
+			else if(a.equals("ssu")){typeMask|=(1<<DDLRecord.RIBO_16S)|(1<<DDLRecord.RIBO_18S);}
 			else if(a.equals("qf") || a.equals("queryfile")){queryFile=b;}
 			else if(a.equals("records") || a.equals("maxrecords")){maxRecords=Integer.parseInt(b);}
 			else if(a.equals("minhits")){minHits=Integer.parseInt(b);}
@@ -93,7 +102,7 @@ public class SSUCompare {
 			else if(a.equals("server")){local=!Parse.parseBoolean(b);}
 			else if(a.equals("in")){inFiles.add(b);}
 			else if(parser.parse(args[i], a, b)){/* handled */}
-			else if(b==null && !a.startsWith("-")){inFiles.add(args[i]);}
+			else if(!a.startsWith("-") && (b==null || new File(args[i]).isFile())){inFiles.add(args[i]);}
 		}
 
 		int threads=Shared.threads();
@@ -103,7 +112,7 @@ public class SSUCompare {
 			if(blPath!=null){DynamicDemiLog.loadBlacklist(blPath, k);}
 		}
 
-		if(!callMode && !callSetByUser && queryFile==null && !inFiles.isEmpty()){
+		if(!callMode && !callSetByUser && queryFile==null && lookupName==null && lookupTid<0 && literal==null && !inFiles.isEmpty()){
 			if(hasLongSequence(inFiles)){
 				System.err.println("WARNING: Input contains sequences longer than "+MAX_SSU_LEN+"bp.");
 				System.err.println("Switching to gene-calling mode. Use call=f to force SSU mode.");
@@ -111,25 +120,28 @@ public class SSUCompare {
 			}
 		}
 
-		if(!local && address==null && refFile==null && ref16sFile==null && ref18sFile==null){
+		if(!local && address==null && refFile==null && ref16sFile==null && ref18sFile==null && refITSFile==null){
 			address=DEFAULT_ADDRESS;
 		}
 		if(address!=null && !local){
-			//TODO: Possible bug [ddl/SSUCompare#001] - this routes ALL non-local runs through sendToServer, which
-			//carries neither the lookup name/tid nor the literal. So server-side lookup (name=/tid=) and literal=
-			//are unreachable from the client: sendLookupToServer(665)/sendLiteralToServer(686) emit exactly the
-			////name=///literal= that SSUServer.processLookup/processLiteral expect, but are NEVER called (dead).
-			//Fix: dispatch lookupName/lookupTid -> sendLookupToServer, literal -> sendLiteralToServer here. FLOATED.
-			sendToServer(inFiles, address, callMode, maxRecords, minHits, buffer, formatter);
+			if(lookupName!=null || lookupTid>=0){
+				sendLookupToServer(address, lookupName, lookupTid, typeMask, formatter);
+			}else if(queryFile!=null){
+				throw new IllegalArgumentException("Prebuilt DDL query files (qf=) require local=t and a local reference database");
+			}else if(literal!=null){
+				sendLiteralToServer(address, literal, maxRecords, minHits, buffer, formatter);
+			}else{
+				sendToServer(inFiles, address, callMode, maxRecords, minHits, buffer, formatter);
+			}
 			return;
 		}
 
-		if(refFile==null && ref16sFile==null && ref18sFile==null){
+		if(refFile==null && ref16sFile==null && ref18sFile==null && refITSFile==null){
 			refFile=Resources.find("?riboSketchDDL.tsv.gz");
 		}
 
 		if(lookupName!=null || lookupTid>=0){
-			lookupMode(refFile, lookupName, lookupTid, filterType, k, threads, formatter);
+			lookupMode(refFile, ref16sFile, ref18sFile, refITSFile, lookupName, lookupTid, typeMask, k, threads, formatter);
 			return;
 		}
 
@@ -143,19 +155,16 @@ public class SSUCompare {
 		formatter.printBases=false;
 		formatter.printCompleteness=false;
 		formatter.printQueryName=false;
-		formatter.printRank=true;
 		formatter.printType=true;
-		formatter.printQLen=true;
-		formatter.printRLen=true;
 		formatter.printFile=true;
 		formatter.printContig=true;
 		formatter.printStart=true;
 		formatter.printStrand=true;
 
-		run(inFiles, queryFile, literal, refFile, ref16sFile, ref18sFile, k, buckets, maxRecords, buffer, minHits, useIndex, callMode, alignSSU, banSelf, threads, loud, formatter);
+		run(inFiles, queryFile, literal, refFile, ref16sFile, ref18sFile, refITSFile, k, buckets, maxRecords, buffer, minHits, useIndex, callMode, alignSSU, banSelf, threads, loud, formatter);
 	}
 
-	private static void run(ArrayList<String> inFiles, String queryFile, String literal, String refPath, String ref16sPath, String ref18sPath,
+	private static void run(ArrayList<String> inFiles, String queryFile, String literal, String refPath, String ref16sPath, String ref18sPath, String refITSPath,
 			int k, int buckets, int maxRecords, int buffer, int minHits, boolean useIndex, boolean callMode,
 			boolean alignSSU, boolean banSelf, int threads, boolean loud, DDLFormatter formatter){
 		Timer t=new Timer();
@@ -171,31 +180,9 @@ public class SSUCompare {
 		map.IntObjectMap<byte[]> mapITS=DDLSSULoader.loadITSMapDefault();
 
 		if(ref16sPath!=null || ref18sPath!=null){
-			if(ref16sPath!=null){
-				System.err.println("Loading 16S references from "+ref16sPath+"...");
-				ArrayList<DDLRecord> r16=DDLLoaderMT.loadFile(ref16sPath, k, threads);
-				for(DDLRecord rec : r16){
-					if(rec.taxID>0 && map16!=null){
-						byte[] seq=map16.get(rec.taxID);
-						if(seq!=null){rec.r16S=seq;}
-					}
-				}
-				System.err.println("Loaded "+r16.size()+" 16S refs.");
-				refs.addAll(r16);
-			}
-			if(ref18sPath!=null){
-				System.err.println("Loading 18S references from "+ref18sPath+"...");
-				ArrayList<DDLRecord> r18=DDLLoaderMT.loadFile(ref18sPath, k, threads);
-				for(DDLRecord rec : r18){
-					if(rec.taxID>0 && map18!=null){
-						byte[] seq=map18.get(rec.taxID);
-						if(seq!=null){rec.r18S=seq;}
-					}
-				}
-				System.err.println("Loaded "+r18.size()+" 18S refs.");
-				refs.addAll(r18);
-			}
-		}else{
+			addRiboReferences(refs, ref16sPath, k, threads, map16, DDLRecord.RIBO_16S);
+			addRiboReferences(refs, ref18sPath, k, threads, map18, DDLRecord.RIBO_18S);
+		}else if(refPath!=null){
 			System.err.println("Loading references from "+refPath+"...");
 			refs=DDLLoaderMT.loadFile(refPath, k, threads);
 			int a16=0, a18=0, aITS=0;
@@ -225,12 +212,13 @@ public class SSUCompare {
 			System.err.println("Attached "+a16+" 16S, "+a18+" 18S, "+aITS+" ITS sequences to "+refs.size()+" refs.");
 		}
 
+		addRiboReferences(refs, refITSPath, k, threads, mapITS, DDLRecord.RIBO_ITS);
 		long tRefLoad=System.nanoTime()-ts;
 		System.err.println("Total: "+refs.size()+" reference DDLs in "+fmt(tRefLoad)+" seconds.");
 		long tSSULoad=0;
 
 		DDLIndexBase index=null;
-		if(useIndex){
+		if(useIndex && !refs.isEmpty()){
 			ts=System.nanoTime();
 			index=DDLIndexBase.create(refs.get(0).ddl.buckets);
 			index.addAll(refs, threads);
@@ -296,14 +284,13 @@ public class SSUCompare {
 		final AtomicLong totalComparisons=new AtomicLong(0);
 
 		ts=System.nanoTime();
-		CompareThread[] workers=new CompareThread[threads];
-		for(int wi=0; wi<threads; wi++){
+		CompareThread[] workers=new CompareThread[Math.min(threads, nQueries)];
+		for(int wi=0; wi<workers.length; wi++){
 			workers[wi]=new CompareThread(queries, refs, nextQuery, allResults,
-				nQueries, nRefs, k, maxRecords, buffer, minHits, useIndex, index,
+				nQueries, nRefs, k, maxRecords, buffer, minHits, index!=null, index,
 				totalComparisons, alignSSU, banSelf);
-			workers[wi].start();
 		}
-		for(CompareThread w : workers){try{w.join();}catch(InterruptedException e){}}
+		CompareThread.startAndJoin(workers, nextQuery, nQueries);
 		long tCompare=System.nanoTime()-ts;
 
 		long totalAlignments=0;
@@ -327,7 +314,7 @@ public class SSUCompare {
 			}
 		}
 		if(json){formatter.jsonEnd(bb);}
-		System.out.print(bb);
+		DDLFormatter.writeResults(bb);
 		long tFormat=System.nanoTime()-ts;
 
 		t.stop();
@@ -346,77 +333,85 @@ public class SSUCompare {
 	/*----------------     Lookup Mode              ----------------*/
 	/*--------------------------------------------------------------*/
 
-	private static void lookupMode(String refPath, String lookupName, int lookupTid,
-			int filterType, int k, int threads, DDLFormatter formatter){
-		System.err.println("Loading references from "+refPath+"...");
-		ArrayList<DDLRecord> refs=DDLLoaderMT.loadFile(refPath, k, threads);
-		System.err.println("Loaded "+refs.size()+" refs.");
-
-		map.IntObjectMap<byte[]>[] maps=DDLSSULoader.loadSSUMapsDefaults();
-		map.IntObjectMap<byte[]> map16=maps[0], map18=maps[1];
-		map.IntObjectMap<byte[]> mapITS=DDLSSULoader.loadITSMapDefault();
-		for(DDLRecord rec : refs){
-			if(rec.taxID<=0){continue;}
-			boolean isITS=(rec.filename!=null && (rec.filename.contains("its") || rec.filename.contains("ITS")));
-			if(isITS && mapITS!=null){
-				byte[] seq=mapITS.get(rec.taxID); if(seq!=null){rec.rITS=seq;}
-			}else{
-				if(map16!=null){byte[] seq=map16.get(rec.taxID); if(seq!=null){rec.r16S=seq;}}
-				if(rec.r16S==null && map18!=null){byte[] seq=map18.get(rec.taxID); if(seq!=null){rec.r18S=seq;}}
+	private static void lookupMode(String refPath, String ref16sPath, String ref18sPath, String refITSPath, String lookupName, int lookupTid,
+			int typeMask, int k, int threads, DDLFormatter formatter){
+		ArrayList<DDLRecord> refs=new ArrayList<>();
+		final boolean separateSSU=(ref16sPath!=null || ref18sPath!=null);
+		map.IntObjectMap<byte[]>[] maps=(separateSSU || refPath!=null) ? DDLSSULoader.loadSSUMapsDefaults() : null;
+		map.IntObjectMap<byte[]> mapITS=(!separateSSU || refITSPath!=null) ? DDLSSULoader.loadITSMapDefault() : null;
+		if(separateSSU){
+			addRiboReferences(refs, ref16sPath, k, threads, maps[0], DDLRecord.RIBO_16S);
+			addRiboReferences(refs, ref18sPath, k, threads, maps[1], DDLRecord.RIBO_18S);
+		}else if(refPath!=null){
+			map.IntObjectMap<byte[]> map16=maps[0], map18=maps[1];
+			System.err.println("Loading references from "+refPath+"...");
+			refs=DDLLoaderMT.loadFile(refPath, k, threads);
+			System.err.println("Loaded "+refs.size()+" refs.");
+			for(DDLRecord rec : refs){
+				if(rec.taxID<=0){continue;}
+				boolean isITS=(rec.filename!=null && (rec.filename.contains("its") || rec.filename.contains("ITS")));
+				if(isITS && mapITS!=null){
+					byte[] seq=mapITS.get(rec.taxID); if(seq!=null){rec.rITS=seq;}
+				}else{
+					if(map16!=null){byte[] seq=map16.get(rec.taxID); if(seq!=null){rec.r16S=seq;}}
+					if(rec.r16S==null && map18!=null){byte[] seq=map18.get(rec.taxID); if(seq!=null){rec.r18S=seq;}}
+				}
 			}
 		}
 
-		ArrayList<DDLRecord> results=new ArrayList<>();
+		addRiboReferences(refs, refITSPath, k, threads, mapITS, DDLRecord.RIBO_ITS);
+		IntList results=new IntList(4);
 		if(lookupTid>=0){
-			for(DDLRecord rec : refs){
-				if(rec.taxID==lookupTid){
-					if(filterType<0 || rec.riboType()==filterType){results.add(rec);}
-				}
+			for(int i=0; i<refs.size(); i++){
+				if(refs.get(i).taxID==lookupTid){results.add(i);}
 			}
 		}else{
 			String key=lookupName.toLowerCase().replace(' ', '_');
 
-			HashMap<String, ArrayList<DDLRecord>> fullNameMap=new HashMap<>();
-			HashMap<String, ArrayList<DDLRecord>> abbrNameMap=new HashMap<>();
-			for(DDLRecord rec : refs){
+			HashMap<String, IntList> fullNameMap=new HashMap<>();
+			HashMap<String, IntList> abbrNameMap=new HashMap<>();
+			for(int i=0; i<refs.size(); i++){
+				DDLRecord rec=refs.get(i);
 				if(rec.name==null){continue;}
-				if(filterType>=0 && rec.riboType()!=filterType){continue;}
 				String full=rec.name.toLowerCase().replace(' ', '_');
-				fullNameMap.computeIfAbsent(full, x -> new ArrayList<>()).add(rec);
+				fullNameMap.computeIfAbsent(full, x -> new IntList(1)).add(i);
 				String abbr=abbreviate(rec.name);
-				if(abbr!=null){abbrNameMap.computeIfAbsent(abbr, x -> new ArrayList<>()).add(rec);}
+				if(abbr!=null){abbrNameMap.computeIfAbsent(abbr, x -> new IntList(1)).add(i);}
 			}
 
-			ArrayList<DDLRecord> matches=fullNameMap.get(key);
+			IntList matches=fullNameMap.get(key);
 			if(matches==null){matches=abbrNameMap.get(key);}
 			if(matches!=null){
 				results.addAll(matches);
 			}else{
-				for(java.util.Map.Entry<String, ArrayList<DDLRecord>> e : fullNameMap.entrySet()){
+				for(java.util.Map.Entry<String, IntList> e : fullNameMap.entrySet()){
 					if(e.getKey().startsWith(key)){results.addAll(e.getValue());}
 				}
 			}
 		}
 
-		if(results.isEmpty()){
-			System.err.println("No matching records found.");
-			return;
-		}
-
+		int reported=0;
 		ByteBuilder bb=new ByteBuilder();
 		bb.append("TID\tType\tName");
 		if(formatter.printLineage){bb.append("\tLineage");}
 		bb.append("\tSequence").nl();
-		for(DDLRecord rec : results){
+		for(int i=0; i<results.size; i++){
+			int index=results.get(i);
+			DDLRecord rec=refs.get(index);
+			// A separate reference declares the type even when its sequence is unavailable.
+			int type=rec.reportedRiboType();
+			if(typeMask!=0 && (typeMask&(1<<type))==0){continue;}
+			reported++;
 			bb.append(rec.taxID).tab();
-			bb.append(DDLRecord.riboName(rec.riboType())).tab();
+			bb.append(DDLRecord.riboName(type)).tab();
 			bb.append(rec.name!=null ? rec.name : "-");
 			if(formatter.printLineage){bb.tab().append(rec.lineage!=null ? rec.lineage : "-");}
 			bb.tab().append(DDLFormatter.seqString(rec));
 			bb.nl();
 		}
-		System.out.print(bb);
-		System.err.println("Found "+results.size()+" matching record(s).");
+		if(reported==0){System.err.println("No matching records found.");return;}
+		DDLFormatter.writeResults(bb);
+		System.err.println("Found "+reported+" matching record(s).");
 	}
 
 	private static String abbreviate(String name){
@@ -627,13 +622,11 @@ public class SSUCompare {
 
 	private static void sendToServer(ArrayList<String> inFiles, String address, boolean callMode,
 			int maxRecords, int minHits, int buffer, DDLFormatter formatter){
-		ByteBuilder bb=new ByteBuilder();
-		bb.append("//records=").append(maxRecords).append('\n');
-		bb.append("//minhits=").append(minHits).append('\n');
-		if(buffer>0){bb.append("//buffer=").append(buffer).append('\n');}
-		if(formatter.printLineage){bb.append("//lineage=t\n");}
-		if(formatter.printRank){bb.append("//rank=t\n");}
-		if(formatter.format==DDLFormatter.FORMAT_JSON){bb.append("//json=t\n");}
+		if(inFiles.isEmpty()){
+			throw new IllegalArgumentException("Remote comparison requires an input file or literal sequence");
+		}
+		ByteBuilder bb=comparisonRequest(maxRecords,minHits,buffer,formatter);
+		int headerLength=bb.length();
 		if(callMode){
 			ProkObject.callCDS=false;
 			ProkObject.calltRNA=false;
@@ -654,69 +647,89 @@ public class SSUCompare {
 			}
 			System.err.println("Gene-called "+totalSSU+" SSUs locally, sending to server.");
 		}else{
+			byte[] bufferBytes=new byte[16384];
 			for(String fname : inFiles){
-				try{
-					byte[] raw=ReadWrite.readRaw(fname);
-					if(raw!=null){bb.append(raw);}
-				}catch(java.io.IOException e){
-					System.err.println("ERROR reading "+fname+": "+e.getMessage());
-					System.exit(1);
+				int start=bb.length();
+				try(InputStream in=ReadWrite.getManagedInputStream(fname, false, true)){
+					for(int n; (n=in.read(bufferBytes))!=-1;){
+						if(n==0){continue;}
+						if(bb.length()==start && !bb.endsWith('\n') && bufferBytes[0]!='\n'){bb.nl();}
+						bb.append(bufferBytes,n);
+					}
+				}catch(IOException e){
+					throw new IllegalStateException("Could not read SSU input "+fname,e);
 				}
 			}
 		}
-		if(bb.length()==0){
-			System.err.println("ERROR: no input data to send.");
-			System.exit(1);
+		if(bb.length()==headerLength){
+			System.err.println("No query data to send to the SSU server.");
+			DDLFormatter.writeResults(DDLFormatter.emptySSUReport(formatter.format==DDLFormatter.FORMAT_JSON));
+			return;
 		}
 		System.err.println("Sending "+bb.length()+" bytes to "+address);
-		StringNum result=ServerTools.sendAndReceive(bb.toBytes(), address);
-		if(result!=null && result.s!=null){
-			System.out.print(result.s);
-		}else{
-			System.err.println("ERROR: No response from server at "+address);
-			System.exit(1);
-		}
+		sendRequest(bb,address);
 	}
 
 	private static void sendLookupToServer(String address, String lookupName, int lookupTid,
-			int filterType, DDLFormatter formatter){
+			int typeMask, DDLFormatter formatter){
 		ByteBuilder bb=new ByteBuilder();
-		if(formatter.format==DDLFormatter.FORMAT_JSON){bb.append("//json=t\n");}
+		if(formatter.format==DDLFormatter.FORMAT_JSON){bb.append("//json\n");}
 		if(formatter.printLineage){bb.append("//lineage=t\n");}
-		if(filterType>=0){bb.append("//rtype=").append(DDLRecord.riboName(filterType)).append('\n');}
+		for(int type : new int[]{DDLRecord.RIBO_16S,DDLRecord.RIBO_18S,DDLRecord.RIBO_ITS}){
+			if((typeMask&(1<<type))!=0){bb.append("//rtype=").append(DDLRecord.riboName(type)).append('\n');}
+		}
 		if(lookupTid>=0){
 			bb.append("//tid=").append(lookupTid).append('\n');
 		}else{
-			bb.append("//name=").append(lookupName).append('\n');
+			appendQueryValue(bb, "//name=", lookupName);
 		}
 		System.err.println("Sending lookup to "+address);
-		StringNum result=ServerTools.sendAndReceive(bb.toBytes(), address);
-		if(result!=null && result.s!=null){
-			System.out.print(result.s);
-		}else{
-			System.err.println("ERROR: No response from server at "+address);
-			System.exit(1);
-		}
+		sendRequest(bb,address);
 	}
 
 	private static void sendLiteralToServer(String address, String literal,
 			int maxRecords, int minHits, int buffer, DDLFormatter formatter){
+		ByteBuilder bb=comparisonRequest(maxRecords,minHits,buffer,formatter);
+		appendQueryValue(bb, "//literal=", literal);
+		System.err.println("Sending "+literal.length()+" bases to "+address);
+		sendRequest(bb,address);
+	}
+
+	private static ByteBuilder comparisonRequest(int maxRecords, int minHits, int buffer, DDLFormatter formatter){
 		ByteBuilder bb=new ByteBuilder();
 		bb.append("//records=").append(maxRecords).append('\n');
 		bb.append("//minhits=").append(minHits).append('\n');
 		if(buffer>0){bb.append("//buffer=").append(buffer).append('\n');}
 		if(formatter.printLineage){bb.append("//lineage=t\n");}
-		if(formatter.printRank){bb.append("//rank=t\n");}
-		if(formatter.format==DDLFormatter.FORMAT_JSON){bb.append("//json=t\n");}
-		bb.append("//literal=").append(literal).append('\n');
-		System.err.println("Sending "+literal.length()+" bases to "+address);
+		if(!formatter.printRank){bb.append("//rank=f\n");}
+		if(!formatter.printName){bb.append("//printname=f\n");}
+		if(!formatter.printTaxID){bb.append("//printtid=f\n");}
+		if(formatter.format==DDLFormatter.FORMAT_JSON){bb.append("//json\n");}
+		if(!formatter.printQLen){bb.append("//qlen=f\n");}
+		if(!formatter.printRLen){bb.append("//rlen=f\n");}
+		if(formatter.printSequence){bb.append("//sequence=t\n");}
+		return bb;
+	}
+
+	private static void sendRequest(ByteBuilder bb, String address){
 		StringNum result=ServerTools.sendAndReceive(bb.toBytes(), address);
-		if(result!=null && result.s!=null){
-			System.out.print(result.s);
-		}else{
-			System.err.println("ERROR: No response from server at "+address);
-			System.exit(1);
+		if(result==null || result.n<100){throw new IllegalStateException("No response from SSU server at "+address);}
+		if(result.n<200 || result.n>=300){
+			throw new IllegalStateException("SSU server at "+address+" returned HTTP "+result.n+
+					(result.s==null ? "" : ": "+result.s));
 		}
+		if(result.s==null){throw new IllegalStateException("Empty response from SSU server at "+address+" (HTTP "+result.n+")");}
+		DDLFormatter.writeResults(result.s);
+	}
+
+	private static void appendQueryValue(ByteBuilder bb, String prefix, String value){
+		for(int i=0; i<value.length(); i++){
+			char c=value.charAt(i);
+			if(c>127 || c=='\n' || c=='\r'){
+				throw new IllegalArgumentException("Remote query values must fit on one ASCII line");
+			}
+		}
+		bb.append(prefix).append(value).append('\n');
 	}
 
 	private static final int MIN_GENE_CALL_LENGTH=800;

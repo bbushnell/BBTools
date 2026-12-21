@@ -12,7 +12,7 @@ import shared.KillSwitch;
  * (32k RefSeq DDL: ~24.6 GB -> ~16.4 GB), for one shift+mask per read.
  *
  * Ceiling: 2^21-1 = 2,097,151 sketches -- IDs and cumulative offsets are both 21-bit.
- * A larger set crashes loud in {@link #addAll} (use csr=t, the 32-bit CSR, instead).
+ * A larger set crashes loud in {@link #addAll} (use csr=t csr2=f, the 32-bit CSR, instead).
  * Bulk-build only (no incremental add). Returns query()/topHits() results identical to
  * {@link DDLIndex}: within a value the IDs are stored in ascending record order, exactly
  * as the matrix builder fills them, and ranking reads only the per-clade counts.
@@ -35,7 +35,7 @@ public class CSRIndex2 extends DDLIndexBase {
 	public void addAll(ArrayList<DDLRecord> records, int threads){
 		if(records!=null && records.size()>MAX_CLADES){
 			KillSwitch.kill("CSRIndex2 supports at most "+MAX_CLADES+" sketches (21-bit IDs); got "
-				+records.size()+".  Use csr=t for the 32-bit CSR index.");
+				+records.size()+".  Use csr=t csr2=f for the 32-bit CSR index.");
 		}
 		super.addAll(records, threads);
 	}

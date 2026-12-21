@@ -8,11 +8,11 @@ import shared.Shared;
  * Analyzes the frequency of 1-bits at each of the 16 bit positions
  * across all non-empty registers in a DDL sketch database.
  *
- * Register format: (absNlz << 10) | invMantissa
+ * Register format with the default six exponent bits: (absNlz << 10) | invMantissa
  *   Bits 15-10: NLZ exponent (6 bits)
  *   Bits  9-0:  Inverted mantissa (10 bits)
  *
- * Usage: DDLBitFrequency <sketch_file.tsv.gz> [k=31] [t=4]
+ * Usage: DDLBitFrequency <sketch_file.tsv.gz> [k=31] [t=N] (default: available threads)
  *
  * @author Noire
  * @date May 15, 2026
@@ -32,7 +32,7 @@ public class DDLBitFrequency {
 		}
 
 		if(path==null){
-			System.err.println("Usage: DDLBitFrequency <sketch_file.tsv.gz> [k=31] [t=4]");
+			System.err.println("Usage: DDLBitFrequency <sketch_file.tsv.gz> [k=31] [t=N] (default: available threads)");
 			System.exit(1);
 		}
 
@@ -62,11 +62,13 @@ public class DDLBitFrequency {
 		System.err.println("Sketches: "+records.size());
 		System.err.println();
 
+		final int mantissaBits=16-DynamicDemiLog.exponentBits();
 		System.out.println("Bit\tSection\tSubBit\tOnes\tTotal\tFrequency");
 		for(int bit=15; bit>=0; bit--){
-			String section=(bit>=10) ? "NLZ" : "Mantissa";
-			int subBit=(bit>=10) ? (bit-10) : bit;
-			double freq=(double)onesCount[bit]/totalRegisters;
+			boolean exponent=bit>=mantissaBits;
+			String section=exponent ? "NLZ" : "Mantissa";
+			int subBit=exponent ? bit-mantissaBits : bit;
+			double freq=totalRegisters==0 ? 0 : (double)onesCount[bit]/totalRegisters;
 			System.out.println(bit+"\t"+section+"\t"+subBit+"\t"
 					+onesCount[bit]+"\t"+totalRegisters+"\t"
 					+String.format("%.6f", freq));

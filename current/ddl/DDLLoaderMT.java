@@ -31,7 +31,11 @@ public class DDLLoaderMT {
 	}
 
 	public static ArrayList<DDLRecord> loadFile(String path, int k, int threads, int byteFileType){
-		if(threads<2){return DDLLoader.loadFile(path, k);}
+		return loadFile(path, k, threads, byteFileType, null);
+	}
+
+	static ArrayList<DDLRecord> loadFile(String path, int k, int threads, int byteFileType, DDLLoader.FileHeader fileHeader){
+		if(threads<2){return DDLLoader.loadFile(path, k, fileHeader);}
 
 		final FileFormat ff=FileFormat.testInput(path, FileFormat.TEXT, null, false, true);
 		final ByteFile bf=ByteFile.makeByteFile(ff, byteFileType);
@@ -39,23 +43,21 @@ public class DDLLoaderMT {
 		final JobQueue<ListNum<ArrayList<byte[]>>> queue=
 				new JobQueue<>(threads+4, true, true, 0);
 
-		@SuppressWarnings("unchecked")
-		final ArrayList<DDLRecord>[] allResults=new ArrayList[threads];
+		final ArrayList<ArrayList<DDLRecord>> parsedBatches=new ArrayList<>();
 		final Thread[] workers=new Thread[threads];
 		final AtomicReference<Throwable> failure=new AtomicReference<>();
+		long produced=0;
 		int started=0;
 		try{
 			for(int i=0; i<threads; i++){
-				final ArrayList<DDLRecord> threadResults=new ArrayList<>();
-				allResults[i]=threadResults;
 				workers[i]=new Thread(() -> {
-					try{consume(queue, threadResults, k);}
+					try{consume(queue, parsedBatches, k);}
 					catch(RuntimeException | Error cause){abort(queue, failure, cause);}
 				}, "DDLLoaderMT-"+i);
 				workers[i].start();
 				started++;
 			}
-			produce(bf, queue, path, failure);
+			produced=produce(bf, queue, path, failure, fileHeader);
 		}catch(RuntimeException | Error cause){
 			abort(queue, failure, cause);
 		}
@@ -86,8 +88,11 @@ public class DDLLoaderMT {
 		}
 
 		final ArrayList<DDLRecord> merged=new ArrayList<>();
-		for(ArrayList<DDLRecord> results : allResults){
+		for(ArrayList<DDLRecord> results : parsedBatches){
 			merged.addAll(results);
+		}
+		if(merged.size()!=produced){
+			throw new IllegalStateException("Read "+produced+" DDL records from "+path+" but workers returned "+merged.size());
 		}
 		return merged;
 	}
@@ -105,17 +110,19 @@ public class DDLLoaderMT {
 	private static final byte[] PREFIX_HAS_KMERS="#haskmers\t".getBytes();
 	private static final byte[] PREFIX_EXPONENT="#exponent".getBytes();
 	private static final byte[] PREFIX_K="#k".getBytes();
+	private static final byte[] PREFIX_SEED="#seed\t".getBytes();
+	private static final byte[] PREFIX_BLACKLIST="#blacklist\t".getBytes();
 
-	private static void produce(ByteFile bf,
-			JobQueue<ListNum<ArrayList<byte[]>>> queue, String path, AtomicReference<Throwable> failure){
-		long id=0;
+	private static long produce(ByteFile bf,
+			JobQueue<ListNum<ArrayList<byte[]>>> queue, String path, AtomicReference<Throwable> failure, DDLLoader.FileHeader fileHeader){
+		long id=0, records=0;
 		ArrayList<ArrayList<byte[]>> bundle=new ArrayList<>(RECORDS_PER_BUNDLE);
 		ArrayList<byte[]> currentRecord=new ArrayList<>(12);
 
 		final LineParser1 header=new LineParser1('\t');
 		boolean hasKmers=false;
 		for(byte[] line=bf.nextLine(); line!=null; line=bf.nextLine()){
-			if(failure.get()!=null || Thread.currentThread().isInterrupted()){return;}
+			if(failure.get()!=null || Thread.currentThread().isInterrupted()){return records;}
 			if(line.length<1){continue;}
 			if(Tools.startsWith(line, PREFIX_EXPONENT, 0)){
 				header.set(line);
@@ -124,8 +131,24 @@ public class DDLLoaderMT {
 			}
 			if(Tools.startsWith(line, PREFIX_K, 0)){
 				header.set(line);
-				if(header.terms()>=2){DDLLoader.setFileK((int)header.parseLong(1), path);}
+				if(header.terms()>=2){
+					final int k=(int)header.parseLong(1);
+					DDLLoader.setFileK(k, path);
+					if(fileHeader!=null && k>0){fileHeader.k=k;}
+				}
 				continue;
+			}
+			if(fileHeader!=null && line[0]=='#'){
+				if(Tools.startsWith(line, PREFIX_SEED, 0)){
+					header.set(line);
+					if(header.terms()>=2){fileHeader.seed=header.parseLong(1);}
+					continue;
+				}
+				if(Tools.startsWith(line, PREFIX_BLACKLIST, 0)){
+					header.set(line);
+					if(header.terms()>=2){fileHeader.blacklist=header.parseString(1);}
+					continue;
+				}
 			}
 			currentRecord.add(line);
 			if(line[0]=='#'){
@@ -143,6 +166,7 @@ public class DDLLoaderMT {
 				hasKmers=false;
 			}
 			bundle.add(currentRecord);
+			records++;
 			currentRecord=new ArrayList<>(12);
 			if(bundle.size()>=RECORDS_PER_BUNDLE){
 				queue.add(new ListNum<>(bundle, id++));
@@ -150,21 +174,26 @@ public class DDLLoaderMT {
 			}
 		}
 
-		if(!bundle.isEmpty()){
-			queue.add(new ListNum<>(bundle, id++, false, true));
-		}else{
-			queue.poison(new ListNum<>(null, id, true, false), true);
-		}
+		// Queue the final bundle in order, even when the last data bundle was exactly full.
+		queue.add(new ListNum<>(bundle, id, false, true));
+		return records;
 	}
 
 	private static void consume(JobQueue<ListNum<ArrayList<byte[]>>> queue,
-			ArrayList<DDLRecord> results, int k){
+			ArrayList<ArrayList<DDLRecord>> parsedBatches, int k){
 		final LineParser1 lp=new LineParser1('\t');
 		for(ListNum<ArrayList<byte[]>> batch=queue.take();
 				batch!=null; batch=queue.take()){
+			final ArrayList<DDLRecord> results=new ArrayList<>(batch.size());
 			for(ArrayList<byte[]> recordLines : batch){
 				DDLRecord rec=parseRecord(recordLines, lp, k);
 				if(rec!=null){results.add(rec);}
+			}
+			// Workers can finish out of order. Keep each parsed bundle at its input position.
+			final int index=Math.toIntExact(batch.id);
+			synchronized(parsedBatches){
+				while(parsedBatches.size()<=index){parsedBatches.add(null);}
+				parsedBatches.set(index, results);
 			}
 		}
 	}

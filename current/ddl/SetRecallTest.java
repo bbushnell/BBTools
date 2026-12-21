@@ -1,5 +1,7 @@
 package ddl;
 
+import java.util.Arrays;
+
 import map.IntHashSet;
 import shared.Timer;
 
@@ -27,14 +29,17 @@ public class SetRecallTest {
 	public static void main(String[] args){
 		final int rounds=(args.length>0 ? Integer.parseInt(args[0]) : 200000);
 		final int maxSize=(args.length>1 ? Integer.parseInt(args[1]) : 6000);
+		if(rounds<0 || maxSize<1){throw new IllegalArgumentException("Expected nonnegative rounds and a positive maximum set size");}
 		Timer t=new Timer();
 
 		long badFresh=0, badReused=0, badSizeFresh=0, badSizeReused=0;
 		final IntHashSet reused=new IntHashSet(256);//Regime B: the SAME set, cleared every round
+		int[] values=new int[0];
 
 		for(int r=0; r<rounds; r++){
 			final int n=1+(int)(mix(r)%maxSize);
 			final long seed=0x5DEECE66DL^r;
+			if(values.length<n){values=new int[n];}
 
 			//Regime A: a fresh set, like a per-kmer genus set
 			final IntHashSet fresh=new IntHashSet(4);
@@ -50,17 +55,16 @@ public class SetRecallTest {
 			rng=seed;
 			for(int i=0; i<n; i++){
 				rng=next(rng);
-				final int v=val(rng);
+				final int v=values[i]=val(rng);
 				if(!fresh.contains(v)){badFresh++;}
 				if(!reused.contains(v)){badReused++;}
 			}
 
 			//Distinct-count invariant: size must equal the number of distinct values generated
-			rng=seed;
-			final IntHashSet truth=new IntHashSet(4);
-			for(int i=0; i<n; i++){rng=next(rng); truth.add(val(rng));}
-			if(fresh.size()!=truth.size()){badSizeFresh++;}
-			if(reused.size()!=truth.size()){badSizeReused++;}
+			// Sort the generated values to check the distinct count independently of IntHashSet.
+			final int distinct=countDistinct(values, n);
+			if(fresh.size()!=distinct){badSizeFresh++;}
+			if(reused.size()!=distinct){badSizeReused++;}
 
 			if(r>0 && r%50000==0){System.err.println("  round "+r+"...");}
 		}
@@ -69,9 +73,20 @@ public class SetRecallTest {
 		System.err.println("\n=== IntHashSet recall over "+rounds+" rounds (sets up to "+maxSize+") ===");
 		System.err.println("  fresh  set: missing values="+badFresh+"  wrong size="+badSizeFresh);
 		System.err.println("  reused set: missing values="+badReused+"  wrong size="+badSizeReused);
-		System.err.println((badFresh+badReused+badSizeFresh+badSizeReused)==0
-			? "  VERDICT: CLEAN" : "  VERDICT: *** CORRUPTION ***");
+		final boolean clean=(badFresh+badReused+badSizeFresh+badSizeReused)==0;
+		System.err.println(clean ? "  VERDICT: CLEAN" : "  VERDICT: *** CORRUPTION ***");
 		System.err.println("Time: \t"+t);
+		if(!clean){throw new IllegalStateException("IntHashSet recall verification failed");}
+	}
+
+	/** Sorts the used prefix and counts transitions between distinct values. */
+	static int countDistinct(int[] values, int length){
+		Arrays.sort(values, 0, length);
+		int count=0;
+		for(int i=0; i<length; i++){
+			if(i==0 || values[i]!=values[i-1]){count++;}
+		}
+		return count;
 	}
 
 	/** Positive values, wide range, so duplicates are possible but not dominant. */

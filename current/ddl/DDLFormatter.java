@@ -1,12 +1,14 @@
 package ddl;
 
+import java.io.PrintStream;
+
 import structures.ByteBuilder;
 
 /**
  * Instance-based output formatter for DDL comparison results.
  * Controls column selection, output format, and result rendering.
- * All mutable state is per-instance — safe for multi-use, server mode,
- * and concurrent callers with different settings.
+ * All mutable formatter state is per-instance — safe for multi-use, server mode,
+ * and concurrent callers with different settings when each output uses its own formatter.
  *
  * Owns its own {@link #parse} method for CLI argument delegation:
  * the caller's parse loop calls {@code if(formatter.parse(arg, a, b)){}} first,
@@ -100,6 +102,22 @@ public class DDLFormatter implements Cloneable {
 	/*----------------       Format Dispatch        ----------------*/
 	/*--------------------------------------------------------------*/
 
+	/** Writes the finished report and checks stdout for write or flush failures. */
+	static void writeResults(ByteBuilder bb){
+		writeResults(bb.toString());
+	}
+
+	static void writeResults(String report){
+		PrintStream out=System.out;
+		out.print(report);
+		if(out.checkError()){throw new IllegalStateException("Could not write DDL results to stdout");}
+	}
+
+	/** Empty result for an SSU request that supplied no usable query sequences. */
+	static String emptySSUReport(boolean json){
+		return json ? "{\"query_count\":0,\"ref_count\":0,\"elapsed_ms\":0,\"results\":[]}" : "# No valid SSU sequences found in input\n";
+	}
+
 	/** Formats a header line into the ByteBuilder.
 	 * Call once before formatting results (unless noHeader is set). */
 	public void header(ByteBuilder bb){
@@ -158,8 +176,7 @@ public class DDLFormatter implements Cloneable {
 		boolean first=true;
 		if(printANI){
 			if(!first){bb.tab();}
-			float aniVal=(useAlignmentANI ? c.ssuIdentity : c.ani);
-			appendMetric(bb, aniVal, 4);
+			appendMetric(bb, displayAni(c), 4);
 			first=false;
 		}
 		if(printWKID){if(!first){bb.tab();} appendMetric(bb, c.wkid, 4); first=false;}
@@ -205,14 +222,18 @@ public class DDLFormatter implements Cloneable {
 		jsonFirst=false;
 		bb.append("  {");
 		boolean f=true;
-		if(printANI){if(!f){bb.append(',');} bb.append("\"ANI\":"); appendJsonFloat(bb, c.ani, 6); f=false;}
+		if(printANI){if(!f){bb.append(',');} bb.append("\"ANI\":"); appendJsonFloat(bb, displayAni(c), 6); f=false;}
 		if(printWKID && c.wkid>=0){if(!f){bb.append(',');} bb.append("\"WKID\":"); appendJsonFloat(bb, c.wkid, 6); f=false;}
+		if(printRank){if(!f){bb.append(',');} bb.append("\"Rank\":").append(c.rank); f=false;}
 		if(printCompleteness && c.completenessAB>=0){if(!f){bb.append(',');} bb.append("\"Completeness\":"); appendJsonFloat(bb, c.completenessAB, 6); f=false;}
 		if(printContainment && c.containmentAB>=0){if(!f){bb.append(',');} bb.append("\"Containment\":"); appendJsonFloat(bb, c.containmentAB, 6); f=false;}
 		if(printMatches){if(!f){bb.append(',');} bb.append("\"Matches\":").append(c.equal); f=false;}
 		if(printBases && c.refRecord!=null){if(!f){bb.append(',');} bb.append("\"Bases\":").append(c.refRecord.bases); f=false;}
 		if(printCardinality && c.refRecord!=null){if(!f){bb.append(',');} bb.append("\"Cardinality\":").append(c.refRecord.cardinality); f=false;}
 		if(printSSU && c.ssuIdentity>=0){if(!f){bb.append(',');} bb.append("\"SSU\":"); appendJsonFloat(bb, c.ssuIdentity, 4); f=false;}
+		if(printType){if(!f){bb.append(',');} bb.append("\"Type\":\"").append(ssuType(c.refRecord)).append('"'); f=false;}
+		if(printQLen){if(!f){bb.append(',');} bb.append("\"qLen\":").append(ssuLen(c.queryRecord)); f=false;}
+		if(printRLen){if(!f){bb.append(',');} bb.append("\"rLen\":").append(ssuLen(c.refRecord)); f=false;}
 		if(printTaxID && c.refRecord!=null){if(!f){bb.append(',');} bb.append("\"TaxID\":").append(c.refRecord.taxID); f=false;}
 		String qn=qname(c); if(printQueryName && !qn.equals("-")){if(!f){bb.append(',');} bb.append("\"Query\":\""); escapeJson(bb, qn); bb.append('"'); f=false;}
 		String rn=rname(c); if(printName && !rn.equals("-")){if(!f){bb.append(',');} bb.append("\"Name\":\""); escapeJson(bb, rn); bb.append('"'); f=false;}
@@ -220,19 +241,37 @@ public class DDLFormatter implements Cloneable {
 			if(printFile && c.queryRecord.filename!=null){if(!f){bb.append(',');} bb.append("\"File\":\""); escapeJson(bb, c.queryRecord.filename); bb.append('"'); f=false;}
 			if(printContig && c.queryRecord.contigName!=null){if(!f){bb.append(',');} bb.append("\"Contig\":\""); escapeJson(bb, c.queryRecord.contigName); bb.append('"'); f=false;}
 			if(printStart && c.queryRecord.ssuStart>=0){if(!f){bb.append(',');} bb.append("\"Start\":").append(c.queryRecord.ssuStart); f=false;}
-			if(printStrand && c.queryRecord.ssuStrand!=0){if(!f){bb.append(',');} bb.append("\"Strand\":\"").append((char)c.queryRecord.ssuStrand).append('"'); f=false;}
+			if(printStrand && c.queryRecord.ssuStrand!=0){if(!f){bb.append(',');} bb.append("\"Strand\":\""); escapeJson(bb, (char)c.queryRecord.ssuStrand); bb.append('"'); f=false;}
 		}
+		if(printLineage){
+			if(!f){bb.append(',');}
+			bb.append("\"Lineage\":\""); escapeJson(bb, c.refRecord!=null && c.refRecord.lineage!=null ? c.refRecord.lineage : "-"); bb.append('"');
+			f=false;
+		}
+		if(printSequence){if(!f){bb.append(',');} bb.append("\"Sequence\":\""); escapeJson(bb, seqString(c.refRecord)); bb.append('"');}
 		bb.append('}');
 	}
 
 	private static void escapeJson(ByteBuilder bb, String s){
 		for(int i=0; i<s.length(); i++){
-			char c=s.charAt(i);
-			if(c=='"'){bb.append('\\').append('"');}
-			else if(c=='\\'){bb.append('\\').append('\\');}
-			else if(c=='\n'){bb.append('\\').append('n');}
-			else if(c=='\t'){bb.append('\\').append('t');}
-			else{bb.append(c);}
+			escapeJson(bb, s.charAt(i));
+		}
+	}
+
+	private static void escapeJson(ByteBuilder bb, char c){
+		switch(c){
+			case '"': bb.append('\\', '"'); break;
+			case '\\': bb.append('\\', '\\'); break;
+			case '\n': bb.append('\\', 'n'); break;
+			case '\r': bb.append('\\', 'r'); break;
+			case '\t': bb.append('\\', 't'); break;
+			case '\b': bb.append('\\', 'b'); break;
+			case '\f': bb.append('\\', 'f'); break;
+			default:
+				if(c<0x20 || c>=128){
+					bb.append('\\', 'u').append(HEX[(c>>>12)&15], HEX[(c>>>8)&15],
+						HEX[(c>>>4)&15], HEX[c&15]);
+				}else{bb.append(c);}
 		}
 	}
 
@@ -255,7 +294,7 @@ public class DDLFormatter implements Cloneable {
 		bb.tab();
 		bb.append(rname(c));
 		bb.tab();
-		appendFloat(bb, c.ani, 4);
+		appendFloat(bb, displayAni(c), 4);
 		if(printWKID){bb.tab(); appendMetric(bb, c.wkid, 4);}
 		if(printCompleteness){bb.tab(); appendMetric(bb, c.completenessAB, 4);}
 		if(printMatches){bb.tab(); bb.append(c.equal);}
@@ -268,6 +307,10 @@ public class DDLFormatter implements Cloneable {
 	/*----------------          Helpers             ----------------*/
 	/*--------------------------------------------------------------*/
 
+	private float displayAni(DDLComparison c){
+		return useAlignmentANI ? c.ssuIdentity : c.ani;
+	}
+
 	/** Query name from record, or "-" if unavailable. */
 	private static String qname(DDLComparison c){
 		return c.queryRecord!=null && c.queryRecord.name!=null ? c.queryRecord.name : "-";
@@ -279,7 +322,7 @@ public class DDLFormatter implements Cloneable {
 	}
 
 	private static String ssuType(DDLRecord rec){
-		return rec!=null ? DDLRecord.riboName(rec.riboType()) : "-";
+		return rec!=null ? DDLRecord.riboName(rec.reportedRiboType()) : "-";
 	}
 
 	private static int ssuLen(DDLRecord rec){
@@ -307,7 +350,8 @@ public class DDLFormatter implements Cloneable {
 
 	/** Appends a float for JSON (no padding). */
 	private static void appendJsonFloat(ByteBuilder bb, float v, int decimals){
-		bb.appendSlow(v, decimals);
+		if(Float.isFinite(v)){bb.appendSlow(v, decimals);}
+		else{bb.append("null");}
 	}
 
 	/*--------------------------------------------------------------*/
@@ -354,4 +398,5 @@ public class DDLFormatter implements Cloneable {
 	public static final int FORMAT_TAB=0;
 	public static final int FORMAT_JSON=1;
 	public static final int FORMAT_QUERY_REF_ANI=2;
+	private static final char[] HEX="0123456789abcdef".toCharArray();
 }

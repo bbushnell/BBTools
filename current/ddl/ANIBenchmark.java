@@ -1,15 +1,7 @@
 package ddl;
 
-import java.util.ArrayList;
-
 import cardinality.CardinalityTracker;
 import cardinality.DynamicDemiLog;
-import fileIO.FileFormat;
-import fileIO.ReadWrite;
-import stream.Read;
-import stream.Streamer;
-import stream.StreamerFactory;
-import structures.ListNum;
 
 /**
  * Compares two FASTA files using both DDL and LL6 sketches.
@@ -33,41 +25,40 @@ public class ANIBenchmark {
 		String file1=null, file2=null;
 		int k=31, buckets=2048;
 		for(String arg : args){
-			String[] ab=arg.split("=");
+			String[] ab=arg.split("=", 2);
 			String a=ab[0].toLowerCase(), b=ab.length>1 ? ab[1] : null;
 			if(a.equals("k") && b!=null){k=Integer.parseInt(b);}
 			else if(a.equals("buckets") && b!=null){buckets=Integer.parseInt(b);}
 			else if(file1==null){file1=arg;}
 			else if(file2==null){file2=arg;}
+			else{throw new IllegalArgumentException("Unexpected argument: "+arg);}
 		}
+		if(file1==null || file2==null){throw new IllegalArgumentException("ANIBenchmark requires two input files");}
+		if(k<1 || buckets<1){throw new IllegalArgumentException("Expected positive k and buckets");}
 
 		long seed=12345L;
 
 		// Build DDL sketches
-		CardinalityTracker ddlRef=CardinalityTracker.makeTracker("ddl", buckets, k, seed, 0f);
-		CardinalityTracker ddlQry=CardinalityTracker.makeTracker("ddl", buckets, k, seed, 0f);
-		hashFile(file1, ddlRef);
-		hashFile(file2, ddlQry);
+		CardinalityTracker ddlRef=MultithreadedSketchLoader.loadTrackerFromSequence(file1, "ddl", buckets, k, seed, 0f, false, 1);
+		CardinalityTracker ddlQry=MultithreadedSketchLoader.loadTrackerFromSequence(file2, "ddl", buckets, k, seed, 0f, false, 1);
 
 		// Build LL6 sketches
-		CardinalityTracker ll6Ref=CardinalityTracker.makeTracker("ll6", buckets, k, seed, 0f);
-		CardinalityTracker ll6Qry=CardinalityTracker.makeTracker("ll6", buckets, k, seed, 0f);
-		hashFile(file1, ll6Ref);
-		hashFile(file2, ll6Qry);
+		CardinalityTracker ll6Ref=MultithreadedSketchLoader.loadTrackerFromSequence(file1, "ll6", buckets, k, seed, 0f, false, 1);
+		CardinalityTracker ll6Qry=MultithreadedSketchLoader.loadTrackerFromSequence(file2, "ll6", buckets, k, seed, 0f, false, 1);
 
 		// Compare DDL
 		int[] ddlValsRef=ddlRef.bucketValues();
 		int[] ddlValsQry=ddlQry.bucketValues();
 		int[] ddlCmp=compareBuckets(ddlValsRef, ddlValsQry);
 		float ddlWkid=DynamicDemiLog.wkid(ddlCmp[0], ddlCmp[1], ddlCmp[2]);
-		float ddlAni=DynamicDemiLog.ani(ddlCmp[0], ddlCmp[1], ddlCmp[2], k);
+		float ddlAni=DynamicDemiLog.ani(ddlCmp[0], ddlCmp[1], ddlCmp[2], ddlRef.k);
 
 		// Compare LL6
 		int[] ll6ValsRef=ll6Ref.bucketValues();
 		int[] ll6ValsQry=ll6Qry.bucketValues();
 		int[] ll6Cmp=compareBuckets(ll6ValsRef, ll6ValsQry);
 		float ll6Wkid=DynamicDemiLog.wkid(ll6Cmp[0], ll6Cmp[1], ll6Cmp[2]);
-		float ll6Ani=DynamicDemiLog.ani(ll6Cmp[0], ll6Cmp[1], ll6Cmp[2], k);
+		float ll6Ani=DynamicDemiLog.ani(ll6Cmp[0], ll6Cmp[1], ll6Cmp[2], ll6Ref.k);
 
 		// Output: tab-separated for easy parsing
 		// DDL_WKID DDL_ANI DDL_equal LL6_WKID LL6_ANI LL6_equal
@@ -87,21 +78,4 @@ public class ANIBenchmark {
 		return new int[]{lower, equal, higher, bothEmpty};
 	}
 
-	private static void hashFile(String path, CardinalityTracker ct){
-		FileFormat ff=FileFormat.testInput(path, FileFormat.FASTA, null, true, true);
-		Streamer cris=StreamerFactory.getReadInputStream(-1, false, ff, null, -1);
-		cris.start();
-		ListNum<Read> ln=cris.nextList();
-		ArrayList<Read> reads=(ln!=null ? ln.list : null);
-		while(ln!=null && reads!=null && reads.size()>0){
-			for(Read r : reads){
-				ct.hash(r);
-			}
-			cris.returnList(ln);
-			ln=cris.nextList();
-			reads=(ln!=null ? ln.list : null);
-		}
-		cris.returnList(ln);
-		ReadWrite.closeStreams(cris);
-	}
 }

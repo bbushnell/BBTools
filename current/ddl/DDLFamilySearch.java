@@ -45,6 +45,8 @@ import structures.IntList;
  */
 public final class DDLFamilySearch{
 
+	private static final int MAX_FORMAT_HEADER_BYTES=4096; // Excludes the terminating newline.
+
 	public static void main(String[] args) throws Exception{
 		if(args.length>0 && args[0].equals("loadbench")){loadBenchmark(Arrays.copyOfRange(args,1,args.length)); return;}
 		final HashMap<String,String> options=new HashMap<String,String>();
@@ -320,7 +322,7 @@ public final class DDLFamilySearch{
 		try(InputStream raw=new BufferedInputStream(Files.newInputStream(path),65536);
 			InputStream in=new BufferedInputStream(new BgzfInputStream(raw),65536)){
 			final ByteBuilder line=new ByteBuilder();
-			if(!readFramedLine(in,line,4096)){throw new EOFException("Missing library header");}
+			if(!readFramedLine(in,line,MAX_FORMAT_HEADER_BYTES)){throw new EOFException("Missing library header");}
 			final String[] header=new String(line.array,0,line.length,StandardCharsets.US_ASCII).split("\t",-1);
 			if(header.length!=9 || !header[0].equals("#DDLFamilyProfiles") || !header[1].equals("version=1") ||
 				!header[2].startsWith("encoding=") || !header[3].startsWith("width=") || !header[4].equals("registerbits=16") ||
@@ -338,7 +340,7 @@ public final class DDLFamilySearch{
 			final LoadedProfiles result=new LoadedProfiles(encoding,width,k,seed,mode,families,counted);
 			final byte[] binary=encoding.equals("u16") ? new byte[width*2] : null;
 			for(int f=0; f<families; f++){
-				if(!readFramedLine(in,line,4096) || line.length<19){throw new EOFException("Missing family header "+f);}
+				if(!readFramedLine(in,line,MAX_FORMAT_HEADER_BYTES) || line.length<19){throw new EOFException("Missing family header "+f);}
 				final byte[] a=line.array;
 				int split=8; while(split<line.length && a[split]!='\t'){split++;}
 				if(a[0]!='#' || a[1]!='f' || a[2]!='a' || a[3]!='m' || a[4]!='i' || a[5]!='l' || a[6]!='y' || a[7]!='\t' ||
@@ -468,8 +470,7 @@ public final class DDLFamilySearch{
 			if(fields.length!=3){throw new IllegalArgumentException("Require profile_path, profile_sha80, summary_sha80");}
 			Path path=Paths.get(fields[0]);
 			if(!path.isAbsolute()){path=list.toAbsolutePath().getParent().resolve(path);}
-			path=path.normalize();
-			if(!paths.add(path.toString())){throw new IllegalArgumentException("Duplicate wide profile path");}
+			if(!paths.add(path.toRealPath(LinkOption.NOFOLLOW_LINKS).toString())){throw new IllegalArgumentException("Duplicate wide profile path");}
 			pin(path,fields[1]);
 			final Path summary=path.getParent().resolve("summary.tsv"); pin(summary,fields[2]);
 			final java.util.List<String> metadata=Files.readAllLines(summary,StandardCharsets.US_ASCII);
@@ -498,7 +499,8 @@ public final class DDLFamilySearch{
 						!parser.termEquals(DDLFamilyProfiles.ENCODING32,15)){
 						throw new IllegalArgumentException("Mixed or missing wide row schema/recipe");
 					}
-					final int rowWidth=parser.parseInt(2),members=parser.parseInt(3);
+					final int rowWidth=parseProfileInt(parser.parseString(2),"buckets",path);
+					final int members=parseProfileInt(parser.parseString(3),"members",path);
 					if(rowWidth<1 || rowWidth>DDLFamilyProfiles.MAX_BUCKETS || Integer.bitCount(rowWidth)!=1 || members<1 ||
 						(!parser.termEquals("literal",6) && !parser.termEquals("nonempty",6))){throw new IllegalArgumentException("Invalid wide row dimensions/mode");}
 					if(rowWidth!=width || !parser.termEquals(mode,6)){continue;}
@@ -511,7 +513,7 @@ public final class DDLFamilySearch{
 						final int value=row[b],votes=support[b],occupied=occupancy[b];
 						if((value>>>(32-exponent))>Math.min(64,(1<<exponent)-1) || votes<0 || votes>members || occupied<0 || occupied>members ||
 							(value!=0 && (votes<1 || votes>occupied)) || (value==0 && votes!=(mode.equals("literal") ? members-occupied : 0)) ||
-							(mode.equals("literal") && value!=0 && votes<=members-occupied) ||
+							(mode.equals("literal") && (value==0 ? votes==0 : votes<=members-occupied)) ||
 							(mode.equals("nonempty") && (value==0)!=(occupied==0))){throw new IllegalArgumentException("Invalid wide register/support/occupancy at bucket "+b);}
 						if(weight!=null){weight[b]=value==0 ? 0 : decodeFrequency(encodeCount(votes,members),members);}
 					}
@@ -526,6 +528,34 @@ public final class DDLFamilySearch{
 		final Index result=new Index(names.toArray(new String[names.size()]),rows.toArray(new int[rows.size()][]),
 			weights==null ? null : weights.toArray(new char[weights.size()][]),raw==null ? null : raw.toArray(new int[raw.size()][]),indexed);
 		return result;
+	}
+
+	private static int parseProfileInt(String text,String field,Path path){
+		try{return Integer.parseInt(text);}
+		catch(NumberFormatException e){throw new IllegalArgumentException("Invalid "+field+" in "+path+": "+text,e);}
+	}
+
+	/** Parses a selected legacy TSV array into reusable storage, checking width and range. */
+	private static void parseProfileArray(String text,int[] out,int max,String field,Path path){
+		int offset=0;
+		for(int b=0;b<out.length;b++){
+			boolean negative=offset<text.length() && text.charAt(offset)=='-';
+			if(negative || (offset<text.length() && text.charAt(offset)=='+')){offset++;}
+			final int first=offset;
+			long value=0;
+			while(offset<text.length() && text.charAt(offset)!=','){
+				int digit=text.charAt(offset++)-'0';
+				value=value*10+digit;
+				if(digit<0 || digit>9 || value>max){
+					throw new IllegalArgumentException("Invalid "+field+" at bucket "+b+" in "+path);
+				}
+			}
+			if(offset==first || (negative && value!=0) || (b==out.length-1)!=(offset==text.length())){
+				throw new IllegalArgumentException("Invalid "+field+" at bucket "+b+" in "+path);
+			}
+			out[b]=(int)value;
+			offset++;
+		}
 	}
 
 	/** Decimal arrays are parsed directly from bytes, with strict uint32 range before narrowing. */
@@ -607,6 +637,9 @@ public final class DDLFamilySearch{
 	private static Index load(Path list,int width,String mode,ProteinKmerGeometry geometry,long seed,String sketchMode,
 		boolean indexed,boolean counted,boolean normalized,Path export,Path formats,boolean retainRows,int partitions,int overlap,
 		DDLPentamerBlacklist blacklist,StructuralInputs structural) throws Exception{
+		if(width<1 || width>DDLFamilyProfiles.MAX_BUCKETS || Integer.bitCount(width)!=1){
+			throw new IllegalArgumentException("Invalid profile width: "+width);
+		}
 		if(geometry.keyLayout().compact){
 			throw new IllegalArgumentException("Compact key layouts require the structural resource loader with explicit key metadata");
 		}
@@ -636,6 +669,7 @@ public final class DDLFamilySearch{
 		final IntList memberCounts=new IntList();
 		final ArrayList<String> names=new ArrayList<String>();
 		final ArrayList<Integer> consensusKeyCounts=retainRows ? new ArrayList<Integer>() : null;
+		final int[] values=new int[width],support=new int[width],occupancy=new int[width];
 		final ArrayList<Long> consensusKeySignatures=retainRows ? new ArrayList<Long>() : null;
 		final HashSet<String> unique=new HashSet<String>();
 		final HashSet<String> paths=new HashSet<String>();
@@ -644,7 +678,7 @@ public final class DDLFamilySearch{
 			final String[] fields=entry.split("\t",-1);
 			if(fields.length!=3 || !paths.add(fields[0])){throw new IllegalArgumentException("Require unique profile_path<TAB>profile_sha80<TAB>summary_sha80 rows");}
 			Path path=Paths.get(fields[0]);
-			if(!path.isAbsolute()){path=list.getParent().resolve(path);}
+			if(!path.isAbsolute()){path=list.toAbsolutePath().resolveSibling(path);}
 			if(structural==null){pin(path,fields[1]);}
 			else{requireStructuralIdentity(fields[1]); structural.track(path);}
 			final Path summary=path.getParent().resolve("summary.tsv");
@@ -724,7 +758,7 @@ public final class DDLFamilySearch{
 					final String[] parts=new String(bytes,StandardCharsets.US_ASCII).split("\t",-1);
 					if(parts.length!=expectedTerms){throw new IllegalArgumentException("Profile field count");}
 					if(!parts[0].equals(meta.get("namespace"))){throw new IllegalArgumentException("Profile namespace mismatch");}
-					final int rowWidth=Integer.parseInt(parts[2]);
+					final int rowWidth=parseProfileInt(parts[2],"buckets",path);
 					if(positional && rowWidth!=width){
 						throw new IllegalArgumentException("Positional profile width must match the query width: "+rowWidth+" != "+width);
 					}
@@ -732,21 +766,28 @@ public final class DDLFamilySearch{
 					if(rowWidth!=width || !parts[6].equals(mode)){continue;}
 					final String name=parts[0]+":"+parts[1];
 					if(!unique.add(name)){throw new IllegalArgumentException("Duplicate profile: "+name);}
-					final String[] values=parts[7].split(",",-1);
-					if(values.length!=width){throw new IllegalArgumentException("Wrong profile width");}
 					final char[] row=new char[width];
 					final char[] position=positioned ? new char[width] : null;
 					final char[] weight=counted && !normalized ? new char[width] : null, stored=counted ? new char[width] : null;
 					final int[] raw=normalized ? new int[width] : null;
-					final String[] support=counted ? parts[8].split(",",-1) : null;
 					final String[] positionFields=position==null ? null : parts[10].split(",",-1);
-					final int members=Integer.parseInt(parts[3]);
-					if(members<1 || (counted && support.length!=width) || (positionFields!=null && positionFields.length!=width)){
+					final int members=parseProfileInt(parts[3],"members",path);
+					if(members<1 || (positionFields!=null && positionFields.length!=width)){
 						throw new IllegalArgumentException("Invalid member/support/position dimensions");
 					}
+					parseProfileArray(parts[7],values,65535,"values",path);
+					parseProfileArray(parts[8],support,members,"support",path);
+					parseProfileArray(parts[9],occupancy,members,"occupancy",path);
+					final boolean literal=mode.equals("literal");
 					for(int b=0; b<width; b++){
-						final int value=Integer.parseInt(values[b]);
-						if(value<0 || value>65535){throw new IllegalArgumentException("Unsigned16 register required");}
+						final int value=values[b],votes=support[b],occupied=occupancy[b];
+						// A policy-selected nonempty key can have zero support. Literal zero counts empty members.
+						final int empty=members-occupied;
+						final boolean valid=literal && value==0 ? votes>0 && votes==empty :
+							votes<=occupied && (!literal || votes>empty);
+						if(!valid){
+							throw new IllegalArgumentException("Invalid register/support/occupancy at bucket "+b+" in "+path);
+						}
 						row[b]=(char)value;
 						if(position!=null){
 							final int p=Integer.parseInt(positionFields[b]);
@@ -754,8 +795,6 @@ public final class DDLFamilySearch{
 							position[b]=(char)p;
 						}
 						if(counted){
-							final int votes=Integer.parseInt(support[b]);
-							if(votes<0 || votes>members){throw new IllegalArgumentException("Support must be within member count");}
 							stored[b]=encodeCount(votes,members);
 							if(normalized){raw[b]=votes;}
 							else{weight[b]=value==0 ? 0 : decodeFrequency(stored[b],members);}
@@ -899,6 +938,19 @@ public final class DDLFamilySearch{
 	private static void exportFormats(Path out,String[] names,char[][] rows,ArrayList<char[]> counts,
 		IntList members,int k,long seed,String mode) throws Exception{
 		assert(rows.length>0 && names.length==rows.length) : "Every serialized profile must have a named family";
+		final byte[][] familyHeaders=new byte[names.length][];
+		for(int f=0; f<names.length; f++){
+			final String name=names[f];
+			if(name.isEmpty() || name.indexOf('\t')>=0 || name.indexOf('\n')>=0 || name.indexOf('\r')>=0){
+				throw new IllegalArgumentException("Invalid family name in experimental export at row "+(f+1));
+			}
+			final byte[] header=("#family\t"+name+"\tmembers="+members.get(f)).getBytes(StandardCharsets.UTF_8);
+			if(header.length>MAX_FORMAT_HEADER_BYTES){
+				throw new IllegalArgumentException("Experimental family header at row "+(f+1)+" is "+header.length+
+					" bytes; maximum is "+MAX_FORMAT_HEADER_BYTES);
+			}
+			familyHeaders[f]=header;
+		}
 		final boolean force=ReadWrite.FORCE_BGZIP,nativeOut=ReadWrite.PREFER_NATIVE_BGZF_OUT;
 		final boolean allow=ReadWrite.ALLOW_NATIVE_BGZF,bgzf=ReadWrite.USE_BGZF,external=ReadWrite.USE_BGZIP;
 		final int zip=ReadWrite.ZIPLEVEL;
@@ -918,7 +970,7 @@ public final class DDLFamilySearch{
 			try{
 					writer.print(buffer);
 					for(int f=0; f<rows.length; f++){
-						buffer.clear(); buffer.append("#family\t").append(names[f]).append("\tmembers=").append(members.get(f)).nl();
+						buffer.clear(); buffer.append(familyHeaders[f]).nl();
 						encodeRegisters(rows[f],encoding,buffer); buffer.nl();
 						if(counts!=null){encodeRegisters(counts.get(f),"a48",buffer); buffer.nl();}
 						bytes+=buffer.length; writer.print(buffer);
@@ -1016,7 +1068,9 @@ public final class DDLFamilySearch{
 	/** Tracks observable file stability; inherited pins or unmeasured markers do not certify bytes. */
 	public static final class StructuralInputs{
 		public Path track(Path path) throws IOException{
-			final Path key=normalize(path);
+			if(path==null){throw new IllegalArgumentException("Structural input path is required");}
+			// Keep the path used by the reader. A parent component after a directory link is significant.
+			final Path key=path.toAbsolutePath();
 			final FileState old=tracked.get(key);
 			if(old!=null){
 				verify(key,old,"track");
@@ -1044,11 +1098,6 @@ public final class DDLFamilySearch{
 					"; expected={size="+expected.size+", lastModifiedTime="+expected.modified+", fileKey="+expected.key+"}"+
 					"; actual={size="+actual.size+", lastModifiedTime="+actual.modified+", fileKey="+actual.key+"}");
 		}
-		}
-
-		private static Path normalize(Path path){
-			if(path==null){throw new IllegalArgumentException("Structural input path is required");}
-			return path.toAbsolutePath().normalize();
 		}
 
 		private final HashMap<Path,FileState> tracked=new HashMap<Path,FileState>();

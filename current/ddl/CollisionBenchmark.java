@@ -32,6 +32,9 @@ public class CollisionBenchmark {
 			else if(a.equals("exponent") || a.equals("ebits")){DynamicDemiLog.setExponent(Integer.parseInt(b));}
 		}
 
+		if(n<1 || len<1 || k<1 || buckets<1){
+			throw new IllegalArgumentException("Expected positive n, len, k and buckets");
+		}
 		System.err.println("CollisionBenchmark: n="+n+" len="+len+" k="+k+" buckets="+buckets
 			+" exponent="+DynamicDemiLog.exponentBits()+"e+"+(16-DynamicDemiLog.exponentBits())+"m");
 
@@ -41,6 +44,7 @@ public class CollisionBenchmark {
 		long[] ddlCards=new long[n];
 		long[] ll6Cards=new long[n];
 		long rng=seed;
+		long windows=0;
 		for(int i=0; i<n; i++){
 			rng=mix(rng+i*99991L);
 			byte[] bases=randomGenome(len, rng);
@@ -50,6 +54,7 @@ public class CollisionBenchmark {
 			ddl.hash(r);
 			ddlVals[i]=ddl.bucketValues();
 			ddlCards[i]=ddl.cardinality();
+			if(i==0){windows=Math.max(0, (long)len-ddl.k+1);}
 
 			CardinalityTracker ll6=CardinalityTracker.makeTracker("ll6", buckets, k, 12345L, 0f);
 			ll6.hash(r);
@@ -65,7 +70,9 @@ public class CollisionBenchmark {
 		double ll6CardAvg=(double)ll6CardSum/n;
 		System.err.println("DDL avg cardinality: "+String.format("%.0f", ddlCardAvg));
 		System.err.println("LL6 avg cardinality: "+String.format("%.0f", ll6CardAvg));
-		System.err.println("True unique k-mers (approx): ~"+(len-k+1));
+		System.err.println("K-mer windows per generated input: "+windows);
+		final int ddlRegisters=ddlVals[0].length, ll6Registers=ll6Vals[0].length;
+		System.err.println("Registers per sketch: DDL="+ddlRegisters+" LL6="+ll6Registers);
 
 		System.err.println("Comparing all pairs...");
 
@@ -90,12 +97,16 @@ public class CollisionBenchmark {
 		}
 
 		System.err.println("Pairs: "+pairs);
+		if(pairs==0){
+			System.err.println("No pairs; match averages, maxima and rates are unavailable.");
+			return;
+		}
 		System.err.println("DDL avg false matches/pair: "+String.format("%.4f", (double)ddlTotal/pairs));
 		System.err.println("DDL max false matches: "+ddlMax);
-		System.err.println("DDL per-register rate: "+String.format("%.6f", (double)ddlTotal/(pairs*buckets)));
+		System.err.println("DDL per-register rate: "+String.format("%.6f", ddlTotal/((double)pairs*ddlRegisters)));
 		System.err.println("LL6 avg false matches/pair: "+String.format("%.4f", (double)ll6Total/pairs));
 		System.err.println("LL6 max false matches: "+ll6Max);
-		System.err.println("LL6 per-register rate: "+String.format("%.6f", (double)ll6Total/(pairs*buckets)));
+		System.err.println("LL6 per-register rate: "+String.format("%.6f", ll6Total/((double)pairs*ll6Registers)));
 	}
 
 	private static int countEqual(int[] a, int[] b){

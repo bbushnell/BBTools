@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.ArrayList;
@@ -238,6 +239,7 @@ public final class DDLKeyFrequency{
 		final ByteFile file=ByteFile.makeByteFile1(chunks.toString(), false);
 		final LineParser1 lp=new LineParser1('\t');
 		final HashSet<String> paths=new HashSet<String>();
+		final HashSet<Object> selectedFiles=new HashSet<Object>();
 		final ArrayList<Chunk> selected=new ArrayList<Chunk>();
 		long total=0;
 		try{
@@ -254,7 +256,12 @@ public final class DDLKeyFrequency{
 				}
 				total=Math.addExact(total, n);
 				if(manifestChunks<chunkLimit){
-					selected.add(new Chunk(Paths.get(path), pin, n, residues, bucket));
+					final Path chunkPath=Paths.get(path);
+					final Object fileKey=Files.readAttributes(chunkPath, BasicFileAttributes.class).fileKey();
+					if(!selectedFiles.add(fileKey==null ? chunkPath.toRealPath() : fileKey)){
+						throw new IllegalArgumentException("Selected chunk file appears more than once: "+path);
+					}
+					selected.add(new Chunk(chunkPath, pin, n, residues, bucket));
 					selectedExpected=Math.addExact(selectedExpected, n);
 					selectedChunks++;
 				}

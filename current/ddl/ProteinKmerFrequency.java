@@ -50,10 +50,10 @@ public final class ProteinKmerFrequency{
 			final String key=pair[0].toLowerCase(Locale.ROOT),value=pair.length>1 ? pair[1] : null;
 			require(seen.add(key),"Duplicate option: "+key);
 			if(key.equals("k")){k=Integer.parseInt(value);}
-			else if(key.equals("expected")){expected=Parse.parseKMG(value);}
-			else if(key.equals("minaa")){minAA=Parse.parseIntKMG(value);}
-			else if(key.equals("maxaa")){maxAA=Parse.parseIntKMG(value);}
-			else if(key.equals("top")){top=Parse.parseIntKMG(value);}
+			else if(key.equals("expected")){expected=countOption(key,value,Long.MAX_VALUE);}
+			else if(key.equals("minaa")){minAA=(int)countOption(key,value,Integer.MAX_VALUE);}
+			else if(key.equals("maxaa")){maxAA=(int)countOption(key,value,Integer.MAX_VALUE);}
+			else if(key.equals("top")){top=(int)countOption(key,value,Integer.MAX_VALUE);}
 			else if(key.equals("population")){population=value;}
 			else if(key.equals("insha80")){inheritedPin=value;}
 			else if(key.equals("t") || key.equals("threads")){
@@ -69,6 +69,15 @@ public final class ProteinKmerFrequency{
 		require(parser.in1!=null && parser.out1!=null && parser.in2==null && parser.out2==null &&
 			!parser.append && !parser.overwrite && parser.maxReads<0,"Require one complete input and a new output directory");
 		input=Paths.get(parser.in1);output=Paths.get(parser.out1);
+	}
+
+	private static long countOption(String key,String value,long max){
+		require(value!=null && !value.isEmpty(),"Missing value for "+key);
+		final long count;
+		try{count=Parse.parseKMG(value,true);}
+		catch(ArithmeticException | NumberFormatException e){throw new IllegalArgumentException("Invalid "+key+"="+value,e);}
+		require(count>0 && count<=max,key+" must be between 1 and "+max+": "+value);
+		return count;
 	}
 
 	/** Stream once, conserve every valid window, and publish PASS only after all writers close. */
@@ -92,14 +101,17 @@ public final class ProteinKmerFrequency{
 						"Malformed or paired protein record");
 					require(read.bases.length>=minAA && read.bases.length<=maxAA,"Protein outside declared length domain: "+read.id);
 					records=Math.addExact(records,1);
-					require(records<=expected,"Input has more records than expected");
+					if(records>expected){
+						throw new IllegalArgumentException("Expected "+expected+" protein records in "+input+"; encountered record "+records);
+					}
 					residues=Math.addExact(residues,read.bases.length);
 					windows=Math.addExact(windows,count(read.bases,k,counts));
 				}
 				if(records>=nextProgress){outstream.println("Counted "+records+" records and "+windows+" valid K"+k+" windows.");nextProgress=records+1000000;}
 			}
 		}finally{reader.close();}
-		require(!reader.errorState() && records==expected,"Input read failed or record count differs from expected: "+records+" != "+expected);
+		require(!reader.errorState(),"Error reading protein input: "+input);
+		require(records==expected,"Expected "+expected+" protein records in "+input+"; read "+records);
 		unchanged(before,attributes(input));
 		long sum=0,distinct=0;
 		for(long n:counts){sum=Math.addExact(sum,n);if(n>0){distinct++;}}

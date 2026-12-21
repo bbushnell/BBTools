@@ -116,80 +116,78 @@ public final class DDLFamilyProfiles{
 		final byte[] hashBuffer=new byte[65536];
 		requirePin(manifestPath, pin, hashBuffer);
 		final Path output=Paths.get(out).toAbsolutePath();
-		Files.createDirectory(output);
 		Shared.setThreads(1);
 		Shared.AMINO_IN=true;
 		ReadWrite.USE_PIGZ=ReadWrite.USE_UNPIGZ=false;
 		final long started=System.nanoTime();
-		final ByteFile table=ByteFile.makeByteFile(manifestPath.toString(), false);
-		final byte[] header=table.nextLine();
-		if(header==null){throw new IllegalArgumentException("Empty manifest");}
-		final String[] columns=new String(header, StandardCharsets.US_ASCII).split("\t", -1);
-		final boolean tails=Arrays.asList(columns).contains("directory");
-		final int idColumn=column(columns,"family_id");
-		final int pathColumn=column(columns,tails ? "directory" : "fasta_file");
-		final int countColumn=column(columns,tails ? "members" : "assigned_count");
-		final int pinColumn=column(columns,tails ? "retained_sha80" : "fasta_sha80");
-		final int residuesColumn=tails ? column(columns,"residues") : -1;
-		final ByteStreamWriter profiles=new ByteStreamWriter(output.resolve("profiles.tsv.gz").toString(),false,false,false);
-		profiles.start();
-		profiles.print(registerBits==16 ? (positions ? HEADER16_POSITIONS : HEADER16)+"\n" : HEADER32+"\n");
-		final LineParser1 lp=new LineParser1('\t');
-		final HashSet<String> familyIds=new HashSet<String>();
-		final ByteBuilder lineOut=new ByteBuilder();
 		int row=0, families=0;
 		long members=0, residues=0, words=0;
-		boolean complete=false;
-		try{
-			for(byte[] line=table.nextLine(); line!=null; line=table.nextLine()){
-				lp.set(line);
-				if(lp.terms()!=columns.length){throw new IllegalArgumentException("Manifest field count at row "+row);}
-				final String id=lp.parseString(idColumn);
-				if(id.length()==0 || !familyIds.add(id)){throw new IllegalArgumentException("Empty/duplicate family: "+id);}
-				final int index=row++;
-				if(index%shards!=shard || families>=maxFamilies){continue;}
-				final int expected=lp.parseInt(countColumn);
-				if(expected<1){throw new IllegalArgumentException("Nonpositive member count: "+id);}
-				Path fasta=Paths.get(lp.parseString(pathColumn));
-				if(tails){fasta=fasta.resolve("retained.faa");}
-				else if(!fasta.isAbsolute()){fasta=manifestPath.getParent().resolve(fasta);}
-				final String fastaPin=lp.parseString(pinColumn);
-				if(!fastaPin.matches("[0-9a-f]{20}")){throw new IllegalArgumentException("Invalid member pin: "+id);}
-				final long expectedResidues=tails ? lp.parseLong(residuesColumn) : -1;
-				final FamilyResult result=buildFamily(fasta,geometry,seed,widths,registerBits,exponent,positionMode,partitions,overlap,positions);
-				if(result.members()!=expected || (tails && result.residues!=expectedResidues)){
-					throw new IllegalStateException("Member/residue count mismatch: "+id);
-				}
-				requirePin(fasta,fastaPin,hashBuffer);
-				for(int w=0; w<widths.length; w++){
-					for(boolean includeEmpty : new boolean[]{true,false}){
-						lineOut.clear();
-						lineOut.append(namespace).tab().append(id).tab().append(widths[w]).tab()
-							.append(expected).tab().append(result.residues).tab().append(result.words).tab()
-							.append(includeEmpty ? "literal" : "nonempty").tab();
-						for(int kind=0; kind<3; kind++){
-							if(kind>0){lineOut.tab();}
-							if(registerBits==16){appendArray(lineOut,result.profiles[w],includeEmpty,kind);}
-							else{appendArray(lineOut,result.wideProfiles[w],includeEmpty,kind);}
-						}
-						if(result.positions!=null){
-							lineOut.tab();
-							appendPositions(lineOut,result.profiles[w],result.positions[w],includeEmpty);
-						}
-						if(registerBits==32){lineOut.append("\t2\t32\t").append(k).tab().append(seed).tab().append(exponent).tab().append(ENCODING32);}
-						lineOut.nl();
-						profiles.print(lineOut);
+		final ByteFile table=ByteFile.makeByteFile(manifestPath.toString(), false);
+		try(AutoCloseable manifestClose=()->checkClose(table.close(), manifestPath)){
+			final byte[] header=table.nextLine();
+			if(header==null){throw new IllegalArgumentException("Empty manifest");}
+			final String[] columns=new String(header, StandardCharsets.US_ASCII).split("\t", -1);
+			final boolean tails=Arrays.asList(columns).contains("directory");
+			final int idColumn=column(columns,"family_id");
+			final int pathColumn=column(columns,tails ? "directory" : "fasta_file");
+			final int countColumn=column(columns,tails ? "members" : "assigned_count");
+			final int pinColumn=column(columns,tails ? "retained_sha80" : "fasta_sha80");
+			final int residuesColumn=tails ? column(columns,"residues") : -1;
+			Files.createDirectory(output);
+			final Path profilePath=output.resolve("profiles.tsv.gz");
+			final ByteStreamWriter profiles=new ByteStreamWriter(profilePath.toString(),false,false,false);
+			profiles.start();
+			try(AutoCloseable profileClose=()->checkClose(profiles.poisonAndWait(), profilePath)){
+				profiles.print(registerBits==16 ? (positions ? HEADER16_POSITIONS : HEADER16)+"\n" : HEADER32+"\n");
+				final LineParser1 lp=new LineParser1('\t');
+				final HashSet<String> familyIds=new HashSet<String>();
+				final ByteBuilder lineOut=new ByteBuilder();
+				for(byte[] line=table.nextLine(); line!=null; line=table.nextLine()){
+					lp.set(line);
+					if(lp.terms()!=columns.length){throw new IllegalArgumentException("Wrong manifest field count at line "+(row+2)+" in "+manifestPath);}
+					final String id=lp.parseString(idColumn);
+					if(id.length()==0 || !familyIds.add(id)){throw new IllegalArgumentException("Empty/duplicate family: "+id);}
+					final int index=row++;
+					if(index%shards!=shard || families>=maxFamilies){continue;}
+					final int expected=(int)manifestCount(lp.parseString(countColumn), columns[countColumn], id, 1, Integer.MAX_VALUE);
+					Path fasta=Paths.get(lp.parseString(pathColumn));
+					if(tails){fasta=fasta.resolve("retained.faa");}
+					else if(!fasta.isAbsolute()){fasta=manifestPath.getParent().resolve(fasta);}
+					final String fastaPin=lp.parseString(pinColumn);
+					if(!fastaPin.matches("[0-9a-f]{20}")){throw new IllegalArgumentException("Invalid member pin: "+id);}
+					final long expectedResidues=tails ? manifestCount(lp.parseString(residuesColumn), "residues", id, 0, Long.MAX_VALUE) : -1;
+					final FamilyResult result=buildFamily(fasta,geometry,seed,widths,registerBits,exponent,positionMode,partitions,overlap,positions);
+					if(result.members()!=expected || (tails && result.residues!=expectedResidues)){
+						throw new IllegalStateException("Family "+id+" in "+fasta+": expected "+expected+" members, read "+result.members()+
+							(tails ? "; expected "+expectedResidues+" residues, read "+result.residues : ""));
 					}
+					requirePin(fasta,fastaPin,hashBuffer);
+					for(int w=0; w<widths.length; w++){
+						for(boolean includeEmpty : new boolean[]{true,false}){
+							lineOut.clear();
+							lineOut.append(namespace).tab().append(id).tab().append(widths[w]).tab()
+								.append(expected).tab().append(result.residues).tab().append(result.words).tab()
+								.append(includeEmpty ? "literal" : "nonempty").tab();
+							for(int kind=0; kind<3; kind++){
+								if(kind>0){lineOut.tab();}
+								if(registerBits==16){appendArray(lineOut,result.profiles[w],includeEmpty,kind);}
+								else{appendArray(lineOut,result.wideProfiles[w],includeEmpty,kind);}
+							}
+							if(result.positions!=null){
+								lineOut.tab();
+								appendPositions(lineOut,result.profiles[w],result.positions[w],includeEmpty);
+							}
+							if(registerBits==32){lineOut.append("\t2\t32\t").append(k).tab().append(seed).tab().append(exponent).tab().append(ENCODING32);}
+							lineOut.nl();
+							profiles.print(lineOut);
+						}
+					}
+					families++; members+=expected; residues+=result.residues; words+=result.words;
+					System.err.println("family_complete\t"+namespace+"\t"+id+"\t"+expected+"\t"+families);
 				}
-				families++; members+=expected; residues+=result.residues; words+=result.words;
-				System.err.println("family_complete\t"+namespace+"\t"+id+"\t"+expected+"\t"+families);
 			}
-			complete=true;
-		}finally{
-			final boolean inputError=table.close(), outputError=profiles.poisonAndWait();
-			if(inputError || outputError){throw new IllegalStateException("Manifest/profile I/O failed; no PASS");}
 		}
-		if(!complete || families==0){throw new IllegalStateException("No families built");}
+		if(families==0){throw new IllegalStateException("No families built");}
 		requirePin(manifestPath,pin,hashBuffer);
 		final boolean legacyK5=geometry.isExact(5);
 		final String summary="namespace\tmanifest_sha80\tk\tseed\texponent\tshard\tshards\tmanifest_families\tbuilt_families\tmembers\tresidues\tvalid_words\telapsed_seconds\tsketch"+
@@ -204,9 +202,24 @@ public final class DDLFamilyProfiles{
 		Files.write(output.resolve("PASS"),"DDL_FAMILY_PROFILE_BUILD_PASS\n".getBytes(StandardCharsets.US_ASCII));
 	}
 
+	private static long manifestCount(String value, String field, String id, long min, long max){
+		try{
+			long count=Long.parseLong(value);
+			if(count>=min && count<=max){return count;}
+		}catch(NumberFormatException e){
+			throw new IllegalArgumentException("Invalid "+field+" for family "+id+": "+value, e);
+		}
+		throw new IllegalArgumentException("Out-of-range "+field+" for family "+id+": "+value);
+	}
+
+	private static void checkClose(boolean error, Path path){
+		if(error){throw new IllegalStateException("I/O error closing "+path);}
+	}
+
 	private static int column(String[] header,String name){
 		final int index=Arrays.asList(header).indexOf(name);
 		if(index<0){throw new IllegalArgumentException("Missing manifest column "+name);}
+		if(Arrays.asList(header).lastIndexOf(name)!=index){throw new IllegalArgumentException("Duplicate manifest column "+name);}
 		return index;
 	}
 
@@ -285,9 +298,14 @@ public final class DDLFamilyProfiles{
 			for(ListNum<Read> batch=reader.nextList(); batch!=null; batch=reader.nextList()){
 				for(Read read : batch.list){
 					if(read==null || read.bases==null || read.mate!=null){throw new IllegalArgumentException("Require unpaired protein members");}
+					if(members>=result.members()){
+						throw new IllegalStateException("Position pass member count mismatch: more than "+result.members()+" in "+path);
+					}
+					members++;
+					// A short member counts on both passes but has no word position to report.
+					if(read.length()<geometry.span()){continue;}
 					sketchPositional(read.bases,geometry,seed,partitions,overlap,sketch,null,origins,positionMode);
 					profile.add(sketch,origins,result.profiles[0],read.bases.length);
-					members++;
 				}
 			}
 		}finally{

@@ -319,7 +319,7 @@ public final class DDLDimerDiagonal{
 	/** Counts offsets within the inclusive absolute-distance bound around pin. */
 	private static int absoluteCount(final int[] offsets, final int hits, final int span, final int pin){
 		int count=0;
-		for(int i=0; i<hits; i++){if(Math.abs(offsets[i]-pin)<=span){count++;}}
+		for(int i=0; i<hits; i++){if(Math.abs((long)offsets[i]-pin)<=span){count++;}}
 		return count;
 	}
 
@@ -328,7 +328,7 @@ public final class DDLDimerDiagonal{
 			final int intercept, final int divisor){
 		int count=0;
 		for(int i=0; i<hits; i++){
-			if(Math.abs(offsets[i])<=intercept+positions[i]/divisor){count++;}
+			if(Math.abs(offsets[i])<=(long)intercept+positions[i]/divisor){count++;}
 		}
 		return count;
 	}

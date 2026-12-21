@@ -1,7 +1,12 @@
 package ddl;
 
 import java.util.ArrayList;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
+
 import cardinality.DynamicDemiLog;
 import shared.Timer;
 
@@ -37,7 +42,8 @@ public class DDLKeyHistogram {
 			System.err.println("Usage: DDLKeyHistogram <sketch.tsv.gz> [bits=6] [k=25] [t=32]");
 			System.exit(1);
 		}
-		assert(bits>=1 && bits<=16) : "bits must be in [1,16]: "+bits;
+		if(bits<1 || bits>16){throw new IllegalArgumentException("bits must be in [1,16]: "+bits);}
+		if(threads<1){throw new IllegalArgumentException("Threads must be positive: "+threads);}
 
 		Timer t=new Timer();
 		System.err.println("Loading "+inFile+"...");
@@ -45,53 +51,17 @@ public class DDLKeyHistogram {
 		System.err.println("Loaded "+records.size()+" records.");
 
 		final int n=records.size();
-		final int buckets=records.get(0).ddl.buckets;
+		final int buckets=n==0 ? 0 : records.get(0).ddl.buckets;
+		final boolean uniformWidth=records.stream().allMatch(record -> record.ddl.buckets==buckets);
 		final int nBins=1<<bits;
 		final int shift=16-bits;
+		final int workerCount=Math.min(threads, n);
 
-		System.err.println("Histogramming "+n+" records ("+buckets+" buckets each) with "+threads+" threads...");
+		System.err.println("Histogramming "+n+" records with "+workerCount+" threads...");
 
-		final AtomicInteger nextQuery=new AtomicInteger(0);
-		final long[][] threadHists=new long[threads][nBins];
-		final long[] threadNonzero=new long[threads];
-
-		Thread[] workers=new Thread[threads];
-		for(int wi=0; wi<threads; wi++){
-			final int wid=wi;
-			workers[wi]=new Thread("KeyHist-"+wi){
-				@Override
-				public void run(){
-					final long[] localHist=threadHists[wid];
-					long localNonzero=0;
-					while(true){
-						final int qi=nextQuery.getAndIncrement();
-						if(qi>=n){break;}
-						final char[] max=records.get(qi).ddl.maxArray();
-						for(int b=0; b<buckets; b++){
-							final int v=max[b];
-							if(v!=0){
-								localHist[v>>>shift]++;
-								localNonzero++;
-							}
-						}
-					}
-					threadNonzero[wid]=localNonzero;
-				}
-			};
-			workers[wi].start();
-		}
-		for(Thread w : workers){
-			try{w.join();}catch(InterruptedException e){}
-		}
-
-		final long[] hist=new long[nBins];
+		final long[] hist=histogram(records, nBins, shift, workerCount);
 		long totalNonzero=0;
-		for(int wi=0; wi<threads; wi++){
-			for(int bin=0; bin<nBins; bin++){
-				hist[bin]+=threadHists[wi][bin];
-			}
-			totalNonzero+=threadNonzero[wi];
-		}
+		for(long count : hist){totalNonzero+=count;}
 
 		t.stop();
 		System.err.println("Done in "+t+".");
@@ -112,7 +82,43 @@ public class DDLKeyHistogram {
 		System.out.print(sb);
 
 		System.err.println("Total records:       "+n);
-		System.err.println("Buckets per record:  "+buckets);
+		System.err.println("Buckets per record:  "+(uniformWidth ? Integer.toString(buckets) : "mixed"));
 		System.err.println("Total non-zero cells: "+totalNonzero);
+	}
+
+	private static long[] histogram(ArrayList<DDLRecord> records, int nBins, int shift, int workerCount){
+		final long[] hist=new long[nBins];
+		if(workerCount==0){return hist;}
+
+		final AtomicInteger nextQuery=new AtomicInteger(0);
+		final ExecutorService executor=Executors.newFixedThreadPool(workerCount);
+		try{
+			final ArrayList<Future<long[]>> workers=new ArrayList<>(workerCount);
+			for(int wi=0; wi<workerCount; wi++){
+				workers.add(executor.submit(()->{
+					final long[] local=new long[nBins];
+					while(!Thread.currentThread().isInterrupted()){
+						final int qi=nextQuery.getAndIncrement();
+						if(qi>=records.size()){break;}
+						for(char value : records.get(qi).ddl.maxArray()){
+							if(value!=0){local[value>>>shift]++;}
+						}
+					}
+					return local;
+				}));
+			}
+			for(Future<long[]> worker : workers){
+				final long[] local=worker.get();
+				for(int bin=0; bin<nBins; bin++){hist[bin]+=local[bin];}
+			}
+		}catch(InterruptedException e){
+			Thread.currentThread().interrupt();
+			throw new IllegalStateException("Interrupted while tallying DDL registers", e);
+		}catch(ExecutionException e){
+			throw new IllegalStateException("DDL histogram worker failed", e.getCause());
+		}finally{
+			executor.shutdownNow();
+		}
+		return hist;
 	}
 }

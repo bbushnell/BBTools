@@ -10,8 +10,9 @@ import shared.Timer;
  * to the new format (relative encoding with #offset header).
  *
  * The conversion is lossless: DDLLoader.loadFile reads absolute values via
- * fromArray(offset=-1) which auto-converts to relative encoding internally.
- * DDLLoader.writeFile then writes #offset + relative values.
+ * fromArray(offset=-1). DDLLoader.writeFile then writes #offset + relative values.
+ * The input's k, seed and blacklist headers are retained; k= supplies the fallback
+ * for sketches without a k header.
  *
  * Usage: DDLConverter in=refseq_ddls.tsv.gz out=refseq_ddls_v2.tsv.gz [k=31]
  *
@@ -26,7 +27,7 @@ public class DDLConverter {
 		boolean overwrite=false;
 
 		for(String arg : args){
-			String[] split=arg.split("=");
+			String[] split=arg.split("=", 2);
 			String a=split[0].toLowerCase();
 			String b=split.length>1 ? split[1] : null;
 			if(a.equals("in")){in=b;}
@@ -46,11 +47,12 @@ public class DDLConverter {
 
 		Timer t=new Timer();
 		outstream.println("Loading "+in+" ...");
-		ArrayList<DDLRecord> records=DDLLoader.loadFile(in, k);
+		DDLLoader.FileHeader header=new DDLLoader.FileHeader(k);
+		ArrayList<DDLRecord> records=DDLLoader.loadFile(in, k, header);
 		outstream.println("Loaded "+records.size()+" records.");
 
 		outstream.println("Writing "+out+" ...");
-		DDLLoader.writeFile(records, out, overwrite, k, -1);
+		DDLLoader.writeFile(records, out, overwrite, header);
 		t.stop();
 
 		outstream.println("Converted "+records.size()+" records to relative encoding with #offset header.");

@@ -2,6 +2,7 @@ package ddl;
 
 import java.io.File;
 
+import cardinality.CardinalityTracker;
 import cardinality.DynamicDemiLog;
 import java.io.PrintStream;
 import java.util.ArrayList;
@@ -9,6 +10,7 @@ import java.util.Collections;
 import java.util.List;
 import map.IntObjectMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import dna.AminoAcid;
 import fileIO.FileFormat;
@@ -26,6 +28,7 @@ import structures.ListNum;
 import tax.PrintTaxonomy;
 import tax.TaxNode;
 import tax.TaxTree;
+import ukmer.Kmer;
 
 /**
  * Builds DynamicDemiLog sketches from FASTA/FASTQ files and writes them
@@ -63,7 +66,7 @@ public class DDLWriter {
 		Parser parser=new Parser();
 		for(int i=0; i<args.length; i++){
 			String arg=args[i];
-			String[] split=arg.split("=");
+			String[] split=Parse.splitOnFirst(arg, '=');
 			String a=split[0].toLowerCase();
 			String b=split.length>1 ? split[1] : null;
 
@@ -126,6 +129,9 @@ public class DDLWriter {
 	/*--------------------------------------------------------------*/
 
 	void process(Timer t){
+		if(k<1){throw new IllegalArgumentException("Expected a positive k-mer length: "+k);}
+		k=Kmer.getKbig(k);
+		if(seed==-1){seed=CardinalityTracker.defaultSeed;}
 		if(blacklistFile!=null){DynamicDemiLog.loadBlacklist(blacklistFile, k);}
 		if(mode==PER_FILE){processPerFile(t);}
 		else if(mode==PER_SEQUENCE){processPerSequence(t);}
@@ -143,7 +149,7 @@ public class DDLWriter {
 			if(rec!=null){records.add(rec);}
 		}
 		if(writeLineage || useTree){attachLineage(records, writeLineage, useTree);}
-		DDLLoader.writeFile(records, out, overwrite, k, seed, blacklistFile);
+		writeRecords(records);
 
 		t.stop();
 		outstream.println("Wrote "+records.size()+" DDL sketches to "+out);
@@ -154,30 +160,28 @@ public class DDLWriter {
 		final List<DDLRecord> allRecords=
 			Collections.synchronizedList(new ArrayList<DDLRecord>());
 		final AtomicInteger fileIndex=new AtomicInteger(0);
+		final AtomicReference<Throwable> failure=new AtomicReference<>();
 
 		Thread[] workers=new Thread[threads];
 		for(int i=0; i<threads; i++){
 			workers[i]=new Thread("DDLWriter-"+i){
 				@Override
 				public void run(){
-					for(int f=fileIndex.getAndIncrement(); f<inFiles.length;
+					for(int f=fileIndex.getAndIncrement(); f<inFiles.length && failure.get()==null;
 						f=fileIndex.getAndIncrement()){
 						DDLRecord rec=processOneFile(f);
 						if(rec!=null){allRecords.add(rec);}
 					}
 				}
 			};
-			workers[i].start();
 		}
-		for(Thread w : workers){
-			try{w.join();}catch(InterruptedException e){e.printStackTrace();}
-		}
+		startAndJoin(workers, failure);
 
 		//Sort by id (load order) for deterministic output
 		ArrayList<DDLRecord> records=new ArrayList<>(allRecords);
 		records.sort((a, b) -> Long.compare(a.id, b.id));
 		if(writeLineage || useTree){attachLineage(records, writeLineage, useTree);}
-		DDLLoader.writeFile(records, out, overwrite, k, seed, blacklistFile);
+		writeRecords(records);
 
 		t.stop();
 		outstream.println("Wrote "+records.size()+" DDL sketches to "+out+" using "+threads+" threads");
@@ -193,36 +197,38 @@ public class DDLWriter {
 
 		final FileFormat ff=FileFormat.testInput(path, FileFormat.FASTA, null, true, true);
 		final Streamer cris=StreamerFactory.getReadInputStream(-1, false, ff, null, -1);
-		cris.start();
 
 		long bases=0;
-		long gcBases=0, atBases=0;
+		final long[] gc=new long[2];
 		int contigs=0;
 		int taxID=-1;
 		String firstName=null;
-		ListNum<Read> ln=cris.nextList();
-		ArrayList<Read> list=(ln!=null ? ln.list : null);
-		while(ln!=null && list!=null && list.size()>0){
-			for(Read r : list){
-				ddl.hash(r);
-				bases+=r.pairLength();
-				contigs++;
-				if(r.mate!=null){contigs++;}
-				if(firstName==null){firstName=r.id;}
-				if(r.bases!=null){
-					for(byte b : r.bases){
-						int x=AminoAcid.baseToNumber[b];
-						if(x==1 || x==2){gcBases++;}
-						else if(x==0 || x==3){atBases++;}
+		Throwable primary=null;
+		try{
+			cris.start();
+			for(ListNum<Read> ln=cris.nextList(); ln!=null; ln=cris.nextList()){
+				try{
+					final ArrayList<Read> list=ln.list;
+					if(list==null){continue;}
+					for(Read r : list){
+						ddl.hash(r);
+						bases+=r.pairLength();
+						contigs++;
+						if(r.mate!=null){contigs++;}
+						if(firstName==null){firstName=r.id;}
+						addBaseCounts(r, gc);
+						if(r.mate!=null){addBaseCounts(r.mate, gc);}
 					}
+				}finally{
+					cris.returnList(ln);
 				}
 			}
-			cris.returnList(ln);
-			ln=cris.nextList();
-			list=(ln!=null ? ln.list : null);
+		}catch(RuntimeException | Error e){
+			primary=e;
+			throw e;
+		}finally{
+			closeInput(cris, path, primary);
 		}
-		cris.returnList(ln);
-		ReadWrite.closeStreams(cris);
 
 		if(parseTaxid){
 			taxID=parseTID(new File(path).getName());
@@ -234,61 +240,46 @@ public class DDLWriter {
 		rec.bases=bases;
 		rec.contigs=contigs;
 		rec.cardinality=ddl.cardinality();
-		if(gcBases+atBases>0){rec.gc=gcBases*1f/(gcBases+atBases);}
+		if(gc[0]+gc[1]>0){rec.gc=gc[0]*1f/(gc[0]+gc[1]);}
 		return rec;
 	}
 
 	void processPerSequence(Timer t){
 		final ArrayList<DDLRecord> records=new ArrayList<DDLRecord>();
-		int nextId=0;
+		final long[] gc=new long[2];
 
 		for(int f=0; f<inFiles.length; f++){
 			final String path=inFiles[f];
+			final String filename=new File(path).getName();
 			if(verbose){outstream.println("Processing "+path);}
 
 			final FileFormat ff=FileFormat.testInput(path, FileFormat.FASTA, null, true, true);
 			final Streamer cris=StreamerFactory.getReadInputStream(-1, false, ff, null, -1);
-			cris.start();
-
-			ListNum<Read> ln=cris.nextList();
-			ArrayList<Read> list=(ln!=null ? ln.list : null);
-			while(ln!=null && list!=null && list.size()>0){
-				for(Read r : list){
-					DynamicDemiLog ddl=DynamicDemiLog.create(buckets, k, seed, 0f, false, storeKmers);
-					ddl.hash(r);
-
-					int taxID=-1;
-					if(parseTaxid){
-						taxID=parseTID(r.id);
-						assert(taxID>0) : "parseTaxid=true but no TID in header: "+r.id;
-					}
-
-					DDLRecord rec=new DDLRecord(ddl, nextId++, taxID, r.id);
-					rec.filename=new File(path).getName();
-					rec.bases=r.length();
-					rec.contigs=1;
-					rec.cardinality=ddl.cardinality();
-					if(r.bases!=null){
-						long gc=0, at=0;
-						for(byte b : r.bases){
-							int x=AminoAcid.baseToNumber[b];
-							if(x==1 || x==2){gc++;}
-							else if(x==0 || x==3){at++;}
+			Throwable primary=null;
+			try{
+				cris.start();
+				for(ListNum<Read> ln=cris.nextList(); ln!=null; ln=cris.nextList()){
+					try{
+						final ArrayList<Read> list=ln.list;
+						if(list==null){continue;}
+						for(Read r : list){
+							records.add(sequenceRecord(r, records.size(), filename, gc));
+							if(r.mate!=null){records.add(sequenceRecord(r.mate, records.size(), filename, gc));}
 						}
-						if(gc+at>0){rec.gc=gc*1f/(gc+at);}
+					}finally{
+						cris.returnList(ln);
 					}
-					records.add(rec);
 				}
-				cris.returnList(ln);
-				ln=cris.nextList();
-				list=(ln!=null ? ln.list : null);
+			}catch(RuntimeException | Error e){
+				primary=e;
+				throw e;
+			}finally{
+				closeInput(cris, path, primary);
 			}
-			cris.returnList(ln);
-			ReadWrite.closeStreams(cris);
 		}
 
 		if(writeLineage || useTree){attachLineage(records, writeLineage, useTree);}
-		DDLLoader.writeFile(records, out, overwrite, k, seed, blacklistFile);
+		writeRecords(records);
 
 		t.stop();
 		outstream.println("Wrote "+records.size()+" DDL sketches to "+out);
@@ -310,18 +301,24 @@ public class DDLWriter {
 
 			final FileFormat ff=FileFormat.testInput(path, FileFormat.FASTA, null, true, true);
 			final Streamer cris=StreamerFactory.getReadInputStream(-1, false, ff, null, -1);
-			cris.start();
 
 			final String fileName=new File(path).getName();
-			TidWorker[] workers=new TidWorker[threads];
-			for(int i=0; i<threads; i++){
-				workers[i]=new TidWorker(cris, i, fileName);
-				workers[i].start();
+			final TidWorker[] workers=new TidWorker[threads];
+			final AtomicReference<Throwable> failure=new AtomicReference<>();
+			Throwable primary=null;
+			try{
+				for(int i=0; i<threads; i++){workers[i]=new TidWorker(cris, i, fileName, failure);}
+				cris.start();
+				startAndJoin(workers, failure);
+			}catch(RuntimeException | Error e){
+				primary=e;
+				throw e;
+			}finally{
+				closeInput(cris, path, primary);
 			}
 
 			//Merge thread-local maps into the shared tidMap; synchronize on each worker
 			for(TidWorker w : workers){
-				try{w.join();}catch(InterruptedException e){e.printStackTrace();}
 				synchronized(w){
 					for(int tid : w.tidMap.toArray()){
 						DDLRecord partial=w.tidMap.get(tid);
@@ -353,7 +350,6 @@ public class DDLWriter {
 					}
 				}
 			}
-			ReadWrite.closeStreams(cris);
 		}
 
 		//Finalize and sort ONCE across all files
@@ -367,7 +363,7 @@ public class DDLWriter {
 		}
 		Collections.sort(records);
 		if(writeLineage || useTree){attachLineage(records, writeLineage, useTree);}
-		DDLLoader.writeFile(records, out, overwrite, k, seed, blacklistFile);
+		writeRecords(records);
 
 		t.stop();
 		outstream.println("Wrote "+records.size()+" DDL sketches to "+out+" using "+threads+" threads");
@@ -377,56 +373,143 @@ public class DDLWriter {
 	/** Worker thread for multithreaded pertid mode.
 	 * Each thread has its own tidMap/gcMap — no contention. */
 	class TidWorker extends Thread {
-		TidWorker(Streamer cris_, int tid_, String fileName_){
+		TidWorker(Streamer cris_, int tid_, String fileName_, AtomicReference<Throwable> failure_){
 			cris=cris_;
 			threadId=tid_;
 			fileName=fileName_;
+			failure=failure_;
 		}
 
 		@Override
 		public void run(){
 			synchronized(this){
-				ListNum<Read> ln=cris.nextList();
-				while(ln!=null && ln.size()>0){
-					for(Read r : ln){
-						int tid=parseTID(r.id);
-						if(tid<1){continue;}
-						DDLRecord rec=tidMap.get(tid);
-						if(rec==null){
-							DynamicDemiLog ddl=DynamicDemiLog.create(buckets, k, seed, 0f, false, storeKmers);
-							rec=new DDLRecord(ddl, r.numericID, tid, r.id);
-							rec.filename=fileName;
-							tidMap.put(tid, rec);
-							gcMap.put(tid, new long[2]);
+				for(ListNum<Read> ln=cris.nextList(); ln!=null; ln=cris.nextList()){
+					try{
+						final ArrayList<Read> list=ln.list;
+						if(list==null || failure.get()!=null){continue;}
+						for(Read r : list){
+							long id=(r.mate==null ? r.numericID : 2*r.numericID);
+							addSequence(r, id);
+							if(r.mate!=null){addSequence(r.mate, id+1);}
 						}
-						rec.ddl.hash(r);
-						rec.bases+=r.length();
-						rec.contigs++;
-						if(r.bases!=null){
-							long[] gc=gcMap.get(tid);
-							for(byte b : r.bases){
-								int x=AminoAcid.baseToNumber[b];
-								if(x==1 || x==2){gc[0]++;}
-								else if(x==0 || x==3){gc[1]++;}
-							}
-						}
+					}catch(RuntimeException | Error e){
+						// Let the shared reader finish after a batch processor fails.
+						failure.compareAndSet(null, e);
+					}finally{
+						cris.returnList(ln);
 					}
-					cris.returnList(ln);
-					ln=cris.nextList();
 				}
 			}
+		}
+
+		private void addSequence(Read r, long id){
+			int tid=parseTID(r.id);
+			if(tid<1){return;}
+			DDLRecord rec=tidMap.get(tid);
+			if(rec==null){
+				DynamicDemiLog ddl=DynamicDemiLog.create(buckets, k, seed, 0f, false, storeKmers);
+				rec=new DDLRecord(ddl, id, tid, r.id);
+				rec.filename=fileName;
+				tidMap.put(tid, rec);
+				gcMap.put(tid, new long[2]);
+			}
+			if(r.length()>=k){rec.ddl.hash(r.bases, r.quality);}
+			rec.bases+=r.length();
+			rec.contigs++;
+			addBaseCounts(r, gcMap.get(tid));
 		}
 
 		final IntObjectMap<DDLRecord> tidMap=new IntObjectMap<DDLRecord>(DDLRecord.class);
 		final IntObjectMap<long[]> gcMap=new IntObjectMap<long[]>(long[].class);
 		private final Streamer cris;
 		private final String fileName;
+		private final AtomicReference<Throwable> failure;
 		final int threadId;
 	}
 
 	/*--------------------------------------------------------------*/
 	/*----------------        Helper Methods        ----------------*/
 	/*--------------------------------------------------------------*/
+
+	/** Waits for all started workers and propagates their first failure before output. */
+	private static void startAndJoin(Thread[] workers, AtomicReference<Throwable> failure){
+		int started=0;
+		InterruptedException interrupted=null;
+		try{
+			for(Thread worker : workers){
+				worker.setUncaughtExceptionHandler((thread, error)->failure.compareAndSet(null, error));
+				worker.start();
+				started++;
+			}
+		}finally{
+			for(int i=0; i<started; i++){
+				while(workers[i].isAlive()){
+					try{workers[i].join();}
+					catch(InterruptedException e){interrupted=e;}
+				}
+			}
+			if(interrupted!=null){Thread.currentThread().interrupt();}
+		}
+		if(Thread.currentThread().isInterrupted()){
+			throw new IllegalStateException("Interrupted while waiting for DDLWriter workers", interrupted);
+		}
+		final Throwable cause=failure.get();
+		if(cause!=null){throw new IllegalStateException("DDLWriter worker failed", cause);}
+	}
+
+	/** Closes input while preserving the original processing failure. */
+	private static void closeInput(Streamer input, String path, Throwable primary){
+		final boolean interrupted=Thread.currentThread().isInterrupted();
+		try{
+			if(ReadWrite.closeStream(input) && primary==null){
+				throw new IllegalStateException("Error reading DDL input: "+path);
+			}
+		}catch(RuntimeException | Error closing){
+			if(primary==null){throw closing;}
+			if(primary!=closing){primary.addSuppressed(closing);}
+		}finally{
+			if(interrupted){Thread.currentThread().interrupt();}
+		}
+	}
+
+	private DDLRecord sequenceRecord(Read r, int id, String filename, long[] gc){
+		int taxID=-1;
+		if(parseTaxid){
+			taxID=parseTID(r.id);
+			assert(taxID>0) : "parseTaxid=true but no TID in header: "+r.id;
+		}
+		DynamicDemiLog ddl=DynamicDemiLog.create(buckets, k, seed, 0f, false, storeKmers);
+		if(r.length()>=k){ddl.hash(r.bases, r.quality);}
+		DDLRecord rec=new DDLRecord(ddl, id, taxID, r.id);
+		rec.filename=filename;
+		rec.bases=r.length();
+		rec.contigs=1;
+		rec.cardinality=ddl.cardinality();
+		gc[0]=gc[1]=0;
+		addBaseCounts(r, gc);
+		if(gc[0]+gc[1]>0){rec.gc=gc[0]*1f/(gc[0]+gc[1]);}
+		return rec;
+	}
+
+	private static void addBaseCounts(Read r, long[] gc){
+		if(r.bases==null){return;}
+		int g=0, at=0;
+		for(byte b : r.bases){
+			int x=AminoAcid.baseToNumber[b];
+			if(x==1 || x==2){g++;}
+			else if(x==0 || x==3){at++;}
+		}
+		gc[0]+=g;
+		gc[1]+=at;
+	}
+
+	/** Every sketch produced here has a known seed, including zero. */
+	private void writeRecords(ArrayList<DDLRecord> records){
+		final DDLLoader.FileHeader header=new DDLLoader.FileHeader(k);
+		header.seed=seed;
+		header.blacklist=blacklistFile;
+		DDLLoader.writeFile(records, out, overwrite, header);
+	}
 
 	static void attachLineage(ArrayList<DDLRecord> records, boolean writeLineage, boolean canonicalize){
 		TaxTree tree=TaxTree.sharedTree();

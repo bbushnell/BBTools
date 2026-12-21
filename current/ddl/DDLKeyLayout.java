@@ -87,7 +87,7 @@ public final class DDLKeyLayout{
 		switch(bits){
 			case 16: return LEGACY16;
 			case 14: return COMPACT14;
-			default: throw new IllegalArgumentException("DDL key width must be14 or legacy16: "+bits);
+			default: throw new IllegalArgumentException("DDL key width must be 14 (compact) or 16 (legacy): "+bits);
 		}
 	}
 

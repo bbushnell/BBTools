@@ -1915,7 +1915,9 @@ public class Data{
 										BGZIP_VERSION_threadsFlag=false;
 										BGZIP_VERSION_levelFlag=false;
 
-										String[] ss=BGZIP_VERSION.split("[-\\.]");
+										// Distribution builds can append metadata such as "+ds" to the release.
+										String release=BGZIP_VERSION.split("\\+",2)[0];
+										String[] ss=release.split("[-\\.]");
 
 //										System.err.println(Arrays.toString("1.7-8".split("[-\\.]")));
 

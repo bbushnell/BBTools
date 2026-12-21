@@ -196,6 +196,7 @@ public final class MemberSketchIndex{
 
 	/** Primitive payload only, excluding object headers, build scratch and query workspaces. */
 	public long primitiveBytes(){
+		if(rows.length==0){return (long)Integer.BYTES*EMPTY_OFFSETS.length;}// All bins share the same terminal offset.
 		long bytes=4L*ordinals.length+2L*rows.length*width;
 		for(int bin=0; bin<width; bin++){
 			bytes+=2L*keys[bin].length+4L*offsets[bin].length+4L*postings[bin].length;

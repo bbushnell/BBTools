@@ -32,8 +32,11 @@ public class DDLCompare {
 	public static void main(String[] args){
 		Timer t=new Timer();
 		DDLCompare x=new DDLCompare(args);
-		x.process(t);
-		Shared.closeStream(x.outstream);
+		try{
+			x.process(t);
+		}finally{
+			Shared.closeStream(x.outstream);
+		}
 	}
 
 	public DDLCompare(String[] args){
@@ -77,7 +80,7 @@ public class DDLCompare {
 		Parser parser=new Parser();
 		for(int i=0; i<args.length; i++){
 			String arg=args[i];
-			String[] split=arg.split("=");
+			String[] split=Parse.splitOnFirst(arg, '=');
 			String a=split[0].toLowerCase();
 			String b=split.length>1 ? split[1] : null;
 			if(b!=null && b.equalsIgnoreCase("null")){b=null;}
@@ -110,6 +113,7 @@ public class DDLCompare {
 				assert(false) : "Unknown parameter "+args[i];
 			}
 		}
+		if(maxRecords<0){throw new IllegalArgumentException("records must be nonnegative: "+maxRecords);}
 		return parser;
 	}
 
@@ -171,7 +175,7 @@ public class DDLCompare {
 	}
 
 	private DDLIndexBase buildIndex(ArrayList<DDLRecord> refs, int threads){
-		if(!useIndex){return null;}
+		if(!useIndex || refs.isEmpty()){return null;}
 		DDLIndexBase index=DDLIndexBase.create(refs.get(0).ddl.buckets);
 		index.addAll(refs, threads);
 		return index;
@@ -204,7 +208,7 @@ public class DDLCompare {
 		ts=System.nanoTime();
 		DDLIndexBase index=buildIndex(refs, threads);
 		long tIndex=System.nanoTime()-ts;
-		if(useIndex){outstream.println("Built inverted index in "+fmt(tIndex)+" seconds.");}
+		if(index!=null){outstream.println("Built inverted index in "+fmt(tIndex)+" seconds.");}
 
 		ts=System.nanoTime();
 		final ArrayList<DDLRecord> queries;
@@ -225,16 +229,16 @@ public class DDLCompare {
 		if(queries.size()==1 && !perContig){
 			long[] times=compareSingleQuery(queries.get(0), refs, index);
 			t.stop();
-			printTimingSingle(t, tRefLoad, tSSULoad, tIndex, tQueryLoad, times[0], times[1], (int)times[2]);
+			printTimingSingle(t, tRefLoad, tSSULoad, tIndex, tQueryLoad, times[0], times[1], (int)times[2], index!=null);
 		}else{
 			if(perContig){formatter.printQueryName=true;}
 			ts=System.nanoTime();
 			CompareResult cr=gatherResults(queries, refs, index, threads);
 			long tCompare=System.nanoTime()-ts;
-			formatAndPrint(cr.results, queries.size());
+			formatAndPrint(cr.results);
 			t.stop();
 			printTimingMulti(t, tRefLoad, tSSULoad, tIndex, tQueryLoad, tCompare,
-				cr.comparisons, cr.alignments, queries.size(), refs.size());
+				cr.comparisons, cr.alignments, queries.size(), refs.size(), index!=null);
 		}
 	}
 
@@ -251,12 +255,12 @@ public class DDLCompare {
 			for(int ri=0; ri<nRefs; ri++){
 				if(counts[ri]<minHits){continue;}
 				working.compare(qRec, refs.get(ri), k);
-				heap.offer(working);
+				if(working.equal>=minHits){heap.offer(working);}
 			}
 		}else{
 			for(int ri=0; ri<nRefs; ri++){
 				working.compare(qRec, refs.get(ri), k);
-				heap.offer(working);
+				if(working.equal>=minHits){heap.offer(working);}
 			}
 		}
 		long tCompare=System.nanoTime()-ts;
@@ -314,7 +318,7 @@ public class DDLCompare {
 		ts=System.nanoTime();
 		DDLIndexBase index=buildIndex(refs, threads);
 		long tIndex=System.nanoTime()-ts;
-		if(useIndex){outstream.println("Built inverted index in "+fmt(tIndex)+" seconds.");}
+		if(index!=null){outstream.println("Built inverted index in "+fmt(tIndex)+" seconds.");}
 
 		ts=System.nanoTime();
 		CompareResult cr=gatherResults(queries, refs, index, threads);
@@ -324,10 +328,10 @@ public class DDLCompare {
 			+(useSSU ? "  ("+cr.alignments+" SSU alignments inline)" : ""));
 		long bruteForce=(long)queries.size()*refs.size();
 		outstream.println("Comparisons performed: "+cr.comparisons+" / "+bruteForce+" brute-force"
-			+(useIndex ? " (index efficiency: "+String.format("%.4f%%", (1.0-(double)cr.comparisons/bruteForce)*100)+")" : ""));
+			+(index!=null && bruteForce>0 ? " (index efficiency: "+String.format("%.4f%%", (1.0-(double)cr.comparisons/bruteForce)*100)+")" : ""));
 
 		ts=System.nanoTime();
-		formatAndPrint(cr.results, queries.size());
+		formatAndPrint(cr.results);
 		long tFormat=System.nanoTime()-ts;
 
 		t.stop();
@@ -336,7 +340,7 @@ public class DDLCompare {
 		if(useSSU){outstream.println("  SSU ref load:  \t"+fmt(tSSULoad)+"s");}
 		outstream.println("  Query load:    \t"+fmt(tQueryLoad)+"s");
 		if(useSSU){outstream.println("  SSU query load:\t"+fmt(tSSUQueryLoad)+"s");}
-		if(useIndex){outstream.println("  Index build:   \t"+fmt(tIndex)+"s");}
+		if(index!=null){outstream.println("  Index build:   \t"+fmt(tIndex)+"s");}
 		outstream.println("  Compare+align: \t"+fmt(tCompare)+"s"+(useSSU ? "  ("+cr.alignments+" alignments)" : ""));
 		outstream.println("  Format:        \t"+fmt(tFormat)+"s");
 		outstream.println("Total time: \t"+t);
@@ -353,15 +357,13 @@ public class DDLCompare {
 		final ArrayList<DDLComparison>[] allResults=new ArrayList[nQueries];
 		final AtomicLong nextQuery=new AtomicLong(0);
 		final AtomicLong totalComparisons=new AtomicLong(0);
-
-		CompareThread[] workers=new CompareThread[threads];
-		for(int wi=0; wi<threads; wi++){
+		CompareThread[] workers=new CompareThread[Math.min(threads, nQueries)];
+		for(int wi=0; wi<workers.length; wi++){
 			workers[wi]=new CompareThread(queries, refs, nextQuery, allResults,
-				nQueries, nRefs, k, maxRecords, minHits, useIndex, index,
+				nQueries, nRefs, k, maxRecords, minHits, index!=null, index,
 				totalComparisons, useSSU);
-			workers[wi].start();
 		}
-		for(CompareThread w : workers){try{w.join();}catch(InterruptedException e){}}
+		CompareThread.startAndJoin(workers, nextQuery, nQueries);
 
 		long alignments=0;
 		for(CompareThread w : workers){alignments+=w.alignCountT;}
@@ -380,46 +382,39 @@ public class DDLCompare {
 	/*----------------          Output              ----------------*/
 	/*--------------------------------------------------------------*/
 
-	private void formatAndPrint(ArrayList<DDLComparison>[] allResults, int nQueries){
+	private void formatAndPrint(ArrayList<DDLComparison>[] allResults){
 		ByteBuilder bb=new ByteBuilder();
 		boolean json=formatter.format==DDLFormatter.FORMAT_JSON;
 		if(json){formatter.jsonStart(bb);}else{formatter.header(bb);}
-		for(int qi=0; qi<nQueries; qi++){
-			if(allResults[qi]==null){continue;}
-			for(DDLComparison dc : allResults[qi]){
-				if(dc.equal<minHits){continue;}
-				formatter.format(dc, bb);
-			}
-		}
+		for(ArrayList<DDLComparison> results : allResults){appendResults(results, bb);}
 		if(json){formatter.jsonEnd(bb);}
-		System.out.print(bb);
+		DDLFormatter.writeResults(bb);
 	}
 
 	private void printResults(ArrayList<DDLComparison> results){
 		ByteBuilder bb=new ByteBuilder();
-		if(formatter.format==DDLFormatter.FORMAT_JSON){
-			formatter.jsonStart(bb);
-			for(DDLComparison dc : results){
-				if(dc.equal<minHits){continue;}
-				formatter.format(dc, bb);
-			}
-			formatter.jsonEnd(bb);
-		}else{
-			formatter.header(bb);
-			for(DDLComparison dc : results){
-				if(dc.equal<minHits){continue;}
-				formatter.format(dc, bb);
-			}
+		boolean json=formatter.format==DDLFormatter.FORMAT_JSON;
+		if(json){formatter.jsonStart(bb);}else{formatter.header(bb);}
+		appendResults(results, bb);
+		if(json){formatter.jsonEnd(bb);}
+		DDLFormatter.writeResults(bb);
+	}
+
+	private void appendResults(ArrayList<DDLComparison> results, ByteBuilder bb){
+		int rank=0;
+		for(DDLComparison dc : results){
+			if(dc.equal<minHits){continue;}
+			dc.rank=++rank;
+			formatter.format(dc, bb);
 		}
-		System.out.print(bb);
 	}
 
 	private void printTimingSingle(Timer t, long tRefLoad, long tSSULoad, long tIndex,
-			long tQueryLoad, long tCompare, long tAlign, int alignCount){
+			long tQueryLoad, long tCompare, long tAlign, int alignCount, boolean indexed){
 		outstream.println("\nSubphase timing:");
 		outstream.println("  Ref load:    \t"+fmt(tRefLoad)+"s");
 		if(useSSU){outstream.println("  SSU load:    \t"+fmt(tSSULoad)+"s");}
-		if(useIndex){outstream.println("  Index build: \t"+fmt(tIndex)+"s");}
+		if(indexed){outstream.println("  Index build: \t"+fmt(tIndex)+"s");}
 		outstream.println("  Query load:  \t"+fmt(tQueryLoad)+"s");
 		outstream.println("  Compare:     \t"+fmt(tCompare)+"s");
 		if(useSSU){outstream.println("  SSU align:   \t"+fmt(tAlign)+"s  ("+alignCount+" alignments)");}
@@ -428,17 +423,17 @@ public class DDLCompare {
 
 	private void printTimingMulti(Timer t, long tRefLoad, long tSSULoad, long tIndex,
 			long tQueryLoad, long tCompare, long comparisons, long alignments,
-			int nQueries, int nRefs){
+			int nQueries, int nRefs, boolean indexed){
 		long bruteForce=(long)nQueries*nRefs;
 		outstream.println("Compared "+nQueries+" queries x "+nRefs+" refs in "+fmt(tCompare)+" seconds."
 			+(useSSU ? "  ("+alignments+" SSU alignments inline)" : ""));
 		outstream.println("Comparisons performed: "+comparisons+" / "+bruteForce+" brute-force"
-			+(useIndex ? " (index efficiency: "+String.format("%.4f%%", (1.0-(double)comparisons/bruteForce)*100)+")" : ""));
+			+(indexed && bruteForce>0 ? " (index efficiency: "+String.format("%.4f%%", (1.0-(double)comparisons/bruteForce)*100)+")" : ""));
 
 		outstream.println("\nSubphase timing:");
 		outstream.println("  Ref load:      \t"+fmt(tRefLoad)+"s");
 		if(useSSU){outstream.println("  SSU load:      \t"+fmt(tSSULoad)+"s");}
-		if(useIndex){outstream.println("  Index build:   \t"+fmt(tIndex)+"s");}
+		if(indexed){outstream.println("  Index build:   \t"+fmt(tIndex)+"s");}
 		outstream.println("  Query load:    \t"+fmt(tQueryLoad)+"s  ("+nQueries+" queries)");
 		outstream.println("  Compare+align: \t"+fmt(tCompare)+"s"+(useSSU ? "  ("+alignments+" alignments)" : ""));
 		outstream.println("Total time: \t"+t);

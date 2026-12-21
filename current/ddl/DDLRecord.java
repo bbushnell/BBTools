@@ -35,7 +35,7 @@ public class DDLRecord implements Comparable<DDLRecord> {
 	/** Natural ordering by taxID, then by id. */
 	@Override
 	public int compareTo(DDLRecord o){
-		int x=taxID-o.taxID;
+		int x=Integer.compare(taxID, o.taxID);
 		return x!=0 ? x : Long.compare(id, o.id);
 	}
 
@@ -70,6 +70,8 @@ public class DDLRecord implements Comparable<DDLRecord> {
 	public byte[] r28S;
 	public byte[] r5p8S;
 	public byte[] rITS;
+	/** Marker declared by a separate reference file, independent of sequence availability. */
+	int declaredRiboType=RIBO_NONE;
 	public String contigName;
 	public int ssuStart=-1;
 	public byte ssuStrand=0;
@@ -90,6 +92,8 @@ public class DDLRecord implements Comparable<DDLRecord> {
 		if(rITS!=null){return RIBO_ITS;}
 		return RIBO_NONE;
 	}
+
+	int reportedRiboType(){return declaredRiboType==RIBO_NONE ? riboType() : declaredRiboType;}
 
 	public byte[] riboBytes(){
 		if(r16S!=null){return r16S;}

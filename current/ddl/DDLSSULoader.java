@@ -2,7 +2,6 @@ package ddl;
 
 import java.util.ArrayList;
 
-import dna.Data;
 import fileIO.FileFormat;
 import shared.Resources;
 import map.IntObjectMap;
@@ -18,6 +17,26 @@ import stream.StreamerFactory;
  * @date May 18, 2026
  */
 public class DDLSSULoader {
+
+	/** Appends a single-marker database, retaining its declared type even without sequence data. */
+	static void addRiboReferences(ArrayList<DDLRecord> refs, String path, int k, int threads,
+			IntObjectMap<byte[]> sequences, int type){
+		if(path==null){return;}
+		String label=DDLRecord.riboName(type);
+		System.err.println("Loading "+label+" references from "+path+"...");
+		ArrayList<DDLRecord> loaded=DDLLoaderMT.loadFile(path, k, threads);
+		for(DDLRecord rec : loaded){
+			rec.declaredRiboType=type;
+			if(rec.taxID<=0 || sequences==null){continue;}
+			byte[] seq=sequences.get(rec.taxID);
+			if(seq==null){continue;}
+			if(type==DDLRecord.RIBO_16S){rec.r16S=seq;}
+			else if(type==DDLRecord.RIBO_18S){rec.r18S=seq;}
+			else{rec.rITS=seq;}
+		}
+		System.err.println("Loaded "+loaded.size()+" "+label+" refs.");
+		refs.addAll(loaded);
+	}
 
 	/** Loads 16S and 18S maps, then attaches to records.  Convenience wrapper. */
 	public static void loadAndAttach(ArrayList<DDLRecord> records, String r16sFile, String r18sFile){
@@ -67,12 +86,17 @@ public class DDLSSULoader {
 	private static IntObjectMap<byte[]> loadSSUMap(String path){
 		FileFormat ff=FileFormat.testInput(path, FileFormat.FASTA, null, true, true);
 		ArrayList<Read> reads=StreamerFactory.getReads(-1, false, ff, null, null, null);
-		IntObjectMap<byte[]> map=new IntObjectMap<>(reads.size()*2, byte[].class);
+		IntObjectMap<byte[]> map=new IntObjectMap<>(Math.max(1, reads.size()*2), byte[].class);
 		for(Read r : reads){
-			int tid=DDLWriter.parseTID(r.id);
-			if(tid>0){map.put(tid, r.bases);}
+			addSequence(map, r);
+			if(r.mate!=null){addSequence(map, r.mate);}
 		}
 		return map;
+	}
+
+	private static void addSequence(IntObjectMap<byte[]> map, Read r){
+		int tid=DDLWriter.parseTID(r.id);
+		if(tid>0){map.put(tid, r.bases);}
 	}
 
 	public static final String DEFAULT_16S="?all_prok_16S_best_taxsorted.fa.gz";

@@ -6,6 +6,7 @@ import java.io.OutputStream;
 import java.net.BindException;
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
+import java.util.StringJoiner;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -29,6 +30,7 @@ import shared.Tools;
 import stream.Read;
 import stream.StreamerFactory;
 import structures.ByteBuilder;
+import structures.IntList;
 
 /**
  * Persistent HTTP server for SSU (16S/18S) and ITS classification.
@@ -62,7 +64,7 @@ public class SSUServer {
 	public SSUServer(String[] args){
 		Read.U_TO_T=true;
 		for(int i=0; i<args.length; i++){
-			String[] split=args[i].split("=");
+			String[] split=Parse.splitOnFirst(args[i], '=');
 			String a=split[0].toLowerCase();
 			String b=split.length>1 ? split[1] : null;
 			if(a.equals("port")){port=Integer.parseInt(b);}
@@ -88,6 +90,7 @@ public class SSUServer {
 			else if(a.equals("verbose")){verbose=true;}
 			else if(a.equals("verbose2")){verbose2=true; verbose=true;}
 		}
+		if(threads<1){throw new IllegalArgumentException("SSUServer threads must be positive: "+threads);}
 		DynamicDemiLog.setExponent(exponent);
 	}
 
@@ -121,35 +124,24 @@ public class SSUServer {
 		ProkObject.call5S=false;
 
 		maps=DDLSSULoader.loadSSUMapsDefaults();
-		map.IntObjectMap<byte[]> map16=maps[0], map18=maps[1];
 		mapITS=DDLSSULoader.loadITSMapDefault();
 
-		Thread pgmThread=new Thread(()->{GeneTools.loadPGM();});
-		pgmThread.setDaemon(true);
-		pgmThread.start();
+		try(ModelLoader model=new ModelLoader(GeneTools::loadPGM)){
+			model.start();
+			loadReferenceIndex();
+		}
+		System.err.println("PGM model loaded.");
+		nRefs=refs.size();
+		buildLookupMaps();
+		startTime=System.currentTimeMillis();
+	}
 
+	private void loadReferenceIndex(){
+		map.IntObjectMap<byte[]> map16=maps[0], map18=maps[1];
 		if(ref16sFile!=null || ref18sFile!=null){
 			refs=new ArrayList<>();
-			if(ref16sFile!=null){
-				ArrayList<DDLRecord> r16=DDLLoaderMT.loadFile(ref16sFile, k, threads);
-				for(DDLRecord rec : r16){
-					if(rec.taxID>0 && map16!=null){
-						byte[] seq=map16.get(rec.taxID);
-						if(seq!=null){rec.r16S=seq;}
-					}
-				}
-				refs.addAll(r16);
-			}
-			if(ref18sFile!=null){
-				ArrayList<DDLRecord> r18=DDLLoaderMT.loadFile(ref18sFile, k, threads);
-				for(DDLRecord rec : r18){
-					if(rec.taxID>0 && map18!=null){
-						byte[] seq=map18.get(rec.taxID);
-						if(seq!=null){rec.r18S=seq;}
-					}
-				}
-				refs.addAll(r18);
-			}
+			DDLSSULoader.addRiboReferences(refs,ref16sFile,k,threads,map16,DDLRecord.RIBO_16S);
+			DDLSSULoader.addRiboReferences(refs,ref18sFile,k,threads,map18,DDLRecord.RIBO_18S);
 		}else{
 			System.err.println("Loading references from "+refFile+"...");
 			refs=DDLLoaderMT.loadFile(refFile, k, threads);
@@ -181,6 +173,13 @@ public class SSUServer {
 		}
 
 		System.err.println("Total: "+refs.size()+" reference SSU DDLs.");
+		if(refs.isEmpty()){
+			StringJoiner paths=new StringJoiner(", ");
+			if(ref16sFile==null && ref18sFile==null){paths.add(refFile);}
+			if(ref16sFile!=null){paths.add(ref16sFile);}
+			if(ref18sFile!=null){paths.add(ref18sFile);}
+			throw new IllegalArgumentException("No reference sketches loaded from "+paths);
+		}
 
 		index=DDLIndexBase.create(refs.get(0).ddl.buckets);
 		index.addAll(refs, threads);
@@ -188,13 +187,30 @@ public class SSUServer {
 
 		consensus16S=load16SConsensus();
 		consensus18S=load18SConsensus();
+	}
 
-		try{pgmThread.join();}catch(InterruptedException e){}
-		System.err.println("PGM model loaded.");
+	/** Waits for the parallel model load on both successful and failed reference startup. */
+	private static final class ModelLoader extends Thread implements AutoCloseable{
+		private Throwable failure;
 
-		nRefs=refs.size();
-		buildLookupMaps();
-		startTime=System.currentTimeMillis();
+		ModelLoader(Runnable load){
+			super(load,"SSUServer-model-loader");
+			setDaemon(true);
+			setUncaughtExceptionHandler((t,cause)->failure=cause);
+		}
+
+		@Override public void close(){
+			InterruptedException interrupted=null;
+			while(isAlive()){
+				try{join();}
+				catch(InterruptedException e){interrupted=e;}
+			}
+			if(interrupted!=null){Thread.currentThread().interrupt();}
+			if(failure!=null){throw new IllegalStateException("Could not load SSUServer PGM",failure);}
+			if(Thread.currentThread().isInterrupted()){
+				throw new IllegalStateException("Interrupted while loading SSUServer PGM",interrupted);
+			}
+		}
 	}
 
 	/*--------------------------------------------------------------*/
@@ -362,10 +378,7 @@ public class SSUServer {
 			}
 
 			if(queries.isEmpty()){
-				if(jsonOutput){
-					return "{\"query_count\":0,\"ref_count\":0,\"elapsed_ms\":0,\"results\":[]}".getBytes();
-				}
-				return "# No valid SSU sequences found in input\n".getBytes();
+				return DDLFormatter.emptySSUReport(jsonOutput).getBytes(java.nio.charset.StandardCharsets.US_ASCII);
 			}
 
 			return compareAndFormat(queries, formatter, jsonOutput, reqRecords, reqMinHits, reqBuffer);
@@ -508,13 +521,14 @@ public class SSUServer {
 		fullNameMap=new HashMap<>();
 		abbrNameMap=new HashMap<>();
 		tidMap=new HashMap<>();
-		for(DDLRecord rec : refs){
-			if(rec.taxID>0){tidMap.computeIfAbsent(rec.taxID, x -> new ArrayList<>()).add(rec);}
+		for(int i=0; i<refs.size(); i++){
+			DDLRecord rec=refs.get(i);
+			if(rec.taxID>0){tidMap.computeIfAbsent(rec.taxID, x -> new IntList(1)).add(i);}
 			if(rec.name==null){continue;}
 			String full=rec.name.toLowerCase().replace(' ', '_');
-			fullNameMap.computeIfAbsent(full, x -> new ArrayList<>()).add(rec);
+			fullNameMap.computeIfAbsent(full, x -> new IntList(1)).add(i);
 			String abbr=abbreviate(rec.name);
-			if(abbr!=null){abbrNameMap.computeIfAbsent(abbr, x -> new ArrayList<>()).add(rec);}
+			if(abbr!=null){abbrNameMap.computeIfAbsent(abbr, x -> new IntList(1)).add(i);}
 		}
 		System.err.println("Built lookup maps: "+fullNameMap.size()+" names, "
 			+abbrNameMap.size()+" abbreviated, "+tidMap.size()+" TIDs.");
@@ -522,28 +536,29 @@ public class SSUServer {
 
 	private byte[] processLookup(String lookupName, int lookupTid,
 			int typeMask, DDLFormatter formatter, boolean jsonOutput){
-		ArrayList<DDLRecord> results=new ArrayList<>();
+		IntList results=new IntList(4);
 		if(lookupTid>=0){
-			ArrayList<DDLRecord> matches=tidMap.get(lookupTid);
+			IntList matches=tidMap.get(lookupTid);
 			if(matches!=null){results.addAll(matches);}
 		}else{
 			String key=lookupName.toLowerCase().replace(' ', '_');
-			ArrayList<DDLRecord> matches=fullNameMap.get(key);
+			IntList matches=fullNameMap.get(key);
 			if(matches==null){matches=abbrNameMap.get(key);}
 			if(matches!=null){
 				results.addAll(matches);
 			}else{
-				for(java.util.Map.Entry<String, ArrayList<DDLRecord>> e : fullNameMap.entrySet()){
+				for(java.util.Map.Entry<String, IntList> e : fullNameMap.entrySet()){
 					if(e.getKey().startsWith(key)){results.addAll(e.getValue());}
 				}
 			}
 		}
 		if(typeMask!=0){
-			ArrayList<DDLRecord> filtered=new ArrayList<>();
-			for(DDLRecord rec : results){
-				if((typeMask&riboFlag(rec.riboType()))!=0){filtered.add(rec);}
+			int kept=0;
+			for(int i=0; i<results.size; i++){
+				int ordinal=results.get(i);
+				if((typeMask&riboFlag(refs.get(ordinal).reportedRiboType()))!=0){results.array[kept++]=ordinal;}
 			}
-			results=filtered;
+			results.setSize(kept);
 		}
 
 		ByteBuilder bb=new ByteBuilder();
@@ -552,11 +567,12 @@ public class SSUServer {
 			bb.append(",\"match_count\":").append(results.size());
 			bb.append(",\"results\":[");
 			for(int i=0; i<results.size(); i++){
-				DDLRecord rec=results.get(i);
+				int ordinal=results.get(i);
+				DDLRecord rec=refs.get(ordinal);
 				if(i>0){bb.append(',');}
 				bb.append('\n').append("  {");
 				bb.append("\"TaxID\":").append(rec.taxID);
-				bb.append(",\"Type\":\"").append(DDLRecord.riboName(rec.riboType())).append('"');
+				bb.append(",\"Type\":\"").append(DDLRecord.riboName(rec.reportedRiboType())).append('"');
 				bb.append(",\"Name\":\""); ServerTools.escapeJson(bb, rec.name!=null ? rec.name : "-"); bb.append('"');
 				if(formatter.printLineage){
 					bb.append(",\"Lineage\":\""); ServerTools.escapeJson(bb, rec.lineage!=null ? rec.lineage : "-"); bb.append('"');
@@ -570,9 +586,11 @@ public class SSUServer {
 			bb.append("TID\tType\tName");
 			if(formatter.printLineage){bb.append("\tLineage");}
 			bb.append("\tSequence").nl();
-			for(DDLRecord rec : results){
+			for(int i=0; i<results.size; i++){
+				int ordinal=results.get(i);
+				DDLRecord rec=refs.get(ordinal);
 				bb.append(rec.taxID).tab();
-				bb.append(DDLRecord.riboName(rec.riboType())).tab();
+				bb.append(DDLRecord.riboName(rec.reportedRiboType())).tab();
 				bb.append(rec.name!=null ? rec.name : "-");
 				if(formatter.printLineage){bb.tab().append(rec.lineage!=null ? rec.lineage : "-");}
 				bb.tab().append(DDLFormatter.seqString(rec));
@@ -608,9 +626,8 @@ public class SSUServer {
 			workers[wi]=new CompareThread(queries, refs, nextQuery, allResults,
 				nQueries, nRefs, k, reqRecords, reqBuffer, reqMinHits, true, index,
 				totalComparisons, true, false);
-			workers[wi].start();
 		}
-		for(CompareThread w : workers){try{w.join();}catch(InterruptedException e){}}
+		CompareThread.startAndJoin(workers, nextQuery, nQueries);
 		long tCompare=System.nanoTime()-ts;
 
 		ByteBuilder bb=new ByteBuilder();
@@ -792,9 +809,9 @@ public class SSUServer {
 	private byte[] consensus16S;
 	private byte[] consensus18S;
 	private int nRefs;
-	private HashMap<String, ArrayList<DDLRecord>> fullNameMap;
-	private HashMap<String, ArrayList<DDLRecord>> abbrNameMap;
-	private HashMap<Integer, ArrayList<DDLRecord>> tidMap;
+	private HashMap<String, IntList> fullNameMap;
+	private HashMap<String, IntList> abbrNameMap;
+	private HashMap<Integer, IntList> tidMap;
 
 	/* Server state */
 	private HttpServer httpServer;

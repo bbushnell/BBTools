@@ -40,6 +40,11 @@ public final class Parse{
 	 * @throws RuntimeException if suffix is unrecognized
 	 */
 	public static long parseKMG(final String b0){
+		return parseKMG(b0,false);
+	}
+
+	/** As parseKMG(String), with optional unconditional overflow checks before truncation. */
+	public static long parseKMG(final String b0, final boolean checkOverflow){
 		String b=b0;
 		if(b==null){return 0;}
 		assert(b.length()>0);
@@ -73,12 +78,16 @@ public final class Parse{
 		//Calculate product, check for overflow, and return
 		if(!dot){
 			long m=Long.parseLong(b);
+			if(checkOverflow){return Math.multiplyExact(m,mult);}
 			long p=m*mult;
 			assert(m==0 || p/m==mult) : p+", "+m+", "+b;
 			return p;
 		}else{
 			double m=Double.parseDouble(b);
 			final double product=m*mult;
+			if(checkOverflow && !(product>=Long.MIN_VALUE && product<0x1p63)){
+				throw new ArithmeticException("Scaled value outside signed long range: "+b0);
+			}
 			assert(product>=Long.MIN_VALUE && product<0x1p63) :
 				"Scaled value is outside signed long bounds before truncation: "+product+
 				", multiplier="+mult+", input="+b0;

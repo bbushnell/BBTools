@@ -1,7 +1,12 @@
 package ddl;
 
 import java.util.ArrayList;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
+
 import cardinality.DynamicDemiLog;
 import parse.Parse;
 import shared.Timer;
@@ -10,7 +15,7 @@ import shared.Timer;
  * Analyzes DDL index posting list lengths at various minhits thresholds.
  * Loads a DDL sketch file, builds an index, then for each record queries
  * the index (excluding self) and counts how many refs share at least H
- * keys for H=3,5,10,20,40,80.  Outputs a histogram of list lengths.
+ * keys for H=3,5,7,8,10,15,20. Outputs a histogram of these counts.
  *
  * Usage: DDLIndexStats <sketch.tsv> [k=13] [t=32]
  *
@@ -29,21 +34,29 @@ public class DDLIndexStats {
 			if(a.equals("k")){k=Integer.parseInt(b);}
 			else if(a.equals("t") || a.equals("threads")){threads=Integer.parseInt(b);}
 			else if(a.equals("exponent") || a.equals("ebits")){DynamicDemiLog.setExponent(Integer.parseInt(b));}
-				else if(a.equals("csr") || a.equals("ddlcsr") || a.equals("packedindex")){DDLIndexBase.USE_CSR=Parse.parseBoolean(b);}
-				else if(a.equals("csr2") || a.equals("index2") || a.equals("packed2")){DDLIndexBase.USE_CSR2=Parse.parseBoolean(b);}
+			else if(a.equals("csr") || a.equals("ddlcsr") || a.equals("packedindex")){DDLIndexBase.USE_CSR=Parse.parseBoolean(b);}
+			else if(a.equals("csr2") || a.equals("index2") || a.equals("packed2")){DDLIndexBase.USE_CSR2=Parse.parseBoolean(b);}
 			else if(inFile==null){inFile=arg;}
 		}
 		if(inFile==null){
 			System.err.println("Usage: DDLIndexStats <sketch.tsv> [k=13] [t=32]");
 			System.exit(1);
 		}
+		if(threads<1){throw new IllegalArgumentException("Threads must be positive: "+threads);}
 
 		Timer t=new Timer();
 		System.err.println("Loading "+inFile+"...");
 		ArrayList<DDLRecord> records=DDLLoaderMT.loadFile(inFile, k, threads);
 		System.err.println("Loaded "+records.size()+" records.");
+		if(records.isEmpty()){throw new IllegalArgumentException("No DDL records in "+inFile);}
 
 		final int buckets=records.get(0).ddl.buckets;
+		for(int i=1; i<records.size(); i++){
+			if(records.get(i).ddl.buckets!=buckets){
+				throw new IllegalArgumentException("DDL record "+i+" has "+records.get(i).ddl.buckets
+					+" buckets; expected "+buckets);
+			}
+		}
 		System.err.println("Building index ("+buckets+" buckets)...");
 		DDLIndexBase index=DDLIndexBase.create(buckets);
 		index.addAll(records, threads);
@@ -60,17 +73,16 @@ public class DDLIndexStats {
 		final AtomicInteger nextQuery=new AtomicInteger(0);
 		final int[][] mergedHist=new int[nThresh][maxBin+1];
 
-		System.err.println("Querying "+n+" records with "+threads+" threads...");
-		Thread[] workers=new Thread[threads];
-		final int[][][] threadHists=new int[threads][nThresh][maxBin+1];
+		final int workerCount=Math.min(n, threads);
+		System.err.println("Querying "+n+" records with "+workerCount+" threads...");
+		final int[][][] threadHists=new int[workerCount][nThresh][maxBin+1];
 
-		for(int wi=0; wi<threads; wi++){
-			final int wid=wi;
-			workers[wi]=new Thread("Stats-"+wi){
-				@Override
-				public void run(){
-					int[][] localHist=threadHists[wid];
-					while(true){
+		final ExecutorService executor=Executors.newFixedThreadPool(workerCount);
+		try{
+			ArrayList<Future<?>> workers=new ArrayList<>(workerCount);
+			for(int[][] localHist : threadHists){
+				workers.add(executor.submit(()->{
+					while(!Thread.currentThread().isInterrupted()){
 						int qi=nextQuery.getAndIncrement();
 						if(qi>=n){break;}
 						int[] counts=index.query(records.get(qi).ddl);
@@ -87,18 +99,22 @@ public class DDLIndexStats {
 							localHist[ti][bin]++;
 						}
 					}
-				}
-			};
-			workers[wi].start();
-		}
-		for(Thread w : workers){
-			try{w.join();}catch(InterruptedException e){}
+				}));
+			}
+			for(Future<?> worker : workers){worker.get();}
+		}catch(InterruptedException e){
+			Thread.currentThread().interrupt();
+			throw new IllegalStateException("Interrupted while collecting DDL index statistics", e);
+		}catch(ExecutionException e){
+			throw new IllegalStateException("DDL index statistics worker failed", e.getCause());
+		}finally{
+			executor.shutdownNow();
 		}
 
-		for(int wi=0; wi<threads; wi++){
+		for(int[][] localHist : threadHists){
 			for(int ti=0; ti<nThresh; ti++){
 				for(int bin=0; bin<=maxBin; bin++){
-					mergedHist[ti][bin]+=threadHists[wi][ti][bin];
+					mergedHist[ti][bin]+=localHist[ti][bin];
 				}
 			}
 		}

@@ -1,7 +1,12 @@
 package ddl;
 
+import java.io.IOException;
 import java.io.PrintStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.concurrent.atomic.AtomicReference;
 
 import cardinality.DynamicDemiLog;
 import fileIO.ByteStreamWriter;
@@ -52,7 +57,7 @@ public class DDLBlacklistMaker {
 		Parser parser=new Parser();
 		for(int i=0; i<args.length; i++){
 			String arg=args[i];
-			String[] split=arg.split("=");
+			String[] split=Parse.splitOnFirst(arg, '=');
 			String a=split[0].toLowerCase();
 			String b=split.length>1 ? split[1] : null;
 
@@ -144,13 +149,18 @@ public class DDLBlacklistMaker {
 				for(int i=0; i<newBuckets; i++){
 					int j=i+newBuckets;
 					char scoreA=oldMax[i], scoreB=oldMax[j];
+					//An empty bucket has no alternative kmer, even when the only candidate is blacklisted.
+					if(scoreA==0){newMax[i]=scoreB; continue;}
+					if(scoreB==0){newMax[i]=scoreA; continue;}
 					boolean blA=(bl!=null && oldKmers!=null && oldKmers[i]!=0 && bl.contains(oldKmers[i]));
 					boolean blB=(bl!=null && oldKmers!=null && oldKmers[j]!=0 && bl.contains(oldKmers[j]));
 
 					if(blA && !blB){
-						newMax[i]=scoreB; blacklisted++;
+						newMax[i]=scoreB;
+						if(scoreA>=scoreB){blacklisted++;}
 					}else if(blB && !blA){
-						newMax[i]=scoreA; blacklisted++;
+						newMax[i]=scoreA;
+						if(scoreB>scoreA){blacklisted++;}
 					}else{
 						newMax[i]=(scoreA>=scoreB ? scoreA : scoreB);
 						if(blA && blB){kept++;}
@@ -208,6 +218,7 @@ public class DDLBlacklistMaker {
 
 		long totalRecords=0, totalWithKmers=0, prefiltered=0, loadNanos=0, mapNanos=0;
 		int skippedTids=0;
+		int expectedBuckets=(counts==null ? 0 : counts.length);
 
 		for(String inFile : inFiles){
 			outstream.println("Loading "+inFile);
@@ -217,7 +228,7 @@ public class DDLBlacklistMaker {
 			outstream.println("  "+records.size()+" records");
 			totalRecords+=records.size();
 
-			final int buckets=bucketCount(records);
+			final int buckets=bucketCount(records, expectedBuckets, inFile);
 			final int[] genusTids=genusTids(records, tree);//Resolved once, not once per shard.
 
 			int withKmers=0;
@@ -229,6 +240,7 @@ public class DDLBlacklistMaker {
 			}
 			totalWithKmers+=withKmers;
 			if(buckets<1){records.clear(); continue;}
+			expectedBuckets=buckets;
 
 			ts=System.nanoTime();
 			final ArrayList<MapThread> list=new ArrayList<MapThread>(shards);
@@ -236,11 +248,8 @@ public class DDLBlacklistMaker {
 				list.add(new MapThread(records, genusTids, counts, maps[s],
 					shardLo(s, buckets, shards), shardLo(s+1, buckets, shards)));
 			}
-			for(MapThread mt : list){mt.start();}
+			startAndJoin(list, "mapping");
 			for(MapThread mt : list){
-				while(mt.getState()!=Thread.State.TERMINATED){
-					try{mt.join();}catch(InterruptedException e){e.printStackTrace();}
-				}
 				prefiltered+=mt.prefiltered;
 			}
 			mapNanos+=System.nanoTime()-ts;
@@ -255,7 +264,7 @@ public class DDLBlacklistMaker {
 		pt.stopAndStart("Accumulation pass 2 total:");
 
 		outstream.println("\nTotal records: "+totalRecords+" ("+totalWithKmers+" with kmers)");
-		if(skippedTids>0){outstream.println("Skipped "+skippedTids+" records with out-of-range TaxIDs.");}
+		if(skippedTids>0){outstream.println("Skipped "+skippedTids+" records with missing or unresolved TaxIDs.");}
 		outstream.println("Unique kmers across all files: "+mapSize(maps));
 
 		if(validate && inFiles.length==1){
@@ -266,10 +275,10 @@ public class DDLBlacklistMaker {
 			outstream.println("Validate mode requires a single input file; skipping.");
 		}
 
-		if(out!=null && totalWithKmers>0){
+		if(out!=null){
+			if(totalRecords==0){throw new IllegalArgumentException("No sketch records in "+in+"; cannot build blacklist "+out);}
+			if(totalWithKmers==0){throw new IllegalArgumentException("No records have kmer arrays in "+in+". Rebuild the input sketches with kmers=t.");}
 			buildBlacklist(maps, t);
-		}else if(out!=null){
-			outstream.println("ERROR: No records have kmer arrays. Rebuild with kmers=t.");
 		}
 	}
 
@@ -308,25 +317,21 @@ public class DDLBlacklistMaker {
 			long ts=System.nanoTime();
 			ArrayList<DDLRecord> records=DDLLoaderMT.loadFile(inFile.trim(), k);
 			loadNanos+=System.nanoTime()-ts;
-			final int buckets=bucketCount(records);
+			final int buckets=bucketCount(records, counts==null ? 0 : counts.length, inFile);
 			if(buckets<1){records.clear(); continue;}
 			if(counts==null){
 				counts=new byte[buckets][cells];
 				outstream.println("  Counting table: "+buckets+" buckets x "+cells+" cells = "
 					+String.format("%.1f", buckets*(double)cells/(1024*1024*1024))+" GB");
 			}
-			assert(buckets==counts.length) : "Sketches disagree on bucket count: "+buckets+" vs "+counts.length;
 
 			ts=System.nanoTime();
 			final ArrayList<CountThread> list=new ArrayList<CountThread>(shards);
 			for(int s=0; s<shards; s++){
 				list.add(new CountThread(records, counts, shardLo(s, buckets, shards), shardLo(s+1, buckets, shards)));
 			}
-			for(CountThread ct : list){ct.start();}
+			startAndJoin(list, "counting");
 			for(CountThread ct : list){
-				while(ct.getState()!=Thread.State.TERMINATED){
-					try{ct.join();}catch(InterruptedException e){e.printStackTrace();}
-				}
 				instances+=ct.instances;
 			}
 			countNanos+=System.nanoTime()-ts;
@@ -426,13 +431,10 @@ public class DDLBlacklistMaker {
 		final int[] out=new int[records.size()];
 		for(int r=0; r<out.length; r++){
 			final int tid=records.get(r).taxID;
-			if(tid<1 || (tree!=null && tid>=tree.nodes.length)){out[r]=-1; continue;}
-			int genusTid=tid;
-			if(tree!=null){
-				TaxNode gn=tree.getNodeAtLevel(tid, TaxTree.GENUS);
-				if(gn!=null){genusTid=gn.id;}
-			}
-			out[r]=genusTid;
+			if(tid<1){out[r]=-1; continue;}
+			if(tree==null){out[r]=tid; continue;}
+			TaxNode node=tree.getNode(tid, true);
+			out[r]=(node==null ? -1 : tree.getNodeAtLevel(node.id, TaxTree.GENUS).id);
 		}
 		return out;
 	}
@@ -447,13 +449,20 @@ public class DDLBlacklistMaker {
 	/** Format nanoseconds as seconds with 2 decimals, for phase timing. */
 	private static String sec(long nanos){return Tools.format("%.2f", nanos/1e9);}
 
-	/** Bucket count of the first record carrying kmers; 0 if none do. */
-	private static int bucketCount(ArrayList<DDLRecord> records){
+	/** Bucket count of the first record carrying kmers; 0 if none do. All contributing records must agree. */
+	private static int bucketCount(ArrayList<DDLRecord> records, int expected, String path){
+		int buckets=0;
 		for(DDLRecord rec : records){
 			final long[] kmers=rec.ddl.kmerArray();
-			if(kmers!=null){return kmers.length;}
+			if(kmers==null){continue;}
+			buckets=kmers.length;
+			if(expected==0){expected=buckets;}
+			else if(buckets!=expected){
+				throw new IllegalArgumentException("Incompatible bucket count in "+path+" (record "+rec.id+"): expected "
+					+expected+", found "+buckets+". Build each blacklist from sketches with the same bucket count.");
+			}
 		}
-		return 0;
+		return buckets;
 	}
 
 	/**
@@ -534,13 +543,10 @@ public class DDLBlacklistMaker {
 		//each thread keeps its own scratch set + results list, so the threads share nothing mutable.
 		final ArrayList<BuildThread> builders=new ArrayList<BuildThread>(maps.length);
 		for(LongObjectMap<IntHashSet> m : maps){builders.add(new BuildThread(m, tree, LEVELS));}
-		for(BuildThread b : builders){b.start();}
+		startAndJoin(builders, "gathering");
 		final ArrayList<long[]> results=new ArrayList<long[]>();
 		int byEntropy=0;
 		for(BuildThread b : builders){
-			while(b.getState()!=Thread.State.TERMINATED){
-				try{b.join();}catch(InterruptedException e){e.printStackTrace();}
-			}
 			results.addAll(b.results);//Concatenated in map order -> deterministic input to the sort below.
 			byEntropy+=b.byEntropy;
 		}
@@ -555,8 +561,7 @@ public class DDLBlacklistMaker {
 			+(byEntropy>0 ? ", "+byEntropy+" by low entropy < "+minEntropy : "")
 			+")");
 
-		final FileFormat ff=FileFormat.testOutput(out, FileFormat.FASTA, null, false, overwrite, false, false);
-		final ByteStreamWriter bsw=new ByteStreamWriter(ff);
+		final ByteStreamWriter bsw=new ByteStreamWriter(blacklistOutput());
 		bsw.start();
 		for(long[] entry : results){
 			final long kmer=entry[0];
@@ -572,7 +577,7 @@ public class DDLBlacklistMaker {
 			bsw.print(sb.append('\n').toString());
 			bsw.print(DynamicDemiLog.unpackKmer(kmer, k)+"\n");
 		}
-		bsw.poisonAndWait();
+		if(bsw.poisonAndWait()){throw new IllegalStateException("Error writing DDL blacklist to "+out);}
 		bt.stop("  build: write:");
 
 		t.stop();
@@ -580,7 +585,59 @@ public class DDLBlacklistMaker {
 		outstream.println("Time: \t"+t);
 	}
 
+	/** Checks the destination before the writer opens it, including other names for an input file. */
+	private FileFormat blacklistOutput(){
+		// ReadWrite maps vertical bars to underscores when opening an output file.
+		FileFormat ff=FileFormat.testOutput(out.replace('|', '_'), FileFormat.FASTA, null, false, overwrite, false, false);
+		String name=ff.name();
+		if(name.equals("stdout") || name.startsWith("stdout.") || name.equals("stderr") || name.startsWith("stderr.")){return ff;}
+		Path output=Paths.get(name);
+		if(!ff.canWrite() || (!overwrite && Files.isRegularFile(output))){
+			throw new IllegalArgumentException("Cannot write blacklist "+out+" (overwrite="+overwrite+")");
+		}
+		if(Files.notExists(output)){return ff;}
+		for(String source : in.split(",")){
+			String path=source.trim().replace('\\', '/');
+			if(path.startsWith("jar:")){continue;}
+			Path input=Paths.get(path);
+			try{
+				if(!Files.notExists(input) && Files.isSameFile(input,output)){
+					throw new IllegalArgumentException("Blacklist output "+output+" refers to input sketch "+input);
+				}
+			}catch(IOException e){throw new IllegalStateException("Could not compare input "+input+" and output "+output,e);}
+		}
+		return ff;
+	}
+
 	/*--------------------------------------------------------------*/
+
+	/** Joins all started shards before their results are consumed, including after a startup failure. */
+	private static void startAndJoin(ArrayList<? extends Thread> workers, String phase){
+		final AtomicReference<Throwable> failure=new AtomicReference<>();
+		Thread.UncaughtExceptionHandler handler=(thread, error)->failure.compareAndSet(null, error);
+		int started=0;
+		InterruptedException interrupted=null;
+		try{
+			for(Thread worker : workers){
+				worker.setUncaughtExceptionHandler(handler);
+				worker.start();
+				started++;
+			}
+		}finally{
+			for(int i=0; i<started; i++){
+				Thread worker=workers.get(i);
+				while(worker.isAlive()){
+					try{worker.join();}
+					catch(InterruptedException e){interrupted=e;}
+				}
+			}
+			if(interrupted!=null){Thread.currentThread().interrupt();}
+		}
+		if(failure.get()!=null){throw new IllegalStateException("DDL blacklist "+phase+" worker failed", failure.get());}
+		if(Thread.currentThread().isInterrupted()){
+			throw new IllegalStateException("Interrupted while "+phase+" DDL blacklist shards", interrupted);
+		}
+	}
 
 	void validate(ArrayList<DDLRecord> records){
 		final TaxTree tree=TaxTree.sharedTree();
@@ -603,19 +660,23 @@ public class DDLBlacklistMaker {
 		final double[] aniSums=new double[NUM_BUCKETS];
 		long skippedNoRank=0;
 
-		outstream.println("\nValidating shared keys across taxonomic distances ("+validateSamples+" random pairs)...");
-		for(int s=0; s<validateSamples; s++){
+		final int samples=(n<2 ? 0 : validateSamples);
+		outstream.println("\nValidating shared keys across taxonomic distances ("+samples+" random pairs)...");
+		for(int s=0; s<samples; s++){
 			int i=rand.nextInt(n), j=rand.nextInt(n);
 			if(i==j){continue;}
 			DDLRecord a=records.get(i), b=records.get(j);
 			if(a.taxID<1 || b.taxID<1){continue;}
-			if(a.taxID>=tree.nodes.length || b.taxID>=tree.nodes.length){continue;}
-
-			TaxNode an=tree.getNode(a.taxID), bn=tree.getNode(b.taxID);
+			TaxNode an=tree.getNode(a.taxID, true), bn=tree.getNode(b.taxID, true);
 			if(an==null || bn==null){continue;}
 			if(an.id==bn.id){continue;}
 			TaxNode ca=tree.commonAncestor(an, bn);
 			if(ca==null){continue;}
+			if(a.ddl.buckets!=b.ddl.buckets){
+				throw new IllegalArgumentException("Cannot validate sketches with different bucket counts: TaxID "+a.taxID
+					+" has "+a.ddl.buckets+" and TaxID "+b.taxID+" has "+b.ddl.buckets
+					+". Compare sketches built with the same bucket count.");
+			}
 
 			int bucket=-1;
 			TaxNode node=ca;

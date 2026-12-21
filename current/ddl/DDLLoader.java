@@ -10,6 +10,7 @@ import fileIO.ByteStreamWriter;
 import fileIO.FileFormat;
 import parse.LineParser1;
 import shared.KillSwitch;
+import shared.Tools;
 import structures.ByteBuilder;
 
 /**
@@ -82,11 +83,16 @@ public class DDLLoader {
 	 * @param k K-mer length
 	 * @return List of loaded records */
 	public static ArrayList<DDLRecord> loadFile(String path, int k){
+		return loadFile(path, k, null);
+	}
+
+	/** Collects this input's headers for a format conversion, including an explicit zero seed. */
+	static ArrayList<DDLRecord> loadFile(String path, int k, FileHeader header){
 		final FileFormat ff=FileFormat.testInput(path, FileFormat.TEXT, null, false, true);
 		final ByteFile bf=ByteFile.makeByteFile(ff);
 		final ArrayList<DDLRecord> records;
 		try{
-			records=readRecords(bf, k, path);
+			records=readRecords(bf, k, path, header);
 		}catch(RuntimeException | Error failure){
 			try{bf.close();}
 			catch(RuntimeException | Error closeFailure){
@@ -101,7 +107,7 @@ public class DDLLoader {
 		return records;
 	}
 
-	private static ArrayList<DDLRecord> readRecords(ByteFile bf, int k, String path){
+	private static ArrayList<DDLRecord> readRecords(ByteFile bf, int k, String path, FileHeader header){
 		final ArrayList<DDLRecord> records=new ArrayList<>();
 		final LineParser1 lp=new LineParser1('\t');
 
@@ -120,9 +126,11 @@ public class DDLLoader {
 				lp.set(line);
 				if(lp.terms()<2){continue;}
 				if(lp.termEquals("#k", 0)){
-					setFileK((int)lp.parseLong(1), path);
+					final int declaredK=(int)lp.parseLong(1);
+					setFileK(declaredK, path);
+					if(header!=null && declaredK>0){k=declaredK; header.k=declaredK;}
 				}
-				else if(lp.termEquals("#seed", 0)){/*file-level, informational*/}
+				else if(lp.termEquals("#seed", 0)){if(header!=null){header.seed=lp.parseLong(1);}} //file-level seed, retained during format conversion
 				else if(lp.termEquals("#exponent", 0)){DynamicDemiLog.setExponent((int)lp.parseLong(1), true, path);}
 				else if(lp.termEquals("#id", 0)){currentId=lp.parseLong(1);}
 				else if(lp.termEquals("#tid", 0)){currentTid=(int)lp.parseLong(1);}
@@ -135,7 +143,11 @@ public class DDLLoader {
 				else if(lp.termEquals("#lineage", 0)){currentLineage=lp.parseString(1);}
 				else if(lp.termEquals("#offset", 0)){currentOffset=(int)lp.parseLong(1);}
 				else if(lp.termEquals("#haskmers", 0)){currentHasKmers=lp.parseLong(1)>0;}
-				else if(lp.termEquals("#blacklist", 0)){lastBlacklistHeader=lp.parseString(1);}
+				else if(lp.termEquals("#blacklist", 0)){
+					final String blacklist=lp.parseString(1);
+					lastBlacklistHeader=blacklist;
+					if(header!=null){header.blacklist=blacklist;}
+				}
 				else if(lp.termEquals("#date", 0)){/*file-level, informational*/}
 				continue;
 			}
@@ -225,15 +237,29 @@ public class DDLLoader {
 
 	public static void writeFile(ArrayList<DDLRecord> records, String path,
 			boolean overwrite, int k, long seed, String blacklistFile){
+		final FileHeader header=new FileHeader(k);
+		if(seed!=0){header.seed=seed;}
+		header.blacklist=blacklistFile;
+		writeFile(records, path, overwrite, header);
+	}
+
+	static final class FileHeader {
+		FileHeader(int k_){k=k_;}
+		int k;
+		Long seed;
+		String blacklist;
+	}
+
+	static void writeFile(ArrayList<DDLRecord> records, String path, boolean overwrite, FileHeader header){
 		final FileFormat ff=FileFormat.testOutput(path, FileFormat.TEXT, null, false, overwrite, false, false);
 		final ByteStreamWriter bsw=new ByteStreamWriter(ff);
 		bsw.start();
 		final ByteBuilder bb=new ByteBuilder();
 		//Write file-level header
-		if(k>0){bb.append("#k").tab().append(k).nl();}
-		if(seed!=0){bb.append("#seed").tab().append(seed).nl();}
+		if(header.k>0){bb.append("#k").tab().append(header.k).nl();}
+		if(header.seed!=null){bb.append("#seed").tab().append(header.seed.longValue()).nl();}
 		bb.append("#exponent").tab().append(DynamicDemiLog.exponentBits()).nl();
-		if(blacklistFile!=null){bb.append("#blacklist").tab().append(blacklistFile).nl();}
+		if(header.blacklist!=null){bb.append("#blacklist").tab().append(header.blacklist).nl();}
 		bb.append("#date").tab().append(new java.text.SimpleDateFormat("yyyy-MM-dd").format(new java.util.Date())).nl();
 		if(bb.length()>0){
 			bsw.print(bb);
@@ -260,13 +286,14 @@ public class DDLLoader {
 		if(rec.lineage!=null){bb.append("#lineage").tab().append(rec.lineage).nl();}
 		bb.append("#len").tab().append(rec.ddl.buckets).nl();
 		if(rec.ddl.hasKmers()){bb.append("#haskmers").tab().append(1).nl();}
-		assert(rec.ddl.getGlobalNLZ()<57) : "Bad offset in appendRecord: "+rec.ddl.getGlobalNLZ();
-		if(rec.ddl.getGlobalNLZ()>=0){
-			bb.append("#offset").tab().append(rec.ddl.getGlobalNLZ()).nl();
-			rec.ddl.toBytesRelative(bb);
-		}else{
-			rec.ddl.toBytes(bb);
-		}
+		final int floor=rec.ddl.getGlobalNLZ();
+		assert(floor<57) : "Bad offset in appendRecord: "+floor;
+		// A register at the floor with a zero mantissa would encode as the empty bucket.
+		final char floorKey=(char)(floor<<(16-DynamicDemiLog.exponentBits()));
+		final int offset=(floor>0 && Tools.indexOf(rec.ddl.maxArray(), floorKey)>=0 ? 0 : floor);
+		if(offset>=0){bb.append("#offset").tab().append(offset).nl();}
+		if(offset>0){rec.ddl.toBytesRelative(bb);}
+		else{rec.ddl.toBytes(bb);}
 		bb.nl();
 		if(rec.ddl.hasKmers()){
 			rec.ddl.toBytesKmers(bb);

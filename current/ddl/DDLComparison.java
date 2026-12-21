@@ -47,6 +47,8 @@ public class DDLComparison implements Comparable<DDLComparison> {
 
 		queryRecord=qRec;
 		refRecord=rRec;
+		ssuIdentity=-1;
+		rank=0;
 		cachedScore=calcScore();
 	}
 
@@ -73,18 +75,24 @@ public class DDLComparison implements Comparable<DDLComparison> {
 		completenessBA=-1;
 		queryRecord=qRec;
 		refRecord=rRec;
+		ssuIdentity=-1;
+		rank=0;
 		cachedScore=calcScore();
 	}
 
 	/** Performs a full DDL comparison and populates this record.
 	 * @return this, for chaining */
 	public DDLComparison compare(DDLRecord qRec, DDLRecord rRec, int k){
-		int[] cmp=Vector.compareDDL(qRec.ddl.maxArray(), rRec.ddl.maxArray());
+		final char[] query=qRec.ddl.maxArray(), ref=rRec.ddl.maxArray();
+		if(query.length!=ref.length){
+			throw new IllegalArgumentException("DDL comparison requires equal bucket counts: "+query.length+" and "+ref.length);
+		}
+		int[] cmp=Vector.compareDDL(query, ref);
 		set(cmp, qRec, rRec, k);
 		return this;
 	}
 
-	/** Deep copy from another DDLComparison. */
+	/** Copies comparison fields and borrows the same source records. */
 	public void setFrom(DDLComparison other){
 		lower=other.lower;
 		equal=other.equal;
@@ -102,6 +110,7 @@ public class DDLComparison implements Comparable<DDLComparison> {
 		refRecord=other.refRecord;
 		ssuIdentity=other.ssuIdentity;
 		cachedScore=other.cachedScore;
+		rank=other.rank;
 	}
 
 	/** Reset all fields to default (uncompared) state. */
@@ -113,6 +122,7 @@ public class DDLComparison implements Comparable<DDLComparison> {
 		ssuIdentity=-1;
 		queryRecord=null; refRecord=null;
 		cachedScore=0;
+		rank=0;
 	}
 
 	/** Composite score weighting similarity by evidence strength.
@@ -125,8 +135,7 @@ public class DDLComparison implements Comparable<DDLComparison> {
 		return sim*(float)Math.sqrt(Math.max(0, equal));
 	}
 
-	/** Higher cached score is better; better comparisons sort first.
-	 * Single float comparison — one instruction, no branches. */
+	/** Higher cached score is better; better comparisons sort first. Compares only the cached float scores. */
 	@Override
 	public int compareTo(DDLComparison o){
 		return cachedScore>o.cachedScore ? -1 : cachedScore<o.cachedScore ? 1 : 0;

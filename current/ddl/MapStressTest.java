@@ -2,7 +2,6 @@ package ddl;
 
 import map.IntHashSet;
 import map.LongObjectMap;
-import shared.Shared;
 import shared.Timer;
 import shared.Tools;
 
@@ -27,8 +26,16 @@ import shared.Tools;
 public class MapStressTest {
 
 	public static void main(String[] args){
-		final long n=(args.length>0 ? Long.parseLong(args[0]) : 100)*1000000L;
+		final long millions=(args.length>0 ? Long.parseLong(args[0]) : 100);
 		final int cap=(args.length>1 ? Integer.parseInt(args[1]) : 6000);
+		if(millions<0 || millions>Long.MAX_VALUE/1000000L){
+			throw new IllegalArgumentException("Invalid key count in millions: "+millions);
+		}
+		run(millions*1000000L, cap);
+	}
+
+	static void run(long n, int cap){
+		if(n<0 || cap<1){throw new IllegalArgumentException("Expected a nonnegative key count and a positive set size cap");}
 		Timer t=new Timer();
 
 		System.err.println("Inserting "+n+" keys (set sizes up to "+cap+")...");
@@ -41,7 +48,8 @@ public class MapStressTest {
 			for(int j=0; j<size; j++){set.add(value(i, j));}
 		}
 		System.err.println("Inserted.  map.size()="+map.size()+"  expected="+n);
-		if(map.size()!=n){System.err.println("*** SIZE MISMATCH: lost "+(n-map.size())+" keys ***");}
+		final boolean sizeMatches=map.size()==n;
+		if(!sizeMatches){System.err.println("*** MAP SIZE MISMATCH ***");}
 
 		System.err.println("Verifying...");
 		long missing=0, wrongSize=0, wrongContents=0, ok=0;
@@ -71,22 +79,24 @@ public class MapStressTest {
 		System.err.println("  missing keys:    "+missing);
 		System.err.println("  wrong set size:  "+wrongSize);
 		System.err.println("  wrong contents:  "+wrongContents);
-		System.err.println(missing+wrongSize+wrongContents==0 ? "  VERDICT: CLEAN" : "  VERDICT: *** CORRUPTION ***");
+		final boolean clean=sizeMatches && missing==0 && wrongSize==0 && wrongContents==0;
+		System.err.println(clean ? "  VERDICT: CLEAN" : "  VERDICT: *** CORRUPTION ***");
 		System.err.println("Time: \t"+t);
+		if(!clean){throw new IllegalStateException("Map stress verification failed");}
 	}
 
 	/** Distinct, well-spread 64-bit keys. */
-	private static long key(long i){return Tools.hash64shift(i*0x9E3779B97F4A7C15L)|1L;}
+	private static long key(long i){return Tools.hash64shift(i*0x9E3779B97F4A7C15L);}
 
 	/** Genus-set-like size distribution: most tiny, a heavy tail into the thousands. */
 	private static int setSize(long i, int cap){
 		final int m=(int)(i%1000);
-		if(m<900){return 1+(int)(i%5);}       //90%: 1-5, like most kmers
-		if(m<990){return 5+(int)(i%50);}      //9%:  5-54
-		return 5+(int)(i%cap);                 //1%:  up to cap, the hot kmers
+		if(m<900){return Math.min(cap, 1+(int)(i%5));}  //90%: 1-5 before capping, like most kmers
+		if(m<990){return Math.min(cap, 5+(int)(i%50));} //9%:  5-54 before capping
+		return (int)Math.min(cap, 5+(i%cap));          //1%:  up to cap, the hot kmers
 	}
 
-	/** Deterministic positive member values, DISTINCT for a given i by construction.
+	/** Deterministic member values, DISTINCT for a given i by construction.
 	 * (Hashing each (i,j) into a small space instead would collide by the birthday bound for large
 	 * sets, so IntHashSet would rightly dedupe and size() would fall below the add() count --
 	 * an artifact of the generator, not the collection.) */

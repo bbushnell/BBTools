@@ -84,7 +84,7 @@ public class DDLIndex extends DDLIndexBase {
 			}
 
 			for(int v=0; v<values; v++){
-				if(counts[v]>0){matrix[b][v]=new int[counts[v]];}
+				matrix[b][v]=(counts[v]>0 ? new int[counts[v]] : null);
 			}
 			Arrays.fill(pos, 0);
 

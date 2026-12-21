@@ -2,6 +2,7 @@ package ddl;
 
 import java.util.ArrayList;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 import idaligner.QuantumAligner;
 
@@ -11,10 +12,9 @@ import idaligner.QuantumAligner;
  * performs inline SSU alignment with a per-thread QuantumAligner.
  *
  * Supports buffered alignment: heap collects top `buffer` candidates by
- * composite score, aligns SSU on those, re-sorts by ANI, then trims to
- * `maxRecords`.  This bounds alignment cost while ensuring the best-by-ANI
- * hit is likely captured.
- *
+ * composite score, aligns SSU on compatible records, re-sorts by the combined SSU and DDL
+ * score, then trims to `maxRecords`. This bounds alignment cost while allowing hits outside
+ * the original top `maxRecords` to move up.
  * @author Noire, Brian Bushnell
  * @date May 19, 2026
  */
@@ -54,6 +54,37 @@ class CompareThread extends Thread {
 		this.banSelf=banSelf;
 	}
 
+	/** Joins all started workers before returning results or propagating a failure. */
+	static void startAndJoin(CompareThread[] workers, AtomicLong nextQuery, int nQueries){
+		final AtomicReference<Throwable> failure=new AtomicReference<>();
+		Thread.UncaughtExceptionHandler handler=(thread, cause)->{
+			if(failure.compareAndSet(null, cause)){nextQuery.set(nQueries);}
+		};
+		InterruptedException interrupted=null;
+		int started=0;
+		try{
+			for(CompareThread worker : workers){
+				worker.setUncaughtExceptionHandler(handler);
+				worker.start();
+				started++;
+			}
+		}finally{
+			if(started<workers.length){nextQuery.set(nQueries);}
+			for(int i=0; i<started; i++){
+				while(workers[i].isAlive()){
+					try{workers[i].join();}
+					catch(InterruptedException e){
+						interrupted=e;
+						nextQuery.set(nQueries);
+					}
+				}
+			}
+			if(interrupted!=null){Thread.currentThread().interrupt();}
+		}
+		if(interrupted!=null){throw new IllegalStateException("Interrupted while comparing DDL queries", interrupted);}
+		if(failure.get()!=null){throw new IllegalStateException("DDL comparison worker failed", failure.get());}
+	}
+
 	@Override
 	public void run(){
 		long localComparisons=0;
@@ -72,23 +103,14 @@ class CompareThread extends Thread {
 					if(counts[ri]<minHits){continue;}
 					if(banSelf && qTid>0 && refs.get(ri).taxID==qTid){continue;}
 					working.compare(qRec, refs.get(ri), k);
-					heap.offer(working);
+					if(working.equal>=minHits){heap.offer(working);}
 					localComparisons++;
-				}
-				if(heap.size()<buffer && minHits>1){
-					for(int ri=0; ri<nRefs; ri++){
-						if(counts[ri]>=minHits || counts[ri]<1){continue;}
-						if(banSelf && qTid>0 && refs.get(ri).taxID==qTid){continue;}
-						working.compare(qRec, refs.get(ri), k);
-						heap.offer(working);
-						localComparisons++;
-					}
 				}
 			}else{
 				for(int ri=0; ri<nRefs; ri++){
 					if(banSelf && qTid>0 && refs.get(ri).taxID==qTid){continue;}
 					working.compare(qRec, refs.get(ri), k);
-					heap.offer(working);
+					if(working.equal>=minHits){heap.offer(working);}
 					localComparisons++;
 				}
 			}

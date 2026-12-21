@@ -8,6 +8,8 @@ import shared.Tools;
  * Both use 2048 buckets and 16-bit registers from the same random hashes.
  * SetSketch encodes register values as floor(-log_b(u)) where u is uniform.
  * DDL encodes as (NLZ << 10) | (~mantissa & 0x3FF).
+ *
+ * Usage: java ddl.SetSketchCollisionTest [n=30] [size=2000000] [b=1.001]
  */
 public class SetSketchCollisionTest {
 
@@ -68,21 +70,23 @@ public class SetSketchCollisionTest {
 	static int countMatches(char[] a, char[] b) {
 		int matches = 0;
 		for (int i = 0; i < a.length; i++) {
-			if (a[i] == b[i]) matches++;
+			if (a[i] != 0 && a[i] == b[i]) matches++;
 		}
 		return matches;
 	}
 
 	static void histogram(char[][] sketches, String label) {
-		int[] counts = new int[MAX_REGISTER + 1];
+		boolean[] seen = new boolean[Character.MAX_VALUE + 1];
+		int distinct = 0;
 		for (char[] s : sketches) {
 			for (char v : s) {
-				counts[v]++;
+				if(v!=0 && !seen[v]){
+					seen[v]=true;
+					distinct++;
+				}
 			}
 		}
-		int nonzero = 0;
-		for (int c : counts) if (c > 0) nonzero++;
-		System.out.println(label + ": " + nonzero + " distinct register values used");
+		System.out.println(label + ": " + distinct + " distinct nonempty register values used");
 	}
 
 	public static void main(String[] args) {
@@ -97,8 +101,11 @@ public class SetSketchCollisionTest {
 			else if (kv[0].equalsIgnoreCase("b")) b = Double.parseDouble(kv[1]);
 		}
 
+		if(n<1 || size<0 || !Double.isFinite(b) || b<=1){
+			throw new IllegalArgumentException("Expected positive n, nonnegative size and finite b greater than one");
+		}
 		double logB = Math.log(b);
-		int pairs = n * (n - 1) / 2;
+		long pairs = (long)n * (n - 1) / 2;
 
 		System.out.println("SetSketch Collision Test");
 		System.out.println("Sketches: " + n + ", Elements: " + size + ", Buckets: " + BUCKETS);
@@ -122,6 +129,10 @@ public class SetSketchCollisionTest {
 
 		System.out.println();
 		System.out.println("Comparing " + pairs + " pairs...");
+		if(pairs==0){
+			System.out.println("No pairs; match averages, maxima and ratio are unavailable.");
+			return;
+		}
 
 		long ddlTotal = 0, ssTotal = 0;
 		int ddlMax = 0, ssMax = 0;
@@ -141,6 +152,7 @@ public class SetSketchCollisionTest {
 				(double)ddlTotal / pairs, ddlMax);
 		System.out.printf("SetSketch: avg %.2f false matches/pair, max %d\n",
 				(double)ssTotal / pairs, ssMax);
-		System.out.printf("\nRatio (SS/DDL): %.2fx\n", (double)ssTotal / Math.max(ddlTotal, 1));
+		if(ddlTotal==0){System.out.println("\nRatio (SS/DDL): N/A");}
+		else{System.out.printf("\nRatio (SS/DDL): %.2fx\n", (double)ssTotal / ddlTotal);}
 	}
 }

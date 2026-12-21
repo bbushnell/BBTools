@@ -1,7 +1,11 @@
 package ddl;
 
 import java.util.ArrayList;
-import java.util.Arrays;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 import dna.Data;
 import fileIO.FileFormat;
@@ -14,9 +18,9 @@ import stream.StreamerFactory;
 /**
  * Tests tiered SSU/ITS classification scheme:
  *   1) Align to universal 16S and 18S consensus.
- *   2) If ANI>0.64, assign whichever is higher.
+ *   2) If ANI>=0.64, assign whichever is higher.
  *   3) Align to all 16S and 18S subtypes.
- *   4) If ANI>0.64, assign whichever is higher.
+ *   4) If ANI>=0.64, assign whichever is higher.
  *   5) If ANI<0.56 to both, assign ITS.
  *   6) Otherwise assign unknown.
  *
@@ -34,9 +38,13 @@ public class SSUClassifyTest {
 	public static void main(String[] args){
 		int threads=128;
 		for(String arg : args){
-			String[] split=arg.split("=");
-			if(split[0].equals("t") || split[0].equals("threads")){threads=Integer.parseInt(split[1]);}
+			String[] split=arg.split("=", 2);
+			if(split[0].equals("t") || split[0].equals("threads")){
+				if(split.length<2){throw new IllegalArgumentException("Expected t=<positive thread count>");}
+				threads=Integer.parseInt(split[1]);
+			}
 		}
+		checkThreads(threads);
 
 		// Load consensus variants
 		Read[] con16Sall=ProkObject.loadConsensusSequenceType("16S", true, true);
@@ -55,9 +63,9 @@ public class SSUClassifyTest {
 		for(Read r : con18Sall){System.err.println("  "+r.id+": "+r.length()+"bp");}
 
 		// Load reference sequences
-		String r16sPath=Data.findPath("?all_prok_16S_best_taxsorted.fa.gz");
-		String r18sPath=Data.findPath("?all_euk_18S_best_taxsorted.fa.gz");
-		String rITSPath=Data.findPath("?all_ITS_best_taxsorted.fa.gz");
+		String r16sPath=requiredPath("all_prok_16S_best_taxsorted.fa.gz");
+		String r18sPath=requiredPath("all_euk_18S_best_taxsorted.fa.gz");
+		String rITSPath=Data.findPath("?all_ITS_best_taxsorted.fa.gz", false);
 
 		System.err.println("\nLoading sequences...");
 		ArrayList<Read> reads16S=loadAll(r16sPath);
@@ -73,6 +81,10 @@ public class SSUClassifyTest {
 		int[] class18S=classifyAll(reads18S, universal16S, universal18S, all16S, all18S, threads);
 		int[] classITS=classifyAll(readsITS, universal16S, universal18S, all16S, all18S, threads);
 
+		printResults(class16S, class18S, classITS);
+	}
+
+	private static void printResults(int[] class16S, int[] class18S, int[] classITS){
 		// Count classifications
 		int[][] counts=new int[3][4]; // [trueType][assignedType]
 		for(int c : class16S){counts[0][c]++;}
@@ -82,8 +94,7 @@ public class SSUClassifyTest {
 		System.err.println("=== Classification Results (confident="+CONFIDENT+", its_ceiling="+ITS_CEILING+") ===");
 		System.err.println();
 		System.err.printf("%-12s %8s %8s %8s %8s %8s%n", "True_Type", "Total", "as_16S", "as_18S", "as_ITS", "Unknown");
-		String[] labels={"16S", "18S", "ITS"};
-		int[] totals={reads16S.size(), reads18S.size(), readsITS.size()};
+		int[] totals={class16S.length, class18S.length, classITS.length};
 		for(int t=0; t<3; t++){
 			System.err.printf("%-12s %8d %8d %8d %8d %8d%n",
 				TYPE_NAMES[t], totals[t], counts[t][0], counts[t][1], counts[t][2], counts[t][3]);
@@ -91,6 +102,10 @@ public class SSUClassifyTest {
 		System.err.println();
 		System.err.printf("%-12s %8s %8s %8s %8s %8s%n", "True_Type", "Total", "%16S", "%18S", "%ITS", "%Unk");
 		for(int t=0; t<3; t++){
+			if(totals[t]==0){
+				System.err.printf("%-12s %8d %8s %8s %8s %8s%n", TYPE_NAMES[t], 0, "N/A", "N/A", "N/A", "N/A");
+				continue;
+			}
 			System.err.printf("%-12s %8d %7.3f%% %7.3f%% %7.3f%% %7.3f%%%n",
 				TYPE_NAMES[t], totals[t],
 				counts[t][0]*100.0/totals[t], counts[t][1]*100.0/totals[t],
@@ -100,24 +115,45 @@ public class SSUClassifyTest {
 
 	static int[] classifyAll(ArrayList<Read> reads, byte[] uni16S, byte[] uni18S,
 			byte[][] all16S, byte[][] all18S, int threads){
-		final int[] results=new int[reads.size()];
+		checkThreads(threads);
 		final int size=reads.size();
-		Thread[] workers=new Thread[threads];
-		for(int t=0; t<threads; t++){
+		final int[] results=new int[size];
+		if(size==0){return results;}
+		final int workers=Math.min(size, threads);
+		final ArrayList<Callable<Void>> tasks=new ArrayList<>(workers);
+		for(int t=0; t<workers; t++){
 			final int tid=t;
-			workers[t]=new Thread(){
-				@Override
-				public void run(){
-					QuantumAligner aligner=new QuantumAligner();
-					for(int i=tid; i<size; i+=threads){
-						results[i]=classifyOne(reads.get(i).bases, uni16S, uni18S, all16S, all18S, aligner);
-					}
+			tasks.add(()->{
+				QuantumAligner aligner=new QuantumAligner();
+				for(int i=tid; i<size; i+=workers){
+					if(Thread.currentThread().isInterrupted()){throw new InterruptedException();}
+					results[i]=classifyOne(reads.get(i).bases, uni16S, uni18S, all16S, all18S, aligner);
 				}
-			};
-			workers[t].start();
+				return null;
+			});
 		}
-		for(Thread w : workers){try{w.join();}catch(InterruptedException e){}}
+		final ExecutorService pool=Executors.newFixedThreadPool(workers);
+		try{
+			for(Future<Void> task : pool.invokeAll(tasks)){task.get();}
+		}catch(ExecutionException e){
+			throw new IllegalStateException("SSU classification worker failed", e.getCause());
+		}catch(InterruptedException e){
+			Thread.currentThread().interrupt();
+			throw new IllegalStateException("Interrupted while classifying SSU inputs", e);
+		}finally{
+			pool.shutdownNow();
+		}
 		return results;
+	}
+
+	private static void checkThreads(int threads){
+		if(threads<1){throw new IllegalArgumentException("SSU classification requires a positive thread count: "+threads);}
+	}
+
+	private static String requiredPath(String name){
+		String path=Data.findPath("?"+name, false);
+		if(path==null){throw new IllegalArgumentException("Missing required SSU reference file: "+name);}
+		return path;
 	}
 
 	static int classifyOne(byte[] bases, byte[] uni16S, byte[] uni18S,

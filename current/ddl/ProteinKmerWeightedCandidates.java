@@ -271,7 +271,9 @@ public final class ProteinKmerWeightedCandidates{
 			final byte[] line=reader.nextLine();valid=line!=null;if(!valid){return;}parser.set(line);
 			require(parser.terms()==3 && parser.length(1)==source.k,"Malformed count row for selected K");int key=0;
 			for(int i=0;i<source.k;i++){final int b=parser.parseByte(1,i),aa=b>=0 && b<ENCODE.length ? ENCODE[b] : -1;require(aa>=0,"Noncanonical count residue");key=(key<<5)|aa;}
-			count=parser.parseLong(2);require(key>word && parser.parseInt(0)==key && count>0,"Invalid count order/key/occurrences");
+			final long packed=DDLTableFields.numericField(parser,0,Integer.MAX_VALUE,"packed_word",source.path);
+			count=DDLTableFields.numericField(parser,2,Long.MAX_VALUE,"occurrences",source.path);
+			require(key>word && packed==key && count>0,"Invalid count order/key/occurrences");
 			word=key;rows++;windows=Math.addExact(windows,count);
 			require(rows<=source.rows && windows<=source.windows,"Count table exceeds accepted totals");if(heap!=null){heap.add(key,count);}
 		}
